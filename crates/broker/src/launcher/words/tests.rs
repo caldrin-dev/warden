@@ -153,6 +153,11 @@ fn a_body_that_was_not_given_is_a_claim() {
 fn a_graphql_call_without_its_body_claims_its_permission() {
     for right in ["issues:write", "issues:read"] {
         let body = hidden(b"x");
+        let warning = format!(
+            "The launcher did not give the body. What the call does, and that it needs {right}, is \
+             the launcher’s claim. Warden has not checked yet that this is in the repository above. \
+             It checks both before the call is sent."
+        );
         let claimed = format!(
             "1 byte that this page cannot show, with the SHA-256 {}",
             body.sha256
@@ -161,18 +166,7 @@ fn a_graphql_call_without_its_body_claims_its_permission() {
             &github("POST", "/graphql", "", right, body),
             &[
                 ("can", "Can modify: unverified scope"),
-                (
-                    "warning",
-                    "The launcher did not give the body, only its size and its hash. What the \
-                     call does and the permissions it needs are in the body, so both are the \
-                     launcher’s claim. Warden checks them before the call is sent.",
-                ),
-                (
-                    "detail",
-                    "If the call changes something, its body names that by an ID. Warden has not \
-                     checked yet that this is in the repository above. It does so before the call \
-                     is sent.",
-                ),
+                ("warning", &warning),
             ],
             &[
                 ("call (from the launcher)", "POST /graphql"),

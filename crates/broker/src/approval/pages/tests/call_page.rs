@@ -119,6 +119,15 @@ fn longest() -> PendingView {
     view_of(call, &repository, label, why)
 }
 
+/// A short call with a body that the longest name of a session keeps out of sight.
+fn long_session() -> PendingView {
+    let body = Shown::of(br#"{"body":""}"#);
+    let path = "/repos/example/service/issues/7";
+    let call = github("PATCH", path, "", "issues:write", body);
+    let why = "Tidy up the notes ".repeat(4)[..64].parse().unwrap();
+    view_of(call, "example/service", "service".parse().unwrap(), why)
+}
+
 fn page_of(view: &PendingView) -> Html {
     approve(view, &LinkHosts::default(), NOW)
 }
@@ -172,6 +181,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             page_of(&view(graphql(hidden(&[b'x'; 9_000])))),
         ),
         ("approve-app-call-long", page_of(&longest())),
+        ("approve-app-call-session", page_of(&long_session())),
         (
             "pending-app-call-held",
             waiting(view(issue(Shown::of(BODY.as_bytes())))),
@@ -352,24 +362,48 @@ fn the_page_has_its_lines_in_their_order() {
     }
 }
 
-/// The panel stays pinned whatever the length of the call, which the page says where the script
-/// keeps it in view. The size and the hash of a hidden body are no part of what is sent.
+/// The server does not know what is in view, so every page says that there is more, until the script
+/// finds that there is not. The panel stays pinned whatever the length of the call.
 #[test]
 fn a_long_call_scrolls_beside_its_decision() {
-    let line = |length: usize| format!("This call has {length} characters. Scroll to read all");
-    let sent = "POST ".len() + ISSUES.len();
-    let page = page_of(&view(issue(Shown::of(BODY.as_bytes())))).into_string();
-    let said = line(sent + BODY.chars().count());
-    let boxed = format!("<div class=\"field target call-length\"><strong>{said}");
-    assert!(page.contains(&boxed), "{said}: {page}");
-    let page = page_of(&view(issue(hidden(BODY.as_bytes())))).into_string();
-    assert!(!page.contains("Scroll to read"), "{page}");
+    let said = "</strong><div class=\"field target call-length\"><strong>There is more of this call \
+                below. Scroll to read it.</strong><span class=\"at-end\" hidden>Deny and Approve \
+                once are at the end.</span></div><div class=\"field reason\"><span>Call (from the \
+                launcher)<";
+    let mut found = 0;
     for (name, page) in pages() {
-        assert!(!page.into_string().contains("unpinned"), "{name}");
+        let page = page.into_string();
+        assert!(!page.contains("unpinned"), "{name}");
+        let is_call = name.starts_with("approve-");
+        found += usize::from(is_call);
+        assert_eq!(page.contains(said), is_call, "{name}: {page}");
     }
+    assert_eq!(found, 7);
     let (_, watched) = SCRIPT.split_once("const WARNINGS = ").unwrap();
     let (watched, _) = watched.split_once(';').unwrap();
     assert!(watched.contains(".call-length"), "{watched}");
+    let measured = "notice.hidden = at(parts.at(-1), 'bottom') <= fold;";
+    assert!(SCRIPT.contains(measured));
+}
+
+/// What only the launcher says is in the warning, which is in view beside the buttons.
+#[test]
+fn the_warning_of_a_hidden_body_names_what_is_claimed() {
+    let right = "issues:write,pull_requests:read";
+    let call = github("POST", "/graphql", "", right, hidden(b"nine byte"));
+    let page = page_of(&view(call)).into_string();
+    let (_, warning) = page.split_once("<p class=\"danger-note\">").unwrap();
+    let (warning, _) = warning.split_once("</p>").unwrap();
+    for said in [
+        "The launcher did not give the body.",
+        "that it needs <code><bdi>issues:write, pull_requests:read</bdi></code>, is the launcher’s \
+         claim.",
+        "Warden has not checked yet that this is in the repository above.",
+    ] {
+        assert!(warning.contains(said), "{said}: {warning}");
+    }
+    let page = page_of(&view(issue(hidden(b"nine byte")))).into_string();
+    assert!(page.contains("What the body does is the launcher’s claim."));
 }
 
 #[test]

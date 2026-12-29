@@ -5,6 +5,10 @@ that scripts/screenshot-pages.sh wrote (<out-dir>/warden-pages). It opens every 
 request and of a rule to review on small screens, light and dark, in the usual and in large text.
 Where a button that approves shows as the page opens, all of its warnings must too. On the page
 of a set, the choices for each permission follow its warnings instead.
+
+The page of a launcher's call says that there is more to read when, and only when, a part of the call
+is out of sight beside that button. It also says so when the buttons come after the call, and where
+they are. It never shows only the first pixels of a part.
 """
 
 import re
@@ -34,6 +38,32 @@ UNSEEN = """() => {
   return [...document.querySelectorAll(`main :is(${WARNINGS})`)]
     .filter((warning) => warning.checkVisibility() && !seen(warning, [[0.1, 0], [0.1, 0.5], [0.1, 1]]))
     .map((warning) => warning.innerText);
+}"""
+
+# What is wrong with what the page of a launcher's call says of its parts that are out of sight.
+UNSAID = """() => {
+  const end = document.querySelector('#approval > .col > .receipt-row');
+  const button = document.getElementById('approve');
+  if (!end || !button || !document.body.innerText.includes('Call (from the launcher)')) return [];
+  const box = (node) => node.getBoundingClientRect();
+  const shows = (node) => node !== null && node.checkVisibility();
+  const panel = document.getElementById('approval').lastElementChild;
+  const pinned = getComputedStyle(panel).position === 'sticky';
+  const fold = pinned && getComputedStyle(panel).bottom === '0px' ? box(panel).top : innerHeight;
+  const notice = document.querySelector('.call-length');
+  const atEnd = document.querySelector('.call-length .at-end');
+  const wrong = [];
+  const parts = [...end.parentElement.children].filter((part) =>
+    part.matches('.field, .danger-note, .badge') && part !== notice && part.checkVisibility());
+  const out = parts.filter((part) => box(part).bottom > fold).map((part) => part.innerText);
+  if (out.length && !(shows(notice) && (!pinned || box(notice).bottom <= fold))) wrong.push(['nothing says that this is out of sight', out]);
+  if (!out.length && shows(notice)) wrong.push('it says that there is more, and there is not');
+  if (shows(atEnd) === pinned) wrong.push('it is wrong about where the buttons are');
+  if (pinned) {
+    wrong.push(...parts.filter((part) => box(part).top < fold && box(part).bottom > fold && fold - box(part).top < 24)
+      .map((part) => ['only a sliver shows', part.innerText]));
+  }
+  return wrong;
 }"""
 
 
@@ -76,7 +106,7 @@ def main():
                         page = context.new_page()
                         for name in names:
                             page.goto(f"http://127.0.0.1:{server.server_port}/{name}.html")
-                            unseen = page.evaluate(UNSEEN)
+                            unseen = page.evaluate(UNSEEN) + page.evaluate(UNSAID)
                             checked += 1
                             if unseen:
                                 failed += 1

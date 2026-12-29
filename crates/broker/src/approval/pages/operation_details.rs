@@ -89,7 +89,7 @@ fn place(provider: &Provider, reach: Reach) -> Html {
 
 /// Characters of the names in the question and in [`target`], and of the call, that surely fit
 /// above the decision panel together, on a screen of 320 × 568 and under the longest warning.
-pub(super) const SEEN_WHOLE: usize = 64;
+const SEEN_WHOLE: usize = 64;
 
 /// Characters of these names alone that leave room above that panel for the line that says how
 /// long the call is.
@@ -100,7 +100,7 @@ const UNCHECKED: usize = 8;
 
 /// Characters of the name of an agent or a target. The question has them in large type, where an
 /// `m` or a `w` is about as wide as two others. Neither name has capitals.
-pub(super) fn asked(name: &str) -> usize {
+fn asked(name: &str) -> usize {
     name.len() + name.matches(['m', 'w']).count()
 }
 

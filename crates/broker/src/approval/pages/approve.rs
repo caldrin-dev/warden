@@ -172,7 +172,7 @@ pub(in crate::approval) fn for_identity(
                     // Not in the decision panel, which would then cover the call on a small phone.
                     (technical_details(view))
                 } @else if let Some((access, held)) = of_app {
-                    (call::request(&view.agent, access, held, &view.request.goal))
+                    (call::request(access, held, &view.request.goal))
                     (technical_details(view))
                 } @else {
                     (access_asked(view, now))

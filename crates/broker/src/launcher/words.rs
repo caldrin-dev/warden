@@ -160,20 +160,17 @@ const BODY_CLAIMED: &str = "The launcher did not give the body, only its size an
                             the body does is the launcher’s claim. Warden checks it before the \
                             call is sent.";
 
-/// Of a GraphQL call.
-const RIGHT_CLAIMED: &str = "The launcher did not give the body, only its size and its hash. What \
-                             the call does and the permissions it needs are in the body, so both \
-                             are the launcher’s claim. Warden checks them before the call is sent.";
+/// Of a GraphQL call, before the permissions that the launcher says it needs and after them.
+const RIGHT_CLAIMED: [&str; 2] = [
+    "The launcher did not give the body. What the call does, and that it needs ",
+    ", is the launcher’s claim. Warden has not checked yet that this is in the repository above. \
+     It checks both before the call is sent.",
+];
 
 /// Of a GraphQL call that changes something.
 const NODE_UNCHECKED: &str = "The body names what the call changes by an ID. Warden has not \
                               checked yet that this is in the repository above. It does so before \
                               the call is sent.";
-
-/// Of a GraphQL call that may change something.
-const NODE_UNKNOWN: &str = "If the call changes something, its body names that by an ID. Warden \
-                            has not checked yet that this is in the repository above. It does so \
-                            before the call is sent.";
 
 /// The body of a call that is not empty.
 pub(crate) enum Body {
@@ -198,13 +195,30 @@ fn body_of(body: &Shown) -> Option<Body> {
     }
 }
 
+/// What only the launcher says of a call whose body it did not give.
+pub(crate) enum Warning {
+    /// What the body does.
+    Body(&'static str),
+    /// What the call does and the permissions that it needs, which stand between the two.
+    Permissions([&'static str; 2], String),
+}
+
+impl Warning {
+    fn text(&self) -> String {
+        match self {
+            Self::Body(said) => (*said).to_owned(),
+            Self::Permissions([before, after], claimed) => format!("{before}{claimed}{after}"),
+        }
+    }
+}
+
 /// All that a person is shown of a call. Warden's lines say only what it read or checked itself.
 /// What the launcher wrote is under a label that says so.
 pub(crate) struct Told {
     /// What the call can do.
     pub(crate) can: String,
     /// What only the launcher says of it.
-    pub(crate) warning: Option<&'static str>,
+    pub(crate) warning: Option<Warning>,
     pub(crate) permissions: Permissions,
     /// How warden knows the permissions, and what it does not know.
     pub(crate) details: Vec<&'static str>,
@@ -230,7 +244,7 @@ impl Told {
         } = self;
         out.say("can", can);
         if let Some(warning) = warning {
-            out.say("warning", warning);
+            out.say("warning", warning.text());
         }
         if let Permissions::Read(line) = permissions {
             out.push_said(line);
@@ -265,9 +279,9 @@ pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
         .as_deref()
         .map_or_else(|| READ_ONLY.to_owned(), modify);
     let mut details = Vec::new();
-    let warning = if claims_right(access, Some(call)) {
-        details.push(NODE_UNKNOWN);
-        Some(RIGHT_CLAIMED)
+    let permissions = permissions(access, Some(call));
+    let warning = if let Permissions::Claimed(claimed) = &permissions {
+        Some(Warning::Permissions(RIGHT_CLAIMED, claimed.value.clone()))
     } else {
         let hidden = hides_body(call);
         details.push(if hidden { READ_IN_ROUTE } else { READ_IN_CALL });
@@ -275,7 +289,7 @@ pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
         if path == GRAPHQL && !reads {
             details.push(NODE_UNCHECKED);
         }
-        hidden.then_some(BODY_CLAIMED)
+        hidden.then_some(Warning::Body(BODY_CLAIMED))
     };
     if body.bytes == 0 {
         details.push(NO_BODY);
@@ -284,7 +298,7 @@ pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
     Told {
         can,
         warning,
-        permissions: permissions(access, Some(call)),
+        permissions,
         details,
         project: project(access),
         session: Line::from_launcher(SESSION, goal.as_str()),

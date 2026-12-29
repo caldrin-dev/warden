@@ -3,15 +3,14 @@
 //! it can do, and each value that the launcher wrote beside a bar, under a label that says so.
 
 use maud::{Html, html};
+use warden_broker_proto::Goal;
 use warden_broker_proto::launch::call::CallAccess;
-use warden_broker_proto::{AgentName, Goal};
 
-use super::operation_details::{SEEN_WHOLE, asked};
 use super::words::ONE_CALL;
 use super::{app_call, icon, warning_icon};
 use crate::api::launch::AppCall;
 use crate::approver::display::Line;
-use crate::launcher::words::{Body, Permissions, Told, told};
+use crate::launcher::words::{Body, Permissions, Told, Warning, told};
 
 /// A name that the launcher gave.
 fn named(line: &Line) -> Html {
@@ -33,36 +32,52 @@ fn sent(line: &Line) -> Html {
 fn permissions(permissions: &Permissions, details: &[&str]) -> Html {
     html! {
         @if let Permissions::Claimed(line) = permissions { (sent(line)) }
-        div.field.tight {
-            @if let Permissions::Read(line) = permissions {
-                strong { (line.heading()) }
-                code { bdi { (line.value) } }
+        @if matches!(permissions, Permissions::Read(_)) || !details.is_empty() {
+            div.field.tight {
+                @if let Permissions::Read(line) = permissions {
+                    strong { (line.heading()) }
+                    code { bdi { (line.value) } }
+                }
+                @for detail in details { span.detail { (detail) } }
             }
-            @for detail in details { span.detail { (detail) } }
         }
     }
 }
 
-/// How long the call is, if a part of it can be out of sight under the names in the question.
-fn length(app: &AgentName, access: &CallAccess, call: &Line, body: Option<&Body>) -> Html {
-    let body = match body {
-        Some(Body::Shown(line)) => line.value.chars().count(),
-        Some(Body::Hidden(_)) | None => 0,
-    };
-    let length = call.value.chars().count() + body;
-    let names = asked(app.as_str()) + asked(access.repository.as_str());
+/// Says that a part of the call is out of sight beside the buttons. Only the script can tell, so
+/// it is on every page until the script finds all of the call in view. The script also shows where
+/// the buttons are once it has them follow the call.
+fn more_below() -> Html {
     html! {
-        @if names + length > SEEN_WHOLE {
-            div.field.target.call-length {
-                strong { "This call has " (length) " characters. Scroll to read all of it." }
+        div.field.target.call-length {
+            strong { "There is more of this call below. Scroll to read it." }
+            span.at-end hidden { "Deny and Approve once are at the end." }
+        }
+    }
+}
+
+/// What only the launcher says of the call, in red.
+fn danger(warning: &Warning) -> Html {
+    html! {
+        p.danger-note {
+            strong {
+                (icon(14, "2.4", &warning_icon()))
+                span {
+                    @match warning {
+                        Warning::Body(said) => (said),
+                        Warning::Permissions([before, after], claimed) => {
+                            (before) code { bdi { (claimed) } } (after)
+                        }
+                    }
+                }
             }
         }
     }
 }
 
-/// All that `app` asks for with the call `held`, which its request stores as `access`. `goal` is
-/// that of the request.
-pub(super) fn request(app: &AgentName, access: &CallAccess, held: &AppCall, goal: &Goal) -> Html {
+/// All that is asked for with the call `held`, which its request stores as `access`. `goal` is that
+/// of the request.
+pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html {
     let Told {
         // The badge says it.
         can: _,
@@ -76,11 +91,9 @@ pub(super) fn request(app: &AgentName, access: &CallAccess, held: &AppCall, goal
     } = told(held.call(), access, goal);
     html! {
         (app_call::warning(access, Some(held.call())))
-        (length(app, access, &call, body.as_ref()))
+        (more_below())
         (sent(&call))
-        @if let Some(warning) = warning {
-            p.danger-note { strong { (icon(14, "2.4", &warning_icon())) span { (warning) } } }
-        }
+        @if let Some(warning) = &warning { (danger(warning)) }
         (named(&session))
         (named(&project))
         @if let Some(Body::Shown(line) | Body::Hidden(line)) = &body { (sent(line)) }
