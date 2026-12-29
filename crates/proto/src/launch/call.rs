@@ -338,9 +338,9 @@ impl CallAction {
     }
 }
 
-/// Asks for one call. All of it is what the app says. The broker compares the body with
-/// [`Shown::of`] the real one before anyone is asked, as a [`Shown`] without a text can have a
-/// false size or leave out a text that could be shown.
+/// Asks for one call. All of it is what the app says. A [`Shown`] without a text can have a false
+/// size or leave out a text that could be shown, so the broker compares the body with the real one
+/// before it sends anything.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateCall {

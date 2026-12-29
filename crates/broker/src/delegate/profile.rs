@@ -1,18 +1,12 @@
 //! Decisions made before executing a native action. The request lifecycle
 //! owns enforcement. Adding a service must choose every field explicitly.
 use super::intent::Action;
+use crate::operation::Budget;
 
 pub(super) enum Admission {
     Proxy,
     Relay,
     NoExtraSlot,
-}
-
-pub(super) enum Budget {
-    Github,
-    Api,
-    Ssh,
-    Commit,
 }
 
 pub(super) enum Outcome {

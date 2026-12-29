@@ -6,8 +6,10 @@ use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
 use warden_broker::store;
 use warden_broker::testkit::{
-    SoftDevice, TestBroker, TestLaunch, TestLauncher, grant, role_without_grants, service_role,
+    CapturingNotifier, SoftDevice, TestBroker, TestLaunch, TestLauncher, github_app_key,
+    github_payload, grant, role_without_grants, service_role,
 };
+use warden_broker_proto::launch::call::Decided;
 use warden_broker_proto::{AppRole, Id, Window};
 
 use crate::common::logs::Logs;
@@ -368,6 +370,40 @@ async fn launches_of_apps(broker: &TestBroker, logs: &Logs) {
     assert!(left.is_empty(), "not ended: {left:?}: {denied:?}");
 }
 
+/// Have the owner approve a call of an app, and spend the approval.
+async fn a_use_of_a_call(broker: &TestBroker) {
+    broker.backend.set_github_app(Some(github_app_key().0));
+    let may_ask = json!([{"project": "33333333333333333333333333333333",
+        "repository": "example/service", "repository_id": 1001,
+        "permission": {"kind": "github", "right": "issues:write"}}]);
+    let launcher = TestLauncher::new(broker, "calls-app", &may_ask).await;
+    let launch = launcher.register(&Id::random()).await;
+    let body = json!({"title": "a new one"}).to_string();
+    let payload = github_payload("POST", "/repos/example/service/issues", "", &body);
+    let asked = launch.asking(broker, &payload).await;
+    let answer = launch
+        .post(broker, "/v1/launch/create", &json!(asked))
+        .await;
+    let Ok(Decided::Waiting { operation, .. }) = serde_json::from_value(answer.json()) else {
+        panic!("it does not wait: {}", answer.body);
+    };
+    let link = CapturingNotifier::token(&broker.capture.next().await);
+    let approved = broker.approve(&link, Window::M15).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+
+    let handed = launcher
+        .hand_over(&launch, &operation, &asked.call, &payload)
+        .await;
+    drop(handed.spend(broker).await.unwrap());
+    let used: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM proxy_operations WHERE phase = 'consumed' AND budget = 'github'",
+    )
+    .fetch_one(&broker.state().pool)
+    .await
+    .unwrap();
+    assert_eq!(used, 1);
+}
+
 /// Enroll a phone through an approval screen, and remove it.
 async fn a_phone(broker: &TestBroker) {
     let screen = TestLauncher::new(broker, "screen-app", &enrolment()).await;
@@ -401,6 +437,7 @@ async fn everything_works(made: Made) {
     let logs = Logs::capture();
     let broker = made.broker().await;
     launches_of_apps(&broker, &logs).await;
+    a_use_of_a_call(&broker).await;
     a_phone(&broker).await;
     // Boxed, so that the test stays small on the stack.
     Box::pin(a_call_to_tailscale(broker)).await;

@@ -744,8 +744,8 @@ A text whose size or hash is not the one beside it, or that breaks this rule, is
 reads a call never makes a text itself: it checks the one that it got, and refuses the call if its
 own tables disagree. A call without a text is read, and its body shows as size and SHA-256. Without
 a text nothing about the body is checked when a call is read: the size can be false, and an app can
-leave out a text that could be shown. So the broker must compare the body with the one that it
-makes from the real bytes before anyone is asked.
+leave out a text that could be shown. The broker does not have the real bytes when the owner is
+asked, so it must compare the body with the one that it makes from them before it sends anything.
 
 The rule leaves these to whoever shows the text:
 

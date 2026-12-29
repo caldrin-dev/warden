@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-28, the uses of a launcher's call.** The database can now keep when an approved call of a launcher was used
+and for which limit, and the broker can spend such an approval, once, for the exact bytes that the launcher will hand
+over. In the transaction that spends it, the broker reads again the launch, the app's role, what the project may ask for
+and the limit, which is that of an agent, counted for each app. A refusal leaves the approval as it is. **No route does
+this yet, so an approval still gives no access in this version.** The state version rises to 13, by migration 0021, and
+going back means restoring the backup. No rating changes.
+
 **2026-12-28, the owner decides a launcher's call.** The call of a trusted app with the role `launcher` can now be
 approved: with the passkey on its page, or on an approver device for a call whose body the device can show in full. It is
 one call, once: no window and no rule, good for 5 minutes, and sooner over when its launch ends, the owner revokes it, the

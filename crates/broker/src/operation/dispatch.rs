@@ -132,9 +132,9 @@ impl<T> From<Unready> for Sent<T> {
 /// A single use. Dropping it cannot make another dispatch possible.
 #[must_use]
 pub struct Dispatch<'a> {
-    ledger: Ledger<'a>,
-    op: Operation,
-    live_until: i64,
+    pub(super) ledger: Ledger<'a>,
+    pub(super) op: Operation,
+    pub(super) live_until: i64,
 }
 
 impl<'a> Ledger<'a> {

@@ -19,7 +19,7 @@ use crate::upstream::github;
 #[cfg(test)]
 mod tests;
 // No route takes the bytes of an approved call yet, so only tests hand some over.
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 pub(crate) mod verify;
 
 /// The most bytes of a body that a payload has room for, as base64.

@@ -23,6 +23,8 @@ use warden_broker_proto::{
     operation::{Digest, Operation, Principal},
 };
 
+mod app_call;
+mod budget;
 mod by_rule;
 mod dispatch;
 mod ending;
@@ -31,6 +33,8 @@ mod names;
 pub mod nomad;
 pub mod permission;
 pub mod tailscale;
+pub use app_call::Unspent;
+pub use budget::Budget;
 pub(crate) use by_rule::approved_by_rule;
 pub use dispatch::{Answer, Dispatch, Guard, Reply, Sent};
 pub(crate) use ending::{
@@ -88,6 +92,9 @@ pub enum Error {
     Unconfirmed,
     #[error("operation never sent")]
     NeverSent(Option<u16>),
+    /// The approval of a trusted app's call was not spent.
+    #[error("operation refused: {0}")]
+    Unspent(#[from] Unspent),
 }
 
 /// Why a call is refused, before the owner is asked, whose URL would not be sent as it is written.
@@ -367,7 +374,7 @@ impl<'a> Ledger<'a> {
         }
         let (request, parent, rev) = match origin {
             Origin::Request(id) => (Some(id.as_str()), None, rev),
-            // [`Ledger::check`] knows no revision of an app, so it refuses to send such a row.
+            // Whatever sends such a call compares this with the enrolment of then.
             Origin::Call { request, revision } => (Some(request.as_str()), None, revision),
             Origin::Deployment(id) => (None, Some(id.as_str()), rev),
         };
@@ -456,10 +463,18 @@ impl<'a> Ledger<'a> {
     }
 
     /// Refuse `op` unless it is in `phase`, its agent and its launch are live and its time is
-    /// not over. Returns when that is.
+    /// not over. The project of an app must also still be allowed to ask for it by what let it ask.
+    /// Returns when its time is over.
     async fn check(self, db: &mut PgConnection, op: &Operation, phase: &str) -> Result<i64, Error> {
         let scope = op.scope();
-        let rev = revision(db, &scope.principal, self.now()?).await?;
+        let rev = match &scope.principal {
+            // That the app is a launcher and its launch is live is in the statement below.
+            Principal::Launcher(app) if scope.call.is_some() => {
+                let enrolled = app_call::enrolled(db, op, app).await?;
+                enrolled.ok_or(Error::Refused)?
+            }
+            who => revision(db, who, self.now()?).await?,
+        };
         let row = sqlx::query(concat!(
             "SELECT revision,envelope,digest,nonce,principal,generation,live_until
              FROM proxy_operations o WHERE operation=$1 AND phase=$2 AND NOT ",
