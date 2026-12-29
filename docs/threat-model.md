@@ -1658,23 +1658,27 @@ for other entries stay in force. It only ends access:
   an entry that stays has the removed one's name in any case.
 - **Nothing in force names a removed secret afterwards.** Saved rules and live grants that name it, in any
   role, end in the same transaction. The command refuses while a waiting request, a request of a native
-  controller, the limits of a delegate, a device's read access, a launcher row or what a trusted app is
-  enrolled to ask for names it, and while any row that could name it cannot be read. An app counts also
-  without the role `launcher`, because its enrolment is in force again once it has the role again. What has
-  ended already gives nothing again: so a rule of a revoked agent that cannot be read, or whose ID cannot,
-  and the enrolment of a removed app are left alone.
-- **Approved calls of `warden launch` and of trusted apps are not looked at.** Such a call lives for at most 5
-  minutes, and the broker revokes the unsent ones when it starts. It leads to a Nomad or Tailscale target or to
-  GitHub, never to an API secret, and an entry that stays cannot have the removed one's name.
+  controller, an approved call of a trusted app that was not sent, the limits of a delegate, a device's read
+  access, a launcher row or what a trusted app is enrolled to ask for names it, and while any row that could
+  name it cannot be read. An app counts also without the role `launcher`, because its enrolment is in force
+  again once it has the role again. What has ended already gives nothing again: so a rule of a revoked agent
+  that cannot be read, or whose ID cannot, and the enrolment of a removed app are left alone.
+- **A launcher's call can name a service or an SSH target.** One that waits, or that is approved and was not
+  sent, refuses the removal like the request of an agent or of a native controller. The approved one counts
+  although the broker revokes such calls when it starts: it cannot while its clock is unusable, and the
+  launcher has the bytes. It lives for at most 5 minutes. A launcher's call to GitHub names no entry.
+- **Approved calls of `warden launch` are not looked at.** Such a call lives for at most 5 minutes, and its
+  bytes are gone once the broker stops. It leads to a Nomad or Tailscale target, never to an API secret, and an
+  entry that stays cannot have the removed one's name.
 - **What is over goes by the database's clock**, as for `--replace`, so a wrong clock on the host that runs the
   command hides nothing that is in force. A wrong clock of the database can.
 - **So a later entry with the same name or item ID meets nothing old.** This matters because the digest of
   an API destination does not cover the item or its credential: an old rule would fit a new item with the
   same name and settings.
 - **The other kinds are refused.** A live SSH grant does not name its target and an issued certificate works
-  until it ends. warden can still have identities to delete at a tailnet. Launches and approved calls lead to
-  Nomad targets. Grants and rules name a GitHub repository or a signing key rather than the entry, and other
-  entries need the issuer and source keys.
+  until it ends. warden can still have identities to delete at a tailnet. Launches and approved calls of
+  `warden launch` lead to Nomad targets. Grants and rules name a GitHub repository or a signing key rather than
+  the entry, and other entries need the issuer and source keys.
 
 A device's read access has no way to be ended on its own that the audit log would record, so a device that
 reads with a removed secret has to be revoked first. As for `--extend`, the operator is trusted: they read

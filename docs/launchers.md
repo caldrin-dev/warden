@@ -661,6 +661,13 @@ the service, and do not send it again.
 These calls count for the daily limit of API calls, not for the hourly one of GitHub calls. A launcher that used it up, or
 that has too many of them under way, gets `429` `busy` and keeps the approval.
 
+**Removing the service.** The operator can [take its API secret out of the
+catalog](postgres.md#removing-from-a-pinned-catalog) while the broker is stopped. That is refused, and changes nothing,
+while an app is enrolled to ask for calls with that name or a call with it waits for you or is approved and was not sent.
+The refusal names each. So take the entry out of the enrolment first with `warden-server launcher configure`, and deny the
+call or let it expire: an approval ends within 5 minutes. The name counts also as that of an SSH target. SSH targets
+themselves cannot be removed this way.
+
 ### Running a command over SSH
 
 A launcher can have warden run one command on an SSH target that warden can log in to. The enrolment needs an entry of the

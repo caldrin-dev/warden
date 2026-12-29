@@ -760,6 +760,8 @@ with it, then changes nothing:
 - **Refuses the removal**, until you have ended it:
   - a request that waits for an answer: deny it, or let it expire.
   - a request of a native controller: it ends within 5 minutes.
+  - a call of a [launcher](launchers.md#calling-a-service) that you approved and that was not sent: its approval
+    ends within 5 minutes.
   - the limits of a delegate that name the secret: change them with `warden-server delegate configure`, or
     revoke the delegate.
   - a device that may read with the secret without asking. **The only way to end that is

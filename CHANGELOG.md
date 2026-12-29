@@ -13,6 +13,7 @@ All notable changes to this project are recorded here. The format follows
   secret, if its project has an entry of the kind `api` for the method and the path. You approve each call once, with its
   query, headers and body, and see the address that the broker sends it to. The broker adds the credential and takes it
   out of the answer. If the service cannot be connected to, the launcher is told that nothing was sent. A body that the launcher does not show needs the passkey.
+  `stage-catalog --remove` refuses to remove an API secret while such a call with it waits, or is approved and was not sent.
 - A launcher can have the broker [run one command over
   SSH](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#running-a-command-over-ssh), if its project has an entry of the kind `ssh` for the target
   and the user. You approve each command once, with all of it, its input and the address that the broker connects to. The
