@@ -40,6 +40,11 @@ page opens: a labelled part of the call that shows at all shows the whole first 
 of its value. The run fails if it found no such page to check. Agents' pinned pages are not held to
 this yet: theirs have no line that says there is more below, so moving a part under the panel would
 hide it with nothing to say so, and how they should look is still to be designed.
+
+The review of a rule for a launcher's calls is not wider than the screen, has one reach chosen, and has its
+identifiers and the call that it approves only in its details, which are closed. That of a rule for any
+command shows its red warning without scrolling. In large text the warning may be further down, if the
+buttons are too, after it. The run fails if it found no such page of each kind in RULE_KINDS.
 """
 
 import re
@@ -56,7 +61,7 @@ LARGE = 1.5
 # The names of the warnings that are out of sight although a button that approves is not.
 UNSEEN = """() => {
   const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
-    + '.app-key, .app-standing, .call-length, .not-signer';
+    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning';
   const seen = (node, points) => {
     const box = node.getBoundingClientRect();
     return points.every(([x, y]) => {
@@ -310,6 +315,45 @@ COMMIT_KINDS = ("shown", "with a list", "of a merge", "with a merged tag", "by a
                 "not for the signer", "without a message", "not shown")
 
 
+# Whether the review of a rule for a launcher's calls is of one for any command, and what is wrong with
+# what it shows as it opens, or null on any other page. An identifier is a hash, warden's own IDs, a number
+# as long as those of GitHub, or anything set as code but the words of the fingerprint, which the owner compares.
+RULE = """(large) => {
+  const review = document.querySelector('main.review.of-call');
+  const button = document.getElementById('enable-rule');
+  if (!review || !button) return null;
+  const kind = review.querySelector('h1').innerText.includes('run any command') ? 'for any command' : 'for other calls';
+  const wrong = [];
+  const details = review.querySelector(':scope > .disclosure');
+  if (!details || details.open || details.querySelector('summary').textContent.trim() !== 'Details') wrong.push('no closed details');
+  if (!details?.querySelector('.request-bytes')) wrong.push('the details do not have the call');
+  if (review.querySelectorAll('.reach .choice[aria-current="true"]').length !== 1) wrong.push('not one reach is chosen');
+  const seen = [];
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    if (texts.currentNode.parentElement.checkVisibility()) seen.push(texts.currentNode.data);
+  }
+  const found = seen.join(' ').match(/\\b[0-9a-f]{32,}\\b|SHA256:\\S+|\\b\\d{6,}\\b/gi) ?? [];
+  found.push(...[...review.querySelectorAll('code, .request-bytes')].filter((node) => node.checkVisibility() && !node.closest('.fp')).map((node) => node.innerText));
+  if (found.length) wrong.push(['an identifier or raw text is in view', found]);
+  if (kind === 'for any command') {
+    const warning = review.querySelector(':scope > .danger-note');
+    const box = warning?.getBoundingClientRect();
+    const inView = warning && [0, 0.5, 1].every((y) => {
+      const at = document.elementFromPoint(box.left + box.width * 0.1, box.top + 1 + (box.height - 2) * y);
+      return at !== null && warning.contains(at);
+    });
+    const top = button.getBoundingClientRect().top;
+    const passed = large && warning && top > innerHeight && top > box.bottom;
+    if (!inView && !passed) wrong.push('the warning of a rule for any command is out of sight');
+  }
+  return { kind, wrong };
+}"""
+
+# What `RULE` has to find at least one page of.
+RULE_KINDS = ("for any command", "for other calls")
+
+
 # The parts of the call of which the pinned panel hides a first line although something of them shows
 # above it, or null on a page without a pinned panel. A part is its label and then its value.
 CUT = """() => {
@@ -367,6 +411,7 @@ def main():
     of_service = dict.fromkeys(SERVICE_KINDS, 0)
     of_command = dict.fromkeys(COMMAND_KINDS, 0)
     of_commit = dict.fromkeys(COMMIT_KINDS, 0)
+    of_rule = dict.fromkeys(RULE_KINDS, 0)
     with sync_playwright() as p:
         # Only Playwright's own headless shell, never an installed Chrome.
         browser = p.chromium.launch()
@@ -404,6 +449,10 @@ def main():
                             if commit is not None:
                                 of_commit[commit["kind"]] += 1
                                 unseen += commit["wrong"]
+                            rule = page.evaluate(RULE, text == "large")
+                            if rule is not None:
+                                of_rule[rule["kind"]] += 1
+                                unseen += rule["wrong"] + page.evaluate(TOO_WIDE)
                             # Only a launcher's call: see above why agents' pages are not held to this yet.
                             cut = page.evaluate(CUT) if unsaid is not None else None
                             pinned += cut is not None
@@ -430,14 +479,18 @@ def main():
     for kind, found in of_commit.items():
         if not found:
             print(f"FAILED: found no page of a signature on a commit {kind} to check")
+    for kind, found in of_rule.items():
+        if not found:
+            print(f"FAILED: found no review of a rule {kind} of a launcher to check")
     if not pinned:
         print("FAILED: found no page of a launcher's call with a pinned panel to check")
     print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call ({pinned} of those "
           f"with a pinned panel), of git: " + ", ".join(f"{found} {kind}" for kind, found in of_git.items())
           + ", of a service: " + ", ".join(f"{found} {kind}" for kind, found in of_service.items())
           + ", of a command: " + ", ".join(f"{found} {kind}" for kind, found in of_command.items())
-          + ", of a commit: " + ", ".join(f"{found} {kind}" for kind, found in of_commit.items()))
-    kinds = [*of_git.values(), *of_service.values(), *of_command.values(), *of_commit.values()]
+          + ", of a commit: " + ", ".join(f"{found} {kind}" for kind, found in of_commit.items())
+          + ", of a rule: " + ", ".join(f"{found} {kind}" for kind, found in of_rule.items()))
+    kinds = [*of_git.values(), *of_service.values(), *of_command.values(), *of_commit.values(), *of_rule.values()]
     all_found = checked and launcher_calls and pinned and all(kinds)
     return 1 if failed or not all_found else 0
 
