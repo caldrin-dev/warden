@@ -322,7 +322,8 @@ struct Scene {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Issue,
-    /// Its state [`State::Sent`] is in `launcher::git`, as its answer is a stream.
+    /// Its answer is a stream, so its state [`State::Sent`] is in `launcher::git::cut`, with what a
+    /// later use and the status answer after each ending.
     Fetch,
 }
 

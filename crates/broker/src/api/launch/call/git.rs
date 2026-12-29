@@ -3,7 +3,8 @@
 //!
 //! A task of its own sends the call. An app that leaves ends the call, but what became of it is
 //! stored all the same. The body of the answer has an end only once the ledger has the call as
-//! completed, and that is only once the app took the last byte.
+//! completed, and that is only once the last byte was handed to the connection of the app. Whether
+//! the app read it, nobody here knows.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -96,6 +97,10 @@ struct Answer {
     head: Option<oneshot::Sender<Result<Head, Refused>>>,
     frames: mpsc::Sender<Frame>,
     /// Set once the call ended without its last byte, so that what waits to be taken is withheld.
+    ///
+    /// The call ends when the check of it finds that it is over, which is made several times a
+    /// second. Until then the frames that wait in `frames`, two at most, can still be taken: they
+    /// passed their own check before. No other joins them, as each is checked first.
     is_cut: Arc<AtomicBool>,
 }
 
@@ -160,7 +165,7 @@ impl Fetch {
 }
 
 /// Send the fetch that the body of `request` makes, once, if it is the `approved` one. The place of
-/// it in `used` is held until its last byte was taken, or it was cut.
+/// it in `used` is held until its last byte was handed to the connection, or it was cut.
 pub(super) async fn use_fetch(
     state: AppState,
     approved: Approved,

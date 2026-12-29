@@ -188,7 +188,8 @@ else, whether the app is honest, mistaken or compromised:
   removed. The answer can hold anything that the approved call reads, including what others wrote at GitHub.
 - A [git fetch](launchers.md#fetching-with-git) is approved without its content, and the page says so. Its bytes are
   bound by their SHA-256 and checked to only read before the approval is spent, so it can read all of the one repository
-  and change nothing. The answer is passed on as it comes, and cut if the token is in it or if anything ends the call.
+  and change nothing. GitHub can answer for commits of a fork under the original repository, so a request that names one
+  may get it too. The answer is passed on as it comes, and cut if the token is in it or if anything ends the call.
   What the app got before that, it keeps. A cut answer ends in an error, so it does not pass for a whole one.
 - A failure after the approval is spent leaves it spent. The app is told that the call was never sent only if the
   broker failed before sending it, and otherwise that nobody knows. It can ask the owner for the same call again, which

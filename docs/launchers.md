@@ -430,6 +430,7 @@ followed, and counts as no answer. **Warden stores no answer**: an app that lose
 | Status and code | Why | The approval |
 | --- | --- | --- |
 | `413` `too_large` | A request of a git fetch says that it is longer than 16 MiB. It is not read | Can still be used |
+| `505` `http_version` | A git fetch over a version of HTTP before 1.1, by the launcher or a proxy before warden. The body is not read | Can still be used |
 | `400` `invalid` | The bytes do not make the approved call, are longer than 2 MiB (16 MiB for a git fetch), or did not arrive in 15 seconds | Can still be used |
 | `401` `unauthorized` | No credential that warden knows | Can still be used |
 | `404` `not_found` | This launch asked for no such call | |
@@ -451,7 +452,9 @@ The limits, beside [those on reading the backend](#registering):
 - **60 uses of one app in an hour**, over all its launches: the limit on GitHub tokens of one agent, counted for each
   app by itself. A use counts from the moment the approval is spent, also if the call was not sent then.
 - **4 calls of one app being sent**, and 8 of all apps, counted from when warden reads the bytes until it has
-  answered. A git fetch counts until the launcher took its last byte, or it was cut.
+  answered. A git fetch counts until warden handed its last byte to the connection, or it was cut. So two apps with 4
+  slow fetches each take all 8 places, and every other app gets `429` `busy` for its calls, those of GitHub's API too,
+  until one ends: after 5 minutes at the latest.
 - **16 MiB of git requests of one app**, and 32 MiB of all, until git has answered them. A request counts with the
   length that it declares, and with 16 MiB if it declares none.
 
@@ -490,10 +493,17 @@ first:
 
 **You approve one request that reads this repository, and not what it asks for.** The page says so: warden has not seen
 the bytes then, and shows only what the launcher called itself and the repository. The request can get anything that is in
-the repository. The approval is still bound to the bytes by their SHA-256. When they arrive, warden reads them, and
-refuses any that could do more than read with `400` `invalid`, before the approval is spent. As a fetch changes nothing
-and hides no body, you can approve it on an approver device. One `git fetch` takes several such requests, and each needs
-its own approval and counts as one use of the hour.
+the repository. That may include commits of its forks: GitHub can answer for them under the name of the original
+repository, to a request that names them by their ID. The approval is still bound to the bytes by their SHA-256. When they arrive, warden reads them, and
+refuses any that could do more than read with `400` `invalid`, before the approval is spent. An approver device shows
+the same as the page, also that the content is not shown. It is enough for the approval, unlike for a call with a hidden
+body, because warden itself enforces all that you approve: that the request only reads, and only this repository. One
+`git fetch` takes several such requests, and each needs its own approval and counts as one use of the hour.
+
+**A use of a fetch has to be HTTP/1.1.** An older version has nothing that tells a cut answer from a whole one, so
+warden refuses it with `505` `http_version`, and the approval can still be used. Warden sees only the version of whoever
+connects to it. With [a proxy in between](deployment.md#publish-the-services), a launcher must not use HTTP/1.0 to the
+proxy either.
 
 **The answer of a use is git's own, as it comes**: `200` with git's content type, once git answered with `200`. Every
 other failure has the status and code [above](#using-a-call), as no byte was passed on. Warden removes nothing from the
@@ -501,11 +511,11 @@ stream. If the token is in it, plain or in base64, warden cuts it before that pa
 
 **Only an answer that ends normally is whole.** What ends a call that is being sent [cuts the
 stream](#watching-and-withdrawing-a-call): the body then breaks off with an error, without the last chunk of HTTP, and
-what was still on its way is held back. It is also cut when git breaks off, sends more than 512 MiB, or the 5 minutes of
-the approval are over, so the whole answer has to be read by `use_before`. A launcher must not hand the start of a cut
+what warden had not handed to the connection yet is held back. It is also cut when git breaks off, sends more than
+512 MiB, or the 5 minutes of the approval are over, so the whole answer has to be read by `use_before`. A launcher must not hand the start of a cut
 answer to git as if it were all. The status is then `uncertain` for good, and the approval is spent. If the launcher
-closes the connection, warden closes the one to git, and the status is `uncertain` too. It is `completed` only once the
-launcher took the last byte.
+closes the connection, warden closes the one to git, and the status is `uncertain` too. It is `completed` only once warden
+handed the last byte to the connection. That does not say that the launcher read it.
 
 A fetch changes nothing, so after `uncertain` or a cut a launcher can ask again, with a new nonce.
 
@@ -551,7 +561,8 @@ credential with `401` `unauthorized`.
 
 What ends a call, and what the launcher is told after that: the answer to a use, then `status` and its `ended.by`. The
 answer to a use that is under way when something ends it is `502` `uncertain`. Of a git fetch whose answer began, it is a
-body that breaks off with an error. All else in this table holds for both kinds.
+body that breaks off with an error. The table holds for both kinds: its last column says what a later use and the status
+answer after that.
 
 | What happens | While it waits | Approved, and not sent | Being sent |
 | --- | --- | --- | --- |

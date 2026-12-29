@@ -731,8 +731,9 @@ second and before each request to GitHub, and compares the GitHub App before eac
 `consumed` if nobody knows what became of it. [Using a call](launchers.md#using-a-call) says what the app is told.
 
 A git fetch has nothing to derive but that its bytes only read, which the broker checks before it spends the approval.
-Its answer is a stream inside the supervised send. The row becomes `completed` after the app took the last byte, and only
-then does the body end normally. The checks go on several times a second until that, and before each part that is passed
+Its answer is a stream inside the supervised send. The row becomes `completed` after the last byte was handed to the app's connection,
+and only then does the body end normally. A request below HTTP/1.1 is refused before the approval is spent, as its
+answer would have no such end. The checks go on several times a second until that, and before each part that is passed
 on. [Fetching with git](launchers.md#fetching-with-git) has the rest.
 
 #### When a body is shown as text

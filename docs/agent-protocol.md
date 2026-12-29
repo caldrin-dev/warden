@@ -721,7 +721,7 @@ refused. The launch protocol of these routes is `3`. The
 | `POST /v1/launch/create` | The launch's credential | That description, or [a git fetch](launchers.md#fetching-with-git), with `generation` and `nonce` | 200 with [what became of it](launchers.md#asking-for-a-call) |
 | `POST /v1/launch/status` | The launch's credential | `{"generation":"…","operation":"…","wait":30}`, `wait` optional | 200 with [where the call stands](launchers.md#watching-and-withdrawing-a-call), after a change or `wait` seconds |
 | `POST /v1/launch/cancel` | The launch's credential | As for `status` | The same, once the call is withdrawn |
-| `POST /v1/launch/use/{operation}` | The launch's credential | The exact bytes of the approved call, as `application/octet-stream`, at most 2 MiB, or 16 MiB for a git fetch | 200 with GitHub's `status`, `headers`, `body_b64` and `redactions`, or [git's answer as a stream](launchers.md#fetching-with-git) |
+| `POST /v1/launch/use/{operation}` | The launch's credential | The exact bytes of the approved call, as `application/octet-stream`, at most 2 MiB, or 16 MiB for a git fetch | 200 with GitHub's `status`, `headers`, `body_b64` and `redactions`, or [git's answer as a stream](launchers.md#fetching-with-git), for which the request has to be HTTP/1.1 |
 
 `use` has [its own codes](launchers.md#using-a-call), of which `502` `uncertain` says never to send the call again. The table of
 errors below is not for it.
