@@ -232,6 +232,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ),
     ];
     pages.extend(service::pages());
+    pages.extend(ssh::pages());
     pages
 }
 
@@ -459,26 +460,36 @@ fn the_page_has_its_lines_in_their_order() {
 fn a_long_call_scrolls_beside_its_decision() {
     let said = "<div class=\"field target call-length\"><strong>There is more of this call \
                 below. Scroll to read it.</strong><span class=\"at-end\" hidden>Deny and Approve \
-                once are at the end.</span></div><div class=\"field reason\"><span>Call (from the \
-                launcher)<";
+                once are at the end.</span></div><div class=\"field reason\"><span>";
     let mut found = 0;
     for (name, page) in pages() {
         let page = page.into_string();
         assert!(!page.contains("unpinned"), "{name}");
         let is_call = name.starts_with("approve-");
         found += usize::from(is_call);
-        // Right after the badge, but for the line that a fetch has between them.
+        let what = if name.starts_with("approve-app-call-ssh") {
+            "Command (from the launcher)<"
+        } else {
+            "Call (from the launcher)<"
+        };
+        // Right after the badge, but for the line that some have between them.
         let after = match name {
+            "approve-app-call-ssh"
+            | "approve-app-call-ssh-input"
+            | "approve-app-call-ssh-unshown" => ssh::RUNS,
+            "approve-app-call-ssh-long" => {
+                " as the user deploy_deploy_deploy_deploy_depl.</span></div>"
+            }
             "approve-app-call-fetch" => FETCH_UNSEEN,
             "approve-app-call-push-refs" => PUSH_REFS_ONLY,
             "approve-app-call-push" | "approve-app-call-push-creates" => PUSH_UNSEEN,
             "approve-app-call-push-long" => "What its commits contain is not shown.</span></div>",
             _ => "</strong>",
         };
-        let said = [after, said].concat();
+        let said = [after, said, what].concat();
         assert_eq!(page.contains(&said), is_call, "{name}: {page}");
     }
-    assert_eq!(found, 17);
+    assert_eq!(found, 21);
     let (_, watched) = SCRIPT.split_once("const WARNINGS = ").unwrap();
     let (watched, _) = watched.split_once(';').unwrap();
     assert!(watched.contains(".call-length"), "{watched}");

@@ -20,6 +20,12 @@ The page of a call to a service shows its badge and its service, method and path
 long path it shows at least the first line. The run fails if it found no such page of a read or none of
 a change.
 
+The page of a command over SSH shows without scrolling the badge that says that it can modify files and
+services, the line that says where and as whom it runs, and all of a short command or the first line of a
+long one. In large text the command may be further down, if the buttons are too, after it. The run fails if
+it found no such page of a command without input, of one whose input is shown
+or of one whose input is not.
+
 Where the buttons of the page of a launcher's call are pinned, their panel cuts no first line as the
 page opens: a labelled part of the call that shows at all shows the whole first line of its label and
 of its value. The run fails if it found no such page to check. Agents' pinned pages are not held to
@@ -67,7 +73,7 @@ TOO_WIDE = """() => {
 UNSAID = """() => {
   const end = document.querySelector('#approval > .col > .receipt-row');
   const button = document.getElementById('approve');
-  if (!end || !button || !document.body.innerText.includes('Call (from the launcher)')) return null;
+  if (!end || !button || !/(Call|Command) \\(from the launcher\\)/.test(document.body.innerText)) return null;
   const box = (node) => node.getBoundingClientRect();
   const shows = (node) => node !== null && node.checkVisibility();
   const panel = document.getElementById('approval').lastElementChild;
@@ -167,6 +173,49 @@ SERVICE = """() => {
 SERVICE_KINDS = ("read", "change")
 
 
+# What the page of a launcher's command over SSH says of its input, and what is wrong with what it shows
+# as it opens, or null on any other page. In view are the badge, the line right under it that says that it
+# runs a command, where and as whom, and the command: all of a short one, and the first line of a long one.
+# In large text the command may start lower, if the buttons come after it.
+COMMAND = """(large) => {
+  if (!document.getElementById('approve')) return null;
+  const part = (label) => [...document.querySelectorAll('#approval > .col > .reason')]
+    .find((node) => node.firstElementChild.textContent === `${label} (from the launcher)`);
+  const command = part('Command')?.querySelector('.request-bytes');
+  if (!command) return null;
+  const input = part('Input');
+  const kind = !input ? 'without input' : input.querySelector('.request-bytes') ? 'with its input shown' : 'with its input not shown';
+  const badge = document.querySelector('#approval .badge');
+  const line = document.querySelector('.badge.modify + .unseen');
+  const wrong = [];
+  if (badge?.innerText.trim() !== 'Can modify: files and services') wrong.push('the badge does not say what a command can modify');
+  const said = /^This runs a command on (\\S+) as the user (\\S+)\\.$/.exec(line?.innerText.trim() ?? '');
+  const access = [...document.querySelectorAll('#approval .field code')].map((node) => node.innerText.trim());
+  if (!said || !access.includes(`ssh ${said[2]}@${said[1]}`)) wrong.push('nothing right under the badge says where and as whom it runs');
+  const inView = (box) => [0, 0.5, 1].every((y) => {
+    const at = document.elementFromPoint(box.left + Math.min(box.width * 0.1, 10), box.top + 1 + (box.height - 2) * y);
+    return at !== null && document.getElementById('approval').firstElementChild.contains(at);
+  });
+  // Of its text alone: the box around that is as tall as all of it.
+  const lines = (node) => {
+    const range = document.createRange();
+    range.selectNodeContents(document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode());
+    return [...range.getClientRects()].filter((rect) => rect.width && rect.height);
+  };
+  if (!badge || !inView(badge.getBoundingClientRect())) wrong.push('the badge is out of sight');
+  if (!line || !lines(line).every(inView)) wrong.push('where and as whom it runs is out of sight');
+  const all = lines(command);
+  const shown = command.innerText.length <= 80 ? all : all.slice(0, 1);
+  const button = document.getElementById('approve').getBoundingClientRect();
+  const passed = large && button.top > innerHeight && button.top > all.at(-1).bottom;
+  if (!shown.length || !(shown.every(inView) || passed)) wrong.push('the command, or the start of a long one, is out of sight');
+  return { kind, wrong };
+}"""
+
+# What `COMMAND` has to find at least one page of.
+COMMAND_KINDS = ("without input", "with its input shown", "with its input not shown")
+
+
 # The parts of the call of which the pinned panel hides a first line although something of them shows
 # above it, or null on a page without a pinned panel. A part is its label and then its value.
 CUT = """() => {
@@ -222,6 +271,7 @@ def main():
     failed, checked, launcher_calls, pinned = 0, 0, 0, 0
     of_git = dict.fromkeys(GIT_KINDS, 0)
     of_service = dict.fromkeys(SERVICE_KINDS, 0)
+    of_command = dict.fromkeys(COMMAND_KINDS, 0)
     with sync_playwright() as p:
         # Only Playwright's own headless shell, never an installed Chrome.
         browser = p.chromium.launch()
@@ -251,6 +301,10 @@ def main():
                             if service is not None:
                                 of_service[service["kind"]] += 1
                                 unseen += service["wrong"]
+                            command = page.evaluate(COMMAND, text == "large")
+                            if command is not None:
+                                of_command[command["kind"]] += 1
+                                unseen += command["wrong"]
                             # Only a launcher's call: see above why agents' pages are not held to this yet.
                             cut = page.evaluate(CUT) if unsaid is not None else None
                             pinned += cut is not None
@@ -271,12 +325,17 @@ def main():
     for kind, found in of_service.items():
         if not found:
             print(f"FAILED: found no page of a launcher's {kind} of a service to check")
+    for kind, found in of_command.items():
+        if not found:
+            print(f"FAILED: found no page of a launcher's command {kind} to check")
     if not pinned:
         print("FAILED: found no page of a launcher's call with a pinned panel to check")
     print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call ({pinned} of those "
           f"with a pinned panel), of git: " + ", ".join(f"{found} {kind}" for kind, found in of_git.items())
-          + ", of a service: " + ", ".join(f"{found} {kind}" for kind, found in of_service.items()))
-    all_found = checked and launcher_calls and pinned and all(of_git.values()) and all(of_service.values())
+          + ", of a service: " + ", ".join(f"{found} {kind}" for kind, found in of_service.items())
+          + ", of a command: " + ", ".join(f"{found} {kind}" for kind, found in of_command.items()))
+    kinds = [*of_git.values(), *of_service.values(), *of_command.values()]
+    all_found = checked and launcher_calls and pinned and all(kinds)
     return 1 if failed or not all_found else 0
 
 

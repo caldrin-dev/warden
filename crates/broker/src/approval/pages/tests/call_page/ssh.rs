@@ -1,8 +1,9 @@
 //! The page of a command over SSH, and when an approver device cannot show one.
 
+use maud::Html;
 use warden_broker_proto::launch::call::{Call, Shown};
 
-use super::{escaped, lines_of, page_of, view, without_quoted};
+use super::{escaped, lines_of, page_of, view, waiting, without_quoted};
 use crate::approver::display::{NeedsPasskey, NoDisplay, display};
 
 /// Where the target of these commands is.
@@ -29,6 +30,63 @@ pub(super) fn calls() -> [Call; 3] {
             Shown::of("a line <b>\n".repeat(500).as_bytes()),
         ),
     ]
+}
+
+fn restart(stdin: Shown) -> Call {
+    ssh("systemctl restart app", stdin)
+}
+
+/// A command of 32 KiB, for the longest names of a target and of a user.
+fn longest() -> Call {
+    let mut command = "systemctl restart app && ".repeat(1_400);
+    command.truncate(32 * 1024);
+    Call::Ssh {
+        target: "build-host-".repeat(3)[..32].parse().unwrap(),
+        user: "deploy_".repeat(5)[..32].parse().unwrap(),
+        command,
+        stdin: Shown::of(b""),
+    }
+}
+
+/// What a page says right under its badge, before anything that can be out of sight.
+pub(super) const RUNS: &str =
+    "<span>This runs a command on build-host as the user deploy.</span></div>";
+
+pub(super) fn pages() -> Vec<(&'static str, Html)> {
+    let shown = || Shown::of(b"first line\nsecond line\n");
+    let unshown = || Shown::unshown(&[b'x'; 9_000]);
+    let of = |call| page_of(&view(call));
+    vec![
+        ("approve-app-call-ssh", of(restart(Shown::of(b"")))),
+        // Two lines on the smallest phone.
+        ("approve-app-call-ssh-input", of(ssh(COMMAND, shown()))),
+        ("approve-app-call-ssh-unshown", of(restart(unshown()))),
+        ("approve-app-call-ssh-long", of(longest())),
+        (
+            "pending-app-call-ssh-held",
+            waiting(view(restart(Shown::of(b"")))),
+        ),
+        (
+            "pending-app-call-ssh-unshown",
+            waiting(view(restart(unshown()))),
+        ),
+    ]
+}
+
+#[test]
+fn pending_says_where_the_rest_of_a_held_command_is() {
+    let card = waiting(view(restart(Shown::of(b"canary-input")))).into_string();
+    for said in [
+        "Review opens its page, with all of the command and what the launcher gave of its input.",
+        "Can modify: files and services",
+        "ssh deploy@build-host",
+        "<span>One command</span>",
+    ] {
+        assert!(card.contains(said), "{said}: {card}");
+    }
+    for left_out in ["systemctl", "canary-input"] {
+        assert!(!card.contains(left_out), "{left_out}: {card}");
+    }
 }
 
 /// The badge, where and as whom it runs, and then the command itself: all that has to be in view as

@@ -395,6 +395,9 @@ main.split>.col:last-child{position:sticky;bottom:0;margin:auto -20px -28px;
 @media (max-height:700px){
 .split .unseen,.split .unseen+.call-length{line-height:1.3}
 .split .unseen+.call-length{margin-top:-5px}
+/* So that two lines of a command are in view there. */
+.split .unseen+.call-length+.reason{margin-top:0}
+.split .unseen+.call-length+.reason>span{margin-bottom:0}
 }
 /* Names too long for that: the decision follows everything else, and nothing is under it. */
 main.split.unpinned{display:flex;max-width:600px;min-height:0}
