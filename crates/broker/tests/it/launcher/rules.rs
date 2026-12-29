@@ -24,6 +24,7 @@ use super::signing::a_commit;
 use super::ssh::{a_command, command_asker, may_run};
 use crate::common::saved_rule::save;
 
+mod bounds;
 mod race;
 
 const APP: &str = "desk-app";
