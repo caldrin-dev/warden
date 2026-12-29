@@ -8,7 +8,7 @@ use futures_util::FutureExt as _;
 use serde_json::json;
 use sqlx::Row as _;
 use warden_broker::requests::{Clock as _, remove_app};
-use warden_broker::testkit::{TestBroker, TestLaunch, TestLauncher};
+use warden_broker::testkit::{HttpsUpstream, TestBroker, TestLaunch, TestLauncher};
 use warden_broker_proto::Id;
 
 use super::github::approver::{Approver, approved_on};
@@ -17,6 +17,8 @@ use super::{StatusCode, overtaken};
 
 use super::github::{approve, at_github, calls, issue, launcher, told, use_call, wait_for_owner};
 use super::launches::{LEASE, REGISTER, refused};
+
+mod told;
 
 /// An app that is not the one of an approver device.
 const APP: &str = "launch-app";
@@ -243,6 +245,41 @@ async fn everything_that_ends_an_agents_call_ends_an_apps_call() {
 
 /// Have `cause` happen to a call in `state`, and check that `left` is left of it.
 async fn ends(cause: Cause, state: State, left: Left) {
+    let Scene {
+        broker,
+        upstream,
+        launch,
+        operation,
+        next,
+    } = Box::pin(brought(cause, state)).await;
+    is_left(&broker, (&launch, &operation), left).await;
+    // Nothing more, and before a use not even a credential was asked for.
+    if state == State::Sent {
+        assert_eq!(calls(&upstream).len(), 1);
+    } else {
+        assert!(upstream.received().is_empty());
+    }
+    // One that still waits keeps its room, as the owner can be asked about it.
+    assert_eq!(broker.holds_calls(), left.stored.0 == "pending");
+    match next {
+        Next::TheSame => has_every_place(&broker, &launch).await,
+        Next::Another(launch) => has_every_place(&broker, &launch).await,
+        Next::Nobody => {}
+    }
+    assert_eq!(calls(&upstream).len(), usize::from(state == State::Sent));
+}
+
+/// A broker on which something happened to the only call.
+struct Scene {
+    broker: TestBroker,
+    upstream: HttpsUpstream,
+    launch: TestLaunch,
+    operation: Id,
+    next: Next,
+}
+
+/// A broker on which `cause` happened to a call in `state`.
+async fn brought(cause: Cause, state: State) -> Scene {
     let (mut broker, upstream) = at_github(10).await;
     let (launcher, launch) = launcher(&broker, APP, &["issues:write"]).await;
     if cause == Cause::LaunchLapsed {
@@ -281,22 +318,13 @@ async fn ends(cause: Cause, state: State, left: Left) {
     if let Some(gate) = gate {
         gate.open();
     }
-
-    is_left(&broker, named, left).await;
-    // Nothing more, and before a use not even a credential was asked for.
-    if state == State::Sent {
-        assert_eq!(calls(&upstream).len(), 1);
-    } else {
-        assert!(upstream.received().is_empty());
+    Scene {
+        broker,
+        upstream,
+        launch,
+        operation,
+        next,
     }
-    // One that still waits keeps its room, as the owner can be asked about it.
-    assert_eq!(broker.holds_calls(), left.stored.0 == "pending");
-    match next {
-        Next::TheSame => has_every_place(&broker, &launch).await,
-        Next::Another(launch) => has_every_place(&broker, &launch).await,
-        Next::Nobody => {}
-    }
-    assert_eq!(calls(&upstream).len(), usize::from(state == State::Sent));
 }
 
 /// A call of `launch` that is in `state` but for being sent, and what approved it if `cause` removes

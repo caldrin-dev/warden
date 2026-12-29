@@ -81,6 +81,33 @@ macro_rules! approver_over {
 }
 pub(crate) use approver_over;
 
+/// SQL for what ended at `$now` the approval in the row `o` of `proxy_operations`, which was not
+/// sent, in the words of [`EndedBy`](super::EndedBy), if the row does not say so itself. The end of
+/// its time is not in here.
+///
+/// The launch of an app that is no launcher any more counts as closed, unless its lease is over
+/// too: that is also what the sweep makes of it.
+macro_rules! ended_unsent {
+    ($now:literal) => {
+        concat!(
+            "CASE WHEN ",
+            $crate::operation::is_closed!("o"),
+            " THEN 'launch closed'
+              WHEN EXISTS (SELECT 1 FROM agents a
+                           WHERE a.name = substr(o.principal, 7) AND a.revoked_at IS NOT NULL)
+                  THEN 'agent revoked'
+              WHEN ",
+            $crate::operation::lease_over!("o.principal", "o.generation", $now),
+            " THEN 'launch not renewed' WHEN ",
+            $crate::operation::role_over!($now),
+            " THEN 'launch closed' WHEN ",
+            $crate::operation::approver_over!(),
+            " THEN 'approver removed' END"
+        )
+    };
+}
+pub(crate) use ended_unsent;
+
 /// SQL for whether the answered row `o` of `proxy_operations` is a deployment that can still
 /// take steps. The provider accepted its plan, and its registration was neither refused nor
 /// left unsent: no other step follows such a one, so that one is then the only step.

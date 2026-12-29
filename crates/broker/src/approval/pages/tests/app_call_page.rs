@@ -140,6 +140,19 @@ fn outcomes() -> [(HistoryEntry, &'static str); 3] {
     ]
 }
 
+/// An approved call that was not sent before the device that approved it was removed. Nothing in the
+/// record of the call says when that was.
+fn without_approver() -> HistoryEntry {
+    let mut entry = past(short(), goal(WHY), "revoked", None);
+    entry.details.call = Some(CallOutcome {
+        sent: Sent::No,
+        ..operation_fixtures::ANSWERED
+    });
+    entry.details.grant_expires = Some(NOW + 240);
+    entry.details.revoked_by = Some(EndedBy::ApproverRemoved.as_str().to_owned());
+    entry
+}
+
 fn access(access: CallAccess, goal: Goal) -> Html {
     let calls = ActiveOperations {
         readable: vec![approved(access, goal)],
@@ -188,6 +201,16 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             history(&outcomes().map(|(entry, _)| entry), &hosts),
         ),
         (
+            "history-app-call-ended",
+            history(
+                &[
+                    without_approver(),
+                    past(short(), goal(WHY), "cancelled", Some(EndedBy::NonceUsed)),
+                ],
+                &hosts,
+            ),
+        ),
+        (
             "history-app-call-long",
             history(&[past(long(), long_goal(), "approved", None)], &hosts),
         ),
@@ -230,6 +253,20 @@ fn history_says_what_became_of_a_used_call_of_an_app() {
             assert_eq!(html.matches(&said).count(), 1, "{said}: {html}");
         }
     }
+}
+
+/// It does not say that the approval goes on until its time is over.
+#[test]
+fn history_names_what_ended_an_approval_without_a_time() {
+    let html = history(&[without_approver()], &LinkHosts::default()).into_string();
+    for said in [
+        r#"<span class="chip">Approved</span>"#,
+        "<span>Never sent</span>",
+        "<span>Revoked · approver removed</span>",
+    ] {
+        assert_eq!(html.matches(said).count(), 1, "{said}: {html}");
+    }
+    assert!(!html.contains("Expires "), "{html}");
 }
 
 /// Only the body of a GraphQL call shows which permissions it needs, and none of these pages has

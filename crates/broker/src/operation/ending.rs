@@ -9,9 +9,7 @@ use warden_broker_proto::{
     operation::{Operation, Principal},
 };
 
-use super::{
-    Error, Ledger, Tx, approver_over, entry, lease_over, principal, role_over, steps_left,
-};
+use super::{Error, Ledger, Tx, ended_unsent, entry, lease_over, principal, role_over, steps_left};
 use crate::audit::{AuditEvent, Log};
 use crate::requests::launches::Ending;
 use crate::requests::revocation::{commit_ending, end_access};
@@ -157,10 +155,8 @@ macro_rules! stop_those {
 }
 
 /// What ended the approval of the operation `id` before it was sent, as of `now`, or of a
-/// deployment before its last step. `None` if nothing did.
-///
-/// The launch of an app that is no launcher any more counts as closed, unless its lease is over
-/// too: that is also what the sweep makes of it.
+/// deployment before its last step. `None` if nothing did. What the row does not say itself is as
+/// [`ended_unsent`] has it.
 ///
 /// # Errors
 /// Storage failures.
@@ -173,21 +169,9 @@ pub(crate) async fn ending_of(
         "SELECT CASE WHEN o.phase='revoked' THEN o.ended_by
                      WHEN o.phase<>'approved' THEN NULL
                      WHEN o.live_until<=$2 THEN 'not sent in time'
-                     WHEN EXISTS (SELECT 1 FROM proxy_closed c
-                                  WHERE (c.principal,c.generation)=(o.principal,o.generation))
-                         THEN 'launch closed'
-                     WHEN EXISTS (SELECT 1 FROM agents a
-                                  WHERE a.name=substr(o.principal,7) AND a.revoked_at IS NOT NULL)
-                         THEN 'agent revoked'
-                     WHEN ",
-        lease_over!("o.principal", "o.generation", "$2"),
-        "                THEN 'launch not renewed'
-                     WHEN ",
-        role_over!("$2"),
-        "                THEN 'launch closed'
-                     WHEN ",
-        approver_over!(),
-        "                THEN 'approver removed' END
+                     ELSE ",
+        ended_unsent!("$2"),
+        " END
          FROM proxy_operations o WHERE o.operation=$1"
     ))
     .bind(id.as_str())
