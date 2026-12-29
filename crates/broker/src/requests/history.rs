@@ -173,9 +173,9 @@ macro_rules! select_history {
            COALESCE(g.window_secs, a.ends_at - a.approved_at) AS window_secs,
            COALESCE(g.not_after, CASE WHEN o.phase = 'approved' THEN o.live_until END, a.ends_at) AS not_after,
            COALESCE(g.revoked_at, CASE WHEN o.phase = 'revoked'
-               AND o.ended_by <> 'login refused' THEN o.changed END, a.revoked_at) AS revoked_at,
+               AND o.ended_by NOT IN ('login refused', 'not prepared') THEN o.changed END, a.revoked_at) AS revoked_at,
            COALESCE(g.revoked_by, CASE WHEN o.phase = 'revoked'
-               AND o.ended_by <> 'login refused' THEN o.ended_by END) AS revoked_by, g.unused_secs,
+               AND o.ended_by NOT IN ('login refused', 'not prepared') THEN o.ended_by END) AS revoked_by, g.unused_secs,
            CASE WHEN json_valid(g.view) THEN json_extract(g.view, '$.access.permissions') END
                AS permissions,
            NOT json_valid(g.view) AS view_damaged, t.withheld,
@@ -205,7 +205,7 @@ macro_rules! select_history {
     LEFT JOIN LATERAL (
         SELECT over.is_over,
                CASE WHEN r.ended_by = 'caller timeout' THEN 'caller_timeout'
-                    WHEN o.phase = 'revoked' AND o.ended_by <> 'login refused' THEN 'revoked'
+                    WHEN o.phase = 'revoked' AND o.ended_by NOT IN ('login refused', 'not prepared') THEN 'revoked'
                     WHEN o.phase = 'approved' AND o.live_until <= $6 THEN 'expired'
                     WHEN o.phase = 'approved' AND over.is_over THEN 'revoked' END AS ended
         FROM (SELECT ",

@@ -28,6 +28,7 @@ mod ended;
 mod hidden;
 mod logs;
 mod under_way;
+mod unprepared;
 
 const ISSUES: &str = "/repos/example/service/issues";
 const REPOSITORY: &str = "example/service";
@@ -337,11 +338,8 @@ async fn only_a_failure_before_the_call_is_never_sent() {
         ("revoked".to_owned(), "login refused".to_owned(), 422_i64)
     );
     let history = broker.get("/history").await.body;
-    let said = "Not sent: GitHub refused warden&#39;s own login (422)";
-    assert!(
-        history.contains(said) || history.contains(&said.replace("&#39;", "'")),
-        "{history}"
-    );
+    let said = "Not sent: GitHub refused warden's own login (422)";
+    assert!(history.contains(said), "{history}");
     let outcomes: Vec<_> = became(&broker).await;
     let outcomes: Vec<_> = outcomes.iter().map(|(what, _)| what.as_str()).collect();
     assert_eq!(outcomes, ["consumed", "never-sent"]);

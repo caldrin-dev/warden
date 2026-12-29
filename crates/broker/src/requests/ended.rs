@@ -71,7 +71,7 @@ impl Ended {
             | EndedBy::ApproverRemoved => "Revoked",
             EndedBy::NoAnswer | EndedBy::NoRepositories | EndedBy::NotSent => "Expired",
             EndedBy::NotNotified => "Failed",
-            EndedBy::LoginRefused => "Not sent",
+            EndedBy::LoginRefused | EndedBy::NotPrepared => "Not sent",
         }
     }
 
@@ -105,6 +105,9 @@ impl Ended {
             EndedBy::NoRepositories => "It named no repositories, which warden no longer accepts.",
             EndedBy::NotSent => "It was not sent in time.",
             EndedBy::LoginRefused => "warden could not log in to the provider.",
+            EndedBy::NotPrepared => {
+                "One of warden's checks refused the call, or warden could not prepare it."
+            }
             EndedBy::ApproverRemoved => "The device or passkey that approved it was removed.",
         };
         said.to_owned()
@@ -124,6 +127,7 @@ impl Ended {
             | EndedBy::Rule
             | EndedBy::KeyChanged
             | EndedBy::LoginRefused
+            | EndedBy::NotPrepared
             | EndedBy::ApproverRemoved => happened(self.by, self.of_app).to_owned(),
             by => format!("{} before the owner decided", happened(by, self.of_app)),
         };
@@ -154,6 +158,9 @@ const fn happened(by: EndedBy, of_app: bool) -> &'static str {
             "this agent got a new key, which stopped the automatic approval rule behind it"
         }
         EndedBy::LoginRefused => "warden could not log in to the provider",
+        EndedBy::NotPrepared => {
+            "one of warden's checks refused the call, or warden could not prepare it"
+        }
         EndedBy::ApproverRemoved => "the device or passkey that approved it was removed",
         // These end a request that waits, or come from the time alone.
         EndedBy::NoAnswer | EndedBy::NotNotified | EndedBy::NoRepositories | EndedBy::NotSent => {
@@ -174,6 +181,7 @@ fn approval_ended(by: EndedBy, of_app: bool) -> proto::Ended {
         | EndedBy::Rule
         | EndedBy::KeyChanged
         | EndedBy::LoginRefused
+        | EndedBy::NotPrepared
         | EndedBy::ApproverRemoved => happened(by, of_app).to_owned(),
         by => format!("{} after it was approved", happened(by, of_app)),
     };
@@ -492,6 +500,7 @@ mod tests {
             EndedBy::Rule,
             EndedBy::KeyChanged,
             EndedBy::LoginRefused,
+            EndedBy::NotPrepared,
             EndedBy::ApproverRemoved,
         ]
         .map(EndedBy::as_str);

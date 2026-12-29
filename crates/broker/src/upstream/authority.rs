@@ -34,6 +34,15 @@ pub(crate) enum Step {
     Call,
 }
 
+/// What warden compares with the approval once it has GitHub's answers.
+#[derive(Clone, Copy)]
+pub(crate) enum Check {
+    /// The repository and the permissions of the credential that was minted.
+    Credential,
+    /// The repository of what the body of a call names.
+    Node,
+}
+
 /// Shows that a destination was compared with the approved one. Only
 /// [`Use::same_destination`] makes it.
 pub(crate) struct Compared<'a>(PhantomData<&'a ()>);
@@ -133,6 +142,15 @@ impl Use<'_> {
         match self {
             Self::Delegate(own) => own.mint_failed(error),
             Self::Launch(own) => own.mint_failed(error),
+        }
+    }
+
+    /// Say in the server's log that `check` refused the call of a trusted app. A controller reads
+    /// the refusal in its answer, and no log has it.
+    pub(crate) fn check_failed(&self, check: Check) {
+        match self {
+            Self::Delegate(_) => {}
+            Self::Launch(own) => own.check_failed(check),
         }
     }
 

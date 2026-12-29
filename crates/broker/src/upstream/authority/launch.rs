@@ -3,16 +3,17 @@
 //! What was approved is in the scope of its operation, and in what its request stores, to which the
 //! scope commits. The database and the backend say whether that still holds.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
+use warden_broker_proto::Id;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::launch::call::{CallAccess, CallAction};
 use warden_broker_proto::release::RepoName;
 
-use super::{Failure, GithubNeed, Step, Use};
+use super::{Check, Failure, GithubNeed, Step, Use};
 use crate::AppState;
 use crate::delegate::intent::Action;
 use crate::github_app::MintError;
@@ -35,32 +36,33 @@ struct Progress {
     /// Its first byte may be out, or the call or its launch was over before that. The ledger then
     /// keeps what ended it, and does not say that it was never sent.
     is_unknown: AtomicBool,
-    /// The HTTP status by which GitHub refused warden's own login. 0 if it gave none.
-    refused: AtomicU16,
+    /// Set once warden's own login failed, with the HTTP status by which GitHub refused it, if it
+    /// gave one.
+    login: OnceLock<Option<u16>>,
 }
 
 impl Progress {
-    /// What an adapter leaves that gave `result`: [`Sent::Never`] if it failed before
+    /// What an adapter leaves that gave `result`: that the call was never sent if it failed before
     /// [`Step::Call`], unless the launch was over.
     fn sent<T>(&self, result: Result<T, Failure>) -> Sent<T> {
         match result {
             Ok(answer) => Sent::Answered(answer),
             Err(_) if self.is_unknown.load(Ordering::SeqCst) => Sent::Unknown,
-            Err(_) => {
-                let status = self.refused.load(Ordering::SeqCst);
-                Sent::Never((status != 0).then_some(status))
-            }
+            Err(_) => self
+                .login
+                .get()
+                .map_or(Sent::NotPrepared, |status| Sent::Never(*status)),
         }
     }
 }
 
 /// GitHub's answer, as the app gets it.
-pub(crate) struct Told {
+pub(crate) struct GithubAnswer {
     status: u16,
     pub(crate) answer: Value,
 }
 
-impl Answer for Told {
+impl Answer for GithubAnswer {
     fn http_status(&self) -> u16 {
         self.status
     }
@@ -72,7 +74,7 @@ pub(crate) async fn send_github(
     guard: Guard<'_>,
     access: Arc<CallAccess>,
     call: github::Call,
-) -> Sent<Told> {
+) -> Sent<GithubAnswer> {
     let progress = Arc::new(Progress::default());
     let grant = Use::Launch(LaunchUse {
         guard,
@@ -82,7 +84,7 @@ pub(crate) async fn send_github(
     let result = github::execute(&grant, call).await.and_then(|answer| {
         let status = answer["status"].as_u64().and_then(|s| s.try_into().ok());
         let status = status.ok_or(Failure::Unavailable)?;
-        Ok(Told { status, answer })
+        Ok(GithubAnswer { status, answer })
     });
     progress.sent(result)
 }
@@ -159,9 +161,35 @@ impl LaunchUse<'_> {
     }
 
     pub(super) fn mint_failed(&self, error: &MintError) {
-        let status = error.status().unwrap_or(0);
-        self.progress.refused.store(status, Ordering::SeqCst);
-        tracing::warn!(app = %self.access.app, %error, "minting a GitHub token for a launcher's call failed");
+        if *error == MintError::WrongScope {
+            return self.check_failed(Check::Credential);
+        }
+        // One call has one mint.
+        self.progress.login.get_or_init(|| error.status());
+        let (app, operation) = self.names();
+        tracing::warn!(%app, %operation, %error, "minting a GitHub token for a launcher's call failed");
+    }
+
+    /// Say in the server's log which check refused the call, and nothing of what it compared.
+    pub(super) fn check_failed(&self, check: Check) {
+        let (app, operation) = self.names();
+        match check {
+            Check::Credential => tracing::warn!(
+                %app,
+                %operation,
+                "the credential for a launcher's call is not the one that was approved"
+            ),
+            Check::Node => tracing::warn!(
+                %app,
+                %operation,
+                "what a launcher's call names is not in the approved repository"
+            ),
+        }
+    }
+
+    /// The app and the operation.
+    fn names(&self) -> (&Id, &Id) {
+        (&self.access.app, &self.guard.scope().operation)
     }
 
     /// From then on nobody says that the call was never sent.

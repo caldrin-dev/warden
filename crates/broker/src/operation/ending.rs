@@ -47,6 +47,9 @@ pub(crate) enum EndedBy {
     NotSent,
     /// The provider refused warden's own login or setup, so the approved call was never sent.
     LoginRefused,
+    /// One of warden's checks refused the approved call of a trusted app right before it was sent,
+    /// or warden could not prepare it, so it was never sent.
+    NotPrepared,
     /// The approver device or the passkey that approved the call of a trusted app was removed. Never
     /// stored: the row of the device or of the passkey says it.
     ApproverRemoved,
@@ -54,7 +57,7 @@ pub(crate) enum EndedBy {
 
 impl EndedBy {
     /// Each of them. [`Self::of`] finds only what is here.
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::Owner,
         Self::Agent,
         Self::LaunchClosed,
@@ -69,6 +72,7 @@ impl EndedBy {
         Self::NoRepositories,
         Self::NotSent,
         Self::LoginRefused,
+        Self::NotPrepared,
         Self::ApproverRemoved,
     ];
 
@@ -95,6 +99,7 @@ impl EndedBy {
             Self::NoRepositories => "no repositories named",
             Self::NotSent => "not sent in time",
             Self::LoginRefused => "login refused",
+            Self::NotPrepared => "not prepared",
             Self::ApproverRemoved => "approver removed",
         }
     }

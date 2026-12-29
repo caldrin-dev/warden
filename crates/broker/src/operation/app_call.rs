@@ -7,7 +7,10 @@ use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::operation::{Operation, Principal, Scope};
 use warden_broker_proto::{Access, CreateRequest, Id};
 
-use super::{Budget, Dispatch, Error, Ledger, Tx, approver_over, event, live_app_lease, principal};
+use super::{
+    Budget, Dispatch, Error, Ledger, Tx, approver_over, event, live_app_lease, principal,
+    was_never_sent,
+};
 use crate::launcher::call::authority;
 use crate::launcher::enrolment;
 use crate::requests::begin;
@@ -108,7 +111,7 @@ async fn approved(tx: &mut Tx, op: &Operation, now: i64) -> Result<Approved, Err
         "approved" if !row.try_get::<bool, _>("stopped")? => {}
         "consumed" | "completed" => return Err(Unspent::Used.into()),
         // Its approval was used, and warden's own login failed then.
-        "revoked" if row.try_get::<Option<&str>, _>("ended_by")? == Some("login refused") => {
+        "revoked" if was_never_sent(row.try_get("ended_by")?) => {
             return Err(Unspent::Used.into());
         }
         "approved" | "revoked" => return Err(Unspent::Ended.into()),

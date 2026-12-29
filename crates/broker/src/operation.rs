@@ -63,6 +63,14 @@ pub enum Status {
     NeverSent(Option<u16>),
 }
 
+/// Whether what the ledger keeps as `ended_by` of a call says that its approval was used and that it
+/// was never sent.
+fn was_never_sent(ended_by: Option<&str>) -> bool {
+    [EndedBy::LoginRefused, EndedBy::NotPrepared]
+        .iter()
+        .any(|by| ended_by == Some(by.as_str()))
+}
+
 /// As a launcher is told it.
 impl From<Status> for launch::Status {
     fn from(status: Status) -> Self {
@@ -93,6 +101,9 @@ pub enum Error {
     Unconfirmed,
     #[error("operation never sent")]
     NeverSent(Option<u16>),
+    /// As [`Error::NeverSent`], but warden's own login did not fail.
+    #[error("operation refused or not prepared, and never sent")]
+    NotPrepared,
     /// The approval of a trusted app's call was not spent.
     #[error("operation refused: {0}")]
     Unspent(#[from] Unspent),
@@ -295,7 +306,7 @@ async fn status_of(
         "approved" if row.try_get("expired")? => Status::Expired,
         "approved" if row.try_get("is_over")? => Status::Revoked,
         "approved" => Status::Approved,
-        "revoked" if row.try_get::<Option<&str>, _>("ended_by")? == Some("login refused") => {
+        "revoked" if was_never_sent(row.try_get("ended_by")?) => {
             let status: Option<i64> = row.try_get("login_status")?;
             let status = status.map(u16::try_from).transpose();
             Status::NeverSent(status.map_err(|_| Error::Unavailable)?)
@@ -622,8 +633,14 @@ impl<'a> Ledger<'a> {
 
     /// Record that the spent `op` was never sent, as warden's own login failed. `status` is
     /// that of the provider's refusal, if it gave one.
-    async fn never_sent(self, op: &Operation, status: Option<u16>) -> Result<(), Error> {
-        end_access(&self.0.audit, |log| self.never_sent_once(log, op, status))
+    async fn never_sent(
+        self,
+        op: &Operation,
+        by: EndedBy,
+        status: Option<u16>,
+    ) -> Result<(), Error> {
+        let change = |log| self.never_sent_once(log, op, by, status);
+        end_access(&self.0.audit, change)
             .await
             .unwrap_or(Err(Error::Unavailable))
     }
@@ -632,11 +649,12 @@ impl<'a> Ledger<'a> {
         self,
         log: Log,
         op: &Operation,
+        by: EndedBy,
         status: Option<u16>,
     ) -> Result<Result<(), Error>, RequestError> {
         let mut tx = begin(&self.0.pool).await?;
         let now = self.0.clock.now();
-        let by = EndedBy::LoginRefused;
+
         // One that was stopped meanwhile keeps what stopped it.
         let ended = sqlx::query(
             "UPDATE proxy_operations SET phase='revoked', stopped=true, changed=$1,

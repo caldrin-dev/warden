@@ -34,7 +34,21 @@ BEGIN
     ALTER TABLE proxy_operations
         ADD COLUMN budget TEXT CHECK (budget IN ('github', 'api', 'ssh', 'commit')),
         ADD COLUMN used_at BIGINT,
-        ADD COLUMN exit_status BIGINT;
+        ADD COLUMN exit_status BIGINT,
+        -- `not prepared` ends a call of a trusted app that was never sent for another reason than
+        -- `login refused`: one of warden's checks refused it, or warden could not prepare it.
+        DROP CONSTRAINT proxy_operations_ended_by_check,
+        ADD CONSTRAINT proxy_operations_ended_by_check
+            CHECK (ended_by IN ('owner','agent','launch closed','launch not renewed',
+                                'agent revoked','broker restarted','caller timeout',
+                                'automatic approval rule stopped','agent key changed',
+                                'login refused','not prepared')),
+        DROP CONSTRAINT proxy_operations_ended,
+        ADD CONSTRAINT proxy_operations_ended CHECK (
+            stopped = (ended_by IS NOT NULL) AND (stopped OR phase <> 'revoked')
+            AND (ended_by IS DISTINCT FROM 'login refused' OR phase = 'revoked')
+            AND (ended_by IS DISTINCT FROM 'not prepared' OR phase = 'revoked')
+            AND (login_status IS NULL OR ended_by IS NOT DISTINCT FROM 'login refused'));
     CREATE INDEX proxy_operations_budget ON proxy_operations (principal, budget, used_at) WHERE budget IS NOT NULL;
 
     -- An earlier broker would count no use and send past the limits, so it must not run on this

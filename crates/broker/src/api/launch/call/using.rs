@@ -27,6 +27,7 @@ use crate::launcher::enrolment::{self, Enrolled};
 use crate::launcher::lookups::in_time;
 use crate::operation::{Budget, Error, Ledger, Status, Unspent, live_app_lease};
 use crate::policy::PolicyError;
+use crate::requests::call_outcome::NOT_PREPARED;
 use crate::upstream::{app_for, send_github};
 
 /// The longest payload that is handed over: the longest that is described.
@@ -124,6 +125,7 @@ fn not_begun(e: &Error) -> Refused {
 fn not_answered(e: &Error) -> Refused {
     let (code, why) = match e {
         Error::NeverSent(status) => ("not_sent", not_sent("GitHub", *status)),
+        Error::NotPrepared => ("not_sent", NOT_PREPARED.to_owned()),
         _ => (
             "uncertain",
             "warden does not know what became of this call: it may have been carried out. Never \
@@ -257,7 +259,15 @@ pub(in crate::api) async fn use_call(
         call,
         shown,
         commitment,
-    } = verify(&access, op.scope().call.as_ref(), &bytes).map_err(|e| HANDED_OVER.refused(&e))?;
+    } = verify(&access, op.scope().call.as_ref(), &bytes).map_err(|e| {
+        // Its app described another call than these bytes make, or hands over others.
+        tracing::warn!(
+            app = %access.app,
+            operation = %op.scope().operation,
+            "the bytes that a launcher handed over do not make the call that was approved"
+        );
+        HANDED_OVER.refused(&e)
+    })?;
     let live = Live {
         state: &state,
         launch: &launch,

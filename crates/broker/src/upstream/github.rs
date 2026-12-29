@@ -1,7 +1,10 @@
 //! Authenticate each classified call at a fixed upstream. A matching
 //! installation, numerical repository ID, repository name and exact set of
 //! rights are all required. The token never travels to a controller.
-use super::{Failure, Use, authority::Step};
+use super::{
+    Failure, Use,
+    authority::{Check, Step},
+};
 use crate::{
     AppState,
     delegate::intent::Action,
@@ -237,7 +240,11 @@ pub(super) async fn mint(grant: &Use<'_>) -> Result<InstallationToken, Failure> 
             _ => Failure::Unavailable,
         }
     })?;
-    if minted.granted != need.rights || minted.token.expires_at <= state.clock.now() {
+    if minted.granted != need.rights {
+        grant.check_failed(Check::Credential);
+        return Err(Failure::Denied);
+    }
+    if minted.token.expires_at <= state.clock.now() {
         return Err(Failure::Denied);
     }
     grant.live().await?;
@@ -330,6 +337,7 @@ async fn verify_node(
             .as_str()
             .is_some_and(|s| s.eq_ignore_ascii_case(repo.as_str()))
     {
+        grant.check_failed(Check::Node);
         return Err(Failure::Denied);
     }
     Ok(())

@@ -1,6 +1,6 @@
 //! A durable spend followed by at most one in-process send.
 
-use super::{Error, Ledger};
+use super::{EndedBy, Error, Ledger};
 use futures_util::future::BoxFuture;
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
@@ -107,6 +107,9 @@ pub enum Sent<T> {
     /// The call was never sent: warden's own login or setup failed. The status is that of the
     /// provider's refusal, if it gave one.
     Never(Option<u16>),
+    /// The call of a trusted app was never sent, and warden's own login did not fail: one of
+    /// warden's checks refused the call, or warden could not prepare it.
+    NotPrepared,
     /// The call may have been sent.
     Unknown,
 }
@@ -222,13 +225,18 @@ impl Dispatch<'_> {
         };
         let value = match value {
             Sent::Answered(value) => value,
+            // Without the record, the call still reads as one that may have been sent.
             Sent::Never(status) => {
-                // Without the record, the call still reads as one that may have been sent.
-                self.ledger
-                    .never_sent(&self.op, status)
-                    .await
-                    .map_err(|_| Error::Uncertain)?;
+                let recorded = self
+                    .ledger
+                    .never_sent(&self.op, EndedBy::LoginRefused, status);
+                recorded.await.map_err(|_| Error::Uncertain)?;
                 return Err(Error::NeverSent(status));
+            }
+            Sent::NotPrepared => {
+                let recorded = self.ledger.never_sent(&self.op, EndedBy::NotPrepared, None);
+                recorded.await.map_err(|_| Error::Uncertain)?;
+                return Err(Error::NotPrepared);
             }
             Sent::Unknown => return Err(Error::Uncertain),
         };

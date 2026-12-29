@@ -42,7 +42,16 @@ const LAUNCH_CALL_USES: &str = include_str!("../../postgres/0021_launch_call_use
 macro_rules! undo_launch_call_uses {
     () => {
         "ALTER TABLE proxy_operations DROP COLUMN budget, DROP COLUMN used_at, \
-             DROP COLUMN exit_status; "
+             DROP COLUMN exit_status, DROP CONSTRAINT proxy_operations_ended, \
+             DROP CONSTRAINT proxy_operations_ended_by_check, \
+             ADD CONSTRAINT proxy_operations_ended_by_check CHECK (ended_by IN ('owner','agent', \
+                 'launch closed','launch not renewed','agent revoked','broker restarted', \
+                 'caller timeout','automatic approval rule stopped','agent key changed', \
+                 'login refused')), \
+             ADD CONSTRAINT proxy_operations_ended CHECK ( \
+                 stopped = (ended_by IS NOT NULL) AND (stopped OR phase <> 'revoked') \
+                 AND (ended_by IS DISTINCT FROM 'login refused' OR phase = 'revoked') \
+                 AND (login_status IS NULL OR ended_by IS NOT DISTINCT FROM 'login refused')); "
     };
 }
 use undo_launch_call_uses;
