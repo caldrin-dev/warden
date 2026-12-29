@@ -42,17 +42,19 @@ fn random_digest() -> Digest {
 /// What `access` shows, for a call without a query and a body, and what an operation for it
 /// commits to: the same check that a route makes.
 fn commitment(access: &CallAccess) -> Digest {
-    let CallAction::Github {
-        method,
-        path,
-        right,
-    } = access.action.clone();
-    let shown = Call::Github {
-        method,
-        path,
-        query: String::new(),
-        right,
-        body: Shown::of(b""),
+    let shown = match access.action.clone() {
+        CallAction::Github {
+            method,
+            path,
+            right,
+        } => Call::Github {
+            method,
+            path,
+            query: String::new(),
+            right,
+            body: Shown::of(b""),
+        },
+        CallAction::Fetch {} => Call::Fetch {},
     };
     access.commitment(&shown).expect("a call")
 }

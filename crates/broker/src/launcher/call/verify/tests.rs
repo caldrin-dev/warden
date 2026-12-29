@@ -105,7 +105,9 @@ fn the_bytes_of_an_honest_description_make_its_call() {
             let verified = verify(&claimed, &service(), &bytes(&payload));
             let verified = verified.map_err(|_| "refused").unwrap();
             assert!(verified.shown == claimed, "{payload:.200}");
-            let Call::Github { query, body, .. } = &claimed;
+            let Call::Github { query, body, .. } = &claimed else {
+                panic!("not a call of GitHub")
+            };
             assert_eq!(verified.call.repository(), &service());
             assert_eq!(verified.call.query(), query);
             assert_eq!(Digest::of(verified.call.body()), body.sha256);
@@ -121,7 +123,9 @@ fn a_description_that_differs_in_one_part_is_not_that_of_the_bytes() {
     let created = issue(r#"{"title":"t"}"#);
     let write = honest(&created);
     let other_body = honest(&issue(r#"{"title":"u"}"#));
-    let Call::Github { body: other, .. } = &other_body;
+    let Call::Github { body: other, .. } = &other_body else {
+        panic!("not a call of GitHub")
+    };
     let other = serde_json::to_value(other).unwrap();
     let size = json!(other["bytes"].as_u64().unwrap() + 1);
     let (sent, posted) = (bytes(&payload), bytes(&created));

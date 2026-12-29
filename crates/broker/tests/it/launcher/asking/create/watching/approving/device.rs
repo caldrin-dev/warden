@@ -28,7 +28,9 @@ async fn rung_with(
     sent: Shown,
 ) -> (Id, RequestId, String) {
     let mut asked = launch.asking(broker, &issue("a new one")).await;
-    let Call::Github { body, .. } = &mut asked.call;
+    let Call::Github { body, .. } = &mut asked.call else {
+        panic!("not a call of GitHub")
+    };
     *body = sent;
     let before = broker.capture.rung().len();
     let (operation, request, _) = waiting(&create(broker, launch, &asked).await);

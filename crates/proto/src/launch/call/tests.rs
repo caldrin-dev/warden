@@ -8,6 +8,8 @@ use crate::operation::{Digest, Operation, Scope};
 const CREATE: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/create_call");
 const CREATE_TEXT: &str =
     include_str!("../../../../../fuzz/seeds/proxy_operation/create_call_text");
+const CREATE_FETCH: &str =
+    include_str!("../../../../../fuzz/seeds/proxy_operation/create_call_fetch");
 const ACCESS: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/call_access");
 const ENVELOPE: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/call");
 
@@ -213,7 +215,10 @@ fn an_approval_is_never_of_a_call_that_does_not_read() {
             query,
             right,
             ..
-        } = made("", "");
+        } = made("", "")
+        else {
+            panic!("not a call of GitHub")
+        };
         let refused = committed(&Call::Github {
             method,
             path,
@@ -348,13 +353,50 @@ fn a_text_is_escaped_in_what_is_committed_to_as_the_document_says() {
         serde_json::to_string(&asked).unwrap(),
         CREATE_TEXT.trim_end()
     );
-    let Call::Github { body, .. } = &asked.call;
+    let Call::Github { body, .. } = &asked.call else {
+        panic!("not a call of GitHub")
+    };
     let text = "{\n\t\"title\":\"Caf\u{e9} \\ \u{65e5}\u{672c} a/b\"}\n";
     assert!(*body == Shown::of(text.as_bytes()) && body.text.as_deref() == Some(text));
     assert_eq!(
         access().commitment(&asked.call).unwrap().as_str(),
         "72a0f5d167bdb3c1253bdc6e38dac13e6c54d3217485caee38fb2ab19d4cb5e1"
     );
+}
+
+/// A third vector, computed without this code. Nothing in it is about what the fetch asks for but
+/// the digest of its bytes.
+#[test]
+fn a_fetch_is_committed_to_by_its_repository_and_the_digest_of_its_bytes() {
+    let asked: CreateCall = parsed(CREATE_FETCH);
+    assert_eq!(
+        serde_json::to_string(&asked).unwrap(),
+        CREATE_FETCH.trim_end()
+    );
+    let stored = CallAccess {
+        action: asked.call.action(),
+        digest: asked.digest.clone(),
+        ..access()
+    };
+    assert_eq!(stored.action.rights(), "contents:read");
+    let approved = stored.commitment(&asked.call).unwrap();
+    assert_eq!(
+        approved.as_str(),
+        "9e600818a101ec87b69c40856a098c7a9dc5f0b321e6f8089fe7fa3ff7e4dd0f"
+    );
+    let live = |bytes| stored.live_commitment(&Call::Fetch {}, bytes);
+    assert_eq!(live(b"advertise"), Ok(approved));
+    assert!(live(b"rpc\n").is_err());
+    // It is no call of GitHub's API, nor the other way round.
+    let github = parsed::<CreateCall>(CREATE).call;
+    assert!(stored.commitment(&github).is_err());
+    assert!(access().commitment(&Call::Fetch {}).is_err());
+    for more in [
+        json!({"kind": "fetch", "path": "/"}),
+        json!({"kind": "push"}),
+    ] {
+        assert!(serde_json::from_value::<Call>(more).is_err());
+    }
 }
 
 /// What is stored would otherwise name another action than what was shown.

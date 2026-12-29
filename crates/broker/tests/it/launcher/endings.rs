@@ -26,14 +26,14 @@ mod told;
 use approver::end_approver;
 
 /// An app that is not the one of an approver device.
-const APP: &str = "launch-app";
+pub(super) const APP: &str = "launch-app";
 
 /// Calls of one launch that may wait at once.
 const WAITING: usize = 8;
 
 /// What ends a call, or takes away what it rests on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cause {
+pub(super) enum Cause {
     Cancelled,
     LaunchClosed,
     /// Its app did not renew the lease, and the sweep came.
@@ -77,7 +77,7 @@ struct Left {
 }
 
 /// Who can ask for another call.
-enum Next {
+pub(super) enum Next {
     TheSame,
     /// Another launch of the app, which registers one. The launch of the call is over, so it can ask
     /// for nothing: whether the call gave its place back shows only in what the broker holds.
@@ -249,7 +249,7 @@ fn said(panic: &(dyn Any + Send)) -> &str {
 }
 
 /// That each of `cells`, which has a name, holds. One that fails hides no other.
-async fn each_holds<F: Future<Output = ()>>(cells: Vec<(String, F)>) {
+pub(super) async fn each_holds<F: Future<Output = ()>>(cells: Vec<(String, F)>) {
     let mut failed = Vec::new();
     for (name, cell) in cells {
         if let Err(panic) = AssertUnwindSafe(cell).catch_unwind().await {
@@ -385,7 +385,7 @@ async fn asked_until(
 
 /// Have `cause` happen to the call that is named by its launch and its operation. Returns who can
 /// ask after that.
-async fn happen(
+pub(super) async fn happen(
     cause: Cause,
     launcher: &TestLauncher<'_>,
     broker: &TestBroker,

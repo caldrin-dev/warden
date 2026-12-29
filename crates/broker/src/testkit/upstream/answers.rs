@@ -8,10 +8,11 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use futures_util::StreamExt as _;
 use http_body_util::Channel;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
-use super::{Abandonment, HUGE_BYTES, SLOW_PREFIX};
+use super::{Abandonment, Gate, HUGE_BYTES, Rest, SLOW_PREFIX};
 
 pub(super) fn respond(
     status: StatusCode,
@@ -145,6 +146,37 @@ pub(super) fn in_chunks(body: Vec<u8>) -> Body {
         }
     });
     Body::new(stream)
+}
+
+/// Opens its gate when dropped, which is what happens to the body of an answer once it was sent or
+/// its connection was closed.
+struct OpensOnDrop(Gate);
+
+impl Drop for OpensOnDrop {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+/// `body`, and `rest` once its gate opens, or a broken connection then if it `breaks`.
+pub(super) fn in_two(body: Vec<u8>, rest: Rest, breaks: bool) -> Body {
+    let Rest {
+        gate,
+        done,
+        body: last,
+    } = rest;
+    let done = OpensOnDrop(done);
+    let rest = async move {
+        let _done = done;
+        gate.opened().await;
+        if breaks {
+            Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+        } else {
+            Ok(Bytes::from(last))
+        }
+    };
+    let first = futures_util::stream::iter([Ok(Bytes::from(body))]);
+    Body::from_stream(first.chain(futures_util::stream::once(rest)))
 }
 
 pub(super) fn huge_chunked() -> Body {

@@ -34,7 +34,10 @@ fn the_query_is_apart_from_the_path() {
         query,
         right,
         body,
-    } = described(&payload).unwrap();
+    } = described(&payload).unwrap()
+    else {
+        panic!("not a call of GitHub")
+    };
     assert_eq!((method.as_str(), path.as_str()), ("GET", ISSUES));
     assert_eq!(query, "state=open&per_page=5");
     assert_eq!(right, "issues:read");
@@ -46,7 +49,9 @@ fn the_query_is_apart_from_the_path() {
 #[test]
 fn the_body_is_what_would_be_sent() {
     let body = r#"{ "title": "shown first", "body": "b", "title": "sent" }"#;
-    let Call::Github { body, right, .. } = described(&creating(body)).unwrap();
+    let Call::Github { body, right, .. } = described(&creating(body)).unwrap() else {
+        panic!("not a call of GitHub")
+    };
     assert_eq!(right, "issues:write");
     assert!(
         body == Shown::of(br#"{"body":"b","title":"sent"}"#),
@@ -58,7 +63,9 @@ fn the_body_is_what_would_be_sent() {
 #[test]
 fn a_body_that_hides_something_is_described_by_size_and_hash() {
     let sent = "{\"title\":\"one\u{200b}two\"}";
-    let Call::Github { body, .. } = described(&creating(sent)).unwrap();
+    let Call::Github { body, .. } = described(&creating(sent)).unwrap() else {
+        panic!("not a call of GitHub")
+    };
     assert_eq!(body.text, None);
     assert!(body == Shown::of(sent.as_bytes()));
 }

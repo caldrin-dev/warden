@@ -24,6 +24,9 @@ const BODY: &str = "body";
 /// call is for.
 const SESSION: &str = "session";
 
+/// What a request of git that only reads is called.
+const FETCH: &str = "git fetch";
+
 /// The heading of the goal of a launcher's request, on every page.
 pub(crate) fn session_heading() -> String {
     launchers_heading(SESSION)
@@ -31,33 +34,45 @@ pub(crate) fn session_heading() -> String {
 
 /// What the call goes to.
 pub(crate) fn subject(access: &CallAccess) -> String {
-    let provider = access.action.provider_name();
-    format!("{provider} call on {}", access.repository)
+    let what = match &access.action {
+        action @ CallAction::Github { .. } => format!("{} call on", action.provider_name()),
+        CallAction::Fetch {} => format!("{FETCH} of"),
+    };
+    format!("{what} {}", access.repository)
 }
 
 /// The method and the path, for lists. A long path is shortened, and it says so.
 pub(crate) fn short_line(access: &CallAccess) -> String {
-    let CallAction::Github { method, path, .. } = &access.action;
-    plain(&method_line(method, path))
+    match &access.action {
+        CallAction::Github { method, path, .. } => plain(&method_line(method, path)),
+        CallAction::Fetch {} => FETCH.to_owned(),
+    }
 }
 
 /// The call in one line, for lists and notifications.
 pub(crate) fn summary(access: &CallAccess) -> String {
-    format!("{}: {}", subject(access), short_line(access))
+    match access.action {
+        CallAction::Github { .. } => format!("{}: {}", subject(access), short_line(access)),
+        CallAction::Fetch {} => subject(access),
+    }
 }
 
 /// All that is known of the call once the broker does not hold it any more, for the details of a
 /// card that names its app and its repository.
 pub(crate) fn kept(access: &CallAccess) -> Html {
-    details(access, None, "Its query and its body are not kept.")
+    let rest = match access.action {
+        CallAction::Github { .. } => "Its query and its body are not kept.",
+        CallAction::Fetch {} => "What it asked git for is not kept.",
+    };
+    details(access, None, rest)
 }
 
 /// As [`kept`], for a call that waits. `held` is the call, unless the broker lost it.
 pub(crate) fn waiting(access: &CallAccess, held: Option<&Call>) -> Html {
-    let rest = if held.is_some() {
-        ON_ITS_PAGE
-    } else {
-        NOT_HELD
+    let rest = match held {
+        Some(Call::Github { .. }) => ON_ITS_PAGE,
+        Some(Call::Fetch {}) => FETCH_ON_ITS_PAGE,
+        None => NOT_HELD,
     };
     details(access, held, rest)
 }
@@ -66,10 +81,16 @@ pub(crate) fn waiting(access: &CallAccess, held: Option<&Call>) -> Html {
 const ON_ITS_PAGE: &str = "Review opens its page, with its query and what the launcher gave of \
                            its body.";
 
+/// As [`ON_ITS_PAGE`], for a fetch.
+const FETCH_ON_ITS_PAGE: &str = "Review opens its page, which says what Warden knows of it.";
+
 /// What the request of the call keeps, and what became of the `rest` of it.
 fn details(access: &CallAccess, held: Option<&Call>, rest: &str) -> Html {
-    let CallAction::Github { method, path, .. } = &access.action;
-    let call = Line::from_launcher(CALL, &format!("{method} {path}"));
+    let call = match &access.action {
+        CallAction::Github { method, path, .. } => format!("{method} {path}"),
+        CallAction::Fetch {} => FETCH.to_owned(),
+    };
+    let call = Line::from_launcher(CALL, &call);
     let project = project(access);
     let permissions = if lost_body(access, held) {
         Line::said(UNCONFIRMED, &listed(access))
@@ -105,8 +126,7 @@ fn permissions(access: &CallAccess, held: Option<&Call>) -> Permissions {
 }
 
 fn listed(access: &CallAccess) -> String {
-    let CallAction::Github { right, .. } = &access.action;
-    right.replace(',', ", ")
+    access.action.rights().replace(',', ", ")
 }
 
 fn project(access: &CallAccess) -> Line {
@@ -115,25 +135,29 @@ fn project(access: &CallAccess) -> Line {
 
 /// Whether the launcher gave only the size and the hash of the body of `call`.
 pub(crate) fn hides_body(call: &Call) -> bool {
-    let Call::Github { body, .. } = call;
-    body.bytes != 0 && body.text.is_none()
+    match call {
+        Call::Github { body, .. } => body.bytes != 0 && body.text.is_none(),
+        Call::Fetch {} => false,
+    }
 }
 
 /// The path of every GraphQL call of GitHub's API. Its permissions are in its body, and those of any
 /// other call in its method and its path.
 const GRAPHQL: &str = "/graphql";
 
+fn is_graphql(access: &CallAccess) -> bool {
+    matches!(&access.action, CallAction::Github { path, .. } if path == GRAPHQL)
+}
+
 /// Whether only the launcher says which permissions the call `held` needs.
 fn claims_right(access: &CallAccess, held: Option<&Call>) -> bool {
-    let CallAction::Github { path, .. } = &access.action;
-    path == GRAPHQL && held.is_some_and(hides_body)
+    is_graphql(access) && held.is_some_and(hides_body)
 }
 
 /// Whether the permissions cannot be read again, as the broker does not hold the call. Nothing says
 /// then whether warden or only the launcher read them in its body.
 fn lost_body(access: &CallAccess, held: Option<&Call>) -> bool {
-    let CallAction::Github { path, .. } = &access.action;
-    path == GRAPHQL && held.is_none()
+    is_graphql(access) && held.is_none()
 }
 
 /// What the permissions of such a call are called.
@@ -154,7 +178,10 @@ pub(crate) fn modifies(access: &CallAccess, held: Option<&Call>) -> Option<Strin
 }
 
 fn modified(access: &CallAccess, held: Option<&Call>) -> Option<String> {
-    let CallAction::Github { method, right, .. } = &access.action;
+    let CallAction::Github { method, right, .. } = &access.action else {
+        // No byte of a fetch that could do more is sent.
+        return None;
+    };
     let written: Vec<_> = right
         .split(',')
         .filter_map(|right| right.split_once(':'))
@@ -329,7 +356,10 @@ pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
         query,
         right,
         body,
-    } = call;
+    } = call
+    else {
+        return told_fetch(access, goal);
+    };
     let can = modifies(access, Some(call)).unwrap_or_else(|| READ_ONLY.to_owned());
     let mut details = Vec::new();
     let permissions = permissions(access, Some(call));
@@ -357,6 +387,27 @@ pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
         session: Line::from_launcher(SESSION, goal.as_str()),
         call: Line::from_launcher(CALL, &format!("{method} {path}{mark}{query}")),
         body: body_of(body),
+    }
+}
+
+/// Of a fetch. What it asks git for is no part of what the owner approves, and this says so.
+const FETCH_DETAILS: [&str; 2] = [
+    "This is one request of a git fetch: for the list of branches and tags, or for commits and \
+     files. A whole fetch takes several.",
+    "What this request asks git for is not shown here. It can be anything in this repository. \
+     Warden checks that the request only reads before it is sent.",
+];
+
+fn told_fetch(access: &CallAccess, goal: &Goal) -> Told {
+    Told {
+        can: READ_ONLY.to_owned(),
+        warning: None,
+        permissions: Permissions::Read(Line::said(PERMISSIONS, &listed(access))),
+        details: FETCH_DETAILS.to_vec(),
+        project: project(access),
+        session: Line::from_launcher(SESSION, goal.as_str()),
+        call: Line::from_launcher(CALL, FETCH),
+        body: None,
     }
 }
 

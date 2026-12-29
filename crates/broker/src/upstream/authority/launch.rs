@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use axum::body::Bytes;
 use serde_json::Value;
+use tokio::sync::mpsc;
 use warden_broker_proto::Id;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::launch::call::{CallAccess, CallAction};
@@ -21,7 +23,7 @@ use crate::launcher::lookups::in_time;
 use crate::launcher::{call, enrolment};
 use crate::operation::{Answer, Error, Guard, Sent};
 use crate::policy::GithubAppKey;
-use crate::upstream::github;
+use crate::upstream::{git, github};
 
 /// One spent approval of a launch's call.
 pub(crate) struct LaunchUse<'a> {
@@ -89,6 +91,48 @@ pub(crate) async fn send_github(
     progress.sent(result)
 }
 
+/// Send the fetch that `data` makes once, for the approval that `guard` watches and whose request
+/// stores `access`, and pass git's answer on to `frames` as it comes. `began` is called once git
+/// answered, before the first frame.
+///
+/// This ends once the last frame was taken, or whoever takes them is gone: what is still to be
+/// taken can be withheld. Its answer has the status of git's.
+pub(crate) async fn send_fetch(
+    guard: Guard<'_>,
+    access: Arc<CallAccess>,
+    data: Bytes,
+    began: impl FnOnce(&git::Stream) + Send,
+    frames: &mpsc::Sender<git::Frame>,
+) -> Sent<u16> {
+    let progress = Arc::new(Progress::default());
+    let grant = Use::Launch(LaunchUse {
+        guard,
+        access,
+        progress: progress.clone(),
+    });
+    let fetch = async {
+        if !grant.approves(grant.repository(), &Action::Fetch {}) {
+            return Err(Failure::Denied);
+        }
+        let stream = git::open(&grant, data, git::Direction::Fetch).await?;
+        began(&stream);
+        stream.pump(&grant, frames).await?;
+        let all_taken = frames.reserve_many(frames.max_capacity()).await;
+        all_taken.map_err(|_| Failure::Unavailable)?;
+        // `open` takes no other.
+        Ok(200)
+    };
+    let result = tokio::select! {
+        biased;
+        () = frames.closed() => {
+            progress.is_unknown.store(true, Ordering::SeqCst);
+            Err(Failure::Unavailable)
+        }
+        result = fetch => result,
+    };
+    progress.sent(result)
+}
+
 impl LaunchUse<'_> {
     pub(super) fn state(&self) -> &AppState {
         self.guard.state()
@@ -117,15 +161,17 @@ impl LaunchUse<'_> {
     }
 
     pub(super) fn approves(&self, repository: &RepoName, action: &Action) -> bool {
-        let CallAction::Github {
-            method,
-            path,
-            right,
-        } = &self.access.action;
-        let approved = Action::Github {
-            method: method.clone(),
-            path: path.clone(),
-            right: right.clone(),
+        let approved = match &self.access.action {
+            CallAction::Github {
+                method,
+                path,
+                right,
+            } => Action::Github {
+                method: method.clone(),
+                path: path.clone(),
+                right: right.clone(),
+            },
+            CallAction::Fetch {} => Action::Fetch {},
         };
         *repository == self.access.repository
             && *repository == *self.repository()
@@ -135,8 +181,10 @@ impl LaunchUse<'_> {
     /// The App that makes the call now, with exactly the permissions that were approved. The backend
     /// is read for a spent approval only, so the limit on uses bounds how often.
     async fn app(&self) -> Result<(GithubAppKey, PermissionSet), Failure> {
-        let CallAction::Github { right, .. } = &self.access.action;
-        let reading = github::app_for(self.state(), &self.access.repository, right);
+        let CallAccess {
+            repository, action, ..
+        } = &*self.access;
+        let reading = github::app_for(self.state(), repository, action.rights());
         in_time(reading).await?.ok_or(Failure::Denied)
     }
 

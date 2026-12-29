@@ -23,7 +23,7 @@ use url::Url;
 use super::github_release::GithubReleaseFake;
 use super::tls::{certificates, serve};
 mod answers;
-use answers::{drip, echo, huge_chunked, in_chunks, name_echo, redirect, respond, slow};
+use answers::{drip, echo, huge_chunked, in_chunks, in_two, name_echo, redirect, respond, slow};
 mod github_reference;
 mod websocket;
 use crate::policy::{AllowedMethods, ApiSecretPolicy, Listing, ValueFormat};
@@ -68,6 +68,19 @@ pub struct Scripted {
     pub stall_body: bool,
     /// Where the connection breaks, if it does.
     pub breaks: Option<Breaks>,
+    /// What comes after the body, in the same answer.
+    pub rest: Option<Rest>,
+}
+
+/// The end of a [`Scripted`] body, which the upstream holds back.
+#[derive(Debug, Clone)]
+pub struct Rest {
+    /// Holds it back until it opens.
+    pub gate: Gate,
+    /// Opens once the upstream is done with the answer, also because the connection was closed.
+    pub done: Gate,
+    /// What is sent then.
+    pub body: Vec<u8>,
 }
 
 /// Where the connection of a [`Scripted`] response breaks.
@@ -91,7 +104,16 @@ impl Scripted {
             chunked: false,
             stall_body: false,
             breaks: None,
+            rest: None,
         }
+    }
+
+    /// Send `rest` after the body, once its gate opens. With [`Self::cut`], the connection breaks
+    /// then instead.
+    #[must_use]
+    pub fn then(mut self, rest: Rest) -> Self {
+        self.rest = Some(rest);
+        self
     }
 
     /// Take the request, and break the connection before the first byte of an answer.
@@ -157,7 +179,7 @@ impl Gate {
     }
 
     /// Wait until it is open.
-    pub(super) async fn opened(&self) {
+    pub async fn opened(&self) {
         // The sender lives in this gate, so this cannot fail.
         let _ = self.0.subscribe().wait_for(|open| *open).await;
     }
@@ -693,6 +715,8 @@ pub(super) async fn answer_scripted(scripted: Scripted) -> Response {
     );
     let body = if scripted.stall_body {
         Body::from_stream(tokio_stream::pending::<std::io::Result<Bytes>>())
+    } else if let Some(rest) = scripted.rest {
+        in_two(scripted.body, rest, scripted.breaks.is_some())
     } else if scripted.breaks == Some(Breaks::AfterBody) {
         Body::from_stream(tokio_stream::iter([
             Ok(Bytes::from(scripted.body)),

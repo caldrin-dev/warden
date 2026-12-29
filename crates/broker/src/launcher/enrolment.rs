@@ -284,7 +284,6 @@ impl Enrolment {
         repository: &RepoName,
         action: &CallAction,
     ) -> Result<&Enrolled, NotEnrolled> {
-        let CallAction::Github { right, .. } = action;
         let of_it = self.entries.iter().filter(|e| e.repository == *repository);
         if of_it.clone().next().is_none() {
             return Err(NotEnrolled::Repository);
@@ -294,9 +293,17 @@ impl Enrolment {
                 .clone()
                 .find(|e| matches!(&e.may_ask, MayAsk::Github { right } if right == needed))
         };
-        let rows: Option<Vec<_>> = right.split(',').map(row_of).collect();
-        rows.and_then(|rows| rows.into_iter().max_by_key(|row| row.revision))
-            .ok_or(NotEnrolled::Permission)
+        let row = match action {
+            CallAction::Github { right, .. } => {
+                let rows: Option<Vec<_>> = right.split(',').map(row_of).collect();
+                rows.and_then(|rows| rows.into_iter().max_by_key(|row| row.revision))
+            }
+            // Not by the permission to read the contents, which is for calls of the API.
+            CallAction::Fetch {} => of_it
+                .clone()
+                .find(|e| matches!(e.may_ask, MayAsk::Fetch {})),
+        };
+        row.ok_or(NotEnrolled::Permission)
     }
 }
 
