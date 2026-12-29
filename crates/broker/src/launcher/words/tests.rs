@@ -245,7 +245,7 @@ fn the_list_for_a_push_says_that_the_push_is_another_call() {
             (
                 "detail",
                 "GitHub gives this list only to a token that may write. Warden uses the token for \
-                                 this request alone, and the launcher never gets it.",
+                 this request alone, and the launcher never gets it.",
             ),
         ],
         &[(

@@ -53,7 +53,7 @@ All notable changes to this project are recorded here. The format follows
 ### Changed
 
 - **A launcher now gets access**: what you enrolled it to ask for, it can have sent once you approve the call.
-- An enrolment with a `prefix` of `push` that no branch can have which a launcher can push to is refused: one of 120 bytes
+- An enrolment is refused if no branch that a launcher can push to starts with its `push` prefix: one of 120 bytes
   or more, one that starts with `-`, and one such as `main/` or `release/`. One that is stored already stays, and lets
   nobody push.
 - **Upgrading needs a stopped broker and [migration

@@ -238,8 +238,8 @@ pub(super) fn listing(entries: &[Entry]) -> serde_json::Result<String> {
 /// list there, it needs no live role: what a role that ended left is stored all the same.
 ///
 /// # Errors
-/// No trusted app has the name, a row cannot be read or could not be enrolled now, or the
-/// database failed.
+/// No trusted app has the name, a row cannot be read, the rows are not valid together, or the
+/// database failed. A `push` prefix that [`configure`] would now refuse is no error.
 pub async fn show(pool: &PgPool, app: &AppName) -> Result<Vec<Entry>> {
     let mut conn = pool.acquire().await?;
     let id = trusted(&mut conn, app).await?;
@@ -256,7 +256,8 @@ pub async fn show(pool: &PgPool, app: &AppName) -> Result<Vec<Entry>> {
 /// A row of an app: the project, the repository, its ID and the permission.
 type Row = (String, String, Option<i64>, String);
 
-/// The entries that `rows` hold, all of which could be enrolled together now.
+/// The entries that `rows` hold, valid together. [`check_given`] is not asked of them: a stored
+/// `push` prefix that it refuses is kept.
 fn entries(rows: Vec<Row>) -> Result<Vec<Entry>> {
     let entries = rows
         .into_iter()

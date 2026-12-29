@@ -180,8 +180,10 @@ project, never for one session. It has one permission:
   digits, `-` and `_`, and none is empty. It has at most 119 bytes, as a launcher can push to a branch of at most
   120 characters. A prefix that no such branch can have is refused: one that starts with `-`, or is `main/`, `master/`,
   `trunk/`, `production/`, `release/`, `releases/` or `stable/`, in any case, or below one of these.
-- **The fixed limits of a delegate's `push` will hold for a launcher too:** one branch update that deletes
-  nothing, no tags, not the default branch, not protected branches, no branch rules and no push options.
+- **The fixed limits of a delegate's `push` hold for a launcher too:** one branch update that deletes
+  nothing, no tags, not the default branch, not protected branches, no branch rules and no push options. Of a
+  branch that the push creates, warden sees the rules but not a protection: see
+  [Pushing with git](launchers.md#pushing-with-git).
 - **The `method` of `api`** is `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`.
 - **The `prefix` of `api`** starts with `/`. It is printable ASCII without spaces, `%`, `?`, `#`, `;` or `\`,
   and has no `//` and no segment `.` or `..`. It has at most 512 bytes.

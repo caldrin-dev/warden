@@ -108,6 +108,9 @@ an enrolment, save what it prints, edit the file and store that:
 warden-server launcher show desk-app > enrolment.json
 ```
 
+A list that an older version stored can have a `push` entry whose `prefix` `launcher configure` now refuses. It is
+printed all the same, so take that entry out before you store the list.
+
 - **It changes nothing** and leaves no entry in the audit log.
 - An app without an enrolment has the list `[]`.
 - It works for every app that is still trusted, also when its role has ended or you removed the role: the
@@ -144,6 +147,7 @@ widened:
 | `aws`, `nomad` and `nomad_acl` | A launcher cannot be enrolled for them. |
 | `github_rest` | It is for every call of one method and path, whether Warden classifies it or not. A launcher cannot be enrolled for that. |
 | A sensitive GitHub permission | It cannot be enrolled. |
+| A `push` whose `prefix` no branch that a launcher can push to starts with, such as `release/` | [`launcher configure` refuses it](trusted-apps.md#what-a-launcher-may-ask-for). |
 | The entries of two repositories with the same `repository_id` | An ID is of one repository, and the ceiling does not say of which. |
 | A `repository_id` above 9223372036854775807 | It cannot be stored. |
 

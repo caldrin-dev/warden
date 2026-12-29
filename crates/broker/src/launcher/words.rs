@@ -563,7 +563,7 @@ const PUSH_REFS_DETAILS: [&str; 2] = [
     "This is the first request of a git push: for the list of branches and tags. It changes \
      nothing.",
     "GitHub gives this list only to a token that may write. Warden uses the token for this request \
-         alone, and the launcher never gets it.",
+     alone, and the launcher never gets it.",
 ];
 
 /// Of a fetch, in short. It is two lines on the smallest phone, where no more fits above the call.
