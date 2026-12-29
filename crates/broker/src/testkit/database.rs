@@ -33,14 +33,33 @@ pub async fn new_database(path: &Path) -> PgPool {
 /// # Panics
 /// As for [`grant_documented`].
 pub async fn service_role(pool: &PgPool) -> String {
-    let schema = state_schema(pool).await;
-    let role = format!("run_{schema}");
+    let role = role_without_grants(pool).await;
+    grant_documented(pool, &role).await;
+    role
+}
+
+/// Create a role for the server that may do nothing yet on the database `pool`, whose user is an
+/// administrator. Returns its name.
+///
+/// # Panics
+/// If it cannot be created.
+pub async fn role_without_grants(pool: &PgPool) -> String {
+    let role = format!("run_{}", state_schema(pool).await);
     sqlx::query(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN")))
         .execute(pool)
         .await
         .expect("create the service role");
-    grant_documented(pool, &role).await;
     role
+}
+
+/// Log in to the database of `pool` as `role`, with the settings of `pool` otherwise.
+///
+/// # Panics
+/// If `role` cannot log in.
+pub async fn log_in_as(pool: &PgPool, role: &str) -> PgPool {
+    let login = (*pool.connect_options()).clone().username(role);
+    let options = pool.options().clone();
+    options.connect_with(login).await.expect("log in as a role")
 }
 
 async fn state_schema(pool: &PgPool) -> String {
@@ -60,6 +79,15 @@ pub async fn grant_documented(pool: &PgPool, role: &str) {
     let document = include_str!("../../../../docs/postgres.md");
     let from = document.find(FIRST).expect("the documented grants");
     let (grants, _) = document[from..].split_once("```").expect("their end");
+    grant(pool, role, grants).await;
+}
+
+/// Run `grants` for `role` on the database `pool`, whose user is an administrator. They name the
+/// schema `warden` and the role `run_warden`, as `docs/postgres.md` does.
+///
+/// # Panics
+/// If they fail.
+pub async fn grant(pool: &PgPool, role: &str, grants: &str) {
     let schema = state_schema(pool).await;
     let grants = grants
         .replace("run_warden", role)

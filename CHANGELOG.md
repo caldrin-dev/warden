@@ -19,6 +19,18 @@ All notable changes to this project are recorded here. The format follows
   It ends with its launch, and two minutes after the launcher stops asking. The audit entry `request_cancelled` has the
   new field `app_id` for the call of an app.
 
+### Fixed
+
+- The broker can end the launches of a trusted app with the role `launcher`. The documented grants of 0.39.0
+  lacked one, so no launch of such an app was ever ended, also after its lease was over. Once an app had
+  registered a launch, you could remove neither it nor its role `launcher`, and could not give the role again
+  after it ran out. After 512 launches it could register no more. **Only installations that trust an app with
+  the role `launcher` are affected by this.** Everyone who made or upgraded a database with the documents of
+  0.39.0 should still run `GRANT UPDATE (is_open)` on `proxy_launches` for the service role, once, while the
+  broker runs: see [If you already run
+  0.39.0](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#if-you-already-run-0390). Until
+  then `warden-server doctor` fails `audit.access`, and names the statement.
+
 ## [0.39.0] - 2026-12-28
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migrations 0012 to
@@ -26,6 +38,9 @@ All notable changes to this project are recorded here. The format follows
 steps](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/upgrading.md#upgrading-from-0380) in order. The new broker does not
 start without all nine, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
 the only way back**, and going back loses what happened since.
+
+**Correction:** the upgrade steps of 0.39.0 lack a grant. After them, follow [If you already run
+0.39.0](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#if-you-already-run-0390).
 
 **What can stop a working setup:**
 

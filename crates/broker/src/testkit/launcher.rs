@@ -80,7 +80,7 @@ impl<'a> TestLauncher<'a> {
         let state = self.broker.state();
         let (input, clock) = (entries.to_string(), &*self.broker.clock);
         configure(
-            &state.pool,
+            self.broker.operator(),
             &state.audit,
             &self.app.app,
             input.as_bytes(),

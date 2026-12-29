@@ -135,6 +135,8 @@ const UNDO_UNSENT: &str = "ALTER TABLE proxy_operations DROP CONSTRAINT proxy_op
      UPDATE broker_identity SET version = 4; \
      ALTER TABLE broker_identity \
          ADD CONSTRAINT broker_identity_version_check CHECK (version = 4)";
+/// What makes a new database one of 0.38.0, in this order.
+pub(crate) const UNDO_0_39: [&str; 3] = [UNDO_CHILDREN, UNDO_APPROVERS, UNDO_UNSENT];
 /// The constraint and the indexes of 0011 on requests go with its columns.
 const UNDO_SETS: &str = "ALTER TABLE requests DROP COLUMN set_id, DROP COLUMN set_position, \
          DROP COLUMN set_token_hash, DROP COLUMN counted_by_set; \
