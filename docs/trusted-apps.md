@@ -114,7 +114,8 @@ agent with the same. Those under `/v1/approver/` are for an approval screen, and
 [have a document of their own](approver-devices.md#enrolling): an app that does not hold that role now gets
 `403 {"error":"forbidden"}`. A launcher also calls `/v1/launch/register` and `/v1/launch/close`, which agents
 use for [launches of their own](agent-protocol.md#trusted-launcher-registration), and the credential of its
-launch calls [`/v1/launch/renew`, `close` and `describe`](agent-protocol.md#launches-of-a-trusted-app). The call below is
+launch calls [`/v1/launch/renew`, `close`, `describe`, `create`, `status` and
+`cancel`](agent-protocol.md#launches-of-a-trusted-app). The call below is
 for every app:
 
 `GET /v1/apps/self` gives the app's name and the roles that it holds now, with their ends in Unix seconds:

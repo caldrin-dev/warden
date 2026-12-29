@@ -789,8 +789,9 @@ and a fork is a session of its own.
 
 **Limits** for each app: 256 live launches, 1,024 registrations in any 900 seconds, closed ones included, and
 512 launches that are not closed, with those whose lease is over and that the broker has not closed yet. While the
-broker looks up the places, an app has at most 2 registrations at once, and all apps together 4. An app begins at most
-1,024 lookups in any 900 seconds, whatever became of the registrations. A restart of the broker forgets this count. Beyond any
+broker reads the secret backend for a registration or a [new call](launchers.md#asking-for-a-call), an app has at most
+2 of them at once, and all apps together 4. An app begins at most 1,024 such lookups in any 900 seconds, whatever became
+of them. A restart of the broker forgets this count. Beyond any
 limit the answer is 429 `busy`. For one of those at once, send the same registration again when another is answered.
 
 **Closing** is 204 also for a launch that is closed or lapsed already. The credential closes its own launch
@@ -802,14 +803,14 @@ its own launches, also of a project that is not enrolled any more.
 
 | Status | `code` | When |
 |---|---|---|
-| 400 | `invalid` | The body is missing or not JSON, has a missing, unknown or wrong field, or lacks its `Content-Type`. For a renewal or a close with the credential, also a body over 16 KiB. |
+| 400 | `invalid` | The body is missing or not JSON, has a missing, unknown or wrong field, or lacks its `Content-Type`. For a renewal, or a close, status or cancel with the credential, also a body over 16 KiB. |
 | 401 | `unauthorized` | The credential is missing, unknown, malformed or repeated, or a call with the credential has a query. |
-| 403 | `not_enrolled` | Register, renew, describe: nothing is enrolled for the project. |
+| 403 | `not_enrolled` | Register, renew, describe, create: nothing is enrolled for the project. |
 | 404 | `not_found` | Close: the app has no such launch, or it is not the credential's own. |
 | 409 | `conflict` | The generation was registered before, or the session has another project or provider. |
-| 410 | `launch_over` | Renew, describe: the launch was closed, its lease is over, or the app is no launcher. Register a new one. |
+| 410 | `launch_over` | Renew, describe, create: the launch was closed, its lease is over, or the app is no launcher. Register a new one. Status: the app is no launcher. |
 | 429 | `busy` | Register: a limit is reached, which `error` names. Close a launch first, or try again later. There is no `Retry-After`. |
-| 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. For a registration, also a secret backend that does not answer within 20 seconds or fails as said under the registration, or an enrolment that changed meanwhile: the same generation can be registered again. For a renewal, also an unusable clock. Try again. |
+| 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. For a registration, also a secret backend that does not answer within 20 seconds or fails as said under the registration, or an enrolment that changed meanwhile: the same generation can be registered again. For a renewal, describe, create and status, also an unusable clock. Try again. |
 | 503 | `unconfirmed` | The change may have been made. After a registration, use a new generation. A renewal or a close can be sent again. |
 
 The checks that every signed call has answer without a code, as `{"error":"…"}`: a refused signature, a removed
@@ -859,9 +860,10 @@ The broker stores nothing and writes no audit entry. The answer does not say tha
 
 | Status | `code` | When |
 |---|---|---|
-| 400 | `invalid` | The body is not such an object, is over 2 MiB, or takes longer than 15 seconds to arrive. |
-| 403 | `denied` | The broker does not know the call, its query or its media type, or the call is not of `repository`. |
-| 429 | `busy` | All launches together have 4 calls being read. Try again in a moment. |
+| 400 | `invalid` | The body is not such a JSON object (a list is not one), is over 2 MiB, or takes longer than 15 seconds to arrive. |
+| 400 | `media_type` | `accept` is not a media type of GitHub for JSON. |
+| 403 | `denied` | The broker does not know the call or its query, or the call is not of `repository`. |
+| 429 | `busy` | The app has 2 calls being read, or all apps together 4. Try again in a moment. |
 
 ### Launcher operations
 
