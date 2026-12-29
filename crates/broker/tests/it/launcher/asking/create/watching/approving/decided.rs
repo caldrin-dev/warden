@@ -74,6 +74,7 @@ async fn a_denied_call_says_so() {
     }
     let answer = create_new(&broker, &launch).await;
     refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
+    let target = broker.page_target_digest(&link).await;
     let deny = broker.deny(&link).await;
     assert_eq!(deny.status, StatusCode::OK, "{}", deny.body);
 
@@ -84,8 +85,10 @@ async fn a_denied_call_says_so() {
     let answer = create(&broker, &launch, &asked).await;
     refused(&answer, StatusCode::CONFLICT, "decided");
     waiting(&create_new(&broker, &launch).await);
-    let begin = broker.begin_approval_for(&link, Window::M15, "").await;
-    assert!(begin.status.is_client_error(), "{}", begin.body);
+    let begin = broker.begin_approval_for(&link, Window::M15, &target);
+    let begin = begin.await;
+    assert_eq!(begin.status, StatusCode::NOT_FOUND, "{}", begin.body);
+    assert_eq!(begin.json(), json!({ "error": NOT_PENDING }));
     assert_eq!(stored(&broker).await, 0);
     assert_eq!(approvals(&broker).await, Vec::<Value>::new());
 }
@@ -221,10 +224,10 @@ async fn the_end_of_its_launch_ends_an_approved_call() {
     }
 }
 
-/// No route sends the call of an app yet, and those that send the calls of agents refuse it: for an
+/// No route sends the call of an app yet. What there is for the calls of agents refuses it: for an
 /// agent, and for the app with the credential of its launch.
 #[tokio::test]
-async fn nothing_spends_an_approved_call() {
+async fn what_sends_the_calls_of_agents_refuses_an_approved_call_of_an_app() {
     let broker = TestBroker::new().await;
     let agent = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     let (_, launch) = with_calls(&broker, "desk-app").await;
@@ -240,33 +243,38 @@ async fn nothing_spends_an_approved_call() {
     let used: Result<warden_broker_proto::launch::Execute, _> =
         serde_json::from_value(json!({"operation_b64": encoded, "request": sent}));
     let (used, reference) = (json!(used.unwrap()), json!({ "operation_b64": encoded }));
-    let named = json!({"generation": launch.generation, "operation": operation});
+    let is_refused = async |answer: TestResponse, what: &str| {
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{what}");
+        assert_eq!(answer.json(), json!({"error": "launch refused"}), "{what}");
+        assert_eq!(row(&broker).await, before, "{what}");
+    };
+    // The agent is one that the broker knows, and each body is one that the route reads. `use` looks
+    // among the calls of agents that the broker holds, and the others look at whose the call is.
+    let path = format!("/v1/requests/{}", Id::random());
+    let known = broker.api_signed(&agent, AGENT, "GET", &path, b"").await;
+    assert_eq!(known.status, StatusCode::NOT_FOUND, "{}", known.body);
     for (path, body) in [
         ("/v1/launch/use", &used),
         ("/v1/launch/abandon", &reference),
         (CANCEL, &reference),
         (STATUS, &reference),
-        (CANCEL, &named),
-        (STATUS, &named),
     ] {
         let bytes = body.to_string().into_bytes();
         let answer = broker.api_signed(&agent, AGENT, "POST", path, &bytes).await;
-        assert!(answer.status.is_client_error(), "{path}: {}", answer.body);
-        assert!(!answer.body.contains("approved"), "{path}: {}", answer.body);
-        assert_eq!(row(&broker).await, before, "{path}: an agent");
+        is_refused(answer, path).await;
     }
+    // These two take the signature of an agent only, whatever the body.
     for (path, body) in [
         ("/v1/launch/use", &used),
         ("/v1/launch/abandon", &reference),
-        (CANCEL, &reference),
-        (STATUS, &reference),
     ] {
         let answer = launch.post(&broker, path, body).await;
-        assert!(answer.status.is_client_error(), "{path}: {}", answer.body);
-        assert_eq!(row(&broker).await, before, "{path}: the app");
+        is_refused(answer, path).await;
     }
 
-    // Nor does the ledger let it go, to whoever has the bytes that were approved.
+    // The ledger sends what an agent's call commits to, and that of an app commits to something else.
+    // So this refuses the right bytes too, and says nothing of a way that is made for the calls of
+    // apps.
     let op = Operation::decode(&envelope).unwrap();
     let path = PathAndQuery::from_static(ISSUES);
     let request = Sent {

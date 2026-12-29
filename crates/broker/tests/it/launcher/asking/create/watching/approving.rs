@@ -12,6 +12,9 @@ mod changed;
 mod decided;
 mod device;
 
+/// What the owner is told who begins to approve a request that does not wait.
+const NOT_PENDING: &str = "this request is no longer pending, or a newer link replaced this one";
+
 /// How many calls the ledger has.
 async fn stored(broker: &TestBroker) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM proxy_operations")
@@ -71,7 +74,7 @@ async fn the_owner_approves_a_call_with_the_passkey() {
             .fetch_one(pool)
             .await
             .unwrap();
-    let passkey: String = sqlx::query_scalar("SELECT id FROM passkeys")
+    let approved_by: String = sqlx::query_scalar("SELECT id FROM passkeys")
         .fetch_one(pool)
         .await
         .unwrap();
@@ -87,7 +90,7 @@ async fn the_owner_approves_a_call_with_the_passkey() {
     // What the page showed, and the prompt was bound to.
     assert_eq!(text("digest"), Some(shown.clone()));
     assert_eq!(text("phase").as_deref(), Some("approved"));
-    assert_eq!(text("passkey_id"), Some(passkey.clone()));
+    assert_eq!(text("passkey_id"), Some(approved_by.clone()));
     assert_eq!(text("approver_device_id"), None);
     assert_eq!(text("parent"), None);
     assert_eq!(row.get::<i64, _>("revision"), revision);
@@ -106,7 +109,7 @@ async fn the_owner_approves_a_call_with_the_passkey() {
     assert_eq!(entry["request_id"], json!(request));
     assert_eq!(entry["operation"], json!(operation));
     assert_eq!(entry["digest"], json!(shown));
-    assert_eq!(entry["passkey_id"], json!(passkey));
+    assert_eq!(entry["passkey_id"], json!(approved_by));
     assert_eq!(entry["principal"], json!({ "launcher": id }));
 
     // The broker holds nothing of it any more, and the other prompt approves nothing.

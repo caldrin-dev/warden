@@ -22,16 +22,20 @@ pub(super) struct Signed {
     pub(super) operation: Id,
     pub(super) request: RequestId,
     link: String,
+    /// The digest of the call, as the page had it.
+    target: String,
     prompt: (Value, webauthn_rs::prelude::PublicKeyCredential),
 }
 
 pub(super) async fn signed(broker: &TestBroker, launch: &TestLaunch) -> Signed {
     let (operation, request, link) = rung(broker, launch).await;
-    let begin = broker.begin_approval(&link, Window::M15).await;
+    let target = broker.page_target_digest(&link).await;
+    let begin = broker.begin_approval_for(&link, Window::M15, &target).await;
     Signed {
         operation,
         request,
         link,
+        target,
         prompt: broker.sign_with_default(&begin).await,
     }
 }
@@ -149,10 +153,17 @@ async fn a_call_that_ended_since_it_was_shown_is_not_approved() {
         if what != "restarted" {
             assert!(finish.body.contains(why), "{what}: {}", finish.body);
         }
+        // The page that is still open asks for what it showed. Of an end by the app or by time it
+        // is told no more than that the request does not wait.
         let begin = broker
-            .begin_approval_for(&signed.link, Window::M15, "")
+            .begin_approval_for(&signed.link, Window::M15, &signed.target)
             .await;
-        assert!(begin.status.is_client_error(), "{what}: {}", begin.body);
+        let (status, why) = match what {
+            "lapsed" | "withdrawn" => (StatusCode::NOT_FOUND, NOT_PENDING),
+            _ => (StatusCode::CONFLICT, why),
+        };
+        assert_eq!(begin.status, status, "{what}: {}", begin.body);
+        assert!(begin.body.contains(why), "{what}: {}", begin.body);
         let page = broker.get(&format!("/approve/{}", signed.link)).await;
         assert!(!page.body.contains("Approve once"), "{what}: {}", page.body);
         nothing_approved(&broker, what).await;
