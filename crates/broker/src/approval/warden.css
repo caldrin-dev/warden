@@ -190,7 +190,7 @@ code.sensitive{color:var(--deny);font-weight:700;text-decoration:underline doubl
 .danger-note strong{display:flex}
 #no-rule code{white-space:nowrap}
 .sensitive-note ul{margin:4px 0 0;padding-left:1.2em;display:flex;flex-direction:column;gap:4px}
-:is(.cannot,.danger-note) code{word-break:normal}
+:is(.cannot,.danger-note) code{word-break:normal;overflow-wrap:anywhere}
 .live-list code{color:var(--ink);word-break:normal;overflow-wrap:anywhere;min-width:0}
 /* Pending: a card per request, Review and Deny the same size at every width. */
 .pending .meta{display:flex;flex-wrap:wrap;gap:6px 14px;color:var(--muted);font-size:14px}

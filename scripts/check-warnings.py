@@ -8,7 +8,9 @@ of a set, the choices for each permission follow its warnings instead.
 
 The page of a launcher's call says that there is more to read when, and only when, a part of the call
 is out of sight beside that button. It also says so when the buttons come after the call, and where
-they are. It never shows only the first pixels of a part.
+they are. It never shows only the first pixels of a part. The run fails if it found no such page to check.
+
+Nor is that page wider than the screen.
 """
 
 import re
@@ -40,11 +42,18 @@ UNSEEN = """() => {
     .map((warning) => warning.innerText);
 }"""
 
-# What is wrong with what the page of a launcher's call says of its parts that are out of sight.
+# What is wrong when the page is wider than the screen.
+TOO_WIDE = """() => {
+  const width = document.documentElement.scrollWidth;
+  return width <= window.innerWidth ? [] : [['the page is wider than the screen', width]];
+}"""
+
+# What is wrong with what the page of a launcher's call says of its parts that are out of sight,
+# or null on any other page.
 UNSAID = """() => {
   const end = document.querySelector('#approval > .col > .receipt-row');
   const button = document.getElementById('approve');
-  if (!end || !button || !document.body.innerText.includes('Call (from the launcher)')) return [];
+  if (!end || !button || !document.body.innerText.includes('Call (from the launcher)')) return null;
   const box = (node) => node.getBoundingClientRect();
   const shows = (node) => node !== null && node.checkVisibility();
   const panel = document.getElementById('approval').lastElementChild;
@@ -89,7 +98,7 @@ def main():
                    if re.search(r'id="(approve|enable-rule)"', page.read_text()))
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=pages))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    failed, checked = 0, 0
+    failed, checked, launcher_calls = 0, 0, 0
     with sync_playwright() as p:
         # Only Playwright's own headless shell, never an installed Chrome.
         browser = p.chromium.launch()
@@ -106,7 +115,11 @@ def main():
                         page = context.new_page()
                         for name in names:
                             page.goto(f"http://127.0.0.1:{server.server_port}/{name}.html")
-                            unseen = page.evaluate(UNSEEN) + page.evaluate(UNSAID)
+                            unsaid = page.evaluate(UNSAID)
+                            launcher_calls += unsaid is not None
+                            unseen = page.evaluate(UNSEEN)
+                            if unsaid is not None:
+                                unseen += unsaid + page.evaluate(TOO_WIDE)
                             checked += 1
                             if unseen:
                                 failed += 1
@@ -115,8 +128,10 @@ def main():
         finally:
             browser.close()
             server.shutdown()
-    print(f"{checked} checked, {failed} failed")
-    return 1 if failed or not checked else 0
+    if not launcher_calls:
+        print("FAILED: found no page of a launcher's call to check")
+    print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call")
+    return 1 if failed or not checked or not launcher_calls else 0
 
 
 if __name__ == "__main__":

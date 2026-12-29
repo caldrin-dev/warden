@@ -180,6 +180,16 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             "approve-app-call-graphql-unshown",
             page_of(&view(graphql(hidden(&[b'x'; 9_000])))),
         ),
+        (
+            "approve-app-call-graphql-unshown-long-right",
+            page_of(&view(github(
+                "POST",
+                "/graphql",
+                "",
+                "repository_custom_properties:write,secret_scanning_alerts:write",
+                hidden(&[b'x'; 9_000]),
+            ))),
+        ),
         ("approve-app-call-long", page_of(&longest())),
         ("approve-app-call-session", page_of(&long_session())),
         (
@@ -378,7 +388,7 @@ fn a_long_call_scrolls_beside_its_decision() {
         found += usize::from(is_call);
         assert_eq!(page.contains(said), is_call, "{name}: {page}");
     }
-    assert_eq!(found, 7);
+    assert_eq!(found, 8);
     let (_, watched) = SCRIPT.split_once("const WARNINGS = ").unwrap();
     let (watched, _) = watched.split_once(';').unwrap();
     assert!(watched.contains(".call-length"), "{watched}");
