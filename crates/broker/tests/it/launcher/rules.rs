@@ -245,8 +245,8 @@ async fn a_saved_rule_approves_the_next_call() {
 /// Leave to sign commits in each of `places`, a project and a repository.
 pub(super) fn signs_in(places: &[(&str, &str)]) -> Value {
     let entries = places.iter().map(|(project, repository)| {
-    json!({"project": project, "repository": repository, "permission": {"kind": "commit"}})
-});
+        json!({"project": project, "repository": repository, "permission": {"kind": "commit"}})
+    });
     entries.collect()
 }
 
