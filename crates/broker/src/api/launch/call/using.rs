@@ -121,55 +121,61 @@ fn not_approved() -> Refused {
 fn not_spent(why: Unspent, action: &CallAction) -> Refused {
     let nothing = words::nothing(action);
     let (status, code, told) = match why {
-    Unspent::NotThisLaunch => return no_call(),
-    Unspent::LaunchOver => return launch_over(),
-    Unspent::NotApproved => (
-        StatusCode::CONFLICT,
-        "not_approved",
-        "the owner has not approved this call: its status says where it stands".to_owned(),
-    ),
-    Unspent::Used => (
-        StatusCode::CONFLICT,
-        "conflict",
-        "the approval of this call was used before, and is worth one use: its status says what \
-         became of it"
-            .to_owned(),
-    ),
-    Unspent::Ended => (
-        StatusCode::CONFLICT,
-        "ended",
-        format!("the approval of this call was taken back, or the device or passkey that gave it was \
-                 removed, so {nothing}: the status of the call says which"),
-    ),
-    Unspent::Late => (
-        StatusCode::GONE,
-        "expired",
-        format!(
-                    "an approved call has to be used within {LIVE_SECS} seconds, so {nothing}: to ask \
-                     again, use a new nonce"
-                ),
-    ),
-    Unspent::NotEnrolled => (
-        StatusCode::FORBIDDEN,
-        "not_enrolled",
-        format!("what the project may ask for changed since this call was approved, so {nothing} \
-                 and nothing will be: to ask again, use a new nonce"),
-    ),
-    // The bytes were found to make the call before.
-    Unspent::Changed => (
-        StatusCode::CONFLICT,
-        "changed",
-        format!("the GitHub App, the service, the SSH target or the signing key of this call, or what it \
-                 permits, is not what it was when the call was asked for, so {nothing}"),
-    ),
-    Unspent::Busy => (
-        StatusCode::TOO_MANY_REQUESTS,
-        "busy",
-        "this launcher used as many calls of GitHub as it may in an hour, or of services, \
-         commands or signatures in a day: the approval can still be used while it lasts"
-            .to_owned(),
-    ),
-};
+        Unspent::NotThisLaunch => return no_call(),
+        Unspent::LaunchOver => return launch_over(),
+        Unspent::NotApproved => (
+            StatusCode::CONFLICT,
+            "not_approved",
+            "the owner has not approved this call: its status says where it stands".to_owned(),
+        ),
+        Unspent::Used => (
+            StatusCode::CONFLICT,
+            "conflict",
+            "the approval of this call was used before, and is worth one use: its status says \
+             what became of it"
+                .to_owned(),
+        ),
+        Unspent::Ended => (
+            StatusCode::CONFLICT,
+            "ended",
+            format!(
+                "the approval of this call was taken back, or the device or passkey that gave it \
+                 was removed, so {nothing}: the status of the call says which"
+            ),
+        ),
+        Unspent::Late => (
+            StatusCode::GONE,
+            "expired",
+            format!(
+                "an approved call has to be used within {LIVE_SECS} seconds, so {nothing}: to ask \
+                 again, use a new nonce"
+            ),
+        ),
+        Unspent::NotEnrolled => (
+            StatusCode::FORBIDDEN,
+            "not_enrolled",
+            format!(
+                "what the project may ask for changed since this call was approved, so {nothing} \
+                 and nothing will be: to ask again, use a new nonce"
+            ),
+        ),
+        // The bytes were found to make the call before.
+        Unspent::Changed => (
+            StatusCode::CONFLICT,
+            "changed",
+            format!(
+                "the GitHub App, the service, the SSH target or the signing key of this call, or \
+                 what it permits, is not what it was when the call was asked for, so {nothing}"
+            ),
+        ),
+        Unspent::Busy => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "busy",
+            "this launcher used as many calls of GitHub as it may in an hour, or of services, \
+             commands or signatures in a day: the approval can still be used while it lasts"
+                .to_owned(),
+        ),
+    };
     Refused::Coded(status, code, told)
 }
 

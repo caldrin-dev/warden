@@ -137,7 +137,7 @@ impl Told {
             }
             NotDescribed::Commit => {
                 let why = "warden signs one commit object as git writes it, without a signature \
-                                           and in no other encoding than UTF-8: no tag and nothing else";
+                           and in no other encoding than UTF-8: no tag and nothing else";
                 invalid(why.to_owned())
             }
             NotDescribed::Failed(failure) => self.refused(failure),
