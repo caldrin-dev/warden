@@ -7,7 +7,7 @@ launcher withdraws it or the broker restarts. The transaction that approves read
 enrolment and the GitHub App. **No route sends an approved call, so an approval gives no access in this version.** New
 points: the query and a shown body now pass through the approval page and the approval screen app, which can read them; a
 body that the launcher gave only as size and hash is its claim until the call is sent, and for a GraphQL call so are the
-permissions, which History and Access do not mark; withdrawing an enrolment or removing an approver device does not end an
+permissions, which History and Access show as claimed for every GraphQL call; withdrawing an enrolment or removing an approver device does not end an
 approval already given, and sending will have to check both. What the launcher wrote stands only under labels ending in
 `(from the launcher)`. An enrolled approver device's key now approves this kind too. Tested in the
 broker's tests with a software passkey and device; no phone's app has been tested. See [the threat

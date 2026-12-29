@@ -288,7 +288,8 @@ and a `nonce`, a new random ID that names the call. The answer has `status`:
 - `refused`, with the reason `not_enrolled`: the project may not ask for this call. Nobody is notified.
 
 The notification's title names the app, the repository, the method and the path, a long one shortened. Under it
-are `project (from the launcher)` and `session (from the launcher)`. It has no query and no body.
+are `project (from the launcher)` and `session (from the launcher)`. It has no query and no body. The title has no
+room for such a label, so warden writes line breaks and hidden characters of the path in it as `\u{…}`.
 
 **A nonce is worth one call.** The same call with the same nonce gets the same answer while it waits or while its
 approval can still be sent, and notifies nobody again. The project, the labels and the ID of the repository that you are shown are the broker's own, and not in
@@ -332,18 +333,23 @@ the app states. Such a body is at most 256 KiB for a REST call and 1.5 MiB for G
 
 ### Deciding a call
 
-The notification and **Pending** lead to the page of the call. It says who asks, then all that warden read or
-checked itself: whether the call can modify anything, the repository, the permissions, and how warden knows them.
-Then comes what the launcher wrote, each under a label that ends in `(from the launcher)`: the label of the project,
-the method, path and query, the body and the label of the session. Warden writes line breaks, invisible characters,
-controls that change the direction of text and wide gaps in them as `\u{…}`, so they cannot stand as lines of
-warden's own.
+The notification and **Pending** lead to the page of the call. It says who asks and for which repository, and
+whether the call can modify anything. Then comes what the launcher wrote, each beside a bar and under a label that
+ends in `(from the launcher)`: the call with its method, path and query, the label of the session, the label of the
+project and the body. After that come the permissions that the call needs, and how warden knows them. The
+fingerprint and the buttons stay in view while you read a long call, unless a small screen has no room for them
+beside a warning: then they come last. Warden writes line breaks, invisible characters, controls that change the
+direction of text and wide gaps in the launcher's words as `\u{…}`, so they cannot stand as lines of warden's own.
 
 The body is shown as warden wrote it when it [described the call](#describing-a-call). Of a body that is not shown,
-the page has only its size and SHA-256. It says that what the body does is the launcher's claim, which warden will
-check when the call is sent. For a GraphQL call that hides its body, the permissions are the launcher's claim too,
-under `permissions (from the launcher)`, and the call can modify an "unverified scope". For a GraphQL call that
+the page has only its size and SHA-256. It says that what the body does is the launcher's claim, which warden has to
+check before the call is sent. For a GraphQL call that hides its body, the permissions are the launcher's claim too,
+under **Permissions (from the launcher)**, and the call can modify an "unverified scope". For a GraphQL call that
 changes something, or may, warden has not checked yet that what the body names by an ID is in the repository.
+
+Warden does not keep the query and the body. So **Access** and **History**, and **Pending** for a call that warden
+does not hold any more, show the permissions of every GraphQL call as the launcher's claim, also of one whose body
+you saw. Those of any other call come from its method and its path.
 
 **Approving allows this one call, once.** There is no duration, and warden has no rule for the calls of launchers.
 Approve with the passkey on this page, or, for a call that it can [show in

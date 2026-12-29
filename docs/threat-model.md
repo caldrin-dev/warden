@@ -172,8 +172,10 @@ stands only under labels that end in `(from the launcher)`, with line breaks, in
 characters and wide gaps written as `\u{…}`, so none of it can pass for a line of the broker's. The broker's own
 lines hold the repository, the permissions that it classified and names whose form it checked. It cannot check what a
 body does that the launcher gave only as its size and SHA-256: the page says that this is the launcher's claim, and
-warden has to check it against the bytes when the call is sent. For a GraphQL call with such a body that claim is
-also the permissions. **History** and **Access** do not mark them as claimed. Only the passkey approves such a call.
+warden has to check it against the bytes before the call is sent. For a GraphQL call with such a body that claim is
+also the permissions. **History** and **Access** show those of every GraphQL call as claimed, as the request does not
+keep whether the body was shown. Lists and the title of a notification also name the method and the path, without a
+label but escaped in the same way. Only the passkey approves a call with a body that is not shown.
 For a GraphQL call that changes, or may change, something that it names by an ID, warden has not checked that this is
 in the repository when the owner approves.
 

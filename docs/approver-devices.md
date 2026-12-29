@@ -131,16 +131,16 @@ change with any version.
 | Label | Value |
 |---|---|
 | `title` | Who asks, and for what. |
-| `access` | What the access is to. |
+| `access` | What the access is to. A launcher's call has no such line, as `title` names its service and repository. |
 | `can` | What it allows: it begins with `Read-only` when it can change nothing. |
 | `warning` | A danger, or something that approving ends. |
-| `permissions`, `beyond the default` | For GitHub tokens: what they can do, and which of it is not in your default. |
+| `permissions`, `beyond the default` | For GitHub tokens: what they can do, and which of it is not in your default. For a launcher's call: the permissions that it needs. |
 | `then` | For a deployment: the call that follows the first one. |
 | `the agent gets back` | What the agent reads of the answer to a call. |
 | `detail` | Anything else that matters to the decision. |
 | `for` | How long, or how often, the asker wants the access. |
 | `reason`, `session`, `link`, `job`, `name`, `log`, `call`, `effects`, `sends`, `working directory`, each followed by ` (from the agent)` | What the agent wrote, or a sentence around it. `sends` has a line for each header and for the body of a call. |
-| `project`, `call`, `body`, `permissions`, `session`, each followed by ` (from the launcher)` | What the [launcher](launchers.md#deciding-a-call) wrote in a call of its own. |
+| `project`, `session`, `call`, `body`, in this order, each followed by ` (from the launcher)` | What the [launcher](launchers.md#deciding-a-call) wrote in a call of its own. |
 | `fingerprint` | The request's fingerprint, as words and as in the statement. Always the last line. |
 
 - **No value can end its line, hide a character or leave a wide gap.** These are written as `\u{…}`, with
@@ -162,10 +162,10 @@ change with any version.
   namespace, HTTP methods or a path prefix. Where the broker's own sentence is about something that the
   agent named freely, such as a job, it says `(named below)`.
 - **A launcher's call** has the labels that end in ` (from the launcher)` instead, and no line that the launcher
-  wrote has another. `title`, `access`, `can`, `warning`, `detail`, `for` and, unless the call is a GraphQL call
-  that hides its body, `permissions` are the broker's. `for` is `One call`. A body is shown as the JSON that the
-  broker wrote when it read the call, so its backslashes stay as they are. A call with a body that has only a size and a hash is not shown at all: it
-  [needs the passkey](#getting-a-statement).
+  wrote has another. `title`, `can`, `permissions`, `detail` and `for` are the broker's. `for` is `One call`. A body
+  is shown as the JSON that the broker wrote when it read the call, so its backslashes stay as they are. A call
+  with a body that has only a size and a hash is not shown at all: it [needs the passkey](#getting-a-statement).
+  The approval page has the same values under the same labels, with the call first.
 - The text has no time that passes, so it is the same bytes until the request or its destination
   changes. For GitHub tokens it also changes with the grants of the agent that approving would end.
   It does not name the agent's other grants, which approving leaves as they are.

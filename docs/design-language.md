@@ -170,14 +170,19 @@ WCAG AA contrast in both modes.
   the rule with this approval, and a link leads to that version of the rule. A grant has the same
   chip and link. Below 360 px the fingerprint is
   13 px, so that any five words take two lines.
-- **A launcher's call**: a call that a trusted app asks for. The same note, then `.target` (the service and
-  repository) and warden's own lines: permissions, a `.danger-note` when the launcher gave only the size and
-  hash of the body, and how warden knows the permissions. What the launcher wrote follows, each value under a
-  heading that ends "(from the launcher)": project, call and body (`code.request-bytes`, read left to right),
-  and the session as the reason. Permissions of a GraphQL call with a hidden body are such a value too. Then
-  **Asks for** "One call". Technical details holds the digests and IDs. The decision has no duration and no
-  rule, only Deny, Approve once and why there is no rule, and it always follows everything else
-  (`.unpinned`). The line "This call has N characters. Scroll to read all of it." is as above.
+- **A launcher's call**: a call that a trusted app asks for, with the layout of a launcher operation. Every value
+  that the launcher wrote has the bar of a reason (`.reason`) and a heading that ends "(from the launcher)", so that
+  they look like one family; warden's own lines have no bar. From the top: the badge, the call (method, path and
+  query), a `.danger-note` when the launcher gave only the size and hash of the body, the session, the project and
+  the body. The call and the body are `code.request-bytes`, read left to right. Then the permissions with how warden
+  knows them, which have the bar too when they are only the launcher's claim: a GraphQL call with a hidden body.
+  Then **Approves** "One call", and Technical details with the digests and IDs. The decision panel has no duration
+  and no rule, only the fingerprint, Deny, Approve once and why there is no rule. The line "This call has N
+  characters. Scroll to read all of it." comes right above the call, for the same lengths as above, and counts the
+  call and a shown body. The panel is not unpinned for the length of the names alone, only when the script finds
+  that a warning or that line (`.call-length`) would be out of sight. Access and History, and Pending for a call
+  that warden does not hold, say "unverified scope" and "Permissions (from the launcher)" of every GraphQL call:
+  what is stored does not say whether warden could read its body.
 - **Unmerged code**: the same note, with the heading "This code was not merged into the
   default branch", above the line that names the release, because the agent chooses the tag and
   a long one would push the note off a phone's screen. It is on the request, on a rule for it and on its grant. The request's question also asks "to release unmerged code", so that a small
