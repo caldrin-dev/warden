@@ -1,5 +1,20 @@
 # Security assessment
 
+**2026-12-29, a launcher can run a command over SSH.** `POST /v1/launch/create` takes one command for an SSH target of the
+backend and a user. **This is the first time that a launcher can make the broker run a command.** An approved one can do
+all that its user can do on that target, and nothing that the broker knows bounds it further. These bound what can be
+asked and approved: the project has to be enrolled for the target and the user, and `root` is refused; the owner sees the
+whole command, up to 32 KiB, with the target, the user and the address from the broker's own configuration, and always that
+it can modify files and services; the approval is for one command, once, and ends after 5 minutes; and a target with
+another address or other host keys is not used. The broker compares it when the owner approves, before the approval is
+spent, before it logs in and right before the command starts. A certificate for it is made for a key of this one use, and
+names the app by a hash and the operation as its grant ID, so that the target's log leads to the audit log, which has the
+exit status and never the command. New points: an input that the launcher gave only as size and SHA-256 is its claim, in
+red, and needs the passkey, as it can decide what the command does; the app gets the output, and with it any secret that
+the user can read there; ending a call closes the connection but does not undo anything, nor stop what the command left
+running; and a command whose end the broker did not see is never run again. The daily limit is counted for each app, and
+the places are shared with the relayed sessions of agents. No rating changes.
+
 **2026-12-29, a launcher can call a service.** `POST /v1/launch/create` takes a call to one of the API secrets of the
 backend, by its name. **This is the first time that a launcher can use a credential that is not GitHub's.** The project
 has to be enrolled for the service, the method and a prefix of the path, and the owner approves each call: the service,

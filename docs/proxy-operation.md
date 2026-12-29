@@ -676,12 +676,14 @@ The app first describes the call and names the SHA-256 of the bytes that make it
    action is the kind of call and, for GitHub, its method, path and permissions. For a git fetch it is
    `{"kind":"fetch"}` alone, for the list of branches before a push `{"kind":"push_refs"}`, and for a push it has the
    `branch` too. For a call to a service it has the `service`, the method and the path.
+   For a command over SSH it has the `target` and the `user`.
 3. One frame for `Call`, what the owner is shown: the action again, the query, and the size,
    SHA-256 and text of the body. Without a text the field is left out. For a git fetch it is the
    action alone, so what it asks git for is bound only by the SHA-256 of its bytes in the first frame. The same holds for
    the list of branches. For a push it is the branch, the `old` and the `new` commit, and the size and SHA-256 of the
    `pack`, which never has a text. For a call to a service it is the action, the query, the `headers` in their order as
-   pairs of name and value, and the body.
+   pairs of name and value, and the body. For a command over SSH it is the action, all of the `command`, and the size,
+   SHA-256 and text of its `stdin`.
 
 Both are compact UTF-8 JSON in the field order of the vectors for [what is
 stored](../fuzz/seeds/proxy_operation/call_access) and [what is asked
@@ -811,7 +813,12 @@ Two more are for a git push. The [list of branches](../fuzz/seeds/proxy_operatio
 push](../fuzz/seeds/proxy_operation/create_call_push) is
 `989e4139e6dc1b53594a8d37b9ce2d215d24b5b53fc79bd07ab32c65f0120edf`.
 
-The last is for a call to a service. The stored call has no `repository_id`, and its action has the `service`, the
+A sixth is for a call to a service. The stored call has no `repository_id`, and its action has the `service`, the
 `method` and the `path` with the kind `api`. The `call` of [this
 request](../fuzz/seeds/proxy_operation/create_call_api) also has the query, the headers and the body, and that of the
 scope is `2697044d8fe4d1b9a8362eb31cd6012c77d837ebdd247d800780e1d2d5623302`.
+
+The last is for a command over SSH. The stored call has no `repository_id`, and its action has the `target` and the
+`user` with the kind `ssh`. The `call` of [this request](../fuzz/seeds/proxy_operation/create_call_ssh) also has the
+`command` and its `stdin`, and that of the scope is
+`624337e24e9d3758a6d7b658003cdeb7d8a4a9d2fc2ccc8357813dbf8941e417`.

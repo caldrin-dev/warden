@@ -198,6 +198,18 @@ else, whether the app is honest, mistaken or compromised:
   give it to the app. A body that the launcher gave only as size and SHA-256 is its claim, which the page says in red,
   and only the passkey approves it. Such calls have a daily limit for each app and take a place among the API calls of
   everybody, so an app can use up its own places and some of the common ones, and not those that another holds.
+- A [command over SSH](launchers.md#running-a-command-over-ssh) runs on an SSH target of the backend, as one user. **An
+  approved command can do all that this user can do there**, now and through what it leaves running, and warden cannot
+  tell what a command does. What bounds it: the project has to be enrolled for that target and that user; `root` can be
+  neither enrolled nor asked for; the owner sees all of the command, never a shortened one, with the target, the user and
+  the address, which are warden's words; and one approval runs one command, once. The approval is bound to the address and
+  the host keys of the target. These are compared when the owner approves, when the bytes are handed over, before the
+  login and right before the command starts. An input that the launcher gave only as size and SHA-256 is its claim, which
+  the page says in red, and only the passkey approves it: for a shell that reads its input, that is the command. The app
+  never gets the login. A certificate is made for a key of this one use, ends with the approval, and names the app by a hash
+  and the operation as its grant ID. The app gets the output, from which warden takes nothing out: it can hold any
+  secret that the user can read. Ending the call closes the connection, and does not stop what the command started. A user
+  that can become `root` on the target, such as with `sudo`, makes its commands as strong as those of `root`: enrol one that cannot.
 - A [git fetch](launchers.md#fetching-with-git) is approved without its content, and the page says so. Its bytes are
   bound by their SHA-256 and checked to only read before the approval is spent, so it can read all of the one repository
   and change nothing. GitHub can answer for commits of a fork under the original repository, so a request that names one
