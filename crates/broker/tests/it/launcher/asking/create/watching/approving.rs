@@ -1,5 +1,5 @@
-//! The owner approves a call with the passkey: exactly the one that was shown, once, and only while
-//! all that let the app ask for it still holds.
+//! The owner approves a call: exactly the one that was shown, once, and only while all that let the
+//! app ask for it still holds.
 
 use sqlx::Row as _;
 

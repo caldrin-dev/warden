@@ -7,12 +7,12 @@ use warden_broker::testkit::github_app::other_app_with_permissions;
 use super::super::super::super::super::overtaken;
 use super::*;
 
-const LAUNCH_OVER: &str = "the launch that asked for this call is over, or its app is no launcher \
-                           any more, so nothing was approved";
-const NOT_ENROLLED: &str = "what this project may ask for changed since the app asked for this \
-                            call, so nothing was approved";
-const OTHER_APP: &str = "the GitHub App that would make this call changed since the app asked for \
-                         it, so nothing was approved";
+pub(super) const LAUNCH_OVER: &str = "the launch that asked for this call is over, or its app is \
+                                      no launcher any more, so nothing was approved";
+pub(super) const NOT_ENROLLED: &str = "what this project may ask for changed since the app asked \
+                                       for this call, so nothing was approved";
+pub(super) const OTHER_APP: &str = "the GitHub App that would make this call changed since the \
+                                    app asked for it, so nothing was approved";
 
 /// A call that waits, and the prompt for it that the owner signed.
 struct Signed {
@@ -54,7 +54,7 @@ fn says(what: &str, answer: &TestResponse, why: &str) {
     assert_eq!(answer.json(), json!({ "error": why }), "{what}");
 }
 
-async fn nothing_approved(broker: &TestBroker, what: &str) {
+pub(super) async fn nothing_approved(broker: &TestBroker, what: &str) {
     assert_eq!(stored(broker).await, 0, "{what}");
     assert_eq!(approvals(broker).await, Vec::<Value>::new(), "{what}");
 }

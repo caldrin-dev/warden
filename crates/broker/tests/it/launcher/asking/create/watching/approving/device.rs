@@ -9,6 +9,8 @@ use crate::approver_decisions::{
 };
 use crate::approver_display::{line, screen, show, shown, text};
 
+mod refused;
+
 /// A broker with an approval screen, a phone that the owner enrolled through it, and the launcher
 /// `launch-app` with one launch.
 async fn with_phone(broker: &TestBroker) -> (TrustedAppKey, Phone, TestLauncher<'_>, TestLaunch) {
@@ -17,6 +19,22 @@ async fn with_phone(broker: &TestBroker) -> (TrustedAppKey, Phone, TestLauncher<
     let phone = Phone::enrol(broker, &screen).await;
     let (launcher, launch) = with_calls(broker, "launch-app").await;
     (screen, phone, launcher, launch)
+}
+
+/// As [`rung`], for a call with `sent` as its body.
+async fn rung_with(
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    sent: Shown,
+) -> (Id, RequestId, String) {
+    let mut asked = launch.asking(broker, &issue("a new one")).await;
+    let Call::Github { body, .. } = &mut asked.call;
+    *body = sent;
+    let before = broker.capture.rung().len();
+    let (operation, request, _) = waiting(&create(broker, launch, &asked).await);
+    until_rung(broker, before + 1).await;
+    let link = CapturingNotifier::token(broker.capture.rung().last().unwrap());
+    (operation, request, link)
 }
 
 /// The text is the one of the page, and nothing is offered but this one call.
@@ -169,14 +187,7 @@ async fn a_device_is_not_offered_what_it_cannot_show() {
         assert!(sent.text.is_none(), "{what}");
         let broker = TestBroker::new().await;
         let (screen, _, _, launch) = with_phone(&broker).await;
-        let mut asked = launch.asking(&broker, &issue("a new one")).await;
-        let Call::Github { body, .. } = &mut asked.call;
-        *body = sent.clone();
-        let before = broker.capture.rung().len();
-        let (_, request, _) = waiting(&create(&broker, &launch, &asked).await);
-        until_rung(&broker, before + 1).await;
-        let link = CapturingNotifier::token(broker.capture.rung().last().unwrap());
-
+        let (_, request, link) = rung_with(&broker, &launch, sent.clone()).await;
         let answer = show(&broker, &screen, &request).await;
         refused(&answer, StatusCode::CONFLICT, "needs_passkey");
         let why = "this call has bytes that an approver device cannot show: open the request on \

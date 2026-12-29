@@ -122,6 +122,34 @@ async fn a_held_call_cannot_be_approved_in_a_set() {
     assert_eq!(told["status"], "pending");
 }
 
+/// A notification goes through other hands, so it has nothing of what the call sends. What the
+/// launcher wrote is under labels that say so.
+#[tokio::test]
+async fn the_notification_of_a_call_says_whose_words_it_has() {
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let (_, _, link) = held(&broker, &launch).await;
+    let rung = broker.capture.rung();
+    let rung = rung.last().unwrap();
+    assert_eq!(
+        rung.title,
+        "warden: desk-app wants GitHub call on example/service: \
+         POST /repos/example/service/issues"
+    );
+    assert_eq!(
+        rung.message,
+        "project (from the launcher): service\nsession (from the launcher): fix the build"
+    );
+    // The page has the same lines, with a capital letter.
+    let page = broker.get(&format!("/approve/{link}")).await.body;
+    for line in rung.message.lines() {
+        let (label, value) = line.split_once(": ").unwrap();
+        let label = format!("{}{}", label[..1].to_uppercase(), &label[1..]);
+        assert!(page.contains(&label), "{label}: {page}");
+        assert!(page.contains(value), "{value}: {page}");
+    }
+}
+
 /// The broker has the query and the body of a call that waits, so it does not say otherwise.
 #[tokio::test]
 async fn the_owner_is_told_what_is_not_shown_of_a_call() {
