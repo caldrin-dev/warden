@@ -49,7 +49,7 @@ fn commit(message: &str) -> Call {
 }
 
 /// One whose message is not in UTF-8, so that the launcher can give only its size and its hash.
-fn unshown() -> Call {
+pub(super) fn unshown() -> Call {
     let object = written(&[&"2b".repeat(20)], [SIGNER; 2], "Fix the build");
     let mut bytes = object.into_bytes();
     bytes.extend_from_slice(b"caf\xe9\n");

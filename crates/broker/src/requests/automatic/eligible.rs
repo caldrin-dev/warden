@@ -1,6 +1,7 @@
 //! Whether a pending request can be always approved, and if not, why. Every page and
 //! route that offers or makes a rule of a request asks here.
 
+use crate::launcher::words::{NO_RULE_UNSHOWN, hides_body};
 use crate::requests::{Destination, PendingView, RequestError, Requests};
 
 /// Why no rule can be made of a request to trust an app.
@@ -26,6 +27,9 @@ pub(crate) enum Eligibility {
     PasskeyOnly,
     /// A trusted app asks for it, and rules are for what agents ask for.
     AppCall,
+    /// A trusted app asks for it, and gave only the size and the hash of a part of it. A rule saved
+    /// with it would come with the approval of something that the owner did not see.
+    NotShown,
 }
 
 impl Eligibility {
@@ -41,14 +45,16 @@ impl Eligibility {
             )),
             Self::PasskeyOnly => Some(PASSKEY_ONLY.to_owned()),
             Self::AppCall => Some(NO_RULE_FOR_APPS.to_owned()),
+            Self::NotShown => Some(NO_RULE_UNSHOWN.to_owned()),
         }
     }
 
     /// The answer for `view`, on a broker with or without a passkey. One reason is given:
     /// first what enrolling a passkey would not change.
     pub(crate) fn of(view: &PendingView, has_passkey: bool) -> Self {
-        match view.destination {
+        match &view.destination {
             Destination::TrustedApp(_) => return Self::PasskeyOnly,
+            Destination::Call(held) if hides_body(held.call()) => return Self::NotShown,
             Destination::Call(_) => return Self::AppCall,
             Destination::Ssh(_)
             | Destination::Api(_)

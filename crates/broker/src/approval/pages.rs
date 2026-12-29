@@ -20,6 +20,7 @@ mod app_call;
 mod approve;
 pub(super) mod apps;
 mod call;
+pub(super) mod call_rule;
 pub(super) mod choose;
 mod commit_signing;
 pub(super) mod devices;

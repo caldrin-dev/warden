@@ -11,7 +11,7 @@ pub(super) const ADDRESS: &str = "build.example.com:22";
 
 const COMMAND: &str = "systemctl restart app && printf '%s\\n' \"done\"";
 
-fn ssh(command: &str, stdin: Shown) -> Call {
+pub(super) fn ssh(command: &str, stdin: Shown) -> Call {
     Call::Ssh {
         target: "build-host".parse().unwrap(),
         user: "deploy".parse().unwrap(),

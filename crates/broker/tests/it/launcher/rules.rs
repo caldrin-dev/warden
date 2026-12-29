@@ -29,6 +29,7 @@ mod endings;
 mod enrolled;
 mod forms;
 mod found;
+mod pages;
 mod race;
 mod reach;
 

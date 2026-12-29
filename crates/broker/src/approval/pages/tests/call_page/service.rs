@@ -29,7 +29,7 @@ fn modify() -> Call {
     service("POST", "/v1/incidents", "", Shown::of(BODY.as_bytes()))
 }
 
-fn unshown() -> Call {
+pub(super) fn unshown() -> Call {
     service("POST", "/v1/incidents", "", Shown::unshown(&[b'x'; 9_000]))
 }
 

@@ -16,7 +16,7 @@ use crate::api::launch::{AppCall, Reviews};
 use crate::approval::check_policy;
 use crate::approval::sets::check as check_in_set;
 use crate::approver::display::{Lines, NeedsPasskey, NoDisplay, display};
-use crate::launcher::words::{summary, told};
+use crate::launcher::words::{NO_RULE_UNSHOWN, summary, told};
 use crate::notify::doorbell;
 use crate::requests::automatic::Eligibility;
 
@@ -580,7 +580,9 @@ fn the_page_approves_one_call_and_no_rule() {
         if !name.starts_with("approve-") {
             continue;
         }
-        assert!(page.contains(no_rule), "{name}: {page}");
+        let is_unshown = name.contains("unshown");
+        assert_eq!(page.contains(no_rule), !is_unshown, "{name}: {page}");
+        assert_eq!(page.contains(NO_RULE_UNSHOWN), is_unshown, "{name}: {page}");
         assert!(page.contains("Approve once"), "{name}: {page}");
         for id in ["approve", "deny", "grant-window"] {
             assert!(
@@ -596,6 +598,40 @@ fn the_page_approves_one_call_and_no_rule() {
         }
         assert!(page.contains("match with the app<"), "{name}: {page}");
         assert!(!page.contains("agent"), "{name}: {page}");
+    }
+}
+
+/// What warden says itself that it does not show of a request of git, it checks. The launcher hid
+/// nothing there.
+#[test]
+fn no_rule_is_made_of_a_call_with_a_hidden_part() {
+    let hidden = || Shown::unshown(&[b'x'; 9_000]);
+    let graphql = |body| github("POST", "/graphql", "", "issues:write", body);
+    let unshown = [
+        issue(hidden()),
+        graphql(hidden()),
+        service::unshown(),
+        ssh::ssh("sh -s", hidden()),
+        commit::unshown(),
+    ];
+    let shown = [
+        issue(Shown::of(BODY.as_bytes())),
+        graphql(Shown::of(MUTATION.as_bytes())),
+        Call::Fetch {},
+        Call::PushRefs {},
+        push("topic/a", OLD),
+    ];
+    let shown = shown.into_iter().chain(service::calls());
+    let shown = shown.chain(ssh::calls()).chain(commit::calls());
+    for (calls, expected) in [
+        (Vec::from(unshown), Eligibility::NotShown),
+        (shown.collect(), Eligibility::AppCall),
+    ] {
+        for call in calls {
+            let action = call.action();
+            let found = Eligibility::of(&view(call), true);
+            assert_eq!(found, expected, "{action:?}");
+        }
     }
 }
 

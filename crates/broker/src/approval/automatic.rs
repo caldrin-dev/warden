@@ -263,6 +263,20 @@ pub(super) async fn for_request(
         Err(e @ RequestError::NotFound) => return no_page(&state, &token, e).await,
         Err(e) => return request_error(&e),
     };
+    match state.requests.rule_eligibility(&view).await {
+        Ok(Eligibility::NotShown) => {
+            let page = pages::call_rule::not_possible(&token);
+            return (StatusCode::BAD_REQUEST, page).into_response();
+        }
+        Ok(
+            Eligibility::Offered
+            | Eligibility::Partial
+            | Eligibility::NoPasskey
+            | Eligibility::PasskeyOnly
+            | Eligibility::AppCall,
+        ) => {}
+        Err(e) => return request_error(&e),
+    }
     let window = form.window.unwrap_or(view.request.window);
     let rule = RuleInput {
         reach: form.reach,
