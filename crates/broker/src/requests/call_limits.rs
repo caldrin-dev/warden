@@ -154,6 +154,10 @@ impl Places {
     /// Take a place for a call of `app` for its launch `generation`, beside the calls that are
     /// `taken`. Whoever asks at the same time sees it, so all of them together stay within the
     /// limits. A call that is just being stored can count twice for a moment.
+    ///
+    /// The stored calls were counted before this takes the lock. A call that was stored and gave its
+    /// place back in between counts in neither, so one more than the limit of a launch can have the
+    /// backend read. The transaction that stores a call still refuses that one.
     fn take(&self, (app, generation): (&Id, &Id), now: i64, taken: Taken) -> Result<Id, CallLimit> {
         let mut places = self.lock();
         let held = places.entry(app.clone()).or_default();

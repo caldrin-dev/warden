@@ -413,3 +413,24 @@ impl FromRequestParts<AppState> for AppLaunch {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::http::Request;
+
+    use super::*;
+
+    /// The route refuses a signed request before it gets here, so only this tells that the
+    /// credential itself is not taken beside a header of one.
+    #[test]
+    fn a_credential_beside_a_signing_header_is_not_shown() {
+        let random = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+        let request =
+            Request::builder().header(AUTHORIZATION, format!("{SCHEME} {PREFIX}{random}"));
+        let (mut parts, ()) = request.body(()).unwrap().into_parts();
+        assert!(shown(&parts).is_some());
+        let agent = "desk-app".parse().unwrap();
+        parts.headers.insert("warden-agent", agent);
+        assert!(shown(&parts).is_none());
+    }
+}

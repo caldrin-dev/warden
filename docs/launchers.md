@@ -225,8 +225,10 @@ calls together, with the same answer, before anything is read:
   registers them two at a time, or tries again after a `429`.
 - **4 of all apps at once**, in the same way.
 - **1,024 lookups of one app in 15 minutes**, also for registrations and calls that failed, or that the app gave up.
-  An app that asks for no calls and whose registrations work never meets this limit before that of 1,024
-  registrations. It is kept in memory, so a restart of warden begins it anew.
+  Calls and registrations share this count, and an app may ask for 128 new calls a minute: one that asks and
+  withdraws at that rate reaches it in 8 minutes, and can then register no session until lookups are older than
+  15 minutes. An app that asks for no calls and whose registrations work never meets this limit before that of
+  1,024 registrations. It is kept in memory, so a restart of warden begins it anew.
 
 ### The credential
 

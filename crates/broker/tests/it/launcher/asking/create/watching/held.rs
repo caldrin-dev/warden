@@ -42,6 +42,13 @@ async fn a_held_call_cannot_be_approved() {
 
     let display = show(&broker, &screen, &request).await;
     assert_eq!(display.status, StatusCode::BAD_REQUEST, "{}", display.body);
+    assert!(
+        display.body.contains("cannot be approved"),
+        "{}",
+        display.body
+    );
+    // A device gets no challenge without that display. The IDs of these two are made up, so they
+    // only show that the routes refuse what they never gave out.
     let digest = Digest::of(b"a display");
     let asked = json!({"device": Id::random(), "request": request, "window": "15m",
                        "scope": "once", "display": digest});
