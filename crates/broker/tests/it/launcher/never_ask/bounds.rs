@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use futures_util::future::join_all;
-use tokio::time::advance;
+use tokio::time::{Instant, advance};
 use warden_broker::load::{CHECKS_PER_APP, LOOKUP_WINDOW, RECENT_LOOKUPS};
 use warden_broker::requests::Clock as _;
 use warden_broker_proto::launch::call::{CheckedCall, RefusedCall};
@@ -192,6 +192,7 @@ async fn a_check_that_takes_20_seconds_in_all_is_given_up() {
         let reads = broker.backend.policy_reads();
         let first = broker.backend.hold_policy_reads();
         let still = StillClock::new();
+        let asked = Instant::now();
         let slowly = async {
             until_read(&broker, reads + 1).await;
             let second = broker.backend.hold_policy_reads();
@@ -205,6 +206,8 @@ async fn a_check_that_takes_20_seconds_in_all_is_given_up() {
         };
         let (answer, held) = tokio::join!(app.post(CHECK, &body), slowly);
         refused(&answer, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+        // The second read alone would be given up 35 seconds after the check began.
+        assert!(asked.elapsed() < Duration::from_secs(35));
         drop(held);
     }
     // All places are free again.

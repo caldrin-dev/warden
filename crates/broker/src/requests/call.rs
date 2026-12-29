@@ -217,6 +217,15 @@ impl Requests {
         {
             Err(NotAsked::Failed(e)) => e,
             Ok(Decided::Refused { reason }) => {
+                // The same call may have been asked for at the same time and have taken the last use
+                // of the rule, or the nonce may name another one by now.
+                let found = match reason {
+                    RefusedCall::NoRule => self.asked_before(&app.id, &again).await?,
+                    RefusedCall::NotEnrolled => None,
+                };
+                if let Some(found) = found {
+                    return Ok(found);
+                }
                 self.record_refused_call(&app, Refused::because(reason))
                     .await;
                 return Ok(Decided::Refused { reason });
