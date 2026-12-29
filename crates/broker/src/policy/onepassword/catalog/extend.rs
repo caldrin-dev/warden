@@ -26,7 +26,7 @@ fn refuse<T>(why: impl Into<String>) -> Result<T, Refused> {
 }
 
 /// The entry `id` in messages. A name can hold anything but control characters.
-fn shown(id: &str, entry: &Entry) -> String {
+pub(super) fn shown(id: &str, entry: &Entry) -> String {
     format!(
         "\"{}\" ({}, item {id})",
         entry.name.escape_debug(),
@@ -183,6 +183,16 @@ fn check_issuer(
     Ok(())
 }
 
+/// A policy field of an entry for the operator to read, a CA as its fingerprints.
+pub(super) fn policy_line(label: &str, value: &str) -> Result<String, String> {
+    if label != "ca_pem" {
+        return Ok(format!("{label}: {}", value.escape_debug()));
+    }
+    let found = crate::ca_fingerprints(value).map_err(|why| format!("`ca_pem` {why}"))?;
+    let found = found.join(", ");
+    Ok(format!("ca_pem, SHA-256 of each certificate: {found}"))
+}
+
 /// Everything that the catalog records of the entry `id`, and what it brings, for the operator
 /// to review. `signer` is the ID of the issuer's key.
 fn described(id: &str, entry: &Entry, signer: Option<&str>) -> Result<String, Refused> {
@@ -207,13 +217,9 @@ fn described(id: &str, entry: &Entry, signer: Option<&str>) -> Result<String, Re
         format!("1Password item: {id}, in vault {}", entry.vault),
     ];
     for (label, value) in &entry.policy {
-        lines.push(if label == "ca_pem" {
-            let found = crate::ca_fingerprints(value)
-                .map_err(|why| Refused(format!("{}: `ca_pem` {why}", shown(id, entry))))?;
-            format!("ca_pem, SHA-256 of each certificate: {}", found.join(", "))
-        } else {
-            format!("{label}: {}", value.escape_debug())
-        });
+        let line = policy_line(label, value)
+            .map_err(|why| Refused(format!("{}: {why}", shown(id, entry))))?;
+        lines.push(line);
     }
     for (slot, (field, _)) in &entry.slots {
         lines.push(format!("{slot}: the value of field {field}"));

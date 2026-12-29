@@ -54,7 +54,9 @@ pub use github_app::{
 pub(crate) use github_app::{MIN_MODULUS_BYTES, parse_rsa_key, rsa_key_digest};
 pub use listing::Listing;
 pub use local::{LocalBackend, LocalProbe};
-pub use onepassword::{AwsKey, AwsTarget, CaProbe, ItemsProbe, OnePasswordConnect, VaultProbe};
+pub use onepassword::{
+    AwsKey, AwsTarget, CaProbe, ItemsProbe, OnePasswordConnect, Removal, VaultProbe,
+};
 pub use release_app::{ReleaseAppKey, ReleaseAppProbe};
 pub use release_signing::{ManifestSpec, ReleaseSigningKey, ReleaseSigningProbe, check_distinct};
 pub(crate) use release_signing::{TAG_NAMESPACE, Tagger};

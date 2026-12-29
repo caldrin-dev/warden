@@ -1,0 +1,238 @@
+//! A deployment with an approved catalog, for the offline changes of it with the real binary.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::process::Output;
+
+use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
+use serde_json::{Value, json};
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::own_database::OwnDatabase;
+
+const TOKEN: &str = "connect-token-do-not-leak-0123456789";
+pub(crate) const SECRET: &str = "synthetic-credential-value";
+const CA: &str = include_str!("../../fixtures/throwaway-test-only-ca.pem");
+
+pub(crate) fn rsa() -> String {
+    let key = KeyPair::generate_for(&PKCS_RSA_SHA256).unwrap();
+    key.serialize_pem()
+}
+
+pub(crate) fn item(id: &str, tag: &str, title: &str, fields: &[(&str, &str, &str)]) -> Value {
+    let fields: Vec<_> = fields
+        .iter()
+        .map(|(id, label, value)| {
+            let secret = ["credential", "jwt_key", "identity_pem", "private_key"];
+            let kind = if secret.contains(label) {
+                "CONCEALED"
+            } else {
+                "STRING"
+            };
+            json!({"id": id, "label": label, "type": kind, "value": value})
+        })
+        .collect();
+    json!({
+        "id": id, "title": title, "tags": [tag], "version": 1, "vault": {"id": "vault1"},
+        "urls": [{"href": "https://api.example.com"}], "fields": fields,
+    })
+}
+
+pub(crate) fn nomad(id: &str, name: &str, key: &str) -> Value {
+    let tls = KeyPair::generate().unwrap();
+    let cert = CertificateParams::new(vec!["broker.example".to_owned()])
+        .unwrap()
+        .self_signed(&tls)
+        .unwrap();
+    let identity = format!("{}{}", cert.pem(), tls.serialize_pem());
+    let (tls_field, key_field) = (format!("tls{name}"), format!("jwt{name}"));
+    let fields = [
+        ("a", "origin", "https://cluster.example:4646"),
+        ("b", "ca_pem", CA),
+        ("c", "auth_method", name),
+        ("d", "audience", name),
+        ("e", "mode", "management"),
+        (&tls_field, "identity_pem", &identity),
+        (&key_field, "jwt_key", key),
+    ];
+    item(id, "warden:nomad", name, &fields)
+}
+
+fn app(id: &str, tag: &str, app_id: &str) -> Value {
+    let (key, key_field) = (rsa(), format!("key{id}"));
+    let mut fields = vec![
+        ("a", "app_id", app_id),
+        (key_field.as_str(), "private_key", key.as_str()),
+    ];
+    if tag == "warden:github-app" {
+        fields.push(("b", "installation_id", "7"));
+    }
+    item(id, tag, id, &fields)
+}
+
+/// The entry of a catalog document for `item`.
+pub(crate) fn entry(item: &Value) -> Value {
+    let (mut policy, mut slots) = (json!({}), json!({}));
+    for field in item["fields"].as_array().unwrap() {
+        let label = field["label"].as_str().unwrap();
+        if field["type"] == "CONCEALED" {
+            slots[label] = json!([field["id"], "CONCEALED"]);
+        } else {
+            policy[label] = field["value"].clone();
+        }
+    }
+    json!({
+        "vault": "vault1", "name": item["title"], "kind": item["tags"][0],
+        "policy": policy, "slots": slots,
+    })
+}
+
+pub(crate) fn said(output: &Output) -> String {
+    let said = [&output.stdout[..], &output.stderr[..]].concat();
+    let said = String::from_utf8(said).unwrap();
+    assert!(
+        !said.contains("PRIVATE KEY") && !said.contains(SECRET),
+        "{said}"
+    );
+    said
+}
+
+pub(crate) fn revision(output: &Output) -> String {
+    let said = said(output);
+    assert!(output.status.success(), "{said}");
+    let found = said
+        .lines()
+        .find_map(|line| line.strip_prefix("revision "))
+        .unwrap();
+    found.to_owned()
+}
+
+/// A deployment whose approved catalog holds the API secret `home-api` (item `api1`), a
+/// cluster and both kinds of GitHub App, and whatever more it was made with.
+pub(crate) struct Deployment {
+    pub(crate) server: MockServer,
+    pub(crate) database: OwnDatabase,
+    pub(crate) setting: String,
+    pub(crate) pin: String,
+    /// The approved catalog, as a document.
+    pub(crate) document: Value,
+    /// The items of the approved catalog, by ID.
+    pub(crate) items: BTreeMap<String, Value>,
+    /// The cluster's signing key.
+    pub(crate) cluster_key: String,
+    folder: tempfile::TempDir,
+}
+
+impl Deployment {
+    pub(crate) async fn with(more: &[Value]) -> Self {
+        let cluster_key = rsa();
+        let api = item(
+            "api1",
+            "warden:api-secret",
+            "home-api",
+            &[("f1", "credential", SECRET)],
+        );
+        let mut items = vec![
+            api,
+            nomad("nomad1", "manager", &cluster_key),
+            app("app1", "warden:github-app", "123456"),
+            app("app2", "warden:github-release-app", "654321"),
+        ];
+        items.extend_from_slice(more);
+        let server = MockServer::start().await;
+        for (at, body) in [
+            ("/v1/vaults", json!([{"id": "vault1", "name": "Warden"}])),
+            ("/v1/vaults/vault1/items", json!(items)),
+        ] {
+            Mock::given(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        let database = OwnDatabase::new().await;
+        let mut made = Self {
+            server,
+            database,
+            setting: String::new(),
+            pin: String::new(),
+            document: json!({"version": 1, "entries": {}}),
+            items: BTreeMap::new(),
+            cluster_key,
+            folder: tempfile::tempdir().unwrap(),
+        };
+        for item in &items {
+            made.hold(item).await;
+            let id = item["id"].as_str().unwrap();
+            made.document["entries"][id] = entry(item);
+            if item["tags"][0] == "warden:api-secret" {
+                made.document["entries"][id]["policy"]["origin"] = json!("https://api.example.com");
+            }
+            made.items.insert(id.to_owned(), item.clone());
+        }
+
+        let output = made.database.run(&[], &["init-database"]);
+        let setting = said(&output);
+        assert!(output.status.success(), "{setting}");
+        let setting = setting.trim_end().strip_prefix("WARDEN_DEPLOYMENT=");
+        setting.unwrap().clone_into(&mut made.setting);
+        made.pin = revision(&made.run(&["stage-catalog", "--commit"]));
+        let schema = made.setting.split_once(':').unwrap().0;
+        sqlx::query("SELECT set_config('search_path', $1, false)")
+            .bind(schema)
+            .execute(&made.database.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE broker_identity SET catalog = $1")
+            .bind(&made.pin)
+            .execute(&made.database.pool)
+            .await
+            .unwrap();
+        made
+    }
+
+    /// Have Connect hold `item`, which its list does not name.
+    pub(crate) async fn hold(&self, item: &Value) {
+        let at = format!("/v1/vaults/vault1/items/{}", item["id"].as_str().unwrap());
+        Mock::given(path(at))
+            .respond_with(ResponseTemplate::new(200).set_body_json(item))
+            .mount(&self.server)
+            .await;
+    }
+
+    pub(crate) fn run(&self, args: &[&str]) -> Output {
+        let url = self.server.uri();
+        let mut settings = vec![
+            ("WARDEN_OP_CONNECT_URL", url.as_str()),
+            ("WARDEN_OP_CONNECT_TOKEN", TOKEN),
+            ("WARDEN_DEPLOYMENT", &self.setting),
+        ];
+        if !self.pin.is_empty() {
+            settings.push(("WARDEN_CATALOG_REVISION", &self.pin));
+        }
+        self.database.run(&settings, args)
+    }
+
+    /// Run `stage-catalog` with `more` on the approved catalog with `added`.
+    pub(crate) fn stage(&self, added: &[&Value], more: &[&str]) -> Output {
+        let mut document = self.document.clone();
+        for item in added {
+            document["entries"][item["id"].as_str().unwrap()] = entry(item);
+        }
+        let file = self.folder.path().join("catalog.json");
+        fs::write(&file, document.to_string()).unwrap();
+        let file = file.display().to_string();
+        self.run(&[&["stage-catalog", "--from", &file], more].concat())
+    }
+
+    pub(crate) fn extend(&self, added: &[&Value], more: &[&str]) -> Output {
+        self.stage(added, &[&["--extend", &self.pin], more].concat())
+    }
+
+    pub(crate) async fn pinned(&self) -> String {
+        sqlx::query_scalar("SELECT catalog FROM broker_identity")
+            .fetch_one(&self.database.pool)
+            .await
+            .unwrap()
+    }
+}

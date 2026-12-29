@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-29, removing API secrets from a pinned catalog.** The offline catalog operator has a third change,
+`stage-catalog --remove`, beside `--replace` and `--extend`. It takes API secrets out while the broker is stopped,
+ends the saved rules and live grants that name them and records each ending in the audit log. It refuses while
+anything else in force names one, or while a row that could name one cannot be read. It only ends access: it adds
+no entry and changes none. The removed items are never read. See [the threat
+model](threat-model.md#removing-from-the-catalog). No rating changes.
+
 **2026-12-28, the owner decides a launcher's call.** The call of a trusted app with the role `launcher` can now be
 approved: with the passkey on its page, or on an approver device for a call whose body the device can show in full. It is
 one call, once: no window and no rule, good for 5 minutes, and sooner over when its launch ends, the owner revokes it, the

@@ -12,6 +12,7 @@ mod catalogue;
 pub mod cli;
 pub(crate) mod intent;
 mod limit;
+pub(crate) use limit::names as limit_names;
 mod profile;
 pub(crate) mod requests;
 pub(crate) mod run;

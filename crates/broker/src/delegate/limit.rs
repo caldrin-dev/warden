@@ -188,6 +188,29 @@ fn parse(input: &[u8]) -> Option<Vec<Scope>> {
     Some(policy)
 }
 
+/// The catalog entries that the stored limits `raw` name, or `None` if they cannot be read.
+pub(crate) fn names(raw: &str) -> Option<Vec<String>> {
+    let named = |permission: Permission| match permission {
+        Permission::Aws { target, .. }
+        | Permission::NomadAcl { target, .. }
+        | Permission::Ssh { target, .. } => Some(target.to_string()),
+        Permission::Nomad { request } => Some(request.target.to_string()),
+        Permission::Api { secret, .. } => Some(secret.to_string()),
+        Permission::GithubRest { .. }
+        | Permission::Github { .. }
+        | Permission::Fetch {}
+        | Permission::Push { .. }
+        | Permission::Commit {} => None,
+    };
+    let scopes = parse(raw.as_bytes())?;
+    Some(
+        scopes
+            .into_iter()
+            .filter_map(|scope| named(scope.permission))
+            .collect(),
+    )
+}
+
 /// Replace the named controller's ceiling and invalidate all of its active
 /// operations in a single transaction. Input is a JSON list. An empty list
 /// disables the controller. This function has no HTTP route.

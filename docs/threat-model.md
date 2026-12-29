@@ -1558,6 +1558,32 @@ that the published files do not list, but not if the files were written after th
 can change the issuer's key or its published files can pose as warden to every service that trusts it, and the
 preview says so.
 
+## Removing from the catalog
+
+[`stage-catalog --remove`](postgres.md#removing-from-a-pinned-catalog) takes API secrets out while approvals
+for other entries stay in force. It only ends access:
+
+- **Every other entry stays exactly as it was**, with its credential bindings. Only the rows of the named
+  items are deleted, and the catalog that is read back must be the approved one without them.
+- **Removing cannot redirect a name.** A name can be looked up among entries of several kinds, so removing
+  an API secret could bring a Nomad target of the same name to life for old rules. The command refuses while
+  an entry that stays has the removed one's name in any case.
+- **Nothing in force names a removed secret afterwards.** Saved rules and live grants that name it, in any
+  role, end in the same transaction. The command refuses while a waiting request, a request of a native
+  controller, the limits of a delegate, a device's read access or a launcher row names it, and while any row
+  that could name it cannot be read. What has ended already gives nothing again.
+- **So a later entry with the same name or item ID meets nothing old.** This matters because the digest of
+  an API destination does not cover the item or its credential: an old rule would fit a new item with the
+  same name and settings.
+- **The other kinds are refused.** A live SSH grant does not name its target and an issued certificate works
+  until it ends. warden can still have identities to delete at a tailnet. Launches and approved calls lead to
+  Nomad targets. Grants and rules name a GitHub repository or a signing key rather than the entry, and other
+  entries need the issuer and source keys.
+
+A device's read access has no way to be ended on its own that the audit log would record, so a device that
+reads with a removed secret has to be revoked first. As for `--extend`, the operator is trusted: they read
+the preview, and choose what is removed.
+
 ## Calls to Tailscale
 
 warden [sends each approved call](proxy-operation.md#how-a-call-to-tailscale-is-sent) with the token of a *child*
