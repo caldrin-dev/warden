@@ -66,7 +66,7 @@ pub(super) async fn nothing_approved(broker: &TestBroker, what: &str) {
     assert_eq!(approvals(broker).await, Vec::<Value>::new(), "{what}");
 }
 
-async fn remove(broker: &TestBroker, role: Option<AppRole>) {
+pub(super) async fn remove(broker: &TestBroker, role: Option<AppRole>) {
     let (name, now) = ("desk-app".parse().unwrap(), broker.clock.now());
     let pool = &broker.state().pool;
     remove_app(pool, &name, role, now).await.unwrap();

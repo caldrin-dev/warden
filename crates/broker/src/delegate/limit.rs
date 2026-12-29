@@ -17,8 +17,9 @@ use crate::AppState;
 use crate::audit::Log;
 use crate::audit::{AuditEvent, AuditLog};
 use crate::launcher::enrolment;
-use crate::policy::{GithubAppKey, GithubPermissionPolicy};
+use crate::policy::GithubAppKey;
 use crate::requests::{StoredEntries, begin, commit_recorded, revocation::commit_ending};
+use crate::upstream::github;
 pub use convert::{LeftOut, from_delegate};
 pub(super) use provider::preview;
 
@@ -528,14 +529,6 @@ pub(super) async fn app_for(
     intent: &Intent,
 ) -> Result<(GithubAppKey, PermissionSet), Failure> {
     let right = github_right(&intent.action).ok_or(Failure::Denied)?;
-    let wanted = PermissionSet::parse(right).map_err(|_| Failure::Denied)?;
-    let allowed = |limits: &GithubPermissionPolicy| {
-        limits.permits_all(&wanted) && wanted.sensitive().next().is_none()
-    };
-    let app = state
-        .backend
-        .github_app_if(intent.repository.owner(), &allowed)
-        .await?
-        .ok_or(Failure::Denied)?;
-    Ok((app, wanted))
+    let app = github::app_for(state, &intent.repository, right).await?;
+    app.ok_or(Failure::Denied)
 }

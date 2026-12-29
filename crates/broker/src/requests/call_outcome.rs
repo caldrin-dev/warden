@@ -10,6 +10,12 @@ use warden_broker_proto::operation::OperationAccess;
 use super::RequestError;
 use crate::operation::EndedBy;
 
+/// What History and the app say of a call of the app that was never sent, though warden's own login
+/// did not fail.
+pub(crate) const NOT_PREPARED: &str = "Not sent: one of warden's checks refused the call, or \
+                                       warden could not prepare it. Nothing was changed, and you \
+                                       can ask again.";
+
 /// What the words about an outcome say of the call.
 struct Called<'a> {
     provider: &'a str,
@@ -48,6 +54,9 @@ pub(crate) enum Sent {
     /// Its approval was used, and warden could not log in to the provider, which gave this HTTP
     /// status if it gave one.
     Refused(Option<u16>),
+    /// Its approval was used, and one of warden's checks refused the call, or warden could not
+    /// prepare it.
+    NotPrepared,
     /// The provider answered with this HTTP status.
     Answered(u16),
 }
@@ -69,6 +78,9 @@ impl Sent {
             (Some(status), _) => http(status).map(Self::Answered),
             (None, "revoked") if ended_by == Some(EndedBy::LoginRefused.as_str()) => {
                 login.map(http).transpose().map(Self::Refused)
+            }
+            (None, "revoked") if ended_by == Some(EndedBy::NotPrepared.as_str()) => {
+                Ok(Self::NotPrepared)
             }
             (None, "approved" | "revoked") => Ok(Self::No),
             (None, "consumed") => Ok(Self::Unanswered),
@@ -188,6 +200,8 @@ impl CallOutcome {
                 ),
                 None => (call.not_sent)(status),
             },
+            // No step of a deployment ends so.
+            (Sent::NotPrepared, _) | (_, Sent::NotPrepared) => NOT_PREPARED.to_owned(),
             (_, Sent::Refused(status)) => format!("Registration: {}", not_sent(provider, status)),
             (_, Sent::Unanswered) => unanswered("Registration"),
             (_, Sent::Answered(status)) => match (refusal(provider, status), self.reads) {

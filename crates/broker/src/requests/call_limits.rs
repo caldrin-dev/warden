@@ -14,9 +14,11 @@
 //! the transaction that stores a call, so calls that are asked for at once cannot slip past them.
 //!
 //! A refused call stores nothing and rings nobody. Of the refusals of one app, the audit log gets
-//! the first in a minute, and the count of the rest once the minute is over.
+//! the first in a minute, and the count of the rest once the minute is over. Bytes that do not make
+//! an approved call are counted the same way, apart from those.
 
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sqlx::{PgConnection, Row as _};
@@ -271,6 +273,7 @@ pub(super) struct Refused {
     room: u64,
     lookups: u64,
     rate: u64,
+    mismatched: u64,
 }
 
 impl Refused {
@@ -280,6 +283,13 @@ impl Refused {
         room: 0,
         lookups: 0,
         rate: 0,
+        mismatched: 0,
+    };
+
+    /// Bytes handed over that do not make the approved call.
+    const MISMATCHED: Self = Self {
+        mismatched: 1,
+        ..Self::NONE
     };
 
     /// A call that the project may not ask for.
@@ -307,14 +317,19 @@ impl Tally for Refused {
         self.room = self.room.saturating_add(other.room);
         self.lookups = self.lookups.saturating_add(other.lookups);
         self.rate = self.rate.saturating_add(other.rate);
+        self.mismatched = self.mismatched.saturating_add(other.mismatched);
     }
 }
 
 /// An app, as the entries for its refusals name it.
 type Named = (Id, AppName);
 
-/// The limiter of the entries for refused calls of apps.
-pub(super) type CallRefusals = Arc<Throttle<Named, Refused>>;
+/// The limiters of the entries for what apps were refused: of the calls that they asked for, and
+/// of bytes that they handed over for an approved one.
+pub(super) struct CallRefusals {
+    asked: Arc<Throttle<Named, Refused>>,
+    handed_over: Arc<Throttle<Named, Refused>>,
+}
 
 fn entry((app_id, app): Named, refused: Refused) -> AuditEvent {
     AuditEvent::CallsRefused(CallsRefused {
@@ -325,17 +340,22 @@ fn entry((app_id, app): Named, refused: Refused) -> AuditEvent {
         room: refused.room,
         lookups: refused.lookups,
         rate: refused.rate,
+        mismatched: NonZeroU64::new(refused.mismatched),
     })
 }
 
-/// A [`CallRefusals`] whose counts are written with those of `throttles`.
-pub(super) fn refusals(throttles: &AuditThrottles) -> CallRefusals {
+/// [`CallRefusals`] whose counts are written with those of `throttles`.
+pub(super) fn refusals(throttles: &AuditThrottles) -> Arc<CallRefusals> {
     let one_a_minute = Allowance {
         per_key: 1,
         overall: None,
     };
     let what = "a refused call of a trusted app";
-    throttles.throttle(what, one_a_minute, Summary::PerKey(entry))
+    let limiter = || throttles.throttle(what, one_a_minute, Summary::PerKey(entry));
+    Arc::new(CallRefusals {
+        asked: limiter(),
+        handed_over: limiter(),
+    })
 }
 
 impl Requests {
@@ -361,6 +381,20 @@ impl Requests {
         })
     }
 
+    /// Record that `app` handed over bytes that do not make the call that was approved, and say
+    /// whether to log that. An approval outlives such bytes, so its app can hand them over for as
+    /// long as it lasts. These are counted apart from the calls that were refused, which cannot
+    /// then keep the first of a minute from the log.
+    pub(crate) async fn record_mismatched_call(&self, app: &ActingApp) -> bool {
+        let named = (app.id.clone(), app.name.clone());
+        let event = entry(named.clone(), Refused::MISMATCHED);
+        let now = self.clock.now();
+        self.call_refusals
+            .handed_over
+            .record(&self.audit, &named, now, Refused::MISMATCHED, event)
+            .await
+    }
+
     /// Record that a call of `app` was refused. That cannot change the outcome.
     pub(super) async fn record_refused_call(&self, app: &ActingApp, refused: Refused) {
         let named = (app.id.clone(), app.name.clone());
@@ -368,6 +402,7 @@ impl Requests {
         let now = self.clock.now();
         let is_written = self
             .call_refusals
+            .asked
             .record(&self.audit, &named, now, refused, event)
             .await;
         // As often as the entries, so that refused calls cannot fill the server's log either.
@@ -466,6 +501,7 @@ mod tests {
             (Refused::by(CallLimit::Held), 3),
             (Refused::by(CallLimit::Lookups(LookupsFull::App)), 4),
             (Refused::by(CallLimit::Rate), 5),
+            (Refused::MISMATCHED, 6),
         ] {
             for _ in 0..times {
                 all.add(refused);
@@ -477,6 +513,7 @@ mod tests {
             room: 3,
             lookups: 4,
             rate: 5,
+            mismatched: 6,
         };
         assert_eq!(all, expected);
     }

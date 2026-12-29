@@ -10,8 +10,10 @@ use super::{TestBroker, TestResponse, TrustedAppKey};
 use crate::launcher::configure;
 
 mod call;
+mod spend;
 
 pub use call::{TestCall, github_payload};
+pub use spend::HandedOver;
 
 /// The agent that asks to trust the apps.
 const ASKING: &str = "build-agent";

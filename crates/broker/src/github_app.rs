@@ -199,6 +199,22 @@ pub enum MintError {
     WrongScope,
 }
 
+impl MintError {
+    /// The HTTP status by which GitHub refused, if it did.
+    pub(crate) const fn status(&self) -> Option<u16> {
+        match self {
+            Self::Refused(status) => Some(*status),
+            Self::NotAccessible => Some(INACCESSIBLE_STATUS),
+            Self::Key
+            | Self::Unreachable
+            | Self::Malformed
+            | Self::TooLarge
+            | Self::Compressed
+            | Self::WrongScope => None,
+        }
+    }
+}
+
 impl From<Failure> for MintError {
     fn from(failure: Failure) -> Self {
         match failure {

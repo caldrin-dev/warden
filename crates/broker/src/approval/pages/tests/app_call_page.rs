@@ -12,6 +12,7 @@ use super::{
 };
 use crate::operation::EndedBy;
 use crate::requests::NOT_HELD;
+use crate::requests::call_outcome::{CallOutcome, Sent};
 use crate::requests::history::Details;
 use crate::requests::{ActiveOperation, ActiveOperations, ApprovedCall, Ended, OperationState};
 
@@ -112,6 +113,46 @@ fn past(access: CallAccess, goal: Goal, status: &str, ended: Option<EndedBy>) ->
     }
 }
 
+/// An approved call whose approval was used, after which nothing more can happen to it.
+fn used(sent: Sent) -> HistoryEntry {
+    let mut entry = past(short(), goal(WHY), "approved", None);
+    entry.details.call = Some(CallOutcome {
+        sent,
+        ..operation_fixtures::ANSWERED
+    });
+    entry
+}
+
+/// A call that was completed, one that was never sent and one that nobody knows of, with the words
+/// that History has for each.
+fn outcomes() -> [(HistoryEntry, &'static str); 3] {
+    [
+        (used(Sent::Answered(200)), "Completed"),
+        (
+            used(Sent::Refused(Some(422))),
+            "Not sent: GitHub refused warden's own login (422). Nothing was changed, and you can \
+             ask again.",
+        ),
+        (
+            used(Sent::Unanswered),
+            "Call outcome unknown: it may have been carried out",
+        ),
+    ]
+}
+
+/// An approved call that was not sent before the device that approved it was removed. Nothing in the
+/// record of the call says when that was.
+fn without_approver() -> HistoryEntry {
+    let mut entry = past(short(), goal(WHY), "revoked", None);
+    entry.details.call = Some(CallOutcome {
+        sent: Sent::No,
+        ..operation_fixtures::ANSWERED
+    });
+    entry.details.grant_expires = Some(NOW + 240);
+    entry.details.revoked_by = Some(EndedBy::ApproverRemoved.as_str().to_owned());
+    entry
+}
+
 fn access(access: CallAccess, goal: Goal) -> Html {
     let calls = ActiveOperations {
         readable: vec![approved(access, goal)],
@@ -156,6 +197,20 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ("history-app-call-cancelled", of(3)),
         ("history-app-call-expired", of(4)),
         (
+            "history-app-call-outcomes",
+            history(&outcomes().map(|(entry, _)| entry), &hosts),
+        ),
+        (
+            "history-app-call-ended",
+            history(
+                &[
+                    without_approver(),
+                    past(short(), goal(WHY), "cancelled", Some(EndedBy::NonceUsed)),
+                ],
+                &hosts,
+            ),
+        ),
+        (
             "history-app-call-long",
             history(&[past(long(), long_goal(), "approved", None)], &hosts),
         ),
@@ -183,6 +238,35 @@ fn history_says_that_a_call_is_of_an_app_and_of_which_session() {
         let label = format!(r#"data-label="{label}""#);
         assert!(!row.contains(&label), "{label}: {row}");
     }
+}
+
+/// A call of an app says what became of it in the words for the call of an agent.
+#[test]
+fn history_says_what_became_of_a_used_call_of_an_app() {
+    for (entry, words) in outcomes() {
+        let html = history(&[entry], &LinkHosts::default()).into_string();
+        for said in [
+            r#"<span class="chip">Approved</span>"#.to_owned(),
+            format!("<span>{words}</span>"),
+            "Session (from the launcher)".to_owned(),
+        ] {
+            assert_eq!(html.matches(&said).count(), 1, "{said}: {html}");
+        }
+    }
+}
+
+/// It does not say that the approval goes on until its time is over.
+#[test]
+fn history_names_what_ended_an_approval_without_a_time() {
+    let html = history(&[without_approver()], &LinkHosts::default()).into_string();
+    for said in [
+        r#"<span class="chip">Approved</span>"#,
+        "<span>Never sent</span>",
+        "<span>Revoked · approver removed</span>",
+    ] {
+        assert_eq!(html.matches(said).count(), 1, "{said}: {html}");
+    }
+    assert!(!html.contains("Expires "), "{html}");
 }
 
 /// Only the body of a GraphQL call shows which permissions it needs, and none of these pages has

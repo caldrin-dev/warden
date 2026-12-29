@@ -11,6 +11,7 @@ mod at_once;
 mod changed;
 mod decided;
 mod device;
+mod spending;
 
 /// What the owner is told who begins to approve a request that does not wait.
 const NOT_PENDING: &str = "this request is no longer pending, or a newer link replaced this one";

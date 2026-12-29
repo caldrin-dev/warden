@@ -3,9 +3,9 @@
 use sqlx::PgPool;
 
 use super::{
-    APP_LAUNCHES, BrokerLease, ENROLMENT, GIVING, LAUNCH_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server,
-    UNDO_CHILDREN, UNDO_DEVICES, undo_app_launches, undo_enrolment, undo_launch_calls,
-    with_database,
+    APP_LAUNCHES, BrokerLease, ENROLMENT, GIVING, LAUNCH_CALL_USES, LAUNCH_CALLS, NOT_FIRST,
+    REMOVE_PASSKEY, Server, UNDO_CHILDREN, UNDO_DEVICES, undo_app_launches, undo_enrolment,
+    undo_launch_call_uses, undo_launch_calls, with_database,
 };
 use crate::native::nomad::exchange::launch::Fixture;
 use crate::native::nomad::exchange::launch::rules::{always, asked, call, proposal};
@@ -38,6 +38,7 @@ fn without_0018_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(ENROLMENT);
     server.change(APP_LAUNCHES);
     server.change(LAUNCH_CALLS);
+    server.change(LAUNCH_CALL_USES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -76,6 +77,7 @@ fn applying_0018_leaves_what_a_new_database_has() {
     earlier.change(ENROLMENT);
     earlier.change(APP_LAUNCHES);
     earlier.change(LAUNCH_CALLS);
+    earlier.change(LAUNCH_CALL_USES);
     assert_eq!(earlier.schema(), new);
     for line in [
         "proxy_launcher_policy_launcher_app_fkey FOREIGN KEY",
@@ -131,6 +133,10 @@ async fn migration_0018_keeps_the_policies_and_rules_of_warden_launch() {
     assert_eq!(of_launches(&pool).await, before);
     sqlx::raw_sql(APP_LAUNCHES).execute(&pool).await.unwrap();
     sqlx::raw_sql(LAUNCH_CALLS).execute(&pool).await.unwrap();
+    sqlx::raw_sql(LAUNCH_CALL_USES)
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(asked(&f, "create", &list).await, "approved");
 }
 

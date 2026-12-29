@@ -8,7 +8,9 @@ use warden_broker::testkit::{TestBroker, TrustedAppKey, hold_write_lock};
 use warden_broker_proto::{AppRole, Window};
 
 mod asking;
+mod endings;
 mod enrolment;
+mod github;
 mod kinds;
 mod launches;
 mod ledger;

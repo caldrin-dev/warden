@@ -58,8 +58,8 @@ fn call_ends(call: &UnreadableOperation) -> Html {
     }
 }
 
-/// What ends the pending `request`, whose id is damaged. Removing a trusted app ends its requests
-/// by the launch that they name, which cannot be read here.
+/// What ends the pending `request`, whose id is damaged. That of a trusted app gives nothing and is
+/// over soon, so nobody has to remove the app for it, though that ends it too.
 fn request_ends(request: &UnreadableRequest) -> Html {
     if request.is_app {
         return html! {

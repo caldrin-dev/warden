@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use sqlx::Row as _;
 use warden_broker_proto::launch;
-use warden_broker_proto::launch::call::CallStatus;
-use warden_broker_proto::operation::Principal;
-use warden_broker_proto::{Ended, Id};
+use warden_broker_proto::launch::call::{CallAccess, CallStatus};
+use warden_broker_proto::operation::{Operation, Principal};
+use warden_broker_proto::{Access, CreateRequest, Ended, Id};
 
 use super::grants::access_field;
 use super::operation::{slot, status_unless_approved};
@@ -80,6 +80,42 @@ impl Requests {
             expires_at: row.try_get("expires_at")?,
             live_until: row.try_get("live_until")?,
         })
+    }
+
+    /// The operation of `call` and what its request stores of it, once the owner approved it: also
+    /// if that approval is used or over. `None` if the owner did not approve it.
+    ///
+    /// # Errors
+    /// Those of [`Self::request_of_call`], and [`RequestError::Corrupt`].
+    pub(crate) async fn operation_of_call(
+        &self,
+        call: &NamedCall,
+    ) -> Result<Option<(Operation, CallAccess)>, RequestError> {
+        let found = self.find_call(call).await?;
+        let row = sqlx::query(
+            "SELECT o.envelope, r.body FROM proxy_operations o JOIN requests r ON r.id = o.request_id
+             WHERE r.id = $1 AND o.operation = $2 AND o.principal = $3 AND o.generation = $4",
+        )
+        .bind(found.request.as_str())
+        .bind(call.operation.as_str())
+        .bind(call.asker())
+        .bind(call.generation.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let corrupt = || RequestError::Corrupt("an approved call cannot be read".to_owned());
+        let op = Operation::decode(row.try_get("envelope")?).map_err(|_| corrupt())?;
+        // What serde says can have a part of the request in it.
+        let request = serde_json::from_str(row.try_get("body")?).map_err(|_| corrupt())?;
+        match request {
+            CreateRequest {
+                access: Access::Call(access),
+                ..
+            } => Ok(Some((op, *access))),
+            _ => Err(corrupt()),
+        }
     }
 
     /// Where `call` stands: at once if it does not wait for the owner, else after a change or after

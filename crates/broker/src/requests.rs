@@ -359,7 +359,7 @@ pub struct Requests {
     /// The places that calls of trusted apps hold until they are stored.
     call_places: Arc<call_limits::Places>,
     /// What has been recorded of refused calls of trusted apps.
-    call_refusals: call_limits::CallRefusals,
+    call_refusals: Arc<call_limits::CallRefusals>,
     /// Signatures per commit signing grant per UTC day.
     commit_signing_per_day: u32,
     /// The public half of the commit signing key, as last read for an agent.

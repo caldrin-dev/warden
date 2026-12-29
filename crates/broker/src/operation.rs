@@ -23,6 +23,8 @@ use warden_broker_proto::{
     operation::{Digest, Operation, Principal},
 };
 
+mod app_call;
+mod budget;
 mod by_rule;
 mod dispatch;
 mod ending;
@@ -31,14 +33,17 @@ mod names;
 pub mod nomad;
 pub mod permission;
 pub mod tailscale;
+pub use app_call::Unspent;
+pub use budget::Budget;
 pub(crate) use by_rule::approved_by_rule;
 pub use dispatch::{Answer, Dispatch, Guard, Reply, Sent};
 pub(crate) use ending::{
     EndedBy, ending_of, keeps_causes, stop_agent, stop_launch, stop_of_changed_key, stop_of_rule,
-    stop_unsent_call,
+    stop_unsent_call, stop_without_approver,
 };
 pub(crate) use live::{
-    is_closed, is_launcher, is_over, lease_over, live_app_lease, role_over, steps_left,
+    approver_over, ended_unsent, is_closed, is_launcher, is_over, lease_over, live_app_lease,
+    role_over, steps_left,
 };
 
 type Tx = crate::requests::WriteTx;
@@ -56,6 +61,14 @@ pub enum Status {
     /// Its approval was used, and it was never sent. With the status of warden's refused
     /// login, if the provider gave one.
     NeverSent(Option<u16>),
+}
+
+/// Whether what the ledger keeps as `ended_by` of a call says that its approval was used and that it
+/// was never sent.
+fn was_never_sent(ended_by: Option<&str>) -> bool {
+    [EndedBy::LoginRefused, EndedBy::NotPrepared]
+        .iter()
+        .any(|by| ended_by == Some(by.as_str()))
 }
 
 /// As a launcher is told it.
@@ -88,6 +101,12 @@ pub enum Error {
     Unconfirmed,
     #[error("operation never sent")]
     NeverSent(Option<u16>),
+    /// As [`Error::NeverSent`], but warden's own login did not fail.
+    #[error("operation refused or not prepared, and never sent")]
+    NotPrepared,
+    /// The approval of a trusted app's call was not spent.
+    #[error("operation refused: {0}")]
+    Unspent(#[from] Unspent),
 }
 
 /// Why a call is refused, before the owner is asked, whose URL would not be sent as it is written.
@@ -287,7 +306,7 @@ async fn status_of(
         "approved" if row.try_get("expired")? => Status::Expired,
         "approved" if row.try_get("is_over")? => Status::Revoked,
         "approved" => Status::Approved,
-        "revoked" if row.try_get::<Option<&str>, _>("ended_by")? == Some("login refused") => {
+        "revoked" if was_never_sent(row.try_get("ended_by")?) => {
             let status: Option<i64> = row.try_get("login_status")?;
             let status = status.map(u16::try_from).transpose();
             Status::NeverSent(status.map_err(|_| Error::Unavailable)?)
@@ -367,7 +386,7 @@ impl<'a> Ledger<'a> {
         }
         let (request, parent, rev) = match origin {
             Origin::Request(id) => (Some(id.as_str()), None, rev),
-            // [`Ledger::check`] knows no revision of an app, so it refuses to send such a row.
+            // Whatever sends such a call compares this with the enrolment of then.
             Origin::Call { request, revision } => (Some(request.as_str()), None, revision),
             Origin::Deployment(id) => (None, Some(id.as_str()), rev),
         };
@@ -456,10 +475,18 @@ impl<'a> Ledger<'a> {
     }
 
     /// Refuse `op` unless it is in `phase`, its agent and its launch are live and its time is
-    /// not over. Returns when that is.
+    /// not over. The project of an app must also still be allowed to ask for it by what let it ask.
+    /// Returns when its time is over.
     async fn check(self, db: &mut PgConnection, op: &Operation, phase: &str) -> Result<i64, Error> {
         let scope = op.scope();
-        let rev = revision(db, &scope.principal, self.now()?).await?;
+        let rev = match &scope.principal {
+            // That the app is a launcher and its launch is live is in the statement below.
+            Principal::Launcher(app) if scope.call.is_some() => {
+                let enrolled = app_call::enrolled(db, op, app).await?;
+                enrolled.ok_or(Error::Refused)?
+            }
+            who => revision(db, who, self.now()?).await?,
+        };
         let row = sqlx::query(concat!(
             "SELECT revision,envelope,digest,nonce,principal,generation,live_until
              FROM proxy_operations o WHERE operation=$1 AND phase=$2 AND NOT ",
@@ -604,10 +631,17 @@ impl<'a> Ledger<'a> {
         Ok(Ok(()))
     }
 
-    /// Record that the spent `op` was never sent, as warden's own login failed. `status` is
-    /// that of the provider's refusal, if it gave one.
-    async fn never_sent(self, op: &Operation, status: Option<u16>) -> Result<(), Error> {
-        end_access(&self.0.audit, |log| self.never_sent_once(log, op, status))
+    /// Record that the spent `op` was never sent: warden's own login failed, or the call was not
+    /// prepared, as `by` says. `status` is that of the provider's refusal of the login, if it
+    /// gave one.
+    async fn never_sent(
+        self,
+        op: &Operation,
+        by: EndedBy,
+        status: Option<u16>,
+    ) -> Result<(), Error> {
+        let change = |log| self.never_sent_once(log, op, by, status);
+        end_access(&self.0.audit, change)
             .await
             .unwrap_or(Err(Error::Unavailable))
     }
@@ -616,11 +650,11 @@ impl<'a> Ledger<'a> {
         self,
         log: Log,
         op: &Operation,
+        by: EndedBy,
         status: Option<u16>,
     ) -> Result<Result<(), Error>, RequestError> {
         let mut tx = begin(&self.0.pool).await?;
         let now = self.0.clock.now();
-        let by = EndedBy::LoginRefused;
         // One that was stopped meanwhile keeps what stopped it.
         let ended = sqlx::query(
             "UPDATE proxy_operations SET phase='revoked', stopped=true, changed=$1,

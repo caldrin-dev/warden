@@ -1,6 +1,6 @@
 //! A durable spend followed by at most one in-process send.
 
-use super::{Error, Ledger};
+use super::{EndedBy, Error, Ledger};
 use futures_util::future::BoxFuture;
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
@@ -42,15 +42,15 @@ impl<'a> Guard<'a> {
         self.check_live().await
     }
 
-    pub(super) fn state(&self) -> &'a crate::AppState {
+    pub(crate) fn state(&self) -> &'a crate::AppState {
         self.ledger.0
     }
 
-    pub(super) async fn check_live(&self) -> Result<(), Error> {
+    pub(crate) async fn check_live(&self) -> Result<(), Error> {
         self.check_before(self.scope().dispatch_before).await
     }
 
-    pub(super) async fn check_active(&self) -> Result<(), Error> {
+    pub(crate) async fn check_active(&self) -> Result<(), Error> {
         self.check_before(self.live_until).await
     }
 
@@ -107,6 +107,9 @@ pub enum Sent<T> {
     /// The call was never sent: warden's own login or setup failed. The status is that of the
     /// provider's refusal, if it gave one.
     Never(Option<u16>),
+    /// The call of a trusted app was never sent, and warden's own login did not fail: one of
+    /// warden's checks refused the call, or warden could not prepare it.
+    NotPrepared,
     /// The call may have been sent.
     Unknown,
 }
@@ -132,9 +135,9 @@ impl<T> From<Unready> for Sent<T> {
 /// A single use. Dropping it cannot make another dispatch possible.
 #[must_use]
 pub struct Dispatch<'a> {
-    ledger: Ledger<'a>,
-    op: Operation,
-    live_until: i64,
+    pub(super) ledger: Ledger<'a>,
+    pub(super) op: Operation,
+    pub(super) live_until: i64,
 }
 
 impl<'a> Ledger<'a> {
@@ -222,13 +225,18 @@ impl Dispatch<'_> {
         };
         let value = match value {
             Sent::Answered(value) => value,
+            // Without the record, the call still reads as one that may have been sent.
             Sent::Never(status) => {
-                // Without the record, the call still reads as one that may have been sent.
-                self.ledger
-                    .never_sent(&self.op, status)
-                    .await
-                    .map_err(|_| Error::Uncertain)?;
+                let recorded = self
+                    .ledger
+                    .never_sent(&self.op, EndedBy::LoginRefused, status);
+                recorded.await.map_err(|_| Error::Uncertain)?;
                 return Err(Error::NeverSent(status));
+            }
+            Sent::NotPrepared => {
+                let recorded = self.ledger.never_sent(&self.op, EndedBy::NotPrepared, None);
+                recorded.await.map_err(|_| Error::Uncertain)?;
+                return Err(Error::NotPrepared);
             }
             Sent::Unknown => return Err(Error::Uncertain),
         };

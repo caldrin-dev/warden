@@ -1,6 +1,6 @@
 //! What a trusted app asks for by one of its launches: a call that the broker makes. The broker
-//! describes it from its bytes, and then asks the owner about what it described. Nothing sends an
-//! approved call yet.
+//! describes it from its bytes, and then asks the owner about what it described. [`use_call`] sends
+//! an approved one.
 
 use std::time::Duration;
 
@@ -27,6 +27,9 @@ use crate::launcher::call::{self, NotDescribed};
 use crate::load::{AppBodies, AppBody, AppLookups, LaunchWaits, WaitSlots};
 use crate::requests::{NamedCall, NotAsked, RequestError};
 use crate::upstream::failure::Failure;
+
+mod using;
+pub(in crate::api) use using::{use_call, used_bodies};
 
 /// The longest payload that is described, as for a delegate.
 const DESCRIBE_LIMIT: usize = PROXY_BODY_LIMIT;

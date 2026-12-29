@@ -16,7 +16,7 @@ use super::revocation::{commit_refusal, end_access};
 use super::{HistoryEntry, LinkedRule, RequestError, Requests, begin, given_roles, limits, parse};
 use crate::audit::Log;
 use crate::audit::{AuditEvent, GithubTokenRefused};
-use crate::operation::is_over;
+use crate::operation::{ended_unsent, is_over};
 
 pub(crate) const OUTCOMES: [(&str, &str); 13] = [
     ("", "Any outcome"),
@@ -91,6 +91,8 @@ pub(crate) struct Details {
     /// When the grant was revoked, the role of a trusted app, or the approved call. A call
     /// that was perhaps sent never is, whatever stopped it: its outcome is unknown.
     pub revoked_at: Option<i64>,
+    /// Also without a time: for the approved call of an app that ended by something that the call's
+    /// own record does not have yet, such as the end of a lease that no sweep saw.
     pub revoked_by: Option<String>,
     /// How long the grant was unused, in seconds, if it ended for that.
     pub unused_secs: Option<i64>,
@@ -173,9 +175,12 @@ macro_rules! select_history {
            COALESCE(g.window_secs, a.ends_at - a.approved_at) AS window_secs,
            COALESCE(g.not_after, CASE WHEN o.phase = 'approved' THEN o.live_until END, a.ends_at) AS not_after,
            COALESCE(g.revoked_at, CASE WHEN o.phase = 'revoked'
-               AND o.ended_by <> 'login refused' THEN o.changed END, a.revoked_at) AS revoked_at,
+               AND o.ended_by NOT IN ('login refused', 'not prepared') THEN o.changed END, a.revoked_at) AS revoked_at,
            COALESCE(g.revoked_by, CASE WHEN o.phase = 'revoked'
-               AND o.ended_by <> 'login refused' THEN o.ended_by END) AS revoked_by, g.unused_secs,
+               AND o.ended_by NOT IN ('login refused', 'not prepared') THEN o.ended_by
+               WHEN o.phase = 'approved' AND r.launcher_app IS NOT NULL AND o.live_until > $6 THEN ",
+            ended_unsent!("$6"),
+            " END) AS revoked_by, g.unused_secs,
            CASE WHEN json_valid(g.view) THEN json_extract(g.view, '$.access.permissions') END
                AS permissions,
            NOT json_valid(g.view) AS view_damaged, t.withheld,
@@ -205,7 +210,7 @@ macro_rules! select_history {
     LEFT JOIN LATERAL (
         SELECT over.is_over,
                CASE WHEN r.ended_by = 'caller timeout' THEN 'caller_timeout'
-                    WHEN o.phase = 'revoked' AND o.ended_by <> 'login refused' THEN 'revoked'
+                    WHEN o.phase = 'revoked' AND o.ended_by NOT IN ('login refused', 'not prepared') THEN 'revoked'
                     WHEN o.phase = 'approved' AND o.live_until <= $6 THEN 'expired'
                     WHEN o.phase = 'approved' AND over.is_over THEN 'revoked' END AS ended
         FROM (SELECT ",

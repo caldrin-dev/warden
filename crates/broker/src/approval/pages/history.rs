@@ -345,6 +345,8 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
             span { "Revoked " (timestamp(revoked))
                 @if let Some(by) = &details.revoked_by { " · " (by) }
             }
+        } @else if let Some(by) = &details.revoked_by {
+            span { "Revoked · " (by) }
         } @else if let Some(expires) = details.grant_expires {
             span { (end) (timestamp(expires)) }
         }

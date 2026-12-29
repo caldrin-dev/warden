@@ -1220,6 +1220,9 @@ passkeys that you ended since the backup are live again, and spent uses can be s
 
 ### Upgrades
 
+The next release needs migration 0021, applied while the broker is stopped: follow
+[Upgrading from 0.39.0](upgrading.md#upgrading-from-0390), which also has the way back.
+
 0.39.0 needs migrations 0012 to 0020, applied while the broker is stopped: follow
 [Upgrading from 0.38.0](upgrading.md#upgrading-from-0380), which also has the way back.
 

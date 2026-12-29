@@ -1,8 +1,9 @@
 //! A database without 0016, which has the table of the approver devices.
 
 use super::{
-    APP_LAUNCHES, BY_DEVICE, BrokerLease, DEVICES, ENROLMENT, GIVING, LAUNCH_CALLS, NOT_FIRST,
-    REMOVE_PASSKEY, Server, UNDO_APPROVERS, UNDO_CHILDREN, UNDO_DEVICES, with_database,
+    APP_LAUNCHES, BY_DEVICE, BrokerLease, DEVICES, ENROLMENT, GIVING, LAUNCH_CALL_USES,
+    LAUNCH_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_APPROVERS, UNDO_CHILDREN, UNDO_DEVICES,
+    with_database,
 };
 
 /// The commands that read the table of 0016.
@@ -34,6 +35,7 @@ fn without_0016_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(ENROLMENT);
     server.change(APP_LAUNCHES);
     server.change(LAUNCH_CALLS);
+    server.change(LAUNCH_CALL_USES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -91,6 +93,7 @@ fn applying_0016_leaves_what_a_new_database_has() {
     earlier.change(ENROLMENT);
     earlier.change(APP_LAUNCHES);
     earlier.change(LAUNCH_CALLS);
+    earlier.change(LAUNCH_CALL_USES);
     assert_eq!(earlier.schema(), new);
     for start in [
         "approver_devices_public_key_key UNIQUE",

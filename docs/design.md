@@ -223,8 +223,8 @@ enabled ones in priority order in `WARDEN_NOTIFY`.
    because its launcher says that the tool hung up, is `cancelled` too, and its page and
    the history say "Caller timeout". The column `ended_by` of `requests` has the cause of
    every end without an approval, and the API gives it as `ended`. An end that the broker
-   makes for a caller timeout, a launch or a restart is audited as `request_ended`, with
-   `by`. Another agent's or an unknown request is a 404, a
+   makes for a caller timeout, a launch, a restart or a nonce that another call of a launcher
+   used is audited as `request_ended`, with `by`. Another agent's or an unknown request is a 404, a
    request that is no longer pending (decided, cancelled or past its expiry) a
    409.
 6. **Grant.** A grant record with `not_before/not_after` is created. The CLI,
@@ -737,7 +737,7 @@ signing key does. An agent is authenticated in one of two ways:
 - One kind of request is not an agent's: a [call of a trusted
   app](proxy-operation.md#the-call-of-a-trusted-app) with the role `launcher`.
   The broker stores, lists and names it, and the owner can approve or deny it;
-  nothing sends it yet. No
+  the broker sends an approved one once. No
   agent sees it, and the field `agent` of its `request_created` audit entry is
   the app's name, beside the app's ID in `app_id`.
 - Grants are bound to the requesting agent; another agent cannot use them.
