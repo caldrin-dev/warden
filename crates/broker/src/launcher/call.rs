@@ -18,6 +18,9 @@ use crate::upstream::github;
 
 #[cfg(test)]
 mod tests;
+// No route takes the bytes of an approved call yet, so only tests hand some over.
+#[cfg(test)]
+pub(crate) mod verify;
 
 /// The most bytes of a body that a payload has room for, as base64.
 const MAX_BODY: usize = PROXY_BODY_LIMIT / 4 * 3;
@@ -48,6 +51,12 @@ impl From<Failure> for NotDescribed {
 /// [`NotDescribed::MediaType`]; the failures of [`github::parse`]; [`Failure::Invalid`] for what is
 /// no object; [`Failure::Denied`] for a call that could not be read again.
 pub(crate) fn describe(bytes: &[u8]) -> Result<(RepoName, Call), NotDescribed> {
+    let (parsed, call) = read(bytes)?;
+    Ok((parsed.repository().clone(), call))
+}
+
+/// As [`describe`], with the call in the form in which it is sent.
+fn read(bytes: &[u8]) -> Result<(github::Call, Call), NotDescribed> {
     // serde reads the fields from a list too, by their place.
     if bytes.trim_ascii_start().first() != Some(&b'{') {
         return Err(Failure::Invalid.into());
@@ -74,7 +83,7 @@ pub(crate) fn describe(bytes: &[u8]) -> Result<(RepoName, Call), NotDescribed> {
         body: Shown::of(parsed.body()),
     };
     call.check().map_err(|_| Failure::Denied)?;
-    Ok((parsed.repository().clone(), call))
+    Ok((parsed, call))
 }
 
 /// Refuse `call` on `repository`, as an app describes it, if [`describe`] could not have said that
@@ -148,7 +157,6 @@ impl Bound {
         enrolled: &Enrolled,
         action: &CallAction,
     ) -> Self {
-        let CallAction::Github { right, .. } = action;
         let digest = |parts: Value| Digest::of(parts.to_string().as_bytes());
         Self {
             destination: digest(json!([
@@ -157,17 +165,24 @@ impl Bound {
                 github_http::API_VERSION,
                 app.destination_digest(),
             ])),
-            authority: digest(json!([
-                "warden-launcher-github-authority-v1",
-                right,
-                enrolled.repository,
-                enrolled.repository_id,
-                enrolled.revision,
-            ])),
+            authority: authority(enrolled, action),
             output: digest(json!([
                 "warden-launcher-github-output-v1",
                 github_http::JSON,
             ])),
         }
     }
+}
+
+/// [`Bound::authority`] alone, which needs nothing of the backend.
+pub(crate) fn authority(enrolled: &Enrolled, action: &CallAction) -> Digest {
+    let CallAction::Github { right, .. } = action;
+    let parts = json!([
+        "warden-launcher-github-authority-v1",
+        right,
+        enrolled.repository,
+        enrolled.repository_id,
+        enrolled.revision,
+    ]);
+    Digest::of(parts.to_string().as_bytes())
 }
