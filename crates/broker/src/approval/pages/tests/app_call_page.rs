@@ -11,6 +11,7 @@ use super::{
     long_goal, operation_fixtures,
 };
 use crate::operation::EndedBy;
+use crate::requests::NOT_HELD;
 use crate::requests::history::Details;
 use crate::requests::{ActiveOperation, ActiveOperations, ApprovedCall, Ended, OperationState};
 
@@ -158,13 +159,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             "history-app-call-long",
             history(&[past(long(), long_goal(), "approved", None)], &hosts),
         ),
-        (
-            "approve-app-call-not-held",
-            not_held(
-                "The broker does not hold this call, so it cannot be approved. The app can ask \
-                 again.",
-            ),
-        ),
+        ("approve-app-call-not-held", not_held(NOT_HELD)),
     ]
 }
 
@@ -178,7 +173,7 @@ fn history_says_that_a_call_is_of_an_app_and_of_which_session() {
     let row = html.rsplit("<tr>").next().unwrap();
     for said in [
         r#"<td class="who" data-label="Trusted app"><bdi>desk-app</bdi><span class="detail">Trusted app<br>"#,
-        r#"<td data-label="Session (from the launcher)">"#,
+        r#"<td><div class="field reason"><span>Session (from the launcher)</span><bdi class="said">"#,
     ] {
         assert!(row.contains(said), "{said}: {row}");
         assert_eq!(html.matches(said).count(), 1, "{said}: {html}");
@@ -190,9 +185,10 @@ fn history_says_that_a_call_is_of_an_app_and_of_which_session() {
     }
 }
 
-/// Only the call itself shows which permissions a GraphQL call needs, and none of these pages has it.
+/// Only the body of a GraphQL call shows which permissions it needs, and none of these pages has
+/// it. They do not know whether the owner was shown it.
 #[test]
-fn a_graphql_call_that_is_not_held_claims_its_permissions() {
+fn a_graphql_call_that_is_not_held_has_permissions_that_nothing_confirms() {
     let mut found = 0;
     for (name, page) in pages() {
         let Some((_, call)) = name.split_once("-app-call") else {
@@ -206,9 +202,10 @@ fn a_graphql_call_that_is_not_held_claims_its_permissions() {
         let claims = call == "-graphql";
         found += usize::from(claims);
         let said = [
-            "Can modify: unverified scope",
-            "<div>Permissions (from the launcher) <code>",
+            "May modify: not known without the body",
+            "<div>Permissions (not confirmed here, as Warden does not keep the body) <code>",
         ];
+        assert!(!html.contains("Permissions (from the launcher)"), "{html}");
         for said in said {
             assert_eq!(html.contains(said), claims, "{name}: {said}: {html}");
         }
@@ -235,11 +232,8 @@ fn every_page_says_that_the_session_is_from_the_launcher() {
         ),
     ] {
         let html = page.into_string();
-        assert_eq!(
-            html.matches("Session (from the launcher)").count(),
-            1,
-            "{html}"
-        );
+        let family = r#"<div class="field reason"><span>Session (from the launcher)</span>"#;
+        assert_eq!(html.matches(family).count(), 1, "{html}");
     }
 }
 

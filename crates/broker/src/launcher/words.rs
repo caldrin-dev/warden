@@ -6,7 +6,7 @@ use maud::{Html, html};
 use warden_broker_proto::Goal;
 use warden_broker_proto::is_read_only;
 use warden_broker_proto::launch::call::{Call, CallAccess, CallAction, Shown};
-use warden_broker_proto::operation::method_line;
+use warden_broker_proto::operation::{Digest, method_line};
 
 use crate::approver::display::{Line, Lines, READ_ONLY, launchers_heading, modify, plain};
 use crate::requests::NOT_HELD;
@@ -71,8 +71,12 @@ fn details(access: &CallAccess, held: Option<&Call>, rest: &str) -> Html {
     let CallAction::Github { method, path, .. } = &access.action;
     let call = Line::from_launcher(CALL, &format!("{method} {path}"));
     let project = project(access);
-    let (Permissions::Read(permissions) | Permissions::Claimed(permissions)) =
-        permissions(access, held);
+    let permissions = if lost_body(access, held) {
+        Line::said(UNCONFIRMED, &listed(access))
+    } else {
+        let (Permissions::Read(line) | Permissions::Claimed(line)) = permissions(access, held);
+        line
+    };
     html! {
         div.field {
             div { (call.heading()) " " code { bdi { (call.value) } } }
@@ -92,13 +96,17 @@ pub(crate) enum Permissions {
 }
 
 fn permissions(access: &CallAccess, held: Option<&Call>) -> Permissions {
-    let CallAction::Github { right, .. } = &access.action;
-    let listed = right.replace(',', ", ");
+    let listed = listed(access);
     if claims_right(access, held) {
         Permissions::Claimed(Line::from_launcher(PERMISSIONS, &listed))
     } else {
         Permissions::Read(Line::said(PERMISSIONS, &listed))
     }
+}
+
+fn listed(access: &CallAccess) -> String {
+    let CallAction::Github { right, .. } = &access.action;
+    right.replace(',', ", ")
 }
 
 fn project(access: &CallAccess) -> Line {
@@ -111,21 +119,41 @@ pub(crate) fn hides_body(call: &Call) -> bool {
     body.bytes != 0 && body.text.is_none()
 }
 
-/// Whether the permissions are shown as what the launcher says. Those of a GraphQL call are in its
-/// body, and those of any other call in its method and its path. `held` is the call, if the broker
-/// holds it: what is stored does not say whether the body was there to read.
-fn claims_right(access: &CallAccess, held: Option<&Call>) -> bool {
-    let CallAction::Github { path, .. } = &access.action;
-    path == GRAPHQL && held.is_none_or(hides_body)
-}
-
-/// The path of every GraphQL call of GitHub's API.
+/// The path of every GraphQL call of GitHub's API. Its permissions are in its body, and those of any
+/// other call in its method and its path.
 const GRAPHQL: &str = "/graphql";
 
-/// What the call can change: what its permissions let it write. One that has none to write and is
-/// still no read can change something that they do not name, and so can one whose permissions are
-/// only claimed. `held` is the call, if the broker holds it.
+/// Whether only the launcher says which permissions the call `held` needs.
+fn claims_right(access: &CallAccess, held: Option<&Call>) -> bool {
+    let CallAction::Github { path, .. } = &access.action;
+    path == GRAPHQL && held.is_some_and(hides_body)
+}
+
+/// Whether the permissions cannot be read again, as the broker does not hold the call. Nothing says
+/// then whether warden or only the launcher read them in its body.
+fn lost_body(access: &CallAccess, held: Option<&Call>) -> bool {
+    let CallAction::Github { path, .. } = &access.action;
+    path == GRAPHQL && held.is_none()
+}
+
+/// What the permissions of such a call are called.
+const UNCONFIRMED: &str = "permissions (not confirmed here, as Warden does not keep the body)";
+
+/// What such a call can do.
+const UNKNOWN: &str = "May modify: not known without the body";
+
+/// That the call can change something, and what: what its permissions let it write. One that has none
+/// to write and is still no read can change something that they do not name, and so can one whose
+/// permissions are only claimed. `held` is the call, if the broker holds it.
 pub(crate) fn modifies(access: &CallAccess, held: Option<&Call>) -> Option<String> {
+    if lost_body(access, held) {
+        Some(UNKNOWN.to_owned())
+    } else {
+        modified(access, held).as_deref().map(modify)
+    }
+}
+
+fn modified(access: &CallAccess, held: Option<&Call>) -> Option<String> {
     let CallAction::Github { method, right, .. } = &access.action;
     let written: Vec<_> = right
         .split(',')
@@ -176,8 +204,34 @@ const NODE_UNCHECKED: &str = "The body names what the call changes by an ID. War
 pub(crate) enum Body {
     /// The JSON that warden wrote when it read the call.
     Shown(Line),
-    /// Its size and its hash, which is all that the launcher gave.
-    Hidden(Line),
+    /// All that the launcher gave of it.
+    Hidden(Unshown),
+}
+
+/// The size and the hash of a body, with warden's words between them.
+pub(crate) struct Unshown {
+    size: String,
+    sha256: Digest,
+}
+
+impl Unshown {
+    const BETWEEN: &str = "that this page cannot show, with the";
+    const HASH: &str = "SHA-256";
+
+    fn line(&self) -> Line {
+        let Self { size, sha256 } = self;
+        let said = format!("{size} {} {} {sha256}", Self::BETWEEN, Self::HASH);
+        Line::from_launcher(BODY, &said)
+    }
+
+    /// The heading of [`Self::line`], and its value with only the size and the hash as code.
+    pub(crate) fn parts(&self) -> (String, Html) {
+        let value = html! {
+            code { (self.size) } " " (Self::BETWEEN) " "
+            span.nowrap { (Self::HASH) } " " code { (self.sha256) }
+        };
+        (self.line().heading(), value)
+    }
 }
 
 fn body_of(body: &Shown) -> Option<Body> {
@@ -185,11 +239,10 @@ fn body_of(body: &Shown) -> Option<Body> {
         Some(text) if !text.is_empty() => Some(Body::Shown(Line::json_from_launcher(BODY, text))),
         None if body.bytes != 0 => {
             let unit = if body.bytes == 1 { "byte" } else { "bytes" };
-            let not_shown = format!(
-                "{} {unit} that this page cannot show, with the SHA-256 {}",
-                body.bytes, body.sha256
-            );
-            Some(Body::Hidden(Line::from_launcher(BODY, &not_shown)))
+            Some(Body::Hidden(Unshown {
+                size: format!("{} {unit}", body.bytes),
+                sha256: body.sha256.clone(),
+            }))
         }
         _ => None,
     }
@@ -256,8 +309,10 @@ impl Told {
         for line in [call, session, project] {
             out.push_quoted(line);
         }
-        if let Some(Body::Shown(line) | Body::Hidden(line)) = body {
-            out.push_quoted(line);
+        match body {
+            Some(Body::Shown(line)) => out.push_quoted(line),
+            Some(Body::Hidden(unshown)) => out.push_quoted(&unshown.line()),
+            None => {}
         }
         if let Permissions::Claimed(line) = permissions {
             out.push_quoted(line);
@@ -275,9 +330,7 @@ pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
         right,
         body,
     } = call;
-    let can = modifies(access, Some(call))
-        .as_deref()
-        .map_or_else(|| READ_ONLY.to_owned(), modify);
+    let can = modifies(access, Some(call)).unwrap_or_else(|| READ_ONLY.to_owned());
     let mut details = Vec::new();
     let permissions = permissions(access, Some(call));
     let warning = if let Permissions::Claimed(claimed) = &permissions {

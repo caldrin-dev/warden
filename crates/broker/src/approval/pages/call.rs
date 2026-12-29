@@ -96,7 +96,14 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
         @if let Some(warning) = &warning { (danger(warning)) }
         (named(&session))
         (named(&project))
-        @if let Some(Body::Shown(line) | Body::Hidden(line)) = &body { (sent(line)) }
+        @match &body {
+            Some(Body::Shown(line)) => (sent(line)),
+            Some(Body::Hidden(unshown)) => {
+                @let (heading, value) = unshown.parts();
+                div.field.reason { span { (heading) } div.detail { (value) } }
+            }
+            None => {}
+        }
         (permissions(&needed, &details))
         p.receipt-row { "Approves" strong { (ONE_CALL) } }
     }

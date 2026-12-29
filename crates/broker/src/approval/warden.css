@@ -93,6 +93,7 @@ main.wide>.warning{margin:0 0 16px;width:auto;max-width:none}
 .split .field:has(>.ssh-account){flex-flow:row wrap;column-gap:14px;align-items:center}
 .split .ssh-account~.detail{flex-basis:100%}
 .split .reason{font-size:19px;line-height:1.35;letter-spacing:-.015em;margin-block:10px}
+.split .reason+.reason{margin-top:0}
 .split .reason>span{letter-spacing:normal;margin-bottom:4px}
 .split h1{overflow-wrap:anywhere;text-wrap:balance}
 .split em{font-style:normal;color:var(--primary)}
@@ -230,7 +231,7 @@ background:var(--ground);color:var(--ink);font:inherit;font-size:17px}
 /* History: a card per request on a phone, a table from 720 px. */
 .history{width:100%;border-spacing:0}
 .history code{word-break:normal}
-.history .nowrap{white-space:nowrap}
+:is(.history,.reason) .nowrap{white-space:nowrap}
 .history-filter,.rule-form{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-block:16px}
 .rule-form{display:grid;align-items:start;max-width:34rem}
 .history-filter label,.rule-form label{display:block;margin-bottom:4px}
@@ -284,7 +285,7 @@ background:var(--surface);border:1px solid var(--line);border-radius:18px}
 .history td{display:flex;flex-direction:column;gap:3px;min-width:0;overflow-wrap:anywhere}
 .history td::before{content:attr(data-label)}
 .history td.who{flex-direction:row;justify-content:space-between;align-items:center;gap:10px}
-.history td.who .detail{font-weight:400;text-align:right}
+.history td.who .detail{font-weight:400;text-align:right;flex:1 0 min-content}
 .history td:is(.who,[data-label="Details"],[data-label="Status"])::before{display:none}}
 @media (min-width:720px){.history{background:var(--surface);border:1px solid var(--line);border-radius:18px;overflow:hidden}
 .history th{text-align:left;padding:12px 10px;border-bottom:1px solid var(--line)}
@@ -293,7 +294,7 @@ background:var(--surface);border:1px solid var(--line);border-radius:18px}
 .history tr+tr td{border-top:1px solid var(--line)}
 .history td.who{min-width:12ch}
 .history td[data-label="Access"]{min-width:18ch}
-.history td:is([data-label="Goal"],[data-label^="Reason"]){min-width:9ch}
+.history td:is([data-label="Goal"],[data-label^="Reason"]),.history .reason{min-width:9ch}
 .history td:is([data-label="Status"],[data-label="Details"]){min-width:17ch}
 .history td[data-label="Access"] code{overflow-wrap:anywhere}}
 /* Keep tall screens in reading order. Short folded landscape still needs two panes. */

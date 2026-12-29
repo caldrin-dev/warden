@@ -11,6 +11,7 @@ use maud::{DOCTYPE, Html, html};
 use warden_broker_proto::{Access, AgentName, ApiGrant, CreateRequest, Fingerprint, GrantAccess};
 
 use super::words;
+use crate::approver::display::modify;
 use crate::operation::permission::summary;
 use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, methods_label};
 use crate::requests::{ActiveGrant, Destination, GithubPending};
@@ -235,7 +236,12 @@ fn read_only_badge() -> Html {
 
 /// The badge for access that can change things upstream through `what`.
 fn can_modify_badge(what: &str) -> Html {
-    html! { strong.badge.modify { (icon(14, "2.4", &warning_icon())) " Can modify: " (what) } }
+    modify_badge(&modify(what))
+}
+
+/// The badge that says in the words of `said` that access can change something.
+fn modify_badge(said: &str) -> Html {
+    html! { strong.badge.modify { (icon(14, "2.4", &warning_icon())) " " (said) } }
 }
 
 /// A warning triangle.

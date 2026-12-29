@@ -26,8 +26,8 @@ macro_rules! asker {
 pub(super) use asker;
 
 /// What an owner is told of a waiting call that the broker does not hold.
-pub(crate) const NOT_HELD: &str = "The broker does not hold this call, so it cannot be approved. \
-                                   The app can ask again.";
+pub(crate) const NOT_HELD: &str = "Warden does not hold this call, so it cannot be approved. The \
+                                   app can ask again.";
 
 impl Requests {
     /// The call that request `id` asks for as `access`.

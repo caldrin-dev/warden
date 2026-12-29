@@ -441,7 +441,10 @@ fn the_page_approves_one_call_and_no_rule() {
 #[test]
 fn an_unshown_body_is_said_in_words_and_never_reads_only() {
     let digest = Digest::of(&[b'x'; 9_000]);
-    let size = format!("9000 bytes that this page cannot show, with the SHA-256 {digest}");
+    let size = format!(
+        "<div class=\"detail\"><code>9000 bytes</code> that this page cannot show, with the <span \
+         class=\"nowrap\">SHA-256</span> <code>{digest}</code></div>"
+    );
     for (path, right, can) in [
         (ISSUES, "issues:write", "Can modify: issues"),
         ("/graphql", "issues:read", "Can modify: unverified scope"),

@@ -210,24 +210,27 @@ fn a_graphql_mutation_names_what_it_changes_by_an_id() {
 /// What is stored of a call does not say whether the body was there to read, and the permissions of
 /// a GraphQL call are only in that.
 #[test]
-fn a_stored_graphql_call_claims_its_permission_and_any_other_call_does_not() {
+fn nothing_confirms_the_permission_of_a_stored_graphql_call() {
     let text = br#"{"query":"mutation{x}","variables":{}}"#;
-    let claimed = "Permissions (from the launcher) <code>";
-    for (path, body, held, is_claimed) in [
-        ("/graphql", Shown::of(text), false, true),
-        ("/graphql", Shown::of(text), true, false),
-        ("/graphql", hidden(text), false, true),
-        ("/graphql", hidden(text), true, true),
-        ("/repos/example/service/issues", hidden(text), false, false),
-        ("/repos/example/service/issues", hidden(text), true, false),
+    let read = ("Permissions", "Can modify: issues");
+    let claimed = (
+        "Permissions (from the launcher)",
+        "Can modify: unverified scope",
+    );
+    let lost = (
+        "Permissions (not confirmed here, as Warden does not keep the body)",
+        "May modify: not known without the body",
+    );
+    for (path, body, held, (heading, can)) in [
+        ("/graphql", Shown::of(text), false, lost),
+        ("/graphql", Shown::of(text), true, read),
+        ("/graphql", hidden(text), false, lost),
+        ("/graphql", hidden(text), true, claimed),
+        ("/repos/example/service/issues", hidden(text), false, read),
+        ("/repos/example/service/issues", hidden(text), true, read),
     ] {
         let call = github("POST", path, "", "issues:write", body);
         let (access, held) = (stored(&call), held.then_some(&call));
-        let can = if is_claimed {
-            "unverified scope"
-        } else {
-            "issues"
-        };
         assert_eq!(modifies(&access, held).as_deref(), Some(can), "{path}");
         let mut shown = vec![waiting(&access, held)];
         if held.is_none() {
@@ -235,9 +238,8 @@ fn a_stored_graphql_call_claims_its_permission_and_any_other_call_does_not() {
         }
         for details in shown {
             let details = details.into_string();
-            assert_eq!(details.contains(claimed), is_claimed, "{details}");
-            let read = "<div>Permissions <code><bdi>issues:write</bdi></code></div>";
-            assert_eq!(details.contains(read), !is_claimed, "{details}");
+            let said = format!("<div>{heading} <code><bdi>issues:write</bdi></code></div>");
+            assert!(details.contains(&said), "{said}: {details}");
         }
     }
 }

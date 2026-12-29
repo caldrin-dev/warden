@@ -166,7 +166,7 @@ async fn a_call_that_the_broker_does_not_hold_cannot_be_approved() {
     assert!(!page.status.is_success(), "{}", page.body);
     for said in [
         "<h1>Cannot approve this call</h1>",
-        "The broker does not hold this call, so it cannot be approved. The app can ask again.",
+        "Warden does not hold this call, so it cannot be approved. The app can ask again.",
         "You can deny it under Pending.",
     ] {
         assert!(page.body.contains(said), "{said}: {}", page.body);

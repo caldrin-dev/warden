@@ -183,7 +183,7 @@ async fn a_held_call_is_listed_as_held_while_the_backend_is_out() {
     let place = |id: &RequestId| page.find(id.as_str()).unwrap();
     assert!(place(&first.id) < place(&request), "{page}");
     assert!(page.contains("Review opens its page, with its query"));
-    assert!(!page.contains("The broker does not hold this call"));
+    assert!(!page.contains("Warden does not hold this call"));
     let answer = broker.approve(&link, Window::M15).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
 }

@@ -162,7 +162,7 @@
       approval.classList.remove('unpinned');
       uncut();
       const pinnedBelow = window.getComputedStyle(panel).bottom === '0px';
-      const fold = window.innerHeight - (pinnedBelow ? panel.offsetHeight : 0);
+      const fold = window.innerHeight - (pinnedBelow ? panel.getBoundingClientRect().height : 0);
       if (notice) {
         notice.hidden = true;
         notice.hidden = at(parts.at(-1), 'bottom') <= fold;
