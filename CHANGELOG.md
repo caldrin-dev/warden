@@ -22,6 +22,10 @@ All notable changes to this project are recorded here. The format follows
   user and the exit code, never the command. An app has 2 commands running at once, and all apps 4. Revoking one that runs
   only closes its connection: it can go on running on the target. The audit entry `proxy_operation` has the new field `exit_status`.
 
+### Changed
+
+- The project page moved to [warden.caldrin.dev](https://warden.caldrin.dev/). The old address redirects to it.
+
 ## [0.40.0] - 2026-12-29
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0021, with the
