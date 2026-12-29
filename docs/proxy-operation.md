@@ -642,8 +642,9 @@ Its operation digest is
 
 ### The call of a trusted app
 
-No route takes such a call yet. This is its [wire form](../crates/proto/src/launch/call.rs). The broker
-already [stores and lists it](launchers.md#calls) as a request, and [describes
+An app can [ask for such a call](launchers.md#asking-for-a-call), and nobody can approve or send one yet. This is its
+[wire form](../crates/proto/src/launch/call.rs). The broker
+[stores and lists it](launchers.md#calls) as a request, and [describes
 it](agent-protocol.md#describing-a-call) from its bytes.
 
 The app first describes the call and names the SHA-256 of the bytes that make it. It hands

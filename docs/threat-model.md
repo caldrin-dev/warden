@@ -178,8 +178,8 @@ target that the project is enrolled for, whatever the `list` field of the item s
 that the app is not enrolled for. For a project that may sign commits it also has the name, the email address and the
 public key of the commit signer, which every signed commit shows too. The answer never has a secret. The secret backend
 reads each item whole and gives warden's code for launches only these public parts: it derives the public key
-from the private one and wipes that before it answers. Once a launcher can ask for something, a stolen key will
-get for such a launch what the owner's saved rules allow. The launcher and whatever holds a credential must keep
+from the private one and wipes that before it answers. With a stolen key, someone can ask the owner for
+calls of such a launch. No saved rule answers one, and nobody can approve one yet. The launcher and whatever holds a credential must keep
 it as a password.
 
 Registrations share the secret backend with approvals and signing, so what a stolen key or a launcher in a loop can
@@ -207,8 +207,9 @@ commit signature. The limits do not stop a stolen key: remove the app for that.
 
 What a launcher may ask for is a [list that the operator
 enrols](trusted-apps.md#what-a-launcher-may-ask-for) on the server, by project and permission. It is there so
-that whoever has the key of a launcher can ask for nothing outside it, nor have the owner asked. For now
-it is read when a launch is registered and at each renewal: a launch of any other project is refused. No page
+that whoever has the key of a launcher can ask for nothing outside it, nor have the owner asked.
+It is read when a launch is registered, at each renewal and for each call that is asked for: a launch of any other
+project is refused, and so is a call outside the list. No page
 and no API call changes it: the service role can only read it, and the schema owner writes it. It cannot hold a sensitive GitHub permission or SSH as `root`. A permission on
 GitHub names the repository by its ID too, so that another repository that takes over the name is not meant.
 The list outlives the end of the role, and counts again when the owner approves the role again: the operator

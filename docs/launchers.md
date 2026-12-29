@@ -24,7 +24,8 @@ API. **Nobody can approve one yet.** The broker stores it as a request, and show
 - **History**, afterwards, and filtered by the app's name. "Trusted app" stands with that name. It shows the
   repository, method, path, permissions and project label. The query and the body are not kept.
 
-Removing the app cancels its calls that wait. One whose stored request is too damaged to say its launch stays on
+The launcher can withdraw its call, and a call also ends [in other ways](#watching-and-withdrawing-a-call). Removing the
+app cancels its calls that wait. One whose stored request is too damaged to say its launch stays on
 Pending until you deny it or it expires.
 
 It is the app's request and no agent's: no agent sees it, also not one with the app's name. `POST /v1/requests`

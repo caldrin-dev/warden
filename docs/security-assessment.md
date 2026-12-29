@@ -1,5 +1,13 @@
 # Security assessment
 
+**2026-12-28, a launcher asks for a call.** The credential of an app's launch can now ask the owner for one GitHub call
+that the project is enrolled for, see where it stands and withdraw it. Nobody can approve one yet, so it gives no access.
+What is new is that whoever holds a credential can have the owner notified: one launch has at most 8 calls that wait, and
+one app asks for at most 128 in a minute. A call outside the enrolment is refused with nobody asked, and counted in the
+audit log. A call is found by the app and the generation of the credential, and any other is answered as unknown. A call
+ends with its launch, when its launcher stops asking about it, and when the broker restarts. Withdrawing one works without
+the audit log and a usable clock, as it only ends something.
+
 **2026-12-28, a launcher's call among the requests.** The broker can store, list and name one call that a
 trusted app with the role `launcher` asks for. **Nobody can approve one yet, so no access follows from it in this
 version**, and it could not be approved: the broker holds no bytes to send. Its request is the app's and no
