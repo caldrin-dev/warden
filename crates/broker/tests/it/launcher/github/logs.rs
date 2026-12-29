@@ -66,6 +66,7 @@ async fn neither_the_call_nor_a_credential_is_logged() {
     let credential = authorization.to_str().unwrap().rsplit(' ').next().unwrap();
     for (what, hidden) in [
         ("the call", TITLE),
+        ("the bytes", payload["body_b64"].as_str().unwrap()),
         ("another call", "words-of-another"),
         ("the answer", "words-of-github"),
         ("the hash", shown.digest.as_str()),
