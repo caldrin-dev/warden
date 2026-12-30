@@ -24,6 +24,7 @@ mod launch_call_uses;
 mod launch_calls;
 mod launcher_enrolment;
 mod launcher_rules;
+mod left_calls;
 mod one_approval_path;
 mod request_sets;
 
@@ -40,20 +41,34 @@ const APP_LAUNCHES: &str = include_str!("../../postgres/0019_app_launches.sql");
 const LAUNCH_CALLS: &str = include_str!("../../postgres/0020_launch_calls.sql");
 const LAUNCH_CALL_USES: &str = include_str!("../../postgres/0021_launch_call_uses.sql");
 const LAUNCHER_RULES: &str = include_str!("../../postgres/0022_launcher_rules.sql");
-/// What 0022 changed but for the version. Its other constraints and its index go with their columns.
+const LEFT_CALLS: &str = include_str!("../../postgres/0023_left_calls.sql");
+/// What 0023 changed but for the version. Its index goes with its table.
+macro_rules! undo_left_calls {
+    () => {
+        "DROP TABLE launch_passes; ALTER TABLE requests DROP COLUMN left_at; "
+    };
+}
+use undo_left_calls;
+/// What 0022 changed but for the version, and 0023. Its other constraints and its index go with
+/// their columns.
 macro_rules! undo_launcher_rules {
     () => {
-        "DROP VIEW current_automatic_rules; \
-         ALTER TABLE automatic_rules DROP COLUMN agent_ref, DROP COLUMN launcher_app, \
-             ADD CONSTRAINT automatic_rules_agent_fkey FOREIGN KEY (agent) REFERENCES agents(name); \
-         CREATE VIEW current_automatic_rules AS \
-             SELECT r.id, r.agent, r.repository, r.extras, r.revision, r.state, r.generation, \
-                 r.file_limit, v.scope FROM automatic_rules r \
-             LEFT JOIN automatic_rule_versions v ON v.rule_id = r.id AND v.revision = r.revision; "
+        concat!(
+            undo_left_calls!(),
+            "DROP VIEW current_automatic_rules; \
+             ALTER TABLE automatic_rules DROP COLUMN agent_ref, DROP COLUMN launcher_app, \
+                 ADD CONSTRAINT automatic_rules_agent_fkey FOREIGN KEY (agent) \
+                     REFERENCES agents(name); \
+             CREATE VIEW current_automatic_rules AS \
+                 SELECT r.id, r.agent, r.repository, r.extras, r.revision, r.state, r.generation, \
+                     r.file_limit, v.scope FROM automatic_rules r \
+                 LEFT JOIN automatic_rule_versions v \
+                     ON v.rule_id = r.id AND v.revision = r.revision; "
+        )
     };
 }
 use undo_launcher_rules;
-/// What 0021 changed but for the version, and 0022. Its constraint and its index go with their
+/// What 0021 changed but for the version, and what came after. Its constraint and its index go with their
 /// columns.
 macro_rules! undo_launch_call_uses {
     () => {
@@ -347,6 +362,8 @@ impl Server {
             "\"Upgrading from 0.39.0\" in docs/upgrading.md"
         } else if file.starts_with("0022") {
             "\"Upgrading from 0.41.0\" in docs/upgrading.md"
+        } else if file.starts_with("0023") {
+            "\"Upgrading from 0.42.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
         };
@@ -378,6 +395,7 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
+            LEFT_CALLS => "0023",
             LAUNCHER_RULES => "0022",
             LAUNCH_CALL_USES => "0021",
             LAUNCH_CALLS => "0020",
@@ -525,6 +543,7 @@ fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied
     server.change(LAUNCH_CALLS);
     server.change(LAUNCH_CALL_USES);
     server.change(LAUNCHER_RULES);
+    server.change(LEFT_CALLS);
     server.succeeds(&["agent", "add", "other"]);
 }
 

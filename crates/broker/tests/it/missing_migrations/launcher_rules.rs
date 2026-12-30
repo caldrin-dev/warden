@@ -3,8 +3,8 @@
 use sqlx::postgres::PgDatabaseError;
 
 use super::{
-    BrokerLease, GIVING, LAUNCHER_RULES, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN,
-    UNDO_DEVICES, undo_launcher_rules, with_database,
+    BrokerLease, GIVING, LAUNCHER_RULES, LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server,
+    UNDO_CHILDREN, UNDO_DEVICES, undo_launcher_rules, undo_left_calls, with_database,
 };
 use crate::native::nomad::exchange::launch::Fixture;
 use crate::native::nomad::exchange::launch::rules::{always, asked, call, proposal};
@@ -29,6 +29,7 @@ fn without_0022_a_change_that_gives_access_names_it_and_the_others_work() {
     server.succeeds(REMOVE_PASSKEY);
     server.succeeds(&["agent", "revoke", "bot"]);
     server.change(LAUNCHER_RULES);
+    server.change(LEFT_CALLS);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -66,6 +67,7 @@ fn applying_0022_leaves_what_a_new_database_has() {
     let before = earlier.schema();
     assert_ne!(before, new);
     earlier.change(LAUNCHER_RULES);
+    earlier.change(LEFT_CALLS);
     assert_eq!(earlier.schema(), new);
     for line in [
         "automatic_rules launcher_app text YES",
@@ -113,6 +115,7 @@ async fn migration_0022_keeps_the_rules_of_agents() {
     assert_eq!(before.len(), 1);
 
     sqlx::raw_sql(LAUNCHER_RULES).execute(&pool).await.unwrap();
+    sqlx::raw_sql(LEFT_CALLS).execute(&pool).await.unwrap();
     let after: Vec<String> = sqlx::query_scalar(rules).fetch_all(&pool).await.unwrap();
     assert_eq!(after, before);
     let of_agent: bool = sqlx::query_scalar(

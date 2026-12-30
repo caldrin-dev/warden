@@ -2,7 +2,7 @@
 
 use super::{
     APP_LAUNCHES, APPROVERS, BY_DEVICE, BrokerLease, CHILDREN, DEVICES, ENROLMENT, GIVING,
-    LAUNCH_CALL_USES, LAUNCH_CALLS, LAUNCHER_RULES, NOT_FIRST, ONE_PATH, PROXY_RULES,
+    LAUNCH_CALL_USES, LAUNCH_CALLS, LAUNCHER_RULES, LEFT_CALLS, NOT_FIRST, ONE_PATH, PROXY_RULES,
     REMOVE_PASSKEY, SETS, Server, UNDO_APPROVERS, UNDO_CHILDREN, UNDO_CUTOVER, UNDO_ONE_PATH,
     UNDO_SETS, UNDO_UNSENT, UNSENT, with_database,
 };
@@ -36,6 +36,7 @@ fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(LAUNCH_CALLS);
     server.change(LAUNCH_CALL_USES);
     server.change(LAUNCHER_RULES);
+    server.change(LEFT_CALLS);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -51,7 +52,7 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
 
     let server = Server::new(&[request]);
     server.refuses(ONE_PATH, "already applied");
-    assert_eq!((server.count(version), server.count(kept)), (14, 1));
+    assert_eq!((server.count(version), server.count(kept)), (15, 1));
 
     let server = Server::new(&[
         UNDO_CHILDREN,
@@ -163,6 +164,7 @@ fn applying_0010_says_what_ended_the_earlier_requests() {
     server.change(LAUNCH_CALLS);
     server.change(LAUNCH_CALL_USES);
     server.change(LAUNCHER_RULES);
+    server.change(LEFT_CALLS);
     let wrong = "SELECT count(*) FROM requests
                  WHERE COALESCE(ended_by, '') <> split_part(id, ':', 2)";
     assert_eq!(server.count(wrong), 0);

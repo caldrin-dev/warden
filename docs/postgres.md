@@ -85,7 +85,7 @@ to the service. Example grants follow.
 GRANT USAGE ON SCHEMA warden TO run_warden;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO run_warden;
 REVOKE UPDATE, DELETE, TRUNCATE, TRIGGER ON warden.audit_entries FROM run_warden;
-REVOKE DELETE ON warden.trusted_apps, warden.trusted_app_roles, warden.tailscale_children, warden.approver_devices FROM run_warden;
+REVOKE DELETE ON warden.trusted_apps, warden.trusted_app_roles, warden.tailscale_children, warden.approver_devices, warden.launch_passes FROM run_warden;
 REVOKE DELETE ON warden.proxy_operations FROM run_warden;
 REVOKE UPDATE, DELETE ON warden.proxy_closed FROM run_warden;
 REVOKE INSERT, UPDATE, DELETE ON warden.proxy_launcher_policy FROM run_warden;
@@ -550,9 +550,40 @@ It deletes nothing, and the service role needs no new privilege. PostgreSQL writ
 `agent_ref`. That table has one row for each rule, so this takes no noticeable time.
 
 Last, it changes `broker_identity.version` from 13, which 0021 sets, to 14, the only value that the table
-then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
+then takes until 0023. Fresh installations and offline SQLite imports apply it themselves. For an existing
 installation, apply it as 0014 is, after 0021 and before you start the new broker, as [Upgrading from
 0.41.0](upgrading.md#upgrading-from-0410) says. Without it, the new release refuses what it refuses [without
+0010](#migration-0010), and names this file.
+
+### Migration 0023
+
+[0023_left_calls.sql](../crates/broker/postgres/0023_left_calls.sql) lets the owner still answer the call of a
+trusted app after the command behind it stopped waiting. It adds the column `left_at` to `requests`: when that
+was, or null. Every request that is there keeps null.
+
+The new table `launch_passes` has one row for each such request that was approved for one time:
+
+- `request_id`: the request that was answered.
+- `launcher_app`, `session_id` and `kind`: the app, the session and what the call does, as a digest. Only a call
+  that has all three can use the pass.
+- `generation`: the launch that asked. The pass ends with it.
+- `passkey_id` or `approver_device_id`: what approved it, always one of the two.
+- `ends_at`: when it ends by itself.
+- `used_by`: the request of the one call that used it, or null.
+- `revoked_at`: when it was ended before that, or null.
+
+The index `launch_passes_open` finds the passes that are neither used nor ended.
+
+It deletes nothing. The service role needs these privileges on the new table, and no DELETE:
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON warden.launch_passes TO run_warden;
+```
+
+Last, it changes `broker_identity.version` from 14, which 0022 sets, to 15, the only value that the table
+then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
+installation, apply it as 0014 is, after 0022 and before you start the new broker, as [Upgrading from
+0.42.0](upgrading.md#upgrading-from-0420) says. Without it, the new release refuses what it refuses [without
 0010](#migration-0010), and names this file.
 
 ## Proxy operation records
