@@ -139,6 +139,14 @@ pub(in crate::approval::pages::tests) fn pages() -> Vec<(&'static str, Html)> {
             "automatic-call-ssh-left",
             rule::review_of(&left(restart()), &rule::plan(&restart(), "session")),
         ),
+        ("automatic-call-push-left", {
+            let push = view(push("topic/a", OLD));
+            rule::review_of(&left(push.clone()), &rule::plan(&push, "session"))
+        }),
+        (
+            "automatic-call-commit-left",
+            rule::review_of(&left(signed()), &rule::plan(&signed(), "session")),
+        ),
         ("pending-app-call-left", waiting(left(restart()))),
         ("pending-app-call-left-unshown", waiting(unshown())),
         ("grants-app-call-pass", access(restart(), true)),

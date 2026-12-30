@@ -71,6 +71,8 @@ STATES = [
     ("approve-app-call-service", "details", ["#approval .disclosure > summary"], True),
     ("approve-app-call-left-unshown", "whole", [], True),
     ("automatic-call-ssh-left", "details", [DETAILS], True),
+    ("automatic-call-push-left", "details", [DETAILS], True),
+    ("automatic-call-commit-left", "details", [DETAILS], True),
 ]
 # The pages that are taken in large text too, as <name>+large and, all of the page, as <name>+large-whole.
 IN_LARGE = re.compile(r"(approve|pending|grants|history|automatic)-(app-)?call-.*(left|pass)")
