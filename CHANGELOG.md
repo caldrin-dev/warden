@@ -31,7 +31,8 @@ no rule that you have.
 - An approver device can [save such a rule with its
   approval](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#saving-a-rule-with-an-approval) of a
   launcher's call, for this session, this repository or this project, and never for all sessions. The rule has no end
-  until you remove it, you are notified, and removing the device does not end it. A statement about such a call now lists
+  until you remove it, you are notified, and removing the device does not end it. While a rule of the app is paused or needs
+  review, a device saves none that could approve [the same calls](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#rules-that-share-a-call). A statement about such a call now lists
   `once,session,repository,project` or fewer. A device app that knows only `once` refuses a statement that lists more, so
   until it is updated it can only deny such a call, and you approve it on the passkey page.
 

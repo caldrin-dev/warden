@@ -452,8 +452,9 @@ a fixed template](docs/native-controller.md#nomad) without receiving an ACL toke
 ## Security
 
 - **An agent can only ask.** Your passkey authorizes individual approvals and automatic approval
-  rules. A phone that you enrolled with it can approve ordinary requests too, and saves a rule only by
-  approving a permission asked ahead. A [broker file](docs/github-app.md#file-managed-approvals)
+  rules. A phone that you enrolled with it can approve ordinary requests too. It saves a rule only by
+  approving a permission asked ahead, or with its approval of a [launcher's
+  call](docs/launchers.md#always-approving-a-kind-of-call). A [broker file](docs/github-app.md#file-managed-approvals)
   can reduce GitHub installation access. Increases require a passkey.
   [Installation rules](docs/github-app.md#installation-rules)
   can cover every GitHub repository and future permission of one installation. The approval pages

@@ -218,10 +218,11 @@ that the owner chose.** Do not choose a scope for the owner, and do not write yo
 A device is never offered:
 
 - **All sessions** of the app. Only the passkey saves such a rule, on the approval page.
-- **Any rule, while a rule of the app that was paused or needs review would cover the call** if it
-  were on: the list is `once`. Such a rule that has passed its end date only keeps its own scope
-  off the list, as a device never turns a stopped rule on again. A stopped rule that cannot be read
-  counts as one that would cover the call.
+- **A rule that could approve a call which a stopped rule of the app is for.** A stopped rule is one that
+  is paused or needs review, also after its end date. Each scope is compared by itself with all of
+  them, by [what the two rules have in common](#rules-that-share-a-call), and not by the call that
+  waits. A stopped rule that cannot be read keeps every scope but `once` off the list. The owner gets
+  the scope back by removing the stopped rule, or saves over it with the passkey.
 - **A rule, when the text has no room for the lines:** if the text with every `allow for …` line would
   be over 16 KiB, it has none of them and the list is `once`.
 - **Anything at all for a call that it cannot show whole.** There is no statement:
@@ -243,6 +244,26 @@ decision gets a signed `outcome: refused`. A scope that the statement does not l
 not know](#what-an-approver-device-must-do), so it refuses a launcher's call that lists more scopes.
 It can still [deny](#denying) it, and the owner can approve it on the passkey page. To approve such
 calls on the device, teach the app all four scopes.
+
+### Rules that share a call
+
+A new rule and a stopped one share a call if both of these hold:
+
+- **They can be about the same launch.** They cannot if both are for one project, one repository or one
+  session, and it is another one. So a stopped rule for one session is in the way of `repository` and
+  `project` in every other session of that repository and project, and not of `session` there. One for all
+  sessions is in the way everywhere. Repositories count as the same if the name or GitHub's ID is the same.
+- **They can be about the same kind of call:**
+
+| Call | Shared if |
+|---|---|
+| GitHub | They have a right in common, at the same level, other than `metadata:read`. Or both have only that. |
+| `git fetch`, `git push` | Always: each of them covers the list of branches that a push begins with, whatever the prefixes are. |
+| Service | The service, the method and the path are the same. |
+| SSH | The target and the user are the same. |
+| Commit signature | Always. |
+
+Where the calls go makes no difference: a rule that needs review because that changed is still in the way.
 
 ## Getting a statement
 

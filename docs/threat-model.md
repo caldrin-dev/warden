@@ -1231,9 +1231,12 @@ These were recorded during implementation and are accepted for this release.
   that approves again and again, until its end, and one saved with a launcher's call has none. The notification and the
   list on **Approver devices** are what tells the owner. Stop the rule under Saved rules on **Access**.
   Removing a phone ends neither the rules it saved nor the access it approved. End those on Access. So after losing
-  one, remove it on **Approver devices**, then pause or remove every rule listed for it that you did not save.
+  one, pause on **Access** every rule that **Approver devices** lists for it and that you did not save, remove the
+  phone, then look at the list again: until it was removed it could save others.
   A stolen or misused device key that can reach warden through an approval screen can so turn one waiting call into
-  standing access up to its whole project, and only your reading the notification ends it.
+  standing access up to its whole project, and only your reading the notification ends it. Pause such a rule, and do
+  not only remove it: a paused one keeps the key from [saving it again](approver-devices.md#rules-that-share-a-call),
+  with any call, and a removed one does not.
 - **Confirming on the approver device that is being enrolled catches a wrong or malicious app, not a
   compromised system.** The system shows both the code and the page, and can change either. The passkey on
   another device does not help against an approver device that lies about its own code: it helps against one
@@ -2603,12 +2606,14 @@ key.** The owner sees the one call that the rule is saved with, and none after t
 - **An approver device can save such a rule**, with its signed approval of a call, for the session, the repository or
   the project of that call. So whoever has its key, unlocked, and a way through an approval screen, can make standing
   access out of a call that the device is shown. It cannot save a rule for all sessions, turn on again a rule that was
-  paused or needs review, or save any rule while such a rule would cover the call. It gets no rule from a call that it
+  paused or needs review, or save one that [shares a call](approver-devices.md#rules-that-share-a-call) with such a
+  rule. It can save again a rule that was removed, and replace one that is on by the same one without an end date.
+  It gets no rule from a call that it
   cannot show whole. The signature covers the text with the line that says what the rule lets through, and the scope,
   and the broker makes the rule from its own state, not from what the app sends: a change of either refuses the
-  decision. The rule and the approval are one commit, and the owner is notified. A stopped rule is compared with the
-  call in hand only: a wider rule saved with another call, such as of another session, can cover what that rule
-  covered. Removing the device does not end the rules that it saved.
+  decision. The rule and the approval are one commit, and the owner is notified. The rule that would be saved is
+  compared with the stopped ones when the scopes are offered and again in that commit, and not the call that waits, as
+  the launcher chooses that. Removing the device does not end the rules that it saved.
 - The end of the role suspends the rules of an app and does not end them. Removing a passkey ends no rule that it
   saved, as for agents: after a compromise, the owner has to look through the rules.
 - Such calls ring nobody and count against the daily limit of the rule, and against the limit on lookups before it. One

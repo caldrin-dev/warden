@@ -55,6 +55,8 @@ log, where `approver_device_enrolled` records the enrolment itself.
 
 warden also tells you when an approver device saved a rule: `warden: a phone saved a rule`, with what the rule
 lets which agent do, and until when. A name that the agent chose, such as that of a job, comes last, in quotes.
+For a launcher's calls it says in which sessions the rule holds, as its card does, with what the launcher calls the
+session or the project, in quotes and marked `(from the launcher)`.
 It links to **Access**, where you stop the rule. A rule lasts, and removing the phone does not stop it. If you did
 not approve it, stop the rule and remove the phone. An approval that saves no rule sends nothing: History names
 the phone. The rule stays if no channel takes the notice, which the server's log then says.
