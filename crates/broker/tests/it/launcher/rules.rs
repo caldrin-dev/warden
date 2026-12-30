@@ -110,7 +110,7 @@ fn saving(name: &str, link: &str, reach: &str, expires_at: Option<i64>) -> Value
 
 /// As [`always`], for a rule that ends at `expires_at`. Returns the operation, which the owner
 /// approved.
-async fn always_until(
+pub(super) async fn always_until(
     broker: &TestBroker,
     launch: &TestLaunch,
     asked: &CreateCall,

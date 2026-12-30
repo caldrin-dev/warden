@@ -1,11 +1,11 @@
 //! The rules that the owner can save on an approver device with the approval of a call: fewer than on
 //! the approval page. A device never saves one for all sessions, and never enables one again that was
-//! stopped.
+//! stopped. It saves none for a call that a stopped rule would cover.
 
 use warden_broker_proto::Access;
 use warden_broker_proto::approver::DecisionScope;
 
-use super::{CallScope, Eligibility, ReachKind, RulePlan, offered};
+use super::{CallScope, Eligibility, ReachKind, RulePlan, offered, stopped_rule_covers};
 use crate::requests::{Destination, PendingView, RequestError, Requests};
 
 /// What each scope of a decision about one request saves beside its approval, as the broker makes it
@@ -71,6 +71,12 @@ impl Requests {
         let (enrolment, newest) = self
             .enrolled_for((&held.op, access), destination, now)
             .await?;
+        {
+            let mut conn = self.pool.acquire().await?;
+            if stopped_rule_covers(&mut conn, access, now).await? {
+                return Ok(OnOffer::default());
+            }
+        }
         let mut plans = Vec::new();
         for (reach, scope) in offered(access)
             .iter()

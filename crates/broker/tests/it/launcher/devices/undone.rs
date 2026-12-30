@@ -3,10 +3,11 @@
 use warden_broker::testkit::{break_audit_log, repair_audit_log};
 
 use super::super::overtaken;
+use super::super::rules::always_until;
 use super::*;
 use crate::unconfirmed::confirm_no_commit;
 
-/// A call that waits, and the rule for one session that covers it and that the owner saved since.
+/// A call that waits, and the rule that covers it and that the owner saved since.
 struct Ruled<'a> {
     app: TestLauncher<'a>,
     phone: Phone,
@@ -15,12 +16,12 @@ struct Ruled<'a> {
     rule: Id,
 }
 
-async fn ruled(broker: &TestBroker) -> Ruled<'_> {
+async fn ruled<'a>(broker: &'a TestBroker, reach: &str) -> Ruled<'a> {
     let app = TestLauncher::new(broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let phone = Phone::enrol(broker, &app.app).await;
     let launch = app.register(&Id::random()).await;
     let (request, _) = waiting(broker, &launch, &a_commit(&launch).0).await;
-    always(broker, &launch, &a_commit(&launch).0, "session").await;
+    always(broker, &launch, &a_commit(&launch).0, reach).await;
     let rule = the_rule(broker).await;
     Ruled {
         app,
@@ -46,13 +47,116 @@ impl Ruled<'_> {
     async fn decides(&self, broker: &TestBroker, begun: &Begun) -> TestResponse {
         decide(broker, &self.app.app, &self.phone, begun).await
     }
+
+    /// The waiting call is offered with no rule, and takes none that is forced on it.
+    async fn offers_once_only(&self, broker: &TestBroker) {
+        let app = &self.app.app;
+        let (display, scopes) = on_offer(broker, app, &self.request).await;
+        assert_eq!(scopes, "once");
+        assert!(!display.contains("allow for "), "{display}");
+        let hash = hash_of(broker, app, &self.request).await;
+        for (word, scope) in [
+            ("session", DecisionScope::Session),
+            ("repository", DecisionScope::Repository),
+            ("project", DecisionScope::Project),
+        ] {
+            let asked = json!({"device": self.phone.id, "request": self.request, "window": "none",
+                               "scope": word, "display": hex::encode(hash)});
+            let answer = challenge(broker, app, &asked).await;
+            refused(&answer, StatusCode::BAD_REQUEST, "not_offered");
+            let forced = (&self.request, (DecidedWindow::None, scope), hash);
+            let (begun, answer) = forced_for(broker, app, &self.phone, forced, || ()).await;
+            assert_refused_with(&self.phone, &begun, &answer, "does not offer");
+        }
+    }
+}
+
+/// Whatever the reach of the stopped rule is: one that would cover the call if it were on keeps a
+/// device from saving any rule for it. Once the owner removed it, every scope is on offer again.
+#[tokio::test]
+async fn a_stopped_rule_that_would_cover_the_call_leaves_only_once() {
+    for (reach, state) in [
+        ("session", "paused"),
+        ("session", "needs_review"),
+        ("repository", "paused"),
+        ("project", "needs_review"),
+        ("all_sessions", "paused"),
+    ] {
+        let broker = TestBroker::new().await;
+        let ruled = ruled(&broker, reach).await;
+        if state == "paused" {
+            stop(&broker, &ruled.rule, "pause").await;
+        } else {
+            ruled.is(&broker, state).await;
+        }
+        assert_eq!(state_of(&broker, &ruled.rule).await, state, "{reach}");
+        let before = saved(&broker).await;
+        ruled.offers_once_only(&broker).await;
+        assert_eq!(saved(&broker).await, before, "{reach} {state}");
+
+        stop(&broker, &ruled.rule, "delete").await;
+        let (_, scopes) = on_offer(&broker, &ruled.app.app, &ruled.request).await;
+        assert_eq!(scopes, "once,session,repository,project", "{reach} {state}");
+    }
+}
+
+/// A stopped rule for calls of another session covers no call of this one, so it is in no way.
+#[tokio::test]
+async fn a_stopped_rule_that_would_not_cover_the_call_is_in_no_way() {
+    let broker = TestBroker::new().await;
+    let ruled = ruled(&broker, "session").await;
+    stop(&broker, &ruled.rule, "pause").await;
+    let other = ruled.app.register(&Id::random()).await;
+    let (request, _) = waiting(&broker, &other, &a_commit(&other).0).await;
+    let (_, scopes) = on_offer(&broker, &ruled.app.app, &request).await;
+    assert_eq!(scopes, "once,session,repository,project");
+}
+
+/// One that has ended besides covers no call. Its slot stays taken: saving there would enable it.
+#[tokio::test]
+async fn a_stopped_rule_that_has_ended_keeps_only_its_own_scope_back() {
+    let broker = TestBroker::new().await;
+    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
+    let launch = app.register(&Id::random()).await;
+    let (request, _) = waiting(&broker, &launch, &a_commit(&launch).0).await;
+    let ends = warden_broker::requests::Clock::now(&*broker.clock) + 60;
+    let asked = a_commit(&launch).0;
+    always_until(&broker, &launch, &asked, ("session", Some(ends))).await;
+    let rule = the_rule(&broker).await;
+    stop(&broker, &rule, "pause").await;
+    broker.clock.advance(61);
+    let (_, scopes) = on_offer(&broker, &app.app, &request).await;
+    assert_eq!(scopes, "once,repository,project");
+    choose(&broker, (&app.app, &phone), (&request, "once")).await;
+    assert_eq!(state_of(&broker, &rule).await, "paused");
+}
+
+/// The rule that is stopped need not be the one that the device saves.
+#[tokio::test]
+async fn a_rule_stopped_right_before_another_scope_is_stored_saves_nothing() {
+    for state in ["paused", "needs_review"] {
+        let broker = TestBroker::new().await;
+        let ruled = ruled(&broker, "session").await;
+        let before = saved(&broker).await;
+        let begun = ruled.begins(&broker, "repository").await;
+        let deciding = ruled.decides(&broker, &begun);
+        let answer = overtaken(&broker, deciding, async |conn| {
+            let stop = "UPDATE automatic_rules SET state = $1, generation = generation + 1";
+            let stop = sqlx::query(stop).bind(state).execute(conn);
+            assert_eq!(stop.await.unwrap().rows_affected(), 1);
+        })
+        .await;
+        assert_refused_with(&ruled.phone, &begun, &answer, "nothing was saved");
+        assert_eq!(saved(&broker).await, before, "{state}");
+    }
 }
 
 #[tokio::test]
 async fn a_device_does_not_bring_back_a_stopped_rule() {
     for state in ["paused", "needs_review"] {
         let broker = TestBroker::new().await;
-        let ruled = ruled(&broker).await;
+        let ruled = ruled(&broker, "session").await;
         let app = &ruled.app.app;
         let before = saved(&broker).await;
 
@@ -76,19 +180,8 @@ async fn a_device_does_not_bring_back_a_stopped_rule() {
         assert_eq!(saved(&broker).await, before, "{state}");
         assert_eq!(state_of(&broker, &ruled.rule).await, state);
 
-        // It is not on offer, and not to be had by force.
-        let (display, scopes) = on_offer(&broker, app, &ruled.request).await;
-        assert_eq!(scopes, "once,repository,project", "{state}");
-        assert!(!display.contains("allow for this session"), "{display}");
-        let hash = hash_of(&broker, app, &ruled.request).await;
-        let asked = json!({"device": ruled.phone.id, "request": ruled.request, "window": "none",
-                           "scope": "session", "display": hex::encode(hash)});
-        let answer = challenge(&broker, app, &asked).await;
-        refused(&answer, StatusCode::BAD_REQUEST, "not_offered");
-        let chosen = (DecidedWindow::None, DecisionScope::Session);
-        let forced = (&ruled.request, chosen, hash);
-        let (begun, answer) = forced_for(&broker, app, &ruled.phone, forced, || ()).await;
-        assert_refused_with(&ruled.phone, &begun, &answer, "does not offer");
+        // Nothing is on offer that covers the call, and none is to be had by force.
+        ruled.offers_once_only(&broker).await;
         assert_eq!(saved(&broker).await, before, "{state}");
 
         // The call can be approved all the same, and the rule stays as it was.
@@ -102,7 +195,7 @@ async fn a_device_does_not_bring_back_a_stopped_rule() {
 #[tokio::test]
 async fn a_rule_that_is_on_is_replaced_by_the_one_that_was_shown() {
     let broker = TestBroker::new().await;
-    let ruled = ruled(&broker).await;
+    let ruled = ruled(&broker, "session").await;
     let (display, scopes) = on_offer(&broker, &ruled.app.app, &ruled.request).await;
     assert_eq!(scopes, "once,session,repository,project");
     let replaces = " This replaces your rule for the same calls, which has no end date. Calls that \
@@ -126,11 +219,25 @@ async fn a_rule_that_is_on_is_replaced_by_the_one_that_was_shown() {
     assert_eq!(rule, ruled.rule);
 }
 
+/// A stopped rule that cannot be read may be one that covers the call.
+#[tokio::test]
+async fn a_stopped_rule_that_cannot_be_read_leaves_only_once() {
+    let broker = TestBroker::new().await;
+    let ruled = ruled(&broker, "session").await;
+    stop(&broker, &ruled.rule, "pause").await;
+    let damaged = sqlx::query("UPDATE automatic_rule_versions SET scope = '{}'")
+        .execute(broker.operator())
+        .await
+        .unwrap();
+    assert_eq!(damaged.rows_affected(), 1);
+    ruled.offers_once_only(&broker).await;
+}
+
 /// What cannot be read keeps no other scope from being offered, and no call from being approved.
 #[tokio::test]
 async fn a_rule_that_cannot_be_read_takes_only_its_own_scope() {
     let broker = TestBroker::new().await;
-    let ruled = ruled(&broker).await;
+    let ruled = ruled(&broker, "session").await;
     let damaged = sqlx::query("UPDATE automatic_rule_versions SET scope = '{}'")
         .execute(broker.operator())
         .await

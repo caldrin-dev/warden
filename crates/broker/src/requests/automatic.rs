@@ -74,6 +74,7 @@ mod file;
 mod issue;
 pub(crate) use by_device::REMOVING_LEAVES;
 pub use by_device::{DeviceRule, rules_saved_by_device};
+pub(in crate::requests) use call::stopped_rule_covers;
 pub(crate) use call::{CallPermission, CallReach, CallScope, ReachKind, offered};
 pub(crate) use current::CurrentSettings;
 pub(super) use eligible::PASSKEY_ONLY;

@@ -11,7 +11,7 @@ use warden_broker_proto::launch::call::{CallAccess, CallAction};
 use warden_broker_proto::operation::{Digest, Operation};
 use warden_broker_proto::{Access, CreateRequest, Id};
 
-use super::automatic::{PreparedRules, RulePlan};
+use super::automatic::{PreparedRules, REVIEWED_RULE_CHANGED, RulePlan, stopped_rule_covers};
 use super::call::is_used;
 use super::launches::Cancelled;
 use super::operation::slot;
@@ -265,6 +265,10 @@ impl Requests {
                 .await?;
             let mut ended_grants = Vec::new();
             if let Some(prepared) = &prepared {
+                // One of another reach may have been stopped since the plan was made.
+                if stopped_rule_covers(&mut tx, &access, now).await? {
+                    return Err(RequestError::Rejected(REVIEWED_RULE_CHANGED.to_owned()));
+                }
                 ended_grants = prepared
                     .replace(&mut tx, &enrolled, now, &mut events)
                     .await?;
