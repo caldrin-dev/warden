@@ -132,10 +132,18 @@ async fn check_takes_a_repository_and_a_release() {
             ],
             "release example-owner/example-repo v1.2.3",
         ),
+        (
+            &["check", "release", repository, "--next", "2", "--for", "7d"],
+            "the next 2 releases of example-owner/example-repo",
+        ),
     ] {
         let (stdout, _) = exited(&cli.run(args), EXIT_NO_GRANT);
         assert_eq!(stdout, format!("needs the owner's approval: {said}\n"));
     }
+    let mixed = [
+        "check", "release", repository, "v1.2.3", "--next", "2", "--for", "7d",
+    ];
+    exited(&cli.run(&mixed), EXIT_USAGE);
 }
 
 #[test]

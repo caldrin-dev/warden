@@ -375,7 +375,7 @@ fn request_release_sends_access() {
     else {
         panic!("not a release request");
     };
-    let (access, window) = need.asked();
+    let (access, window) = need.asked().unwrap();
     assert_eq!(
         access,
         Access::Release {

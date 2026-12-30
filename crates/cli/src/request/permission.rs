@@ -1,6 +1,6 @@
-//! `warden request nomad` and `warden request tailscale`: ask the owner ahead for the calls that
-//! `warden launch` will make. An approval is a rule on the broker, so there is nothing to set up
-//! here.
+//! `warden request nomad`, `cloudflare`, `tailscale` and `release --next`: ask the owner ahead
+//! for the calls that `warden launch` will make, or for the next releases. An approval is a rule
+//! on the broker, so there is nothing to set up here.
 
 use anyhow::{Result, anyhow, bail};
 use warden_broker_proto::doctor::sanitize;
@@ -13,8 +13,8 @@ use crate::needs::{describe, one};
 use crate::request_context::RequestContext;
 use crate::{EXIT_ERROR, Exit, check, client, guidance, local_time};
 
-/// Ask the owner for `access`, a permission for calls, for `window`, unless they are allowed for
-/// all of it already.
+/// Ask the owner for `access`, which [asks ahead](Access::asks_ahead), for `window`, unless it is
+/// allowed for all of it already.
 ///
 /// # Errors
 /// A usage error for one that no request could ask for, and those of any request.

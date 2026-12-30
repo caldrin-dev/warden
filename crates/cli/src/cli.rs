@@ -393,8 +393,9 @@ pub(crate) enum RequestKind {
         context: RequestContext,
     },
     /// A release made by the broker: the owner approves one tag at one commit of
-    /// one repository on their phone. The broker holds
-    /// the signing key and the GitHub App; the agent never sees either.
+    /// one repository on their phone, or with --next the next releases of it until
+    /// an end date. The broker holds the signing key and the GitHub App; the agent
+    /// never sees either.
     Release {
         #[command(flatten)]
         need: ReleaseNeed,
