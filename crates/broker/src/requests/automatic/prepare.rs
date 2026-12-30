@@ -18,15 +18,24 @@ use crate::requests::github_scope::{self, Resolution, resolution_of};
 use crate::requests::{Destination, PendingView, ReleaseSettings, RequestError, Requests};
 
 impl RulePlan {
-    /// This plan with `cap` as the longest grant each time, which storing it checks again. A
-    /// call gets no grant, so a rule for calls keeps the one it has.
+    /// This plan with `cap` as the longest grant each time, where its rule has one. Storing it
+    /// checks that again.
     pub(crate) fn with_cap(mut self, cap: Window) -> Self {
         for scope in &mut self.scopes {
-            if !scope.target.is_for_calls() {
-                scope.cap = cap;
-            }
+            scope.cap = cap_of(&scope.target, cap);
         }
         self
+    }
+}
+
+/// The cap to store for a rule for `target`, of which the owner chose `chosen`.
+const fn cap_of(target: &RuleTarget, chosen: Window) -> Window {
+    match target {
+        RuleTarget::Installation { .. } | RuleTarget::Github(_) | RuleTarget::Exact(_) => chosen,
+        // A call gets no grant, so nothing of its rule depends on this.
+        RuleTarget::Operation(_) | RuleTarget::Call(_) => Window::M15,
+        // The request says how long its grant lasts, up to the end of the rule.
+        RuleTarget::Releases(_) => Window::MAX,
     }
 }
 
@@ -103,6 +112,10 @@ impl Requests {
         } else {
             return Err(refused("choose one to ten GitHub repositories"));
         };
+        let has_number = |target| matches!(target, &RuleTarget::Releases(_));
+        if input.releases.is_some() && !targets.iter().all(has_number) {
+            return Err(refused("only a rule for releases has a number of releases"));
+        }
         // The owner reviews what this request asks for, so its rule can take the place of
         // the one that a change of the same access stopped.
         if let (Some(view), [target]) = (pending, targets.as_slice()) {
@@ -122,12 +135,7 @@ impl Requests {
                 .map(|target| RuleScope {
                     agent: input.agent.clone(),
                     key_fingerprint: key_fingerprint.clone(),
-                    // A call gets no grant, so nothing of its rule depends on this.
-                    cap: if target.is_for_calls() {
-                        Window::M15
-                    } else {
-                        input.cap
-                    },
+                    cap: cap_of(&target, input.cap),
                     target,
                     expires_at: input.expires_at,
                 })
@@ -144,7 +152,7 @@ impl Requests {
     /// settings to show beside it. A rule that does not need review keeps its destination:
     /// issuance checks it and marks a change for review. An installation rule gets its full
     /// reach, as a rule cannot be saved again in another way: the review says so when it
-    /// had less.
+    /// had less. A rule for releases gets the number of `input`, which counts from now on.
     async fn edited_target(
         &self,
         rule: &Rule,
@@ -163,11 +171,17 @@ impl Requests {
         if rule.needs_new_request() {
             return Err(refused(NEW_REQUEST_NEEDED));
         }
-        if rule.needs_review() {
-            self.current_target(&rule.scope, now).await
+        let (mut edited, current) = if rule.needs_review() {
+            self.current_target(&rule.scope, now).await?
         } else {
-            Ok((target.clone().reviewed(), None))
+            (target.clone().reviewed(), None)
+        };
+        if let RuleTarget::Releases(releases) = &mut edited {
+            releases.count = input
+                .releases
+                .ok_or_else(|| refused("choose how many releases are left"))?;
         }
+        Ok((edited, current))
     }
 
     /// The target of `saved` as it is now: the same access, with its destination read again

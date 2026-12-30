@@ -157,7 +157,7 @@ impl<'a> ForCall<'a> {
                 }
                 form.rule-form action=(CHOSEN) method="get" {
                     input type="hidden" name="reach" value=(reach);
-                    (automatic::limits(Some(self.rule)))
+                    (automatic::limits(Some(self.rule), None))
                     button.btn.ghost type="submit" { "Review new end date" }
                 }
                 @if self.rule.expires_at.is_some() {

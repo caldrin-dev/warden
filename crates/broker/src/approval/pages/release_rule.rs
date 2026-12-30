@@ -3,6 +3,7 @@
 
 use maud::{Html, html};
 use warden_broker_proto::AgentName;
+use warden_broker_proto::release::ReleaseCount;
 
 use super::{icon, warning_icon};
 use crate::requests::automatic::ReleasesScope;
@@ -29,6 +30,28 @@ pub(super) fn permission(agent: &AgentName, scope: &ReleasesScope, left: Option<
             "Only commits on the default branch. Key " code { (scope.key_fingerprint) } "."
         }
         (warning(agent))
+    }
+}
+
+/// The field for how many releases the rule of `scope` approves from now on. `left` is as in
+/// [`permission`].
+pub(super) fn number(scope: &ReleasesScope, left: Option<u8>) -> Html {
+    let (min, max) = (ReleaseCount::MIN.get(), ReleaseCount::MAX.get());
+    let shown = left.unwrap_or_else(|| scope.count.get()).max(min);
+    html! {
+        label.label for="rule-releases" { "Releases left from now on" }
+        input #rule-releases name="releases" type="number" min=(min) max=(max) required
+            value=(shown);
+    }
+}
+
+/// What saving a new version does to the releases that the rule already approved.
+pub(super) fn ends_grants() -> Html {
+    html! {
+        p.warning {
+            "Saving this ends the release grants that the rule gave. A release in progress \
+             stops, and its remaining steps need your approval."
+        }
     }
 }
 

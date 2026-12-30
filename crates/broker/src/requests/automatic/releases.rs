@@ -136,12 +136,21 @@ pub(super) async fn left_after(
     if had_grant(conn, id, &taken.slot, &taken.commit).await? {
         return Ok(None);
     }
-    let given: i64 = sqlx::query_scalar(concat!("SELECT ", releases_given!("$1", "$2")))
+    let given = given(conn, id, revision).await?;
+    Ok(left_of(taken.count, given).checked_sub(1))
+}
+
+/// How many releases the rule with `id` approved as its version `revision`, counted now.
+pub(super) async fn given(
+    conn: &mut PgConnection,
+    id: &Id,
+    revision: i64,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(concat!("SELECT ", releases_given!("$1", "$2")))
         .bind(id.as_str())
         .bind(revision)
         .fetch_one(conn)
-        .await?;
-    Ok(left_of(taken.count, given).checked_sub(1))
+        .await
 }
 
 /// Whether a version of the rule `id` gave a grant for the release of `commit` in `slot`, which

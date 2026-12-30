@@ -7,7 +7,7 @@ use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::github_permissions::PermissionSet;
 #[cfg(test)]
 use warden_broker_proto::github_token::GrantRepository;
-use warden_broker_proto::release::RepoName;
+use warden_broker_proto::release::{ReleaseCount, RepoName};
 use warden_broker_proto::{AgentName, Id, Window};
 
 use super::github_permissions::extras_slot;
@@ -151,6 +151,9 @@ pub(crate) struct RuleInput {
     /// How far the rule for the call of a trusted app reaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach: Option<ReachKind>,
+    /// The releases left from now on, for a rule for the next releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub releases: Option<ReleaseCount>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -183,6 +186,19 @@ impl RuleScope {
             | RuleTarget::Releases(_)
             | RuleTarget::Operation(_)
             | RuleTarget::Call(_) => self.cap,
+        }
+    }
+
+    /// The releases that a version of the rule can still approve after `given` of them; `None` for
+    /// another kind.
+    fn releases_left(&self, given: i64) -> Option<u8> {
+        match &self.target {
+            RuleTarget::Releases(scope) => Some(left_of(scope.count, given)),
+            RuleTarget::Installation { .. }
+            | RuleTarget::Github(_)
+            | RuleTarget::Exact(_)
+            | RuleTarget::Operation(_)
+            | RuleTarget::Call(_) => None,
         }
     }
 
@@ -280,6 +296,8 @@ struct Replacement {
     /// What it covered, which the review compares with the new version. Part of the
     /// digest, as everything the owner is shown.
     scope: RuleScope,
+    /// [`Rule::releases_given`] as the owner saw it. Saving counts again.
+    releases_given: i64,
 }
 
 impl From<Rule> for Replacement {
@@ -289,6 +307,7 @@ impl From<Rule> for Replacement {
             generation: rule.generation,
             revision: rule.revision,
             scope: rule.scope,
+            releases_given: rule.releases_given,
         }
     }
 }
@@ -313,6 +332,12 @@ impl RulePlan {
     /// What the rule that this plan replaces covered.
     pub(crate) fn replaced(&self) -> Option<&RuleScope> {
         self.replacement.as_ref().map(|rule| &rule.scope)
+    }
+
+    /// [`Rule::releases_left`] of the rule that this plan replaces.
+    pub(crate) fn replaced_left(&self) -> Option<u8> {
+        let rule = self.replacement.as_ref()?;
+        rule.scope.releases_left(rule.releases_given)
     }
 
     pub(crate) fn digest(&self) -> Result<String, RequestError> {
@@ -389,14 +414,7 @@ impl Rule {
 
     /// The releases that this version of the rule can still approve; `None` for another kind.
     pub(crate) fn releases_left(&self) -> Option<u8> {
-        match &self.scope.target {
-            RuleTarget::Releases(scope) => Some(left_of(scope.count, self.releases_given)),
-            RuleTarget::Installation { .. }
-            | RuleTarget::Github(_)
-            | RuleTarget::Exact(_)
-            | RuleTarget::Operation(_)
-            | RuleTarget::Call(_) => None,
-        }
+        self.scope.releases_left(self.releases_given)
     }
 
     /// Whether warden stopped the rule because what the owner reviewed changed.

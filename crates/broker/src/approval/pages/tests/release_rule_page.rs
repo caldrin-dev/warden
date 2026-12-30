@@ -23,10 +23,84 @@ fn saved_rule() -> Rule {
 
 pub(super) fn pages() -> Vec<(&'static str, Html)> {
     let saved = automatic::saved(&[saved_rule()], NOW);
-    vec![(
-        "access-release-rule",
-        access(&[], &[], &LinkHosts::default(), NOW, 0, &saved),
-    )]
+    vec![
+        (
+            "access-release-rule",
+            access(&[], &[], &LinkHosts::default(), NOW, 0, &saved),
+        ),
+        ("automatic-release-edit", edit_form(&saved_rule())),
+        ("automatic-release-review", edit_review(3)),
+    ]
+}
+
+/// The form to edit `rule`.
+fn edit_form(rule: &Rule) -> Html {
+    automatic::page(&[], &[], Some(rule), NOW, None)
+}
+
+/// The review of an edit of [`saved_rule`] that approves `count` more releases.
+fn edit_review(count: u8) -> Html {
+    let rule = saved_rule();
+    let mut plan = page_fixture().1;
+    let mut scope = rule.scope.clone();
+    scope.target = RuleTarget::Releases(releases_example(count));
+    plan.scopes = vec![scope];
+    automatic::review(&plan.replacing(rule, None), "reviewed", "{}", None)
+}
+
+const ENDS_GRANTS: &str = "Saving this ends the release grants that the rule gave. A release in \
+                           progress stops, and its remaining steps need your approval.";
+
+#[test]
+fn the_form_asks_for_a_number_and_an_end() {
+    let form = |given| {
+        let mut rule = saved_rule();
+        rule.releases_given = given;
+        edit_form(&rule).into_string()
+    };
+    let page = form(1);
+    for said in [
+        "for=\"rule-releases\">Releases left from now on</label>",
+        "type=\"number\" min=\"1\" max=\"20\" required value=\"2\">",
+        "for=\"rule-end\">End date, in your local time</label>",
+        "<input type=\"hidden\" name=\"cap\"",
+        ENDS_GRANTS,
+    ] {
+        assert!(page.contains(said), "{said}: {page}");
+    }
+    let (_, end) = page.split_once("id=\"rule-end\"").unwrap();
+    let (end, _) = end.split_once('>').unwrap();
+    assert!(end.ends_with(" required"), "{end}");
+    for unsaid in ["(optional)", "Longest approval", "id=\"rule-cap\""] {
+        assert!(!page.contains(unsaid), "{unsaid}: {page}");
+    }
+    // None is left, and the field takes no zero.
+    assert!(form(3).contains("required value=\"1\">"));
+}
+
+/// The number can stay the same and still give a release more.
+#[test]
+fn the_review_of_an_edit_says_what_was_left_and_what_ends() {
+    let page = edit_review(3).into_string();
+    for said in [
+        "The next 3 releases",
+        "Releases left on the saved rule: 2. The new number counts from now on.",
+        ENDS_GRANTS,
+        "Each release gets one grant. After a failed step, or once that grant ended, the agent \
+         asks you.",
+    ] {
+        assert!(page.contains(said), "{said}: {page}");
+    }
+    assert!(!page.contains("Matching requests are approved"), "{page}");
+}
+
+/// Its one heading names the agent and the repository.
+#[test]
+fn the_agent_has_no_heading_of_its_own() {
+    let card = automatic::saved(&[saved_rule()], NOW).into_string();
+    assert!(!card.contains("<h2><bdi>build-agent</bdi></h2>"), "{card}");
+    let heading = "<h2><bdi>build-agent</bdi> can release <bdi>example-owner/example-repo</bdi>";
+    assert!(card.contains(heading), "{card}");
 }
 
 #[test]

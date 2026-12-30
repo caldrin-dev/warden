@@ -119,7 +119,8 @@ pub(in crate::approval) fn page(
                         }
                         p.detail.read-help { "Scheduled reads stop when the rule ends. No write access." }
                     }
-                    (limits(scope))
+                    (limits(scope, edit.and_then(Rule::releases_left)))
+                    @if edit.is_some_and(|rule| rule.releases_left().is_some()) { (release_rule::ends_grants()) }
                     @if edit.is_none() { (picker(false)) }
                     button.btn.ghost type="submit" {
                         @if edit.is_none() { "Review without extras" } @else { "Review rule" }
@@ -292,6 +293,10 @@ pub(in crate::approval) fn review(
             }
             @if let Some(replaced) = plan.replaced() {
                 @if let Some((_, view, _)) = approval { (replacing(&view.destination, &replaced.target)) }
+                @if let Some(left) = plan.replaced_left() {
+                    p { "Releases left on the saved rule: " (left) ". The new number counts from now on." }
+                    (release_rule::ends_grants())
+                }
                 @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current())) }
             }
             @if plan.scopes.iter().any(|scope| scope.target.limits_each_grant() && scope.longest_grant() > Window::H1) {
@@ -325,7 +330,7 @@ pub(in crate::approval) fn review(
                         summary { "Change future limits" }
                         form.rule-form action="" method="get" {
                             input type="hidden" name="window" value=(window);
-                            (limits(Some(scope)))
+                            (limits(Some(scope), None))
                             button.btn.ghost type="submit" { "Review new limits" }
                         }
                     }
@@ -338,6 +343,8 @@ pub(in crate::approval) fn review(
             p.detail {
                 @if plan.scopes.iter().any(|scope| scope.target.is_for_calls()) {
                     "Matching calls are approved without asking you, whatever else they say."
+                } @else if plan.scopes.iter().any(|scope| matches!(scope.target, RuleTarget::Releases(_))) {
+                    "Each release gets one grant. After a failed step, or once that grant ended, the agent asks you."
                 } @else {
                     "Matching requests are approved even if the reason changes or the agent revokes a grant."
                 }
@@ -489,10 +496,19 @@ fn wider_reach(replaced: &RuleScope, scopes: &[RuleScope]) -> Html {
     }
 }
 
-/// The fields for the limits of a new rule, or of the one with `scope`.
-pub(super) fn limits(scope: Option<&RuleScope>) -> Html {
+/// The fields for the limits of a new rule, or of the one with `scope`. `left` is
+/// [`Rule::releases_left`] of a saved one.
+pub(super) fn limits(scope: Option<&RuleScope>, left: Option<u8>) -> Html {
     let cap = scope.map_or(Window::M15, |scope| scope.cap);
     let expires_at = scope.and_then(|scope| scope.expires_at);
+    let releases = scope.and_then(|scope| match &scope.target {
+        RuleTarget::Releases(releases) => Some(releases),
+        RuleTarget::Installation { .. }
+        | RuleTarget::Github(_)
+        | RuleTarget::Exact(_)
+        | RuleTarget::Operation(_)
+        | RuleTarget::Call(_) => None,
+    });
     html! {
         @if scope.is_some_and(|scope| !scope.target.limits_each_grant()) {
             // A call is approved once, and a release for as long as its request says, so there is no
@@ -515,8 +531,12 @@ pub(super) fn limits(scope: Option<&RuleScope>) -> Html {
                 autocapitalize="off" autocomplete="off" aria-describedby="rule-cap-range";
             p.detail #rule-cap-range { "Use 1m to 365d, e.g. 2h30m." }
         }
-        label.label for="rule-end" { "End date, in your local time (optional)" }
-        input #rule-end type="datetime-local" data-end=[expires_at];
+        @if let Some(releases) = releases { (release_rule::number(releases, left)) }
+        label.label for="rule-end" {
+            "End date, in your local time"
+            @if releases.is_none() { " (optional)" }
+        }
+        input #rule-end type="datetime-local" data-end=[expires_at] required[releases.is_some()];
         input type="hidden" name="expires_at" disabled;
     }
 }
@@ -574,8 +594,8 @@ fn managed_heading(scope: &RuleScope) -> &'static str {
 /// What a rule of `scope` lets its agent do. `left` is [`Rule::releases_left`] of a saved one.
 fn permission(scope: &RuleScope, left: Option<u8>) -> Html {
     html! {
-        // Its sentence names the agent.
-        @if !scope.target.is_for_calls() { h2 { bdi { (scope.agent) } } }
+        // The sentence of these names the agent.
+        @if !scope.target.is_for_calls() && !matches!(scope.target, RuleTarget::Releases(_)) { h2 { bdi { (scope.agent) } } }
         @if scope.key_fingerprint.starts_with("device:") {
             p.detail { "Any process on this enrolled device can request this access." }
         }

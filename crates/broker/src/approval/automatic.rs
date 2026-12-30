@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::github_permissions::PermissionSet;
-use warden_broker_proto::release::RepoName;
+use warden_broker_proto::release::{ReleaseCount, RepoName};
 use warden_broker_proto::{Access, AgentName, Id, Window};
 use webauthn_rs::prelude::PublicKeyCredential;
 
@@ -48,6 +48,8 @@ pub(super) struct RuleForm {
     cap: Window,
     expires_at: Option<i64>,
     replace: Option<Id>,
+    /// The releases left from now on, for a rule for the next releases.
+    releases: Option<ReleaseCount>,
 }
 
 #[derive(Deserialize)]
@@ -245,6 +247,7 @@ fn parse_form(form: RuleForm) -> Result<ReviewInput, RequestError> {
             expires_at: form.expires_at,
             replace: form.replace,
             reach: None,
+            releases: form.releases,
         },
         approval: None,
     })
@@ -317,6 +320,7 @@ pub(super) fn rule_from_request(
         expires_at,
         replace: None,
         reach: None,
+        releases: None,
     }
 }
 

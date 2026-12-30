@@ -20,6 +20,8 @@ use crate::common::automatic::{
     AGENT, Credential, change_agent_key, create, enable, revoke, submit,
 };
 
+mod edit;
+
 const DAY: i64 = 86400;
 const NOT_COVERED: &str = "the owner's rule for releases of this repository does not cover this: ";
 const HAD_ONE: &str = "it gives one grant for each release, and this one had it";
