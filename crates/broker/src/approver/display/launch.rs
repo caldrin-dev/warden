@@ -11,7 +11,7 @@ use super::{Lines, NAMED_BELOW, NeedsPasskey, plain};
 use crate::api::launch::Review;
 use crate::approval::pages::utc_parts;
 use crate::approval::words;
-use crate::launcher::words::rule_lets;
+use crate::launcher::words::{FROM_LAUNCHER, rule_lets, rule_where};
 use crate::operation::permission::{Action, Reach};
 use crate::requests::automatic::{OperationScope, PermissionTerms, Rule, RuleScope, RuleTarget};
 
@@ -116,13 +116,12 @@ const NAME_LIMIT: usize = 128;
 /// Stands in the words of a rule for the name of the agent's that comes after them.
 const NAMED_AT_THE_END: &str = "(named at the end)";
 
-/// The `name` that an agent chose, in quotes that it cannot close and marked as the agent's: at
-/// the end of a line of warden's words it cannot read as one of them.
+/// The `name` that an agent or a launcher chose, in quotes that it cannot close.
 fn quoted(name: &str) -> String {
     let short: String = name.chars().take(NAME_LIMIT).collect();
     let shown = plain(&short).replace('"', "\\u{22}");
     let cut = if short.len() < name.len() { "…" } else { "" };
-    format!(". Name from the agent: \"{shown}{cut}\"")
+    format!("\"{shown}{cut}\"")
 }
 
 /// What the saved rule of `scope` lets its agent do, and until when, on one line for a
@@ -150,10 +149,29 @@ pub(crate) fn rule_in_words(scope: &RuleScope) -> String {
         }
         None => said.push_str(", with no end date"),
     }
+    // At the end, and marked as the agent's, it cannot read as words of warden's.
     if let Some(name) = named {
-        said.push_str(&quoted(&name));
+        let _ = write!(said, ". Name from the agent: {}", quoted(&name));
     }
     said
+}
+
+/// As [`rule_in_words`], for the notice of a new rule. "This" session or project says nothing there,
+/// so a rule for the calls of an app also has the line of its card that says where it holds, with
+/// the `label` that the launcher gives that.
+pub(crate) fn new_rule_in_words(scope: &RuleScope, label: Option<&str>) -> String {
+    let said = rule_in_words(scope);
+    match &scope.target {
+        RuleTarget::Call(call) => {
+            let (before, name, after) = rule_where(&call.reach, label);
+            let name = name.map(|name| format!(" {} {FROM_LAUNCHER}", quoted(name)));
+            format!("{said}. {before}{}{after}.", name.unwrap_or_default())
+        }
+        RuleTarget::Operation(_)
+        | RuleTarget::Installation { .. }
+        | RuleTarget::Github(_)
+        | RuleTarget::Exact(_) => said,
+    }
 }
 
 /// What a rule of `scope` lets its agent do. `named` stands for the names that the agent gave.

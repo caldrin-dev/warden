@@ -12,7 +12,7 @@ use super::{
     ENABLED, OperationScope, PreparedRules, Revoked, Rule, RulePlan, RuleTarget, enrolled_key,
     refused,
 };
-use crate::approver::display::rule_in_words;
+use crate::approver::display::new_rule_in_words;
 use crate::approver::proof::{Approver, Enrolled, Proof};
 use crate::audit::{AuditError, AuditEvent};
 use crate::notify::Doorbell;
@@ -347,10 +347,15 @@ impl Requests {
     /// it.
     fn tell_owner_of_rule(&self, plan: &RulePlan, notice: &'static Notice) {
         let this = self.clone();
-        let rules: Vec<String> = plan.scopes.iter().map(rule_in_words).collect();
-        // What to do comes first: the words of a rule end in a name that its agent chose.
-        let message = format!("{} {}", notice.advice, rules.join(". "));
+        let scopes = plan.scopes.clone();
         self.background.spawn(async move {
+            let mut rules = Vec::new();
+            for scope in &scopes {
+                let label = this.label_of(scope).await;
+                rules.push(new_rule_in_words(scope, label.as_deref()));
+            }
+            // What to do comes first: the words of a rule end in a name that its agent chose.
+            let message = format!("{} {}", notice.advice, rules.join(". "));
             let mut url = this.public_url.clone();
             if let Ok(mut path) = url.path_segments_mut() {
                 path.pop_if_empty().push("grants");

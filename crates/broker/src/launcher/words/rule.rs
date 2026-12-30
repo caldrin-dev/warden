@@ -267,6 +267,10 @@ pub(crate) fn rule_note(permission: &CallPermission) -> RuleNote {
 /// When a rule without an end date ends, in the line of its card that names the app.
 pub(crate) const UNTIL_YOU_REMOVE: &str = "Until you remove it";
 
+/// What a push can do besides what it changes. The review page has this in its details, and an approver
+/// device, which has none, in the line of the rule.
+const STARTS_WORKFLOWS: &str = "A push can start the workflows of the repository.";
+
 /// The line that an approver device shows for one of the scopes that the owner can choose there: what
 /// the rule of `scope` lets the launcher `app` do, when it ends and what it lets through unseen. The
 /// words are those of the review page. `replaced` is the rule for the same calls that it takes the
@@ -283,10 +287,18 @@ pub(crate) fn rule_on_offer(
         RuleNote::Warning(first, rest) => format!("{first} {rest}"),
         RuleNote::Danger(first, rest) => format!("{first} {rest}"),
     };
+    let more = match scope.permission {
+        CallPermission::Push { .. } => format!(" {STARTS_WORKFLOWS}"),
+        CallPermission::Github { .. }
+        | CallPermission::Fetch {}
+        | CallPermission::Api { .. }
+        | CallPermission::Ssh { .. }
+        | CallPermission::Commit {} => String::new(),
+    };
     let ending = replaced.map_or_else(String::new, |rule| {
         format!(" This {}", replaces_yours(rule.expires_at))
     });
-    let said = format!("{lets}. {UNTIL_YOU_REMOVE}. {note}{ending}");
+    let said = format!("{lets}. {UNTIL_YOU_REMOVE}. {note}{more}{ending}");
     Line::said_as_shown(format!("allow for {reach}"), &said)
 }
 
@@ -417,7 +429,7 @@ pub(crate) fn rule_limits(scope: &CallScope) -> Vec<String> {
         CallPermission::Push { prefixes } => {
             let limit = format!(
                 "It covers branches that start with {}. No other branch is covered, also not one \
-                 that is allowed later. A push can start the workflows of the repository.",
+                 that is allowed later. {STARTS_WORKFLOWS}",
                 in_a_row(prefixes, "or")
             );
             (limit, true)

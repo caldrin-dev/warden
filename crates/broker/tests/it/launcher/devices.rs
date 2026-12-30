@@ -135,16 +135,26 @@ async fn hash_of(broker: &TestBroker, app: &TrustedAppKey, request: &Id) -> [u8;
 #[tokio::test]
 async fn a_device_saves_a_rule_with_the_scope_it_signed() {
     let other = "example/other";
-    for (scope, where_, reached) in [
-        ("session", "in this session", [true, false, false]),
+    // What the launcher calls the session cannot close the quotes of the notice.
+    let named = r#"Only in the session "fix \u{22}it\u{22}" (from the launcher)."#;
+    let of_project = r#"Any session of the project "service" (from the launcher)"#;
+    for (scope, where_, card, reached) in [
+        (
+            "session",
+            "in this session",
+            named.to_owned(),
+            [true, false, false],
+        ),
         (
             "repository",
             "in any session of this project that works on example/service",
+            format!("{of_project} on example/service."),
             [true, true, false],
         ),
         (
             "project",
             "in any session of this project, also for repositories added later",
+            format!("{of_project}."),
             [true, true, true],
         ),
     ] {
@@ -153,7 +163,9 @@ async fn a_device_saves_a_rule_with_the_scope_it_signed() {
         let app = TestLauncher::new(&broker, APP, &places).await;
         let phone = Phone::enrol(&broker, &app.app).await;
         let session = Id::random();
-        let launch = app.register(&session).await;
+        let mut body = app.registration(&session);
+        body["labels"]["session"] = json!(r#"fix "it""#);
+        let launch = app.register_as(&body).await;
         let (request, operation) = waiting(&broker, &launch, &a_commit(&launch).0).await;
         let (display, scopes) = on_offer(&broker, &app.app, &request).await;
         assert_eq!(scopes, "once,session,repository,project");
@@ -182,12 +194,12 @@ async fn a_device_saves_a_rule_with_the_scope_it_signed() {
         assert!(status["rule"].is_null(), "the owner approved this one");
         is_the_phones(&broker, &phone, &rule).await;
 
-        // The owner is told once, in the words of the rule.
+        // The owner is told once, in the words of the rule and with what its card names.
         assert_eq!(notices(&broker).await, 1);
         let rung = broker.capture.rung();
         let notice = rung.last().unwrap();
         let said = format!(
-            "If this was not you, stop the rule and remove the phone. {words}, with no end date"
+            "If this was not you, stop the rule and remove the phone. {words}, with no end date. {card}"
         );
         assert_eq!(notice.message, said);
         assert_eq!(notice.url.path(), "/grants");
@@ -295,6 +307,11 @@ async fn each_kind_of_call_offers_the_scopes_of_its_page_but_all_sessions() {
             first.contains(&format!("-app can {said}")),
             "{kind}: {first}"
         );
+        let (starts, is_push) = (
+            "You will not see what it pushes. A push can start the workflows of the repository.",
+            matches!(kind, "refs" | "push"),
+        );
+        assert_eq!(display.matches(starts).count(), if is_push { 2 } else { 0 });
         let lines = display.lines().filter(|line| line.starts_with("allow for"));
         assert_eq!(lines.count(), scopes.split(',').count() - 1, "{display}");
     }

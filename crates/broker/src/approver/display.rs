@@ -25,7 +25,7 @@ use crate::requests::{Destination, PendingView};
 mod github;
 mod launch;
 
-pub(crate) use self::launch::{replaces_yours, rule_in_words};
+pub(crate) use self::launch::{new_rule_in_words, replaces_yours, rule_in_words};
 
 /// The most that a text can have, in bytes.
 const TEXT_MAX: usize = 16 * 1024;
