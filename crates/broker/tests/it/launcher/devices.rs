@@ -28,6 +28,7 @@ use crate::approver_display::{challenge, display_line, line, show, shown, text};
 mod changed;
 mod removed;
 mod undone;
+mod unshown;
 
 const APP: &str = "desk-app";
 
