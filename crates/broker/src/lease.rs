@@ -65,7 +65,7 @@ impl BrokerLease {
     }
 
     /// Wait in PostgreSQL for the outgoing broker's session to close on promotion.
-    /// The same loss and settlement rules apply as for [Self::claim].
+    /// The same loss and settlement rules apply as for [`Self::claim`].
     ///
     /// # Errors
     /// The session cannot identify this deployment or cannot acquire and keep the lock.

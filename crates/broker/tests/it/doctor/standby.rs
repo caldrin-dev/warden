@@ -4,7 +4,13 @@ use tokio::process::Command;
 use warden_broker::{store, testkit::wait::within_hang};
 
 #[tokio::test(flavor = "multi_thread")]
-async fn standby_checks_the_pin_and_waits_for_the_outgoing_session() {
+async fn standby_waits_for_the_outgoing_session_and_rechecks_promotion() {
+    for withdrawn in [false, true] {
+        handover(withdrawn).await;
+    }
+}
+
+async fn handover(withdrawn: bool) {
     let deployment = Deployment::new().await;
     let pool = store::open(&deployment.dir.path().join("warden.db"))
         .await
@@ -49,7 +55,7 @@ async fn standby_checks_the_pin_and_waits_for_the_outgoing_session() {
     assert_eq!(get("healthz").await.unwrap().status().as_u16(), 404);
     let next = path.with_extension("next");
     fs::write(&next, "active\n").unwrap();
-    fs::rename(next, path).unwrap();
+    fs::rename(next, &path).unwrap();
     within_hang("promoted broker waiting on the old session", async {
         while !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
@@ -64,7 +70,17 @@ async fn standby_checks_the_pin_and_waits_for_the_outgoing_session() {
     })
     .await;
     assert!(get("healthz").await.is_err());
+    if withdrawn {
+        fs::write(&path, "staging\n").unwrap();
+    }
     drop(old);
+    if withdrawn {
+        let exit = within_hang("withdrawn promotion", child.wait())
+            .await
+            .unwrap();
+        assert!(!exit.success());
+        return;
+    }
     wait("healthz", 200).await;
     child.kill().await.unwrap();
 }
