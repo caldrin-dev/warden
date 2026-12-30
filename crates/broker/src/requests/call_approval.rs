@@ -269,7 +269,7 @@ impl Requests {
                 // A rule may have been stopped since a device was shown this one. The passkey can
                 // bring a stopped rule back.
                 if device.is_some() {
-                    let stopped = StoppedRules::of(&mut tx, &access.app, now).await?;
+                    let stopped = StoppedRules::of(&mut tx, &access.app).await?;
                     if stopped.overlap(plan) {
                         return Err(RequestError::Rejected(REVIEWED_RULE_CHANGED.to_owned()));
                     }

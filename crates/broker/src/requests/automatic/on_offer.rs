@@ -73,7 +73,7 @@ impl Requests {
             .await?;
         let stopped = {
             let mut conn = self.pool.acquire().await?;
-            StoppedRules::of(&mut conn, &access.app, now).await?
+            StoppedRules::of(&mut conn, &access.app).await?
         };
         let mut plans = Vec::new();
         for (reach, scope) in offered(access)
@@ -86,7 +86,7 @@ impl Requests {
             };
             let name = view.agent.clone();
             match self.plan_for_app(covered, name, None, now).await {
-                Ok(plan) if plan.enables_again() || stopped.overlap(&plan) => {}
+                Ok(plan) if stopped.overlap(&plan) => {}
                 Ok(plan) => plans.push((scope, plan)),
                 // It has to be removed before another one can be saved in its place.
                 Err(RequestError::Corrupt(_) | RequestError::Encoding(_)) => {

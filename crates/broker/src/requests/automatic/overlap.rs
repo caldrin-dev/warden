@@ -15,14 +15,14 @@ use crate::requests::RequestError;
 pub(in crate::requests) struct StoppedRules(Vec<Option<CallScope>>);
 
 impl StoppedRules {
-    /// Those of `app` at `now`. One that was removed is none of them.
+    /// Those of `app`, also when their end date has passed: waiting for that is no way around what the
+    /// owner stopped. One that was removed is none of them.
     ///
     /// # Errors
     /// Storage failures.
     pub(in crate::requests) async fn of(
         conn: &mut PgConnection,
         app: &Id,
-        now: i64,
     ) -> Result<Self, RequestError> {
         let stopped = rules_where!("launcher_app = $1 AND state NOT IN ('enabled', 'deleted')");
         let rows = sqlx::query(stopped)
@@ -36,9 +36,6 @@ impl StoppedRules {
                 rules.push(None);
                 continue;
             };
-            if rule.ended(now) {
-                continue;
-            }
             rules.push(match rule.scope.target {
                 RuleTarget::Call(scope) => (scope.app == *app).then_some(*scope),
                 RuleTarget::Installation { .. }

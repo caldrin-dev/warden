@@ -84,9 +84,10 @@ async fn a_stopped_rule_that_would_cover_the_call_leaves_only_once() {
     }
 }
 
-/// One that has ended besides covers no call. Its slot stays taken: saving there would enable it.
+/// Its end date passes, and what the owner stopped stays stopped. Only the owner takes it out of the
+/// way, by removing it.
 #[tokio::test]
-async fn a_stopped_rule_that_has_ended_keeps_only_its_own_scope_back() {
+async fn a_stopped_rule_that_has_ended_still_leaves_only_once() {
     let broker = TestBroker::new().await;
     let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let phone = Phone::enrol(&broker, &app.app).await;
@@ -98,10 +99,10 @@ async fn a_stopped_rule_that_has_ended_keeps_only_its_own_scope_back() {
     let rule = the_rule(&broker).await;
     stop(&broker, &rule, "pause").await;
     broker.clock.advance(61);
-    let (_, scopes) = on_offer(&broker, &app.app, &request).await;
-    assert_eq!(scopes, "once,repository,project");
-    choose(&broker, (&app.app, &phone), (&request, "once")).await;
+    offers(&broker, (&app.app, &phone), &request, "once").await;
     assert_eq!(state_of(&broker, &rule).await, "paused");
+    stop(&broker, &rule, "delete").await;
+    choose(&broker, (&app.app, &phone), (&request, "session")).await;
 }
 
 /// The rule that is stopped need not be the one that the device saves.
