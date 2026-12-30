@@ -1,11 +1,5 @@
 # Security assessment
 
-**2026-12-29, scheduler promotion.** A staged broker puts credentials in a second allocation.
-Restrict that allocation and its scheduler templates like the serving one. A stale or forged
-active role could start the wrong image when the lock becomes available. PostgreSQL still
-excludes a second serving broker on the same primary. Staging runs no recovery or grant
-processing. Readiness can go stale, so promotion repeats startup checks under the lock.
-
 **2026-12-29, a rule can approve the calls of a launcher.** The owner can save an automatic approval rule with the
 approval of a launcher's call. **This is the first time that a launcher gets access without the owner being asked.** A rule
 covers one permission: GitHub rights at their exact level, fetching, pushing to the prefixes enrolled at that time, one
@@ -26,6 +20,12 @@ more kinds of access. The assessments below cover service calls, SSH commands
 and commit signatures. Review existing project entries before upgrading.
 The diagnostic connection limit changes resource use only. The broker's
 pool, lease and database privileges are unchanged. No rating changes.
+
+**2026-12-29, scheduler promotion.** A staged broker puts credentials in a second allocation.
+Restrict that allocation and its scheduler templates like the serving one. A stale or forged
+active role could start the wrong image when the lock becomes available. PostgreSQL still
+excludes a second serving broker on the same primary. Staging runs no recovery or grant
+processing. Readiness can go stale, so promotion repeats startup checks under the lock.
 
 **2026-12-29, a launcher can have a commit signed.** `POST /v1/launch/create` takes one commit object, for the commit
 signing key of the broker. **This is the first time that a launcher can use a key that signs.** These bound it: the project
