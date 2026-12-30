@@ -97,7 +97,11 @@ async fn a_call_without_room_for_the_lines_of_the_rules_is_offered_once_only() {
     assert!(display.len() > MOST - room, "{}", display.len());
 
     let hash = hash_of(&broker, &app.app, &request).await;
-    let why = (StatusCode::BAD_REQUEST, "not_offered", "does not offer");
+    let why = (
+        StatusCode::BAD_REQUEST,
+        "unsupported_scope",
+        "does not offer",
+    );
     takes_no_rule(&broker, (&app.app, &phone), &request, hash, why).await;
     choose(&broker, (&app.app, &phone), (&request, "once")).await;
     assert_eq!(saved(&broker).await, (0, 0, 1));

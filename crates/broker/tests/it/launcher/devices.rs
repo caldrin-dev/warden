@@ -273,25 +273,18 @@ async fn a_scope_that_was_not_offered_is_refused() {
     assert_eq!(offered, "once");
 
     let before = saved(&broker).await;
-    // A scope that the broker knows, and that the statement of this request does not have.
-    let known: [(&Id, &str, &[&str]); 2] = [
-        (&push, "none", &["project"]),
-        (&grant, "15m", &["session", "repository", "project"]),
-    ];
-    // A word that is no scope at all, which the broker refuses as it always did.
-    let unknown: &[&str] = &["all_sessions", "always", "", "Session"];
-    for (request, window, scopes, code) in known
-        .into_iter()
-        .map(|(request, window, scopes)| (request, window, scopes, "not_offered"))
-        .chain([(&push, "none", unknown, "unsupported_scope")])
-        .chain([(&grant, "15m", unknown, "unsupported_scope")])
-    {
+    // A scope that the statement of this request does not have, or a word that is no scope.
+    let words = ["all_sessions", "always", "", "Session"];
+    for (request, window, scopes) in [
+        (&push, "none", &["project"][..]),
+        (&grant, "15m", &["session", "repository", "project"][..]),
+    ] {
         let display = display_line(&shown(&show(&broker, &app.app, request).await));
-        for scope in scopes {
+        for scope in scopes.iter().chain(&words) {
             let asked = json!({"device": phone.id, "request": request, "window": window,
                                "scope": scope, "display": display});
             let answer = challenge(&broker, &app.app, &asked).await;
-            refused(&answer, StatusCode::BAD_REQUEST, code);
+            refused(&answer, StatusCode::BAD_REQUEST, "unsupported_scope");
         }
     }
     // Nor if it was given a challenge for one, and signed that well over the right text.

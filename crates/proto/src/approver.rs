@@ -172,17 +172,6 @@ impl Display for DecisionScope {
     }
 }
 
-impl FromStr for DecisionScope {
-    type Err = ParseError;
-
-    fn from_str(word: &str) -> Result<Self, Self::Err> {
-        let all = [Self::Once, Self::Session, Self::Repository, Self::Project];
-        all.into_iter()
-            .find(|scope| scope.to_string() == word)
-            .ok_or_else(|| ParseError::new("scope", "not one that warden has"))
-    }
-}
-
 /// The window of a decision, in the order in which a statement lists them: the shortest first,
 /// and `none` last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

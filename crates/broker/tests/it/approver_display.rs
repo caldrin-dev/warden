@@ -357,7 +357,7 @@ async fn a_challenge_needs_the_display_as_it_is_now() {
     };
     for (field, value, status, code) in [
         ("display", json!(some_hash()), 409, "display_changed"),
-        ("scope", json!("project"), 400, "not_offered"),
+        ("scope", json!("project"), 400, "unsupported_scope"),
         ("device", json!(Id::random()), 403, "unknown_device"),
         ("device", json!("x"), 403, "unknown_device"),
         ("request", json!(Id::random()), 404, "not_found"),

@@ -63,7 +63,7 @@ impl Ruled<'_> {
             let asked = json!({"device": self.phone.id, "request": self.request, "window": "none",
                                "scope": word, "display": hex::encode(hash)});
             let answer = challenge(broker, app, &asked).await;
-            refused(&answer, StatusCode::BAD_REQUEST, "not_offered");
+            refused(&answer, StatusCode::BAD_REQUEST, "unsupported_scope");
             let forced = (&self.request, (DecidedWindow::None, scope), hash);
             let (begun, answer) = forced_for(broker, app, &self.phone, forced, || ()).await;
             assert_refused_with(&self.phone, &begun, &answer, "does not offer");

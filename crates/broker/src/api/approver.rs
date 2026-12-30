@@ -10,7 +10,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::Id;
-use warden_broker_proto::approver::{DecisionScope, DeviceKey, Enrolled, Statement, UnixSeconds};
+use warden_broker_proto::approver::{DeviceKey, Enrolled, Statement, UnixSeconds};
 use warden_broker_proto::signing::Audience;
 
 use super::coded::{Nothing, Refused};
@@ -352,21 +352,6 @@ pub(super) struct ChallengeBegun {
     expires_at: i64,
 }
 
-/// The scope that `word` names, if the statement offers it. A word that is no scope is refused with
-/// another code than a scope that is only not on offer for this request.
-fn offered_scope(word: &str, offered: &[DecisionScope]) -> Result<DecisionScope, Refused> {
-    let refused = |code, why: &str| Refused::Coded(StatusCode::BAD_REQUEST, code, why.to_owned());
-    let scope = word
-        .parse()
-        .map_err(|_| refused("unsupported_scope", "this is not a scope"))?;
-    if offered.contains(&scope) {
-        Ok(scope)
-    } else {
-        let why = "scope must be one that the statement offers";
-        Err(refused("not_offered", why))
-    }
-}
-
 /// Now, by a clock that can judge a challenge and a decision.
 fn usable_now(state: &AppState) -> Result<i64, Refused> {
     state.clock.usable_now().ok_or_else(|| {
@@ -406,7 +391,13 @@ pub(super) async fn challenge(
     let window = windows
         .find(|window| window.to_string() == choice.window)
         .ok_or_else(|| malformed("window must be one that the statement offers"))?;
-    let scope = offered_scope(&choice.scope, &shown.scopes)?;
+    let mut scopes = shown.scopes.iter();
+    let scope = scopes
+        .find(|scope| scope.to_string() == choice.scope)
+        .ok_or_else(|| {
+            let why = "scope must be one that the statement offers".to_owned();
+            Refused::Coded(StatusCode::BAD_REQUEST, "unsupported_scope", why)
+        })?;
     let destination = destination_of(&view)?;
     let now = usable_now(&state)?;
     let device_id = device.id.clone();
@@ -419,7 +410,7 @@ pub(super) async fn challenge(
         asked: view.request.window,
         request_expires_at: view.expires_at,
         window: *window,
-        scope,
+        scope: *scope,
         display_sha256,
     };
     let begun = state.approver.challenges().begin(chosen, now)?;

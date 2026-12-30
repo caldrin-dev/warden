@@ -104,16 +104,6 @@ fn the_messages_about_a_call_with_four_scopes_are_these() {
     }
 }
 
-#[test]
-fn only_the_word_of_a_scope_is_read_as_it() {
-    for (scope, word) in SCOPES {
-        assert_eq!(word.parse::<DecisionScope>().unwrap(), scope);
-    }
-    for word in ["", "all_sessions", "Once", "once ", "always"] {
-        assert!(word.parse::<DecisionScope>().is_err(), "{word}");
-    }
-}
-
 /// The messages of the document from before there was more than one scope.
 #[test]
 fn step_one_vectors_are_unchanged() {
