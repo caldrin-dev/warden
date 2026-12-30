@@ -624,8 +624,8 @@ original publisher when verifying those images.
 Verify it, and pin the digest you verified:
 
 ```sh
-gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.43.0 --owner caldrin-dev
-docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.43.0
+gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.44.0 --owner caldrin-dev
+docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.44.0
 ```
 
 The second command prints the digest.
@@ -668,7 +668,7 @@ name: warden
 
 services:
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.43.0@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.44.0@sha256:<digest>
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -1275,6 +1275,9 @@ at once, including database session limits and support for concurrent Connect in
 
 ### Upgrades
 
+0.44.0 has no migration. Follow [Upgrading from 0.43.0](upgrading.md#upgrading-from-0430), which also
+has the way back.
+
 0.43.0 needs migrations 0023 and 0024 with the broker stopped. Follow
 [Upgrading from 0.42.0](upgrading.md#upgrading-from-0420) or
 [Upgrading from 0.41.0](upgrading.md#upgrading-from-0410), which also has the way back.
@@ -1457,7 +1460,7 @@ services:
         ipv4_address: 172.31.251.10
 
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.43.0@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.44.0@sha256:<digest>
     restart: unless-stopped
     # warden's network is the sidecar's: no networks of its own, and the
     # listeners stay on their loopback defaults (127.0.0.1:8080, :8081,

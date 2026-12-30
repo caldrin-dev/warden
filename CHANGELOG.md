@@ -6,10 +6,19 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-30
+
+**No migration.** [Upgrading from 0.43.0](https://github.com/caldrin-dev/warden/blob/v0.44.0/docs/upgrading.md#upgrading-from-0430)
+keeps state version 15. Once an agent has asked for releases ahead, 0.43.0 cannot read what is stored, and
+[going back](https://github.com/caldrin-dev/warden/blob/v0.44.0/docs/upgrading.md#going-back-to-0430) means
+restoring a backup made before.
+
+**Security fixes:** none in this release.
+
 ### Added
 
-- You can approve the next releases of a repository ahead, before there is a tag or a commit: up to 20, until an end date, and only with your passkey. warden notifies you of each release that the rule approves.
-- An agent asks for that with `warden request release <owner/name> --next <n> --for <window>`, and `warden check release` with the
+- You can approve the next releases of a repository ahead, before there is a tag or a commit: up to 20, until an end date, and only with your passkey. You then do not see a release before it is made. warden notifies you of each release that the rule approves.
+- An agent asks for that with [`warden request release <owner/name> --next <n> --for <window>`](https://github.com/caldrin-dev/warden/blob/v0.44.0/docs/agent-usage.md#asking-for-releases-ahead), and `warden check release` with the
   same words says whether a rule allows it already. When a rule does not cover a release, `warden request release` says why
   before it waits for you.
 
