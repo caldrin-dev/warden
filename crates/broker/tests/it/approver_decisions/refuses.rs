@@ -5,7 +5,7 @@ use std::time::Duration;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{FakeBackend, hold_write_lock};
 use warden_broker_proto::AppRole;
-use warden_broker_proto::approver::DecidedWindow;
+use warden_broker_proto::approver::{DecidedWindow, DecisionScope};
 
 use super::{
     AGENT, Begun, Clock as _, Id, Phone, RequestStatus, SETUP, StatusCode, TestBroker,
@@ -229,9 +229,21 @@ pub(crate) async fn forced_with(
     (request, window, display): (&Id, DecidedWindow, [u8; 32]),
     look: impl Fn(),
 ) -> (Begun, TestResponse) {
+    let chosen = (window, DecisionScope::Once);
+    forced_for(broker, app, phone, (request, chosen, display), look).await
+}
+
+/// As [`forced_with`], for a scope that may not be on offer.
+pub(crate) async fn forced_for(
+    broker: &TestBroker,
+    app: &TrustedAppKey,
+    phone: &Phone,
+    (request, (window, scope), display): (&Id, (DecidedWindow, DecisionScope), [u8; 32]),
+    look: impl Fn(),
+) -> (Begun, TestResponse) {
     look();
     let given = broker
-        .force_challenge(&phone.id, request, window, display)
+        .force_challenge(&phone.id, request, (window, scope), display)
         .await;
     let of = |name: &str| text(&given, name).to_owned();
     let begun = Begun {
@@ -244,7 +256,7 @@ pub(crate) async fn forced_with(
             ("fingerprint", of("fingerprint")),
             ("destination", of("destination")),
             ("window", window.to_string()),
-            ("scope", "once".to_owned()),
+            ("scope", scope.to_string()),
             ("display", hex::encode(display)),
             ("challenge", of("challenge")),
         ],

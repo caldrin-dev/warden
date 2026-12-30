@@ -188,8 +188,9 @@ async fn a_device_approves_a_permission_and_the_rule_names_it() {
     assert_eq!(rung.title, "warden: a phone saved a rule");
     assert_eq!(rung.url.path(), "/grants");
     // What the agent named comes last, so that it cannot read as what to do.
-    let said = "If this was not you, stop the rule and remove the phone. launcher can deploy any \
-                version of job (named at the end) in namespace default on scheduler, until ";
+    let said = "If this was not you, pause the rule, remove the phone, then look at Access again. \
+                launcher can deploy any version of job (named at the end) in namespace default on \
+                scheduler, until ";
     assert!(rung.message.starts_with(said), "{}", rung.message);
     let named = r#" UTC. Name from the agent: "demo""#;
     assert!(rung.message.ends_with(named), "{}", rung.message);
@@ -285,8 +286,8 @@ async fn the_owner_is_told_of_a_rule_whose_commit_was_not_confirmed() {
     assert_eq!(rung.title, "warden: a phone may have saved a rule");
     assert_eq!(rung.url.path(), "/grants");
     let said = "warden cannot tell whether the rule was saved: look under Saved rules on Access. \
-                If this was not you, stop the rule if it is there, and remove the phone. launcher \
-                can deploy";
+                If this was not you, pause the rule if it is there, remove the phone, then look \
+                at Access again. launcher can deploy";
     assert!(rung.message.starts_with(said), "{}", rung.message);
 }
 

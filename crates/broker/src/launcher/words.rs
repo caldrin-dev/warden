@@ -27,9 +27,9 @@ pub(crate) use outcome::{
 };
 pub(crate) use rule::{
     ALSO_APPROVES, APP_REMOVED, CHOOSE_LATER, END_IS_OVER, FROM_LAUNCHER, NEW_KEY_GETS_NOTHING,
-    NO_RULE_UNSHOWN, REMOVED_APP_GETS_NOTHING, RuleNote, SAVED_WITH_A_CALL, TitlePart,
+    NO_RULE_UNSHOWN, REMOVED_APP_GETS_NOTHING, RuleNote, SAVED_TOO, SAVED_WITH_A_CALL, TitlePart,
     UNTIL_REMOVED, UNTIL_YOU_REMOVE, USE_AGAIN, approves_now, reach_name, rule_does, rule_lets,
-    rule_limits, rule_note, rule_reveals, rule_title, rule_where, whose,
+    rule_limits, rule_note, rule_on_offer, rule_reveals, rule_title, rule_where, whose,
 };
 
 #[cfg(test)]

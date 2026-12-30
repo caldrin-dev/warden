@@ -147,17 +147,27 @@ impl Display for CheckCode {
     }
 }
 
-/// How often a decision can be used, in the order in which a statement lists them.
+/// What a decision is for, in the order in which a statement lists them. Each but the first also
+/// saves a rule for later calls like the one that it approves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DecisionScope {
     /// This request only.
     Once,
+    /// Such calls of the same session too.
+    Session,
+    /// Such calls of every session of the same project on the same repository too.
+    Repository,
+    /// Such calls of every session of the same project too.
+    Project,
 }
 
 impl Display for DecisionScope {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Once => "once",
+            Self::Session => "session",
+            Self::Repository => "repository",
+            Self::Project => "project",
         })
     }
 }
@@ -487,6 +497,7 @@ mod tests {
     use super::*;
 
     mod forms;
+    mod scopes;
 
     /// `docs/approver-devices.md` shows every vector that is checked here.
     const DOC: &str = include_str!("../../../docs/approver-devices.md");

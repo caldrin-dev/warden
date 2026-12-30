@@ -5,6 +5,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use warden_broker_proto::approver::DecisionScope;
 use warden_broker_proto::{Access, CreateRequest, Id, UnixUser, Window};
 
 use super::checked::{self, Gave, Recorded};
@@ -139,6 +140,7 @@ pub(super) async fn approve_begin(
         fingerprint: view.fingerprint,
         destination_digest,
         choice: body.keep,
+        scope: DecisionScope::Once,
         request_expires_at: view.expires_at,
     };
     match state.passkeys.begin_approval(binding).await {

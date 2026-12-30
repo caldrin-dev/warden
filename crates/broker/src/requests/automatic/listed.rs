@@ -4,7 +4,7 @@ use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use warden_broker_proto::{AgentName, Id};
 
-use super::{CallReach, RequestError, Requests, Rule, RuleTarget, parse};
+use super::{CallReach, RequestError, Requests, Rule, RuleScope, RuleTarget, parse};
 
 /// The rules that are not deleted.
 #[derive(Debug, Default)]
@@ -61,10 +61,10 @@ impl UnreadableRule {
     }
 }
 
-/// The app, the project and the session that `rule` is for, if it is for one session or one project,
-/// which one for a repository is too.
-fn one_launch(rule: &Rule) -> Option<(&Id, &Id, Option<&Id>)> {
-    match &rule.scope.target {
+/// The app, the project and the session that a rule of `scope` is for, if it is for one session or
+/// one project, which one for a repository is too.
+fn one_launch(scope: &RuleScope) -> Option<(&Id, &Id, Option<&Id>)> {
+    match &scope.target {
         RuleTarget::Call(covers) => match &covers.reach {
             CallReach::Session {
                 project, session, ..
@@ -79,6 +79,26 @@ fn one_launch(rule: &Rule) -> Option<(&Id, &Id, Option<&Id>)> {
         | RuleTarget::Exact(_)
         | RuleTarget::Operation(_) => None,
     }
+}
+
+/// The app of a launch, its project and session, and what the launcher calls those two.
+type NamedLaunch = (String, String, String, String, String);
+
+/// What its launcher calls the session or the project that a rule of `scope` is for, by the first of
+/// `launches` that is of it.
+fn label_in(launches: &[NamedLaunch], scope: &RuleScope) -> Option<String> {
+    let (app, project, session) = one_launch(scope)?;
+    launches
+        .iter()
+        .find_map(|(of, within, id, project_label, label)| {
+            let is_of = of == app.as_str() && within == project.as_str();
+            let label = match session {
+                Some(session) if session.as_str() == id => label,
+                Some(_) => return None,
+                None => project_label,
+            };
+            is_of.then(|| label.clone())
+        })
 }
 
 impl RuleList {
@@ -114,34 +134,39 @@ impl Requests {
     /// Give each of `rules` that is for one session or one project what its launcher calls that. A
     /// rule goes by the ID and stores no name, so it has one only while such a launch goes on.
     async fn name_reaches(&self, rules: &mut [Rule]) -> Result<(), RequestError> {
-        if !rules.iter().any(|rule| one_launch(rule).is_some()) {
+        if !rules.iter().any(|rule| one_launch(&rule.scope).is_some()) {
             return Ok(());
         }
-        let launches: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        let launches = self.named_launches().await?;
+        for rule in rules {
+            rule.label = label_in(&launches, &rule.scope);
+        }
+        Ok(())
+    }
+
+    /// What its launcher calls the session or the project that a rule of `scope` is for, as
+    /// [`Self::listed_rules`] has it. `None` also if that cannot be read, which the log says.
+    pub(super) async fn label_of(&self, scope: &RuleScope) -> Option<String> {
+        one_launch(scope)?;
+        match self.named_launches().await {
+            Ok(launches) => label_in(&launches, scope),
+            Err(e) => {
+                tracing::warn!(error = %e, "the name of the launch of a rule cannot be read");
+                None
+            }
+        }
+    }
+
+    /// The launches of apps that go on, the newest first.
+    async fn named_launches(&self) -> Result<Vec<NamedLaunch>, RequestError> {
+        let launches = sqlx::query_as(
             "SELECT launcher_app, project, session_id, project_label, session_label
              FROM proxy_launches WHERE is_open AND confirmed_before > $1 ORDER BY started DESC",
         )
         .bind(self.clock.now())
         .fetch_all(&self.pool)
         .await?;
-        for rule in rules {
-            let Some((app, project, session)) = one_launch(rule) else {
-                continue;
-            };
-            let label = launches
-                .iter()
-                .find_map(|(of, within, id, project_label, label)| {
-                    let is_of = of == app.as_str() && within == project.as_str();
-                    let label = match session {
-                        Some(session) if session.as_str() == id => label,
-                        Some(_) => return None,
-                        None => project_label,
-                    };
-                    is_of.then(|| label.clone())
-                });
-            rule.label = label;
-        }
-        Ok(())
+        Ok(launches)
     }
 
     /// The rules of agents that are not deleted. Those for the calls of an app are left out:

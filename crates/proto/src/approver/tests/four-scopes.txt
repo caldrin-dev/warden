@@ -1,0 +1,17 @@
+warden-display-v1
+title: desk-app asks to run one command on build-host for example/service
+can: Can modify: files and services
+detail: This runs a command on build-host as the user deploy.
+access: ssh deploy@build-host
+address: build.example.com:22
+detail: Warden connects once, only to this address, and only if the host has a key that Warden’s own configuration has for it. Warden logs in for this command alone. The launcher never gets the login.
+detail: The command can do all that this user may do there. It can go on running on the target after its connection is closed, and what it starts can go on after it ends.
+detail: The command gets no input.
+for: One command
+allow for this session: desk-app can run any command on build-host as deploy in this session. Until you remove it. Any command, not only this one. It can do all that deploy can do there. You will not see the commands.
+allow for this repository: desk-app can run any command on build-host as deploy in any session of this project that works on example/service. Until you remove it. Any command, not only this one. It can do all that deploy can do there. You will not see the commands.
+allow for this project: desk-app can run any command on build-host as deploy in any session of this project, also for repositories added later. Until you remove it. Any command, not only this one. It can do all that deploy can do there. You will not see the commands.
+command (from the launcher): systemctl restart app
+session (from the launcher): Fix the build
+project (from the launcher): service
+fingerprint: upcountry-also-pry-idiocy-aardvark (0123-4567-89ab)

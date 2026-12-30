@@ -21,7 +21,7 @@ mod denies;
 mod refuses;
 mod spent;
 
-pub(crate) use self::refuses::{forced_with, refused_by_device};
+pub(crate) use self::refuses::{forced_for, forced_with, refused_by_device};
 
 /// Who asks for the app and the approver device.
 const SETUP: &str = "build-agent";
@@ -112,10 +112,20 @@ pub(crate) async fn begin(
     phone: &Phone,
     (request, window): (&Id, &str),
 ) -> Begun {
+    begin_for(broker, app, phone, (request, window, "once")).await
+}
+
+/// As [`begin`], for `scope`.
+pub(crate) async fn begin_for(
+    broker: &TestBroker,
+    app: &TrustedAppKey,
+    phone: &Phone,
+    (request, window, scope): (&Id, &str, &str),
+) -> Begun {
     let answer = shown(&show(broker, app, request).await);
     let display = display_line(&answer);
     let asked = json!({
-        "device": phone.id, "request": request, "window": window, "scope": "once",
+        "device": phone.id, "request": request, "window": window, "scope": scope,
         "display": display,
     });
     let given = begun(&challenge(broker, app, &asked).await);
@@ -130,7 +140,7 @@ pub(crate) async fn begin(
             ("fingerprint", of_statement("fingerprint")),
             ("destination", of_statement("destination")),
             ("window", window.to_owned()),
-            ("scope", "once".to_owned()),
+            ("scope", scope.to_owned()),
             ("display", display),
             ("challenge", text(&given, "challenge").to_owned()),
         ],

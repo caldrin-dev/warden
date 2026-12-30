@@ -6,7 +6,7 @@
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use warden_broker_proto::launch::call::{CallAccess, Decided};
-use warden_broker_proto::operation::Operation;
+use warden_broker_proto::operation::{Digest, Operation};
 use warden_broker_proto::{Access, CreateRequest, Id, fingerprint};
 
 use super::automatic::{CallScope, Rule, RuleInput, RulePlan, RuleTarget, store_decision};
@@ -19,7 +19,7 @@ use super::{
     ActingApp, Destination, PendingView, RequestError, Requests, begin_recorded, commit_recorded,
 };
 use crate::AppState;
-use crate::launcher::enrolment;
+use crate::launcher::enrolment::{self, Enrolment};
 use crate::launcher::words::summary;
 use crate::operation::{Ledger, Origin, approved_by_rule, principal};
 
@@ -164,20 +164,35 @@ impl Requests {
         let reach = input.reach;
         let reach = reach.ok_or_else(|| refused("choose how far the rule reaches"))?;
         let destination = destination_of(state, held, access).await?;
-        let mut conn = self.pool.acquire().await?;
         let now = self.clock.now();
-        standing(&mut conn, (&held.op, access), &destination, now).await?;
+        let (enrolment, newest) = self
+            .enrolled_for((&held.op, access), &destination, now)
+            .await?;
+        let covered = CallScope::of(access, reach, (&enrolment, newest), destination)
+            .ok_or_else(|| refused("a rule for this call cannot reach that far"))?;
+        self.plan_for_app(covered, view.agent.clone(), input.expires_at, now)
+            .await
+    }
+
+    /// What the project of the waiting call `op`, which its request stores as `access`, is enrolled
+    /// for at `now`, and the newest revision of its app from before that was read.
+    ///
+    /// # Errors
+    /// [`RequestError::Rejected`] if the call could not be approved now for `destination`; storage
+    /// failures.
+    pub(super) async fn enrolled_for(
+        &self,
+        (op, access): (&Operation, &CallAccess),
+        destination: &Digest,
+        now: i64,
+    ) -> Result<(Enrolment, i64), RequestError> {
+        let mut conn = self.pool.acquire().await?;
+        standing(&mut conn, (op, access), destination, now).await?;
         // First, so that what is enrolled between the two reads is not in a rule within one
         // repository.
         let newest = enrolment::newest(&mut conn, &access.app).await?;
         let enrolment = enrolment::read(&mut conn, &access.app, &access.project).await?;
-        let enrolled = enrolment.as_ref().zip(newest);
-        let enrolled = enrolled.ok_or_else(|| refused(NOT_ENROLLED))?;
-        drop(conn);
-        let covered = CallScope::of(access, reach, enrolled, destination)
-            .ok_or_else(|| refused("a rule for this call cannot reach that far"))?;
-        self.plan_for_app(covered, view.agent.clone(), input.expires_at, now)
-            .await
+        enrolment.zip(newest).ok_or_else(|| refused(NOT_ENROLLED))
     }
 }
 

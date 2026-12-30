@@ -50,7 +50,7 @@ async fn a_device_is_shown_a_call_as_the_page_shows_it() {
     let operation = broker.page_target_digest(&link).await;
     for (name, value) in [
         ("windows", "none"),
-        ("scopes", "once"),
+        ("scopes", "once,session,repository,project"),
         ("destination", &operation),
     ] {
         assert_eq!(line(statement, name), value, "{statement}");
