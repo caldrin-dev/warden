@@ -348,8 +348,9 @@ pub(crate) async fn stop_operation(
     Ok(events)
 }
 
-/// Stop in `tx`, at `now`, the call that was approved by the pass of the request `answered`, if it was
-/// not sent, as the owner takes that answer back. Returns its request and the audit entry.
+/// Stop in `tx`, at `now`, the call that was approved by the pass of the request `answered`, as the
+/// owner takes that answer back: also one that is being sent, as its own revocation does. Returns its
+/// request and the audit entry, or `None` if it is over.
 ///
 /// # Errors
 /// Storage failures.
@@ -360,8 +361,7 @@ pub(crate) async fn stop_later_call(
 ) -> Result<Option<(Id, AuditEvent)>, RequestError> {
     let by = EndedBy::Owner;
     let stopped = sqlx::query(stop_those!(
-        "phase='approved'
-         AND request_id=(SELECT p.used_by FROM launch_passes p WHERE p.request_id=$4)"
+        "request_id=(SELECT p.used_by FROM launch_passes p WHERE p.request_id=$4)"
     ))
     .bind(now)
     .bind(over_by(now))

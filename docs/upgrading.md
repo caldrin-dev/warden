@@ -24,6 +24,15 @@ step 1. From 0.37.0 to 0.42.0, follow the steps for your version below first, th
 apply 0025 after 0024, with its grant, before you start the new broker. From 0.36.0 or earlier, follow the steps
 for your version below instead: they apply this migration too.
 
+**Update each launcher before the broker, or in the same stop**: build it with the `warden-broker-proto` crate of the
+new release, which also reads every answer of 0.43.0. The answers of `POST /v1/launch/status`, `/v1/launch/cancel` and
+the new `/v1/launch/abandon` can now have `pass`, which says [what the approval of a call whose command stopped waiting
+covers](launchers.md#when-the-command-stops-waiting). The crate refuses fields that it does not know, so with 0.43.0 or
+earlier such an answer fails to parse, with ``unknown field `pass`, expected one of `status`, `request`, `rule`, `ended`,
+`use_before` ``. The broker sends the field only for a call that you approved once and whose command left before the call
+was sent, also when the launcher only stopped asking for two minutes. Every other answer is as before. The failure sends
+nothing and approves nothing: the launcher only does not learn that this call is over.
+
 Let running `warden launch` commands and the calls of your trusted apps end first: an operation in progress is
 cut off, and may have been carried out.
 

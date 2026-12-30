@@ -1123,8 +1123,9 @@ A body, an input and a commit are compared by their size and SHA-256. The pass o
 repository, and that of a push also another pack that ends the branch at the same commit.
 
 A call of which the launcher gave only the size and SHA-256 of a part never becomes a pass, as you did not see all of
-it. Once its command left, its page has no **Approve once** and says why, and an answer that is sent all the same gives
-nothing. An approval that also saves a rule becomes none either: the rule covers the next call.
+it. Once its command left, its page has no **Approve once**, says why, and says nothing of how warden would send the
+call. An answer that is sent all the same gives nothing. An approval that also saves a rule becomes none either: the
+rule covers the next call.
 
 The new call is checked as any other, and it has to go to the same place under the same enrolment as the one that you
 answered. After that it is an approved call with the usual 5 minutes to [send it](#using-a-call). A pass is used once.
@@ -1133,20 +1134,30 @@ its role is removed, the device or passkey that approved is removed, or warden r
 on has changed, **Access** says that it covers nothing. **History** links the answered request and the call that used
 the answer.
 
-If you revoke the answered request after a call used its pass, that call is stopped too, unless it is being sent
-already. Withdrawing the answered call does not stop it: the launcher withdraws the later call by its own ID.
+If you revoke the answered request after a call used its pass, that call is stopped too, as if you had revoked it
+itself. One that is being sent may still have been carried out: its launcher is told `uncertain`. One that is finished
+stays as it is, and warden tells you that there was nothing left to revoke. Withdrawing the answered call does not stop
+the later one: the launcher withdraws that by its own ID.
 
-`status` of the answered call has `pass` while the next call can use it, and once one did. `ends_at` is in Unix seconds,
-and `used_by` is the request of the call that used it. Without `pass`, the approval covers nothing more:
+`status` of the answered call has `pass` while the pass is open, and once a call used it. `ends_at` is in Unix seconds,
+and `used_by` is the request of the call that used it. Without `pass`, the approval covers nothing more. An open pass
+is no promise: `status` does not look whether the enrolment or the place where the call goes has changed since your
+answer. While one has, the pass covers nothing, and the next call asks you:
 
 ```text
 {"status":"revoked","request":"44444444444444444444444444444444",
- "ended":{"by":"caller timeout"},"pass":{"ends_at":1790000600}}
+ "ended":{"by":"caller timeout",
+          "reason":"the launcher stopped waiting, or lost contact with warden, after it was approved"},
+ "pass":{"ends_at":1790000600}}
 
 {"status":"revoked","request":"44444444444444444444444444444444",
- "ended":{"by":"caller timeout"},
+ "ended":{"by":"caller timeout",
+          "reason":"the launcher stopped waiting, or lost contact with warden, after it was approved"},
  "pass":{"ends_at":1790000600,"used_by":"55555555555555555555555555555555"}}
 ```
+
+A launcher built with `warden-broker-proto` 0.43.0 or earlier cannot read an answer that has `pass`: [update the crate
+first](upgrading.md#upgrading-from-0430).
 
 The audit log has `launch_call_left` when a command left a call that waits, with the ID of the app and of the request.
 It has `launch_pass` for each step of a pass, with the ID of the app, the answered request as `request_id`, when the

@@ -402,8 +402,9 @@ pub struct CallStatus {
     /// The end of the time in which an approved call may be sent, in Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_before: Option<i64>,
-    /// What the approval covers since the command behind the call stopped waiting. Left out if it
-    /// covers nothing and no later call used it.
+    /// What the approval covers since the command behind the call stopped waiting. Left out if that is
+    /// over and no later call used it. It covers nothing while what the app may ask for, or where the
+    /// call goes, is not as it was, which this does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pass: Option<CallPass>,
 }

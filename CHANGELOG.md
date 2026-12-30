@@ -12,6 +12,10 @@ steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgradi
 takes the state version from 15 to 16, and 0.43.0 refuses the database once it is applied. **The backup made before is
 the only way back.**
 
+**Update your launchers before the broker, or with it.** A launcher built with `warden-broker-proto` 0.43.0 or earlier
+cannot read the new field `pass` in an answer of `POST /v1/launch/status` or `/v1/launch/cancel`. See [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0430).
+
 ### Added
 
 - An answer to a launcher's call is no longer lost when [its command stops

@@ -1,9 +1,13 @@
-//! The answered request once a later call has its approval and did not send it yet: what ends the
-//! answer ends that call, and what its app is told of each.
+//! The answered request once a later call has its approval: what ends the answer ends that call, and
+//! what its app is told of each.
+
+use warden_broker::testkit::upstream::{Gate, Scripted};
 
 use super::super::endings::{Cause, happen};
 use super::super::github::approver::Approver;
+use super::super::github::held::until_called;
 use super::super::in_line;
+use super::super::services::STATUS;
 use super::*;
 
 /// A later call that has the approval of an answered one, and was not sent.
@@ -70,13 +74,103 @@ async fn revoking_the_answered_request_stops_the_call_that_has_its_approval() {
     assert_eq!(revoked.status, StatusCode::CONFLICT, "{}", revoked.body);
 }
 
-/// The call that has the approval is sent, or the owner is told that it is revoked, and never both.
+/// The service holds its answer to the call until the gate opens.
+fn holds_the_answer(upstream: &HttpsUpstream) -> Gate {
+    let gate = Gate::new();
+    upstream.script_route(STATUS, Scripted::with_body(200, "up").held_by(&gate));
+    gate
+}
+
+/// What the audit log says became of the later call, after its approval, and who did that.
+async fn became(broker: &TestBroker, call: &Carried<'_>) -> Vec<(String, Option<String>)> {
+    let mut entries = broker.audit_events("proxy_operation").await;
+    entries.retain(|entry| {
+        entry["operation"] == json!(call.operation) && entry["outcome"] != "approved"
+    });
+    let word = |value: &Value| value.as_str().map(str::to_owned);
+    let changes = entries.iter();
+    changes
+        .map(|entry| (word(&entry["outcome"]).unwrap(), word(&entry["by"])))
+        .collect()
+}
+
+/// The owner stopped the later call as it was being sent, and `sent` is what its app got: nobody knows
+/// whether the service carried it out, and nothing sends it again.
+async fn is_cut(broker: &TestBroker, call: &Carried<'_>, sent: &TestResponse) {
+    refused(sent, StatusCode::BAD_GATEWAY, "uncertain");
+    let status = told(broker, &call.launch, &call.operation).await;
+    assert_eq!(status["status"], "uncertain", "{status}");
+    let owner = Some("owner".to_owned());
+    assert_eq!(
+        became(broker, call).await,
+        [("consumed".to_owned(), None), ("stopped".to_owned(), owner)]
+    );
+    refused(&send(broker, call).await, StatusCode::CONFLICT, "conflict");
+    // It is over now, and there is nothing more to revoke.
+    let revoked = revoke(broker, call).await;
+    assert_eq!(revoked.status, StatusCode::CONFLICT, "{}", revoked.body);
+}
+
 #[tokio::test]
-async fn a_revoke_of_the_answer_and_a_send_at_once_leave_one_of_the_two() {
+async fn revoking_the_answered_request_stops_the_later_call_as_it_is_sent() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let call = carried(&broker, &upstream).await;
+    // It never opens: only the revocation ends the call.
+    let _gate = holds_the_answer(&upstream);
+    let revoking = async {
+        until_called(&upstream).await;
+        let revoked = revoke(&broker, &call).await;
+        assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
+        assert_eq!(
+            revoked.json()["message"],
+            "Revoked. If the call was already sent, the service may have carried it out."
+        );
+    };
+    let (sent, ()) = tokio::join!(send(&broker, &call), revoking);
+    is_cut(&broker, &call, &sent).await;
+    assert_eq!(upstream.received().len(), 1);
+}
+
+/// What was answered stays so, and the owner is told that there was nothing left to revoke.
+#[tokio::test]
+async fn revoking_the_answered_request_leaves_a_later_call_that_is_finished() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let call = carried(&broker, &upstream).await;
+    let sent = send(&broker, &call).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+    let state = async || {
+        let status = told(&broker, &call.launch, &call.operation).await;
+        (
+            status,
+            became(&broker, &call).await,
+            passes_of(&broker).await,
+        )
+    };
+    let before = state().await;
+    assert_eq!(before.0["status"], "completed", "{}", before.0);
+    let done = ["consumed", "completed"].map(|what| (what.to_owned(), None));
+    assert_eq!(before.1, done);
+    let revoked = revoke(&broker, &call).await;
+    assert_eq!(revoked.status, StatusCode::CONFLICT, "{}", revoked.body);
+    assert_eq!(
+        revoked.json()["error"],
+        "this is over already, so there was nothing to revoke. History shows how it ended"
+    );
+    assert_eq!(state().await, before);
+}
+
+/// The owner is told that the answer is revoked, and the call that has the approval is stopped, before
+/// it is sent or as it is.
+#[tokio::test]
+async fn a_revoke_of_the_answer_and_a_send_at_once_stop_the_call() {
     for revoked_first in [true, false] {
         let upstream = HttpsUpstream::start().await;
         let broker = TestBroker::new().await;
         let call = carried(&broker, &upstream).await;
+        // So that the call cannot be over before the revocation has its turn.
+        let _gate = holds_the_answer(&upstream);
         let (revoking, sending) = (revoke(&broker, &call), send(&broker, &call));
         let (revoked, sent) = if revoked_first {
             in_line(&broker, revoking, sending).await
@@ -84,14 +178,12 @@ async fn a_revoke_of_the_answer_and_a_send_at_once_leave_one_of_the_two() {
             let (sent, revoked) = in_line(&broker, sending, revoking).await;
             (revoked, sent)
         };
+        assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
         if revoked_first {
-            assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
             refused(&sent, StatusCode::CONFLICT, "ended");
             is_ended(&broker, &upstream, &call, "owner").await;
         } else {
-            assert_eq!(revoked.status, StatusCode::CONFLICT, "{}", revoked.body);
-            assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
-            assert_eq!(upstream.received().len(), 1);
+            is_cut(&broker, &call, &sent).await;
         }
     }
 }

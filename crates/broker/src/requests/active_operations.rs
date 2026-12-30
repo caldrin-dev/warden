@@ -110,7 +110,7 @@ pub struct ActiveOperations {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stopped {
     /// The approved call, or the steps that a deployment has left. Also a later call that the
-    /// approval let through and that was not sent.
+    /// approval let through, before it is sent or as it is.
     Call,
     /// The pass that the approval of the call had become.
     Pass,
@@ -256,7 +256,7 @@ impl Requests {
 
     /// End the approved call of request `id` now, and the steps that a deployment has left,
     /// whatever state the audit log is in. What was already sent may still take effect. If the
-    /// approval became a pass, end that, or the later call that used it if that was not sent.
+    /// approval became a pass, end that, or the later call that used it if that is not over.
     /// Returns what ended.
     ///
     /// # Errors

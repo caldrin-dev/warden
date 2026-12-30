@@ -456,14 +456,14 @@ impl Requests {
 /// What was left of the owner's answer to a request after its command, and is ended.
 #[derive(Default)]
 pub(super) struct TakenBack {
-    /// The request of the call that had used the answer and was not sent.
+    /// The request of the call that had used the answer and was not over.
     pub(super) later: Option<Id>,
     /// The audit entries: none if nothing was left.
     pub(super) events: Vec<AuditEvent>,
 }
 
 /// End in `tx`, at `now`, for the owner, what the approval of `request` became: the open pass, or the
-/// call that used it if that was not sent.
+/// call that used it if that is not over. One that is being sent may still take effect.
 ///
 /// # Errors
 /// Storage failures.

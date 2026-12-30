@@ -106,8 +106,11 @@ fn read(row: &PgRow) -> Result<(OpenPass, Operation), RequestError> {
 
 impl Requests {
     /// What `app` is told of the pass that the approval of its request `answered` became: until when it
-    /// covers a call, or which used it. `None` if there is none, or if nothing used it and nothing can
-    /// any more. The call that used it is one of the same app and session.
+    /// is open, or which call used it. `None` if there is none, or if it is over and nothing used it. The
+    /// call that used it is one of the same app and session.
+    ///
+    /// Whether an open one [stands](OpenPass::stands) is not looked at: that reads the secret backend,
+    /// and a status is not counted with the lookups of the app.
     ///
     /// # Errors
     /// Storage failures, and [`RequestError::Corrupt`].

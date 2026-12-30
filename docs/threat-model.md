@@ -181,12 +181,15 @@ The branch still ends at the approved commit. The pass of a fetch covers any one
 asks for is never shown. A pass can be used once, up to 10 minutes after the owner's answer, and the call then has its
 own 5 minutes. A call that was not shown in full gives none.
 
-The passkey and the signature of a device are bound to whether the page or the display said that the command had left, so nobody approves a pass unawares there; that an approval becomes a pass if the command leaves
-later is in the details of the page, and an approver device does not say it. A revocation on Access, the launcher's
-cancel, the end of the launch, the removal of the app, of its role or of the approver, and a broker restart end it, the
-restart also while the clock is unusable. If a later call used the pass and was not sent yet, a revocation of the
-answered request stops that call in the same transaction, and so does the removal of the app or of the approver. The
-launcher's cancel of the answered request does not: the launcher withdraws the later call by its own ID.
+The passkey and the signature of a device are bound to whether the page or the display said that the command had left, so
+nobody approves a pass unawares there; that an approval becomes a pass if the command leaves later is in the details of
+the page, and an approver device does not say it. A revocation on Access, the launcher's cancel, the end of the launch,
+the removal of the app, of its role or of the approver, and a broker restart end it, the restart also while the clock is
+unusable. If a later call used the pass, a revocation of the answered request stops that call in the same transaction,
+also while it is being sent: that is as if the owner had revoked the later call itself, so the audit log says that the
+owner stopped it, and what was already sent may still take effect. One that is finished stays as it is, and the owner is
+told that nothing was left to revoke. The removal of the app or of the approver stops the later call as any other of
+theirs. The launcher's cancel of the answered request does not: the launcher withdraws the later call by its own ID.
 What remains: whoever controls the session within those minutes chooses when the approved call happens, and the owner
 may no longer expect it then.
 
