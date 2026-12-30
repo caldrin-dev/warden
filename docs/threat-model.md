@@ -169,6 +169,18 @@ approver is still there in the transaction that spends the approval and before e
 approval screen app of the device, or its role, removes no device, and so leaves the approval for the rest of its 5
 minutes. Removing the device or passkey does not end what it approved for agents, which the owner revokes on Access.
 
+**An approval can outlive the command it was for.** When the command behind a call [stops
+waiting](launchers.md#when-the-command-stops-waiting), the approval of that call becomes a pass for the next identical
+one. This moves the approved call in time and gives no other: the pass covers one call that does exactly what the
+owner was shown, from the same app and session, under the same enrolment and to the same destination. It can be used
+once, up to 10 minutes after the owner's answer, and the call then has its own 5 minutes. A call that was not shown in
+full gives none. The passkey and the signature of a device are bound to whether the page or the display said that the
+command had left, so nobody approves a pass unawares there; that an approval becomes a pass if the command leaves
+later is in the details of the page, and an approver device does not say it. A revocation on Access, the launcher's
+cancel, the end of the launch, the removal of the app, of its role or of the approver, and a broker restart end it.
+What remains: whoever controls the session within those minutes chooses when the approved call happens, and the owner
+may no longer expect it then.
+
 Two things stay open. A token that the broker got for a use is not revoked afterwards: it is only in the broker's
 memory, and GitHub accepts it for up to an hour. And once an approval is spent, reading the secret backend is not
 counted with the launcher's other reads. A use reads the GitHub App once before it spends the approval, which counts

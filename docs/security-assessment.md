@@ -1,5 +1,14 @@
 # Security assessment
 
+**2026-12-30, an approval of a launcher's call can cover the next identical one.** When the command behind a call stops
+waiting, an approval for one time becomes a pass: the same call from the same session goes through once, within 10
+minutes of the answer. Reviewed: that the pass is compared by a digest of all that the owner is shown of the call; that
+the call that uses it is checked as any other, and against the enrolment and the destination of the answered one; that a
+call that is not shown in full gives none; that the passkey and a device's signature are bound to whether the owner was
+told that the command had left; and that a revocation, the launcher's cancel, the end of the launch, a removal and a
+restart end it. New point: whoever controls the session within those minutes chooses when the approved call happens. No
+rating changes.
+
 **2026-12-29, an approver device can save a rule for a launcher's calls.** The signed decision that approves a launcher's
 call can save a rule too, for its session, its repository or its project. Until now only the passkey saved one. Reviewed:
 that the statement lists only scopes whose line is in the text, that the signature covers the text and the scope, that

@@ -1039,7 +1039,7 @@ credential with `401` `unauthorized`.
 | `cancelled` | `agent` | You approved it, and the launcher withdrew it before it was sent |
 | `expired` | `no answer` | Nobody answered in time: by the end of the time that any request waits, or of the lease as it was when the app asked, whichever is sooner |
 | `cancelled` | `agent` | The launcher withdrew it. The word is that of the agents' requests |
-| `cancelled` | `caller timeout` | The launcher asked where the call stands, and then not for two minutes |
+| `revoked` | `caller timeout` | You approved it, and [its command left](#when-the-command-stops-waiting) before it was sent |
 | `cancelled` | `launch closed`, `launch not renewed` | Its launch ended |
 | `cancelled` | `broker restarted` | Warden restarted, and does not hold the call any more. The launch goes on, so ask again with a new nonce |
 | `cancelled` | `nonce used` | A call of another app with the same nonce was approved, so this one could not be. Ask again with a new nonce |
@@ -1071,11 +1071,11 @@ If the broker restarts while its clock is unusable, an approval that was not sen
 names the same causes. For a call that was being sent it says that the outcome is unknown, not what ended it, except for
 a restart.
 
-**A launcher that wants an answer keeps asking.** Once it has asked for the first time, the call ends two minutes after
-the last `status`, also if that waited. One that it never asked about waits until it expires.
+**A launcher that wants an answer keeps asking.** Once it has asked for the first time, warden takes [its command to have
+left](#when-the-command-stops-waiting) two minutes after the last `status`, also if that waited.
 
 - Withdrawing the same call again gives the same answer. One that you denied, or whose approval is over, stays as
-  it is.
+  it is. If the approval had become a [pass](#when-the-command-stops-waiting), withdrawing ends that.
 - A call that ended gives its place back, for the limits of 8 and 128 that wait. You cannot answer it any more.
 - **Both work after the launch ended**, so that the launcher learns what became of its calls, and also when the project is
   not enrolled any more. An app without the role gets `410` `launch_over` from `status`. Withdrawing works without the role
@@ -1085,6 +1085,51 @@ the last `status`, also if that waited. One that it never asked about waits unti
 - `503` `unconfirmed` from `cancel` means that the call may have been withdrawn: `status` says so.
 - `503` `unavailable` means that warden could not tell or change anything: try again. `status` also answers it while
   warden's clock is unusable.
+
+### When the command stops waiting
+
+A command that asks for a call often gives up before you answer: it runs into its own time limit, or someone interrupts
+it. The launcher then sends `POST /v1/launch/abandon`, with the body of `cancel`. Warden also takes a command to have
+left when the launcher asked where its call stands, and then not for two minutes.
+
+- **`abandon` keeps the question open.** The request goes on waiting for you until it expires, and its page, **Pending**
+  and an approver device say that the command stopped waiting and what each answer does. `cancel` takes the question
+  back.
+- **If you approve it once, the approval becomes a pass.** The next call that does the same goes through once without
+  asking you, if the same session asks for it within 10 minutes of your answer. The same happens to an approval
+  whose command leaves before the call was sent.
+- **A page or a display from before the command left approves nothing.** Warden refuses the answer and says to load the
+  request again.
+- Denying or ignoring it gives nothing: the next call asks you again.
+
+A pass covers the next call of the same app and session, under the same project and repository, that is the same in this:
+
+| Kind | What has to be the same |
+| --- | --- |
+| Call to GitHub | Method, path, query, permissions and body |
+| Git fetch, or the list of branches for a push | Nothing more |
+| Git push | The branch and both commits. The pack may differ |
+| Call to a service | The service, method, path, query, headers and body |
+| Command over SSH | The target, the user, the command and its input |
+| Signature on a commit | The commit, to the byte |
+
+A call of which the launcher gave only the size and SHA-256 of a part never becomes a pass, as you did not see all of
+it. An approval that also saves a rule becomes none either: the rule covers the next call.
+
+The new call is checked as any other, and it has to go to the same place under the same enrolment as the one that you
+answered. After that it is an approved call with the usual 5 minutes to [send it](#using-a-call). A pass is used once.
+It ends sooner when you end it on **Access**, the launcher withdraws the answered call, the launch closes, the app or
+its role is removed, the device or passkey that approved is removed, or warden restarts. While something that it rests
+on has changed, **Access** says that it covers nothing. **History** links the answered request and the call that used
+the answer.
+
+For a launcher:
+
+- When its command gives up, send `abandon`, and tell the person that the request still waits for you, and that running
+  the same command again within 10 minutes of your approval needs no second one.
+- After `approved`, send the call or keep asking for its `status`. If it does neither for two minutes, the approval
+  becomes a pass and the operation is over: ask again with a new nonce, and the pass covers that.
+- A call [that never asks you](#calls-that-never-ask-you) can use a pass as well. `/v1/launch/check` uses none up.
 
 ### The lease
 

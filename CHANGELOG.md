@@ -6,8 +6,20 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0023, then start the new
+version. Follow [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0420) in order. The migration
+takes the state version from 14 to 15, and 0.42.0 refuses the database once it is applied. **The backup made before is
+the only way back.**
+
 ### Added
 
+- An answer to a launcher's call is no longer lost when [its command stops
+  waiting](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#when-the-command-stops-waiting). The request
+  goes on waiting and says that the command left. If you approve it once, the same call from the same session goes
+  through one time within 10 minutes. **Access** shows such an approval and ends it, and **History** links it with
+  the call that used it. A launcher says that its command left with `POST /v1/launch/abandon`. A page or an approver
+  device that showed the request before the command left cannot approve it: load it again.
 - An approver device can [save a rule for a launcher's calls with its
   approval](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#saving-a-rule-with-an-approval) of one
   of them, for this session, this repository or this project, and never for all sessions. The rule has no end
