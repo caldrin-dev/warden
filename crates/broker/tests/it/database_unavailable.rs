@@ -292,107 +292,111 @@ async fn a_connection_made_after_the_start_finds_no_table_of_another_deployment(
     assert!(error.contains("does not exist"), "{error}");
 }
 
+/// What leaves a database as if a migration was not applied, its file and what the server says of
+/// how to apply it.
+const LACKING: [(&str, &str, &str); 16] = [
+    (
+        "ALTER TABLE $SCHEMA.unwritten_audit DROP COLUMN counted",
+        "0009_audit_cutover.sql",
+        "docs/postgres.md",
+    ),
+    (
+        "DROP TABLE $SCHEMA.audit_entries",
+        "0008_audit_entries.sql",
+        "docs/postgres.md",
+    ),
+    // All of 0010 but its end, as when it was cut off.
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=2",
+        "0010_one_approval_path.sql",
+        "docs/upgrading.md",
+    ),
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=3",
+        "0011_request_sets.sql",
+        "\"Upgrading from 0.37.0\" in docs/upgrading.md",
+    ),
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=4",
+        "0012_operation_not_sent.sql",
+        "\"Upgrading from 0.38.0\" in docs/upgrading.md",
+    ),
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=5",
+        "0014_approvers.sql",
+        "\"Upgrading from 0.38.0\" in docs/upgrading.md",
+    ),
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=6",
+        "0015_tailscale_children.sql",
+        "\"Upgrading from 0.38.0\" in docs/upgrading.md",
+    ),
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=7",
+        "0016_approver_devices.sql",
+        "\"Upgrading from 0.38.0\" in docs/upgrading.md",
+    ),
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=8",
+        "0017_approvals_by_device.sql",
+        "\"Upgrading from 0.38.0\" in docs/upgrading.md",
+    ),
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=9",
+        "0018_launcher_enrolment.sql",
+        "\"Upgrading from 0.38.0\" in docs/upgrading.md",
+    ),
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=10",
+        "0019_app_launches.sql",
+        "\"Upgrading from 0.38.0\" in docs/upgrading.md",
+    ),
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=11",
+        "0020_launch_calls.sql",
+        "\"Upgrading from 0.38.0\" in docs/upgrading.md",
+    ),
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=12",
+        "0021_launch_call_uses.sql",
+        "\"Upgrading from 0.39.0\" in docs/upgrading.md",
+    ),
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=13",
+        "0022_launcher_rules.sql",
+        "\"Upgrading from 0.41.0\" in docs/upgrading.md",
+    ),
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=14",
+        "0023_cloudflare_tokens.sql",
+        "\"Upgrading from 0.41.0\" in docs/upgrading.md",
+    ),
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=15",
+        "0025_left_calls.sql",
+        "\"Upgrading from 0.43.0\" in docs/upgrading.md",
+    ),
+];
+
 /// Otherwise it would run, and fail to revoke only once the log refuses an entry. Waiting
 /// does not help: whoever upgrades is looking.
 #[tokio::test]
 async fn a_database_that_lacks_a_migration_stops_the_server_at_once_and_names_it() {
-    for (undo, file, guide) in [
-        (
-            "ALTER TABLE $SCHEMA.unwritten_audit DROP COLUMN counted",
-            "0009_audit_cutover.sql",
-            "docs/postgres.md",
-        ),
-        (
-            "DROP TABLE $SCHEMA.audit_entries",
-            "0008_audit_entries.sql",
-            "docs/postgres.md",
-        ),
-        // All of 0010 but its end, as when it was cut off.
-        (
-            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=2",
-            "0010_one_approval_path.sql",
-            "docs/upgrading.md",
-        ),
-        (
-            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=3",
-            "0011_request_sets.sql",
-            "\"Upgrading from 0.37.0\" in docs/upgrading.md",
-        ),
-        (
-            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=4",
-            "0012_operation_not_sent.sql",
-            "\"Upgrading from 0.38.0\" in docs/upgrading.md",
-        ),
-        (
-            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=5",
-            "0014_approvers.sql",
-            "\"Upgrading from 0.38.0\" in docs/upgrading.md",
-        ),
-        (
-            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=6",
-            "0015_tailscale_children.sql",
-            "\"Upgrading from 0.38.0\" in docs/upgrading.md",
-        ),
-        (
-            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=7",
-            "0016_approver_devices.sql",
-            "\"Upgrading from 0.38.0\" in docs/upgrading.md",
-        ),
-        (
-            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=8",
-            "0017_approvals_by_device.sql",
-            "\"Upgrading from 0.38.0\" in docs/upgrading.md",
-        ),
-        (
-            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=9",
-            "0018_launcher_enrolment.sql",
-            "\"Upgrading from 0.38.0\" in docs/upgrading.md",
-        ),
-        (
-            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=10",
-            "0019_app_launches.sql",
-            "\"Upgrading from 0.38.0\" in docs/upgrading.md",
-        ),
-        (
-            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=11",
-            "0020_launch_calls.sql",
-            "\"Upgrading from 0.38.0\" in docs/upgrading.md",
-        ),
-        (
-            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=12",
-            "0021_launch_call_uses.sql",
-            "\"Upgrading from 0.39.0\" in docs/upgrading.md",
-        ),
-        (
-            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=13",
-            "0022_launcher_rules.sql",
-            "\"Upgrading from 0.41.0\" in docs/upgrading.md",
-        ),
-        (
-            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=14",
-            "0023_cloudflare_tokens.sql",
-            "\"Upgrading from 0.41.0\" in docs/upgrading.md",
-        ),
-        (
-            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=15",
-            "0025_left_calls.sql",
-            "\"Upgrading from 0.43.0\" in docs/upgrading.md",
-        ),
-    ] {
+    for (undo, file, guide) in LACKING {
         let start = Start::new().await;
         start.change(undo).await;
         let said = start.run_at_once().await.unwrap_err();
