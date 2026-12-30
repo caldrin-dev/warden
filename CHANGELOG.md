@@ -6,23 +6,30 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-29
+
+**Review launcher projects before upgrading.** Enrolled apps can now ask to call services, run SSH
+commands and sign commits where their project permits it. Each operation needs your approval.
+[Upgrading from 0.40.0](https://github.com/caldrin-dev/warden/blob/v0.41.0/docs/upgrading.md#upgrading-from-0400)
+requires no database migration.
+
 ### Added
 
 - A launcher can [call a
-  service](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#calling-a-service) by the name of its API
+  service](https://github.com/caldrin-dev/warden/blob/v0.41.0/docs/launchers.md#calling-a-service) by the name of its API
   secret, if its project has an entry of the kind `api` for the method and the path. You approve each call once, with its
   query, headers and body, and see the address that the broker sends it to. The broker adds the credential and takes it
   out of the answer. If the service cannot be connected to, the launcher is told that nothing was sent. A body that the launcher does not show needs the passkey.
   `stage-catalog --remove` refuses to remove an API secret while such a call with it waits, or is approved and was not sent.
 - A launcher can have the broker [run one command over
-  SSH](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#running-a-command-over-ssh), if its project has an entry of the kind `ssh` for the target
+  SSH](https://github.com/caldrin-dev/warden/blob/v0.41.0/docs/launchers.md#running-a-command-over-ssh), if its project has an entry of the kind `ssh` for the target
   and the user. You approve each command once, with all of it, its input and the address that the broker connects to. The
   broker logs in for this command alone, and the launcher gets its output and its exit status. An input that the launcher
   does not show, or a command that is too long for an approver device, needs the passkey. History has the target, the
   user and the exit code, never the command. An app has 2 commands running at once, and all apps 4. Revoking one that runs
   only closes its connection: it can go on running on the target. The audit entry `proxy_operation` has the new field `exit_status`.
 - A launcher can have the broker [sign one
-  commit](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#signing-a-commit) with the commit signing key
+  commit](https://github.com/caldrin-dev/warden/blob/v0.41.0/docs/launchers.md#signing-a-commit) with the commit signing key
   that agents use too, if its project has an entry of the kind `commit`. You approve each signature once. The page shows
   the message of the commit, set as paragraphs and lists, and its author, and says if it is a merge or if its committer is not the one
   for whom the key signs. The hashes, the dates, the fingerprint of the key and the whole commit are under **Details**. The broker checks that it is one commit, and not what it changes. A signature is

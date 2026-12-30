@@ -1,5 +1,11 @@
 # Security assessment
 
+**2026-12-29, release 0.41.0.** Since 0.40.0, the launcher can ask for three
+more kinds of access. The assessments below cover service calls, SSH commands
+and commit signatures. Review existing project entries before upgrading.
+The diagnostic connection limit changes resource use only. The broker's
+pool, lease and database privileges are unchanged. No rating changes.
+
 **2026-12-29, a launcher can have a commit signed.** `POST /v1/launch/create` takes one commit object, for the commit
 signing key of the broker. **This is the first time that a launcher can use a key that signs.** These bound it: the project
 has to be enrolled to sign commits; the owner approves each signature, once, and reads first the message, the author and
