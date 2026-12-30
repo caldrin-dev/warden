@@ -186,10 +186,10 @@ fn a_list_says_how_many_releases_the_rule_is_for() {
     let mut scope = saved_rule().scope;
     let said = rule_in_words(&scope);
     let start = "build-agent can make 3 releases of example-owner/example-repo, until ";
-    assert!(said.starts_with(start), "{said}");
+    assert!(said.starts_with(start));
     scope.target = RuleTarget::Releases(releases_example(1));
     let said = rule_in_words(&scope);
-    assert!(said.contains("can make 1 release of "), "{said}");
+    assert!(said.contains("can make 1 release of "));
 }
 
 /// The section that compares the saved rule, before it gave a release, with what `change` makes of
