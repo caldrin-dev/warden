@@ -390,6 +390,17 @@ warden release sign-manifest example-owner/example-repo v1.2.3 warden-1.2.3-SHA2
 warden release publish example-owner/example-repo v1.2.3
 ```
 
+You can also approve the next releases of a repository ahead, up to 20 and until an end date, so
+that a release does not wait for you when it is ready:
+
+```sh
+warden request release example-owner/example-repo --next 2 --for 7d --goal "The new import, and a fix release if needed"
+```
+
+You then do not see a release before it is made: any commit on the default branch can be released. warden
+notifies you of each one, and what the rule does not cover still asks you. See [Asking for releases
+ahead](docs/agent-usage.md#asking-for-releases-ahead).
+
 The release key lives only in the broker. Two risks stay: the agent's routine GitHub token can still
 publish a draft early, and until agents run as a separate user (#186) they can read your own `gh`
 token. See [Agent usage](docs/agent-usage.md#releases),
