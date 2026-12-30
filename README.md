@@ -400,7 +400,8 @@ to approve individual operations for verified local sessions. This is a
 separate trust decision. No controller or permissions exist on upgrade.
 Agents can request [Nomad job names and status](docs/agent-usage.md#nomad-workload-counts)
 with a 15-minute API grant. Only a passkey decision can save a recurring rule from such a request.
-A [phone that you enrolled](docs/approver-devices.md) saves one only by approving a permission asked ahead.
+A [phone that you enrolled](docs/approver-devices.md) saves one only by approving a permission asked ahead,
+or, for a [launcher's call](docs/launchers.md#always-approving-a-kind-of-call), with its approval.
 
 On macOS, the [standalone launcher](docs/agent-usage.md#standalone-launcher)
 can run the stock Nomad CLI, or a single program such as `curl` for [Tailscale's
