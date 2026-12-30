@@ -553,6 +553,14 @@ pub(crate) async fn open_serving(deployment: &Deployment) -> Result<PgPool> {
     migrated(existing(deployment, For::Serving).await?).await
 }
 
+/// A standby checks the same migration requirements without changing any state.
+///
+/// # Errors
+/// The deployment is unavailable, mismatched or missing a migration.
+pub async fn open_standby(deployment: &Deployment) -> Result<PgPool> {
+    migrated(open_read_only(deployment).await?).await
+}
+
 async fn migrated(pool: PgPool) -> Result<PgPool> {
     match missing_migration(&pool).await? {
         None => Ok(pool),

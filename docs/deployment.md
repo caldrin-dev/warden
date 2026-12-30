@@ -1244,6 +1244,35 @@ passkeys that you ended since the backup are live again, and spent uses can be s
    and external effects.
 4. Verify the credential bindings, then restore service.
 
+### Staging a replacement
+
+Only use this for an image change with the same state version, schema, audience and pinned
+Connect catalog. Follow any stopped upgrade instructions first. Keep independent access to
+the scheduler and a known working job specification. Verify that both allocations can run
+at once, including database session limits and support for concurrent Connect instances.
+
+1. Use a single replica and one manually promoted canary. Disable automatic rollback.
+   Run `warden-server serve --activation-file /secrets/activation` on the new allocation.
+   Have the scheduler atomically replace this private file with the role of **this allocation**.
+   For example in Nomad, render the service tags for the matching allocation ID with
+   `nomadService` and `change_mode = "noop"`. Use one canary tag `staging` and one normal
+   tag `active`, each on its own line. An empty file waits for initial registration.
+   Missing files, unknown roles and loss of registration during staging stop startup.
+2. Keep the API listener on loopback. While staging, only `GET /standby` answers successfully,
+   after read-only checks of the deployment, migrations, catalog pin, audit chain and Connect.
+   A failed check or a result aged 60 seconds gives HTTP 503. Keep traffic away until
+   `/healthz` succeeds. Never use standby readiness to advertise the broker to clients.
+3. Wait for sustained readiness. If it fails, cancel the deployment and verify the original
+   broker. Schedule a quiet period and drain launches before promotion. In-flight work can
+   be interrupted. Promote the exact deployment. The scheduler stops the previous allocation
+   and changes the role. The replacement closes its standby listener, waits up to 25 seconds
+   for the PostgreSQL session lock, observes the usual five-second safety interval, checks
+   the active role again and runs normal startup. Allow for a gap in service.
+4. Check the new allocation, both client routes, `warden-server doctor`, audit verification
+   and `warden status` independently. A scheduler can report success before activation.
+   On failure, use independent scheduler access to restore the previously verified job
+   only if its image remains compatible. Never force the lock free.
+
 ### Upgrades
 
 The release after 0.41.0 needs migration 0022, applied while the broker is stopped: follow
