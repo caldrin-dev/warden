@@ -75,7 +75,12 @@ goes to the client. Review the actual target, payload and scope before approving
   endpoint and signs with bucket-scoped credentials. Keys with escaped path components,
   presigned requests and streaming signatures are outside this adapter.
 * The broker records an intent before issuance. The child expires after three minutes.
+  Cloudflare can report a token as active before its data APIs accept it. The broker
+  waits five seconds after issuance, checks the grant again, and sends the call once.
+  This adds five seconds per request and cannot guarantee propagation. The broker
+  never retries the approved operation after an authentication error.
   It attempts immediate deletion, retrying known IDs from PostgreSQL after interruption.
+  Cloudflare may continue accepting a child briefly after confirming deletion.
   If issuance never returns an ID, the broker relies on expiry and never deletes by name.
   An overdue cleanup appears in `warden-server doctor`. Inspect the account inventory
   before removing an issuer or changing its account binding.

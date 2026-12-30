@@ -32,6 +32,10 @@ pub(crate) async fn execute(guard: Guard<'_>, request: Request<'_>) -> Sent<Repl
     let Some(child) = issue(&guard, &target, &classified, name).await else {
         return Sent::Never(None);
     };
+    // The account verification endpoint can return active while data services
+    // still reject the child (observed for KV even after two seconds). Give the
+    // token time to propagate before the final grant check. Never replay a call.
+    tokio::time::sleep(Duration::from_secs(5)).await;
     let operation = guard.scope().operation.to_string();
     let answer = dispatch(guard, request, call, &target, &child).await;
     if remove(&target, &child.id).await {
