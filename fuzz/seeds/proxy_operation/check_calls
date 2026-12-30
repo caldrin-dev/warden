@@ -1,0 +1,1 @@
+{"project":"33333333333333333333333333333333","session":"11111111111111111111111111111111","repository":"example/service","calls":[{"kind":"github","method":"POST","path":"/repos/example/service/issues","right":"issues:write"},{"kind":"commit"}]}

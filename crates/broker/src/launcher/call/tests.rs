@@ -5,7 +5,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use warden_broker_proto::launch::call::{Call, Shown};
 
-use super::{NotDescribed, check, describe};
+use super::{NotDescribed, check, check_action, describe};
 use crate::upstream::failure::Failure;
 use crate::upstream::git;
 use warden_broker_proto::release::RepoName;
@@ -189,6 +189,46 @@ fn claimed(call: &Call, field: &str, value: Value) -> Call {
         _ => claimed[field] = value,
     }
     serde_json::from_value(claimed).unwrap()
+}
+
+/// What a call does says less than all of it, so it is refused only if no call that does it is taken.
+#[test]
+fn an_action_alone_is_taken_if_some_call_does_it() {
+    let github = |method: &str, path: &str, right: &str| -> Value {
+        json!({"kind": "github", "method": method, "path": path, "right": right})
+    };
+    let api = |path: &str| -> Value {
+        json!({"kind": "api", "service": "status-api", "method": "GET", "path": path})
+    };
+    let ssh = json!({"kind": "ssh", "target": "build-host", "user": "deploy"});
+    let (issue, other) = (
+        "/repos/example/service/issues/7",
+        "/repos/example/other/issues",
+    );
+    for (action, is_taken) in [
+        (github("GET", ISSUES, "issues:read"), true),
+        (github("GET", ISSUES, "issues:write"), false),
+        (github("POST", ISSUES, "issues:write"), true),
+        (github("POST", ISSUES, "issues:read"), false),
+        (github("PATCH", issue, "issues:write"), true),
+        (github("DELETE", issue, "issues:write"), false),
+        (github("POST", other, "issues:write"), false),
+        (github("POST", "/graphql", "issues:write"), true),
+        (github("GET", "/graphql", "issues:read"), false),
+        (json!({"kind": "fetch"}), true),
+        (json!({"kind": "push_refs"}), true),
+        (json!({"kind": "push", "branch": "topic/a"}), true),
+        (json!({"kind": "push", "branch": "main"}), false),
+        (json!({"kind": "push", "branch": "release/1"}), false),
+        (api("/v1/status"), true),
+        (api("/v1/../status"), false),
+        (ssh, true),
+        (json!({"kind": "commit"}), true),
+    ] {
+        let read = serde_json::from_value(action.clone()).unwrap();
+        let checked = check_action(&service(), &read);
+        assert_eq!(checked.is_ok(), is_taken, "{action}");
+    }
 }
 
 /// Nobody is asked about a body that could never be handed over.

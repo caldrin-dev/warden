@@ -74,6 +74,42 @@ pub(crate) enum CallReach {
     },
 }
 
+/// What a rule is compared with: all that decides whether it covers a call.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AskedCall<'a> {
+    pub(crate) app: &'a Id,
+    pub(crate) project: &'a Id,
+    /// `None` if it is of no session yet. No rule for one session covers it then.
+    pub(crate) session: Option<&'a Id>,
+    pub(crate) repository: &'a RepoName,
+    /// By the enrolment, as for [`CallAccess`].
+    pub(crate) repository_id: Option<u64>,
+    pub(crate) action: &'a CallAction,
+}
+
+impl<'a> From<&'a CallAccess> for AskedCall<'a> {
+    fn from(call: &'a CallAccess) -> Self {
+        Self {
+            app: &call.app,
+            project: &call.project,
+            session: Some(&call.session),
+            repository: &call.repository,
+            repository_id: call.repository_id,
+            action: &call.action,
+        }
+    }
+}
+
+/// Why the rule for a call is looked for. What is found is the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// The app asks for the call: a use of the rule is taken, and one that does not hold any more is
+    /// stopped.
+    Ask,
+    /// The app only checks what asking would give: nothing is changed.
+    Check,
+}
+
 /// The kinds of [`CallReach`], the narrowest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,14 +169,15 @@ pub(crate) const fn offered(call: &CallAccess) -> &'static [ReachKind] {
 }
 
 impl CallReach {
-    fn of(call: &CallAccess, kind: ReachKind) -> Self {
+    /// `None` for the session of a call that is of none.
+    fn of(call: AskedCall<'_>, kind: ReachKind) -> Option<Self> {
         let project = call.project.clone();
-        match kind {
+        Some(match kind {
             ReachKind::Session => Self::Session {
                 project,
                 repository: call.repository.clone(),
                 repository_id: call.repository_id,
-                session: call.session.clone(),
+                session: call.session?.clone(),
             },
             ReachKind::Repository => Self::Repository {
                 project,
@@ -154,7 +191,7 @@ impl CallReach {
             ReachKind::AllSessions => Self::AllSessions {
                 account: account_of(call),
             },
-        }
+        })
     }
 
     pub(crate) const fn kind(&self) -> ReachKind {
@@ -168,8 +205,8 @@ impl CallReach {
 }
 
 /// The account on GitHub that `call` goes to, by whose App. `None` if it is no call of GitHub.
-fn account_of(call: &CallAccess) -> Option<String> {
-    match &call.action {
+fn account_of(call: AskedCall<'_>) -> Option<String> {
+    match call.action {
         CallAction::Github { .. }
         | CallAction::Fetch {}
         | CallAction::PushRefs {}
@@ -312,7 +349,7 @@ impl CallScope {
         }
         Some(Self {
             app: call.app.clone(),
-            reach: CallReach::of(call, reach),
+            reach: CallReach::of(call.into(), reach)?,
             permission: CallPermission::of(call, enrolment)?,
             destination,
             enrolled_to: reach.is_in_one_repository().then_some(enrolled_to),
@@ -321,17 +358,17 @@ impl CallScope {
 
     /// Whether the rule is for `call`. What that is enrolled by, and where it goes, is compared once
     /// it is read.
-    pub(crate) fn covers(&self, call: &CallAccess) -> bool {
-        self.app == call.app
-            && self.reach == CallReach::of(call, self.reach.kind())
-            && self.permission.covers(&call.action)
+    pub(crate) fn covers(&self, call: AskedCall<'_>) -> bool {
+        self.app == *call.app
+            && CallReach::of(call, self.reach.kind()).is_some_and(|reach| self.reach == reach)
+            && self.permission.covers(call.action)
     }
 
     /// Whether what the rule needs to cover `call` is in `enrolment`. For a rule within one repository
     /// it also has to have been there all the time since the owner saved the rule.
-    pub(crate) fn is_enrolled(&self, enrolment: &Enrolment, call: &CallAccess) -> bool {
-        let needed = self.permission.relies_on(&call.action);
-        let row = enrolment.covers(&call.repository, needed);
+    pub(crate) fn is_enrolled(&self, enrolment: &Enrolment, call: AskedCall<'_>) -> bool {
+        let needed = self.permission.relies_on(call.action);
+        let row = enrolment.covers(call.repository, needed);
         row.is_ok_and(|row| {
             // Every row gets a revision above all earlier ones.
             !self.reach.kind().is_in_one_repository()
@@ -374,7 +411,7 @@ pub(in crate::requests) async fn stopped_rule_covers(
         };
         match &rule.scope.target {
             RuleTarget::Call(scope) => {
-                scope.app != call.app || (scope.covers(call) && !rule.ended(now))
+                scope.app != call.app || (scope.covers(call.into()) && !rule.ended(now))
             }
             RuleTarget::Installation { .. }
             | RuleTarget::Github(_)
@@ -479,7 +516,13 @@ impl Requests {
     /// The rules of the app that no one stopped, by their IDs. One that cannot be read, or is not what
     /// its index says, approves nothing: it is left out, so that the owner is asked, and the log
     /// names it.
-    async fn enabled_rules_of_app(&self, app: &Id) -> Result<Vec<Rule>, RequestError> {
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(in crate::requests) async fn enabled_rules_of_app(
+        &self,
+        app: &Id,
+    ) -> Result<Vec<Rule>, RequestError> {
         let enabled = rules_where!("launcher_app = $1 AND state = 'enabled' ORDER BY id");
         let rows = sqlx::query(enabled)
             .bind(app.as_str())
@@ -559,6 +602,7 @@ impl Requests {
         &self,
         rule: Rule,
         now: &Digest,
+        purpose: Purpose,
     ) -> Result<Option<Rule>, RequestError> {
         let is_same = match &rule.scope.target {
             RuleTarget::Call(saved) => saved.destination == *now,
@@ -572,12 +616,20 @@ impl Requests {
         if is_same {
             return Ok(Some(rule));
         }
-        self.mark_rule_for_review(rule).await?;
+        self.stop_for_review(rule, purpose).await?;
         Ok(None)
     }
 
-    /// The enabled rule that covers `call`: of several the one with the narrowest reach, and then with
-    /// the first ID.
+    /// Stop `rule`, which does not hold any more as the owner saved it, unless this is only a check.
+    async fn stop_for_review(&self, rule: Rule, purpose: Purpose) -> Result<(), RequestError> {
+        match purpose {
+            Purpose::Ask => self.mark_rule_for_review(rule).await,
+            Purpose::Check => Ok(()),
+        }
+    }
+
+    /// The rule that covers `call`, of the [enabled ones](Self::enabled_rules_of_app) of its app: of
+    /// several the one with the narrowest reach, and then with the first ID.
     /// It does not read the backend, and does not say whether the app may ask for the call.
     ///
     /// A rule for one repository is stopped for review if what it needs in `enrolment`, which is that
@@ -587,15 +639,16 @@ impl Requests {
     ///
     /// # Errors
     /// Storage failures.
-    pub(crate) async fn rule_for_launch_call(
+    pub(in crate::requests) async fn rule_for_launch_call(
         &self,
-        call: &CallAccess,
+        enabled: &[Rule],
+        call: AskedCall<'_>,
         enrolment: &Enrolment,
+        purpose: Purpose,
     ) -> Result<Option<Rule>, RequestError> {
         let now = self.clock.now();
-        let of_app = self.enabled_rules_of_app(&call.app).await?;
-        let mut covering: Vec<_> = of_app
-            .into_iter()
+        let mut covering: Vec<_> = enabled
+            .iter()
             .filter_map(|rule| {
                 let (reach, is_enrolled) = match &rule.scope.target {
                     RuleTarget::Call(scope) if scope.covers(call) => {
@@ -617,17 +670,18 @@ impl Requests {
         covering.sort_by_key(|(reach, ..)| *reach);
         for (reach, is_enrolled, rule) in covering {
             if is_enrolled {
-                return Ok(Some(rule));
+                return Ok(Some(rule.clone()));
             }
             if reach.is_in_one_repository() {
-                self.mark_rule_for_review(rule).await?;
+                self.stop_for_review(rule.clone(), purpose).await?;
             }
         }
         Ok(None)
     }
 
     /// Take one of the uses that `rule` has today for a call of its app. If none is left, the owner
-    /// is told so, once a day, and is asked about the call.
+    /// is told so, once a day, and the call is one without a rule. A check only looks whether one is
+    /// left: it takes none and tells nobody.
     ///
     /// The use is committed before the call's destination is read and before the transaction that
     /// approves. It stays taken if either fails, or the rule then approves nothing: it is what allows
@@ -638,8 +692,13 @@ impl Requests {
     pub(in crate::requests) async fn take_call_of(
         &self,
         rule: &Rule,
+        purpose: Purpose,
     ) -> Result<bool, RequestError> {
         let kind = DailyUse::AppCall;
+        match purpose {
+            Purpose::Ask => {}
+            Purpose::Check => return self.has_daily_use(&rule.id, &kind).await,
+        }
         if self.take_daily_use(&rule.id, &kind).await? {
             return Ok(true);
         }

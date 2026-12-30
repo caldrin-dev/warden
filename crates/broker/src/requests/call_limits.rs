@@ -22,7 +22,7 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sqlx::{PgConnection, Row as _};
-use warden_broker_proto::launch::call::CallAccess;
+use warden_broker_proto::launch::call::{CallAccess, RefusedCall};
 use warden_broker_proto::{AppName, Id};
 
 use super::{ActingApp, RequestError, Requests};
@@ -30,7 +30,7 @@ use crate::api::launch::APP_COUNT;
 use crate::audit::{AuditEvent, CallsRefused};
 use crate::audit_throttle::{Allowance, AuditThrottles, Summary, Tally, Throttle};
 use crate::launcher::enrolment;
-use crate::load::LookupsFull;
+use crate::load::{CHECKS_PER_APP, LookupsFull};
 
 /// Calls of one launch that may wait for the owner at once.
 const WAITING: i64 = 8;
@@ -82,6 +82,12 @@ pub enum CallLimit {
     /// The backend is read for as many calls and registrations as it can be.
     #[error(transparent)]
     Lookups(LookupsFull),
+    /// The app checks what its rules cover as often at once as it may.
+    #[error(
+        "{} checks of the launcher are under way: try again once one is answered",
+        CHECKS_PER_APP
+    )]
+    Checks,
 }
 
 /// What the rows say of the calls of an app at some time.
@@ -276,6 +282,7 @@ pub(super) struct Refused {
     lookups: u64,
     rate: u64,
     mismatched: u64,
+    no_rule: u64,
 }
 
 impl Refused {
@@ -286,6 +293,7 @@ impl Refused {
         lookups: 0,
         rate: 0,
         mismatched: 0,
+        no_rule: 0,
     };
 
     /// Bytes handed over that do not make the approved call.
@@ -295,17 +303,30 @@ impl Refused {
     };
 
     /// A call that the project may not ask for.
-    pub(super) const NOT_ENROLLED: Self = Self {
+    const NOT_ENROLLED: Self = Self {
         not_enrolled: 1,
         ..Self::NONE
     };
+
+    /// One that no rule approves, and about which its app wants nobody asked.
+    const NO_RULE: Self = Self {
+        no_rule: 1,
+        ..Self::NONE
+    };
+
+    pub(super) const fn because(reason: RefusedCall) -> Self {
+        match reason {
+            RefusedCall::NotEnrolled => Self::NOT_ENROLLED,
+            RefusedCall::NoRule => Self::NO_RULE,
+        }
+    }
 
     pub(super) const fn by(limit: CallLimit) -> Self {
         let mut refused = Self::NONE;
         match limit {
             CallLimit::Waiting => refused.waiting = 1,
             CallLimit::Held => refused.room = 1,
-            CallLimit::Lookups(_) => refused.lookups = 1,
+            CallLimit::Lookups(_) | CallLimit::Checks => refused.lookups = 1,
             CallLimit::Rate => refused.rate = 1,
         }
         refused
@@ -320,6 +341,7 @@ impl Tally for Refused {
         self.lookups = self.lookups.saturating_add(other.lookups);
         self.rate = self.rate.saturating_add(other.rate);
         self.mismatched = self.mismatched.saturating_add(other.mismatched);
+        self.no_rule = self.no_rule.saturating_add(other.no_rule);
     }
 }
 
@@ -343,6 +365,7 @@ fn entry((app_id, app): Named, refused: Refused) -> AuditEvent {
         lookups: refused.lookups,
         rate: refused.rate,
         mismatched: NonZeroU64::new(refused.mismatched),
+        no_rule: NonZeroU64::new(refused.no_rule),
     })
 }
 
@@ -504,6 +527,7 @@ mod tests {
             (Refused::by(CallLimit::Lookups(LookupsFull::App)), 4),
             (Refused::by(CallLimit::Rate), 5),
             (Refused::MISMATCHED, 6),
+            (Refused::because(RefusedCall::NoRule), 7),
         ] {
             for _ in 0..times {
                 all.add(refused);
@@ -516,6 +540,7 @@ mod tests {
             lookups: 4,
             rate: 5,
             mismatched: 6,
+            no_rule: 7,
         };
         assert_eq!(all, expected);
     }

@@ -21,7 +21,7 @@ use crate::AppState;
 use crate::api::launch::AppCall;
 use crate::approver::Proof;
 use crate::launcher::call::Bound;
-use crate::launcher::call::destination::{NoDestination, destination_to_ask};
+use crate::launcher::call::destination::{NoDestination, Sent, destination_to_ask};
 use crate::launcher::enrolment;
 use crate::operation::{EndedBy, Ledger, Origin, approved_event, live_app_lease, principal};
 
@@ -73,7 +73,8 @@ pub(super) async fn destination_of(
     held: &AppCall,
     access: &CallAccess,
 ) -> Result<Digest, RequestError> {
-    match destination_to_ask(state, &access.repository, held.call()).await {
+    let sent = Sent::of(held.call());
+    match destination_to_ask(state, &access.repository, &access.action, sent).await {
         Ok(destination) => Ok(destination.digest),
         Err(NoDestination::Failed(e)) => Err(e.into()),
         Err(

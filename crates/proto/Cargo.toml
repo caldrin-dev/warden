@@ -4,8 +4,8 @@ description = "Shared wire types for the warden approval broker"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-# The code is MIT OR Apache-2.0. `src/wordlist.rs` is EFF's, under CC BY 4.0: see NOTICE.
-license = "(MIT OR Apache-2.0) AND CC-BY-4.0"
+# EFF's wordlist and Cloudflare's route metadata have separate terms. See NOTICE.
+license = "(MIT OR Apache-2.0) AND CC-BY-4.0 AND BSD-3-Clause"
 repository.workspace = true
 
 [lints]

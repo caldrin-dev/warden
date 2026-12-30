@@ -84,7 +84,7 @@ impl Requests {
             return Ok(None);
         };
         let saved = match &rule.scope.target {
-            RuleTarget::Call(saved) if saved.covers(access) => saved,
+            RuleTarget::Call(saved) if saved.covers(access.into()) => saved,
             RuleTarget::Call(_)
             | RuleTarget::Installation { .. }
             | RuleTarget::Github(_)
@@ -97,7 +97,7 @@ impl Requests {
         let revision = standing(&mut tx, (op, access), &saved.destination, now).await?;
         // A rule for fetching rests on another permission than the list before a push does.
         let enrolment = enrolment::read(&mut tx, &access.app, &access.project).await?;
-        if !enrolment.is_some_and(|enrolment| saved.is_enrolled(&enrolment, access)) {
+        if !enrolment.is_some_and(|enrolment| saved.is_enrolled(&enrolment, access.into())) {
             return Ok(None);
         }
         // History and the limits tell by this that a rule decided. No link has it as its token.

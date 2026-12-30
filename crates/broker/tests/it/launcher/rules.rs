@@ -34,11 +34,11 @@ mod pages;
 mod race;
 mod reach;
 
-const APP: &str = "desk-app";
+pub(super) const APP: &str = "desk-app";
 const DAY: i64 = 86_400;
 
 /// What one rule approves in a day, as `docs/configuration.md` says.
-const LIMIT: i32 = 100_000;
+pub(super) const LIMIT: i32 = 100_000;
 
 /// What becomes of `asked`. If it waits, the owner was rung for it.
 pub(super) async fn ask(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> Decided {
