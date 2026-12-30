@@ -1,5 +1,7 @@
 # Security assessment
 
+**2026-12-30, release 0.43.0.** The Cloudflare issuer can grant lasting account access. Each dispatched request uses a scoped child. Deletion can take time to propagate and an unknown token ID leaves expiry as the fallback. The upgrade requires a stopped backup, state version 15 and the catalog change in migration 0024. See [Cloudflare](cloudflare.md).
+
 **2026-12-29, an approver device can save a rule for a launcher's calls.** The signed decision that approves a launcher's
 call can save a rule too, for its session, its repository or its project. Until now only the passkey saved one. Reviewed:
 that the statement lists only scopes whose line is in the text, that the signature covers the text and the scope, that
