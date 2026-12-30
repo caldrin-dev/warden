@@ -47,7 +47,7 @@ pub(super) fn live(calls: &ActiveOperations) -> Vec<LiveOperation<'_>> {
 /// `POST /requests/{id}/revoke`: end the call approved by that request, and the steps that
 /// a deployment has left, or the pass that the approval became.
 pub(super) async fn revoke(State(state): State<AppState>, Path(id): Path<Id>) -> Response {
-    match state.requests.revoke_operation(&state, &id).await {
+    match state.requests.revoke_operation(&id).await {
         // Read only once the call is ended: what cannot be read must not keep it alive.
         Ok(Stopped::Call) => done(
             state

@@ -127,35 +127,52 @@ fn a_pass_names_one_approver_and_one_use() {
          FROM generate_series(1, 4) i",
     ]);
     with_database(&server.db(), async |pool| {
-        for (request, kind, passkey, used_by, refused_by) in [
-            (1, "a", Some("passkey"), Some("request-4"), None),
-            (2, "a", None, None, Some("launch_passes_approver")),
+        let passkey = Some("passkey");
+        for (request, kind, passkey, (used_by, revoked_at), refused_by) in [
+            (1, "a", passkey, (Some("request-4"), None), None),
+            (2, "a", None, (None, None), Some("launch_passes_approver")),
             (
                 2,
                 "Z",
-                Some("passkey"),
-                None,
+                passkey,
+                (None, None),
                 Some("launch_passes_kind_check"),
             ),
             (
                 2,
                 "a",
-                Some("passkey"),
-                Some("request-4"),
+                passkey,
+                (Some("request-4"), None),
                 Some("launch_passes_used_by_key"),
             ),
-            (2, "a", Some("passkey"), None, None),
+            (
+                2,
+                "a",
+                passkey,
+                (Some("request-3"), Some(500)),
+                Some("launch_passes_end"),
+            ),
+            (
+                2,
+                "a",
+                passkey,
+                (Some("request-2"), None),
+                Some("launch_passes_later_call"),
+            ),
+            (2, "a", passkey, (None, Some(500)), None),
+            (3, "a", passkey, (None, None), None),
         ] {
             let stored = sqlx::query(
                 "INSERT INTO launch_passes (request_id, launcher_app, generation, session_id, kind,
-                                            passkey_id, ends_at, used_by)
+                                            passkey_id, ends_at, used_by, revoked_at)
                  VALUES ('request-' || $1, '0123456789abcdef0123456789abcdef', 'generation',
-                         'session', repeat($2, 64), $3, 600, $4)",
+                         'session', repeat($2, 64), $3, 600, $4, $5::bigint)",
             )
             .bind(request)
             .bind(kind)
             .bind(passkey)
             .bind(used_by)
+            .bind(revoked_at)
             .execute(pool)
             .await;
             let refused = stored.err().map(|e| e.into_database_error().unwrap());

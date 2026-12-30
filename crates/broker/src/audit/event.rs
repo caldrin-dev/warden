@@ -21,7 +21,7 @@ pub use self::github_token::{
 };
 pub use self::launcher::{
     CallsRefused, LaunchCallLeft, LaunchCommitSigned, LaunchPass, LaunchRegistered, LaunchRenewed,
-    LauncherEnrolment,
+    LauncherEnrolment, PassOutcome,
 };
 pub use self::operation::{
     NativeClosed, NativeCommitSigned, NativeOperation, NativeRefusalsHeld, ProxyOperation,

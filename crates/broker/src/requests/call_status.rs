@@ -304,8 +304,15 @@ impl Requests {
         } else {
             status
         };
+        // Only an approval that ended before the call was sent became one.
+        let pass = if status == launch::Status::Revoked {
+            self.pass_told_app(&call.app, &found.request).await?
+        } else {
+            None
+        };
         Ok(CallStatus {
             status,
+            pass,
             request: found.request,
             rule: found.rule,
             ended,

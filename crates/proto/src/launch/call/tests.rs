@@ -582,6 +582,11 @@ fn an_answer_reads_as_it_is_written() {
         json!({"status": {"never_sent": {"status": 422}}, "request": request,
                "rule": "7".repeat(32), "ended": {"by": "login refused", "reason": "GitHub refused"}}),
         json!({"status": "approved", "request": request, "use_before": 1_700_000_300}),
+        json!({"status": "revoked", "request": request,
+               "ended": {"by": "caller timeout", "reason": "its command stopped waiting"},
+               "pass": {"ends_at": 1_700_000_600}}),
+        json!({"status": "revoked", "request": request,
+               "pass": {"ends_at": 1_700_000_600, "used_by": "8".repeat(32)}}),
     ] {
         let read: CallStatus = serde_json::from_value(body.clone()).unwrap();
         assert_eq!(serde_json::to_value(&read).unwrap(), body);

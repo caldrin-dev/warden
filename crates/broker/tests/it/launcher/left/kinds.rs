@@ -46,6 +46,29 @@ async fn a_pass_for_a_fetch_covers_one_fetch_of_that_repository() {
     assert_eq!(by_pass(&broker, &launch, &second).await, None);
 }
 
+/// The list of branches before a push, which is an answer to another question than a fetch.
+#[tokio::test]
+async fn a_pass_for_a_list_of_branches_covers_one_such_list() {
+    let (broker, _upstream) = at_github(10).await;
+    let app = TestLauncher::new(&broker, APP, &may_push(&["topic/"])).await;
+    let launch = app.register(&Id::random()).await;
+    let call = left(&broker, &launch, &listing(&launch)).await;
+    approve(&broker, &call.link).await;
+    let open = [(call.request.to_string(), None, false)];
+    for (what, other) in [
+        ("a fetch", fetching(&launch, b"wants")),
+        ("a push", pushing(&launch, &pack())),
+    ] {
+        assert_eq!(by_pass(&broker, &launch, &other).await, None, "{what}");
+        assert_eq!(passes_of(&broker).await, open, "{what}");
+    }
+    let used = by_pass(&broker, &launch, &listing(&launch)).await;
+    let (_, request) = used.unwrap();
+    let spent = [(call.request.to_string(), Some(request.to_string()), false)];
+    assert_eq!(passes_of(&broker).await, spent);
+    assert_eq!(by_pass(&broker, &launch, &listing(&launch)).await, None);
+}
+
 #[tokio::test]
 async fn a_pass_is_for_the_headers_that_were_shown() {
     let upstream = HttpsUpstream::start().await;

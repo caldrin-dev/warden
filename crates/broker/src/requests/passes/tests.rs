@@ -167,7 +167,8 @@ fn a_push_is_the_same_by_its_branch_and_commits() {
         ("a fetch", Call::Fetch {}),
     ];
     differ(&base, &others);
-    // Git packs the same commits in many ways, and the owner is shown none of them.
+    // Git packs the same commits in many ways. The owner is shown the size and the hash of the pack,
+    // but not what it holds: the commits say that.
     let access = access(&base);
     let repacked = push("topic/a", "a", "b", "another pack");
     assert_eq!(kind(&access, &repacked), kind(&access, &base));
@@ -200,6 +201,31 @@ fn whose_call_it_is_and_of_what_repository_counts() {
     again.session = Id::random();
     // The session and the launch are kept beside the digest.
     assert_eq!(kind(&again, &call), first);
+}
+
+/// A body that is said to be empty is no hidden one, and the owner reads that there is none. A call
+/// that has the hash of another body with it is refused before anybody is asked, and is not the call
+/// with that body here either.
+#[test]
+fn a_body_of_another_size_is_another_body() {
+    let mut claimed = of("one");
+    (claimed.bytes, claimed.text) = (0, None);
+    for call in [
+        github("POST", "/repos/a", "", "issues:write", "one"),
+        api("home-api", "POST", "/v1/a", "", "dry", "one"),
+        ssh("switch-01", "deploy", "uptime", "one"),
+        commit("one"),
+    ] {
+        let mut empty = call.clone();
+        match &mut empty {
+            Call::Github { body, .. }
+            | Call::Api { body, .. }
+            | Call::Ssh { stdin: body, .. }
+            | Call::Commit { object: body } => *body = claimed.clone(),
+            Call::Fetch {} | Call::PushRefs {} | Call::Push { .. } => unreachable!(),
+        }
+        differ(&call, &[("size", empty)]);
+    }
 }
 
 #[test]

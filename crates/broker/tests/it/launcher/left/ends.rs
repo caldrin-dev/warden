@@ -1,6 +1,8 @@
 //! What ends a pass before it is used, or refuses it: it lasts no longer than what let the app ask and
 //! than the trust in whoever answered.
 
+use warden_broker::requests::FAR_FUTURE;
+
 use super::super::endings::{Cause, happen};
 use super::super::github::approver::Approver;
 use super::super::overtaken;
@@ -144,23 +146,29 @@ async fn a_pass_ends_with_the_passkey_that_answered() {
     assert_eq!(by_pass(&broker, &pass.launch, &retry).await, None);
 }
 
-/// As every approved call that was not sent.
+/// Also by an unusable clock, as nothing else would refuse the pass once that is right again.
 #[tokio::test]
 async fn a_restart_ends_a_pass() {
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
-    let Given {
-        launch,
-        asked,
-        call,
-        ..
-    } = given(&broker, &upstream).await;
-    let broker = broker.restart().await;
-    let ended = [(call.request.to_string(), None, true)];
-    assert_eq!(passes_of(&broker).await, ended);
-    assert_eq!(ended_by(&broker).await, [json!("broker restarted")]);
-    assert_eq!(
-        by_pass(&broker, &launch, &again(&launch, &asked)).await,
-        None
-    );
+    for is_clock_usable in [true, false] {
+        let broker = TestBroker::new().await;
+        let Given {
+            launch,
+            asked,
+            call,
+            ..
+        } = given(&broker, &upstream).await;
+        let now = broker.clock.now();
+        if !is_clock_usable {
+            broker.clock.set(FAR_FUTURE);
+        }
+        let broker = broker.restart().await;
+        broker.clock.set(now);
+        let ended = [(call.request.to_string(), None, true)];
+        assert_eq!(passes_of(&broker).await, ended, "{is_clock_usable}");
+        broker.state().requests.flush_waiting_entries().await;
+        assert_eq!(ended_by(&broker).await, [json!("broker restarted")]);
+        let retry = by_pass(&broker, &launch, &again(&launch, &asked)).await;
+        assert_eq!(retry, None, "{is_clock_usable}");
+    }
 }

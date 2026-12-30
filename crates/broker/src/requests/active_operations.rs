@@ -8,15 +8,15 @@ use warden_broker_proto::operation::{Operation, OperationAccess};
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Goal, Id};
 
 use super::app_call::asker;
-use super::revocation::end_access;
+use super::passes::take_back;
+use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{
-    LISTED_BY_WRONG_CLOCK, LinkedRule, OpenPass, RequestError, Requests, is_unusable, over_by,
-    parse,
+    LISTED_BY_WRONG_CLOCK, LinkedRule, OpenPass, RequestError, Requests, begin, is_unusable,
+    over_by, parse,
 };
-use crate::AppState;
-use crate::audit::AuditError;
-use crate::operation::{Error, Ledger, is_over};
+use crate::audit::Log;
+use crate::operation::{EndedBy, is_over, stop_operation};
 
 /// The calls that are not over at `$1`, the last to end first, and at most `$2`. The conditions
 /// after `is_over` follow from it. They let two small indexes find the calls, as the pages of
@@ -109,7 +109,8 @@ pub struct ActiveOperations {
 /// What a revocation ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stopped {
-    /// The approved call, or the steps that a deployment has left.
+    /// The approved call, or the steps that a deployment has left. Also a later call that the
+    /// approval let through and that was not sent.
     Call,
     /// The pass that the approval of the call had become.
     Pass,
@@ -254,46 +255,62 @@ impl Requests {
     }
 
     /// End the approved call of request `id` now, and the steps that a deployment has left,
-    /// whatever state the audit log is in. What was already sent may still take effect.
-    /// Returns whether there was something to end.
+    /// whatever state the audit log is in. What was already sent may still take effect. If the
+    /// approval became a pass, end that, or the later call that used it if that was not sent.
+    /// Returns what ended.
     ///
     /// # Errors
-    /// [`RequestError::NotFound`] if no call was approved under that id; storage failures,
-    /// which mean that nothing ended unless the error says that it is not known.
-    pub(crate) async fn revoke_operation(
-        &self,
-        state: &AppState,
-        id: &Id,
-    ) -> Result<Stopped, RequestError> {
-        let (this, state, id) = (self.clone(), state.clone(), id.clone());
-        detached(&self.background, async move {
-            let revoked = this.revoke_in_ledger(&state, &id).await;
-            // The approval of a call whose command left has become a pass, which is what can still do
-            // something. After the ledger, as the command may leave while this ends the call.
-            if end_access(&this.audit, |log| this.end_pass_once(log, &id)).await? {
-                return Ok(Stopped::Pass);
-            }
-            revoked
-        })
-        .await
-    }
-
-    /// End in the ledger the call that was approved under `id`. Returns whether there was something
-    /// to end.
-    async fn revoke_in_ledger(&self, state: &AppState, id: &Id) -> Result<Stopped, RequestError> {
+    /// [`RequestError::NotFound`] if no call was approved under that id; [`RequestError::Corrupt`] if
+    /// its record is damaged and nothing else ended; storage failures, which mean that nothing ended
+    /// unless the error says that it is not known.
+    pub(crate) async fn revoke_operation(&self, id: &Id) -> Result<Stopped, RequestError> {
         let envelope: Vec<u8> =
             sqlx::query_scalar("SELECT envelope FROM proxy_operations WHERE request_id = $1")
                 .bind(id.as_str())
                 .fetch_optional(&self.pool)
                 .await?
                 .ok_or(RequestError::NotFound)?;
-        let op = Operation::decode(&envelope)
-            .map_err(|_| RequestError::Corrupt("a call's record is damaged".to_owned()))?;
-        match Ledger::new(state).revoke(&op).await {
-            Ok(()) => Ok(Stopped::Call),
-            Err(Error::Refused) => Ok(Stopped::Nothing),
-            Err(Error::Unconfirmed) => Err(AuditError::CommitUnknown.into()),
-            Err(e) => Err(e.into()),
+        let op = Operation::decode(&envelope).ok();
+        let (this, id) = (self.clone(), id.clone());
+        detached(&self.background, async move {
+            let change = |log| this.revoke_once(log, &id, op.as_ref());
+            end_access(&this.audit, change).await
+        })
+        .await
+    }
+
+    /// `op` is the call of `id`, unless its record is damaged. All that the approval can still do ends
+    /// in one transaction: its command may leave meanwhile, and a later call may use the pass.
+    async fn revoke_once(
+        &self,
+        log: Log,
+        id: &Id,
+        op: Option<&Operation>,
+    ) -> Result<Stopped, RequestError> {
+        let now = self.clock.now();
+        let mut tx = begin(&self.pool).await?;
+        let mut events = match op {
+            Some(op) => stop_operation(&mut tx, op, EndedBy::Owner, now).await?,
+            None => Vec::new(),
+        };
+        let taken = take_back(&mut tx, id, now).await?;
+        let stopped = if !events.is_empty() || taken.later.is_some() {
+            Stopped::Call
+        } else if !taken.events.is_empty() {
+            Stopped::Pass
+        } else if op.is_some() {
+            return Ok(Stopped::Nothing);
+        } else {
+            return Err(RequestError::Corrupt(
+                "a call's record is damaged".to_owned(),
+            ));
+        };
+        events.extend(taken.events);
+        let entries = commit_ending(&log, tx, events, now).await?;
+        self.settle_entries(&entries).await;
+        if let Some(later) = &taken.later {
+            self.publish_ended(later);
         }
+        Ok(stopped)
     }
 }

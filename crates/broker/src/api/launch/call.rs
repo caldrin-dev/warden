@@ -325,8 +325,11 @@ pub(in crate::api) async fn abandon(State(state): State<AppState>, request: Requ
 }
 
 /// Take note that the command behind a call of the launch stopped waiting, and tell its app where the
-/// call stands. The owner can still answer one that waits. An approval that was not sent ends. As
-/// [`cancel_by_launch`], this gives nothing, so it works when that does.
+/// call stands. The owner can still answer one that waits. An approval that was not sent ends, and one
+/// that the owner gave for one time is kept as a pass for the next same call. This works whenever
+/// [`cancel_by_launch`] does, also while the audit log takes no entries: a pass gives nothing by
+/// itself, and the call that uses one is approved only with its entries in the log. The entry that
+/// the pass was given can then come after those.
 async fn abandon_by_launch(
     State(state): State<AppState>,
     launch: AnyLaunch,

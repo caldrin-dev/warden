@@ -8,7 +8,7 @@
 use serde_json::json;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row as _};
-use warden_broker_proto::launch::call::{Call, CallAccess, Decided};
+use warden_broker_proto::launch::call::{Call, CallAccess, Decided, Shown};
 use warden_broker_proto::operation::{Digest, Operation, Principal};
 use warden_broker_proto::{Access, CreateRequest, Id, fingerprint};
 
@@ -16,17 +16,17 @@ use super::call::Named;
 use super::call_approval::{end_overtaken, standing};
 use super::call_by_rule::ApprovedAtOnce;
 use super::insert::created_event;
-use super::revocation::commit_ending;
+
 use super::transition::detached;
-use super::{
-    ActingApp, RequestError, Requests, WriteTx, begin, begin_recorded, commit_recorded, over_by,
-};
+use super::{ActingApp, RequestError, Requests, WriteTx, begin_recorded, commit_recorded, over_by};
 use crate::AppState;
 use crate::api::launch::AppCall;
 use crate::approver::proof::Approver;
-use crate::audit::{AuditEvent, LaunchCallLeft, LaunchPass, Log};
+use crate::audit::{AuditEvent, LaunchCallLeft, LaunchPass, PassOutcome};
 use crate::launcher::words::{hides_body, summary};
-use crate::operation::{EndedBy, Ledger, Origin, approved_event, live_app_lease, stop_unsent_call};
+use crate::operation::{
+    EndedBy, Ledger, Origin, approved_event, live_app_lease, stop_later_call, stop_unsent_call,
+};
 
 /// How long a pass can be used, in seconds.
 pub(crate) const PASS_SECS: i64 = 600;
@@ -98,12 +98,15 @@ fn id_of(stored: String) -> Result<Id, RequestError> {
 }
 
 /// What a call does, as a digest of all that the owner is shown of it and that decides that: two calls
-/// have the same only if whoever answers one has answered the other. `None` for a call that the owner
-/// was not shown whole, which no other call can be held to.
+/// have the same only if whoever answers one has answered the other. Of a push that is not the pack, and
+/// of a fetch it is the repository alone. `None` for a call that the owner was not shown whole, which
+/// no other call can be held to.
 pub(crate) fn pass_kind(access: &CallAccess, call: &Call) -> Option<Digest> {
     if hides_body(call) {
         return None;
     }
+    // The size too: a body that is said to be of none is not hidden, whatever its hash is.
+    let part = |shown: &Shown| json!([shown.bytes, shown.sha256]);
     let does = match call {
         Call::Github {
             method,
@@ -111,7 +114,7 @@ pub(crate) fn pass_kind(access: &CallAccess, call: &Call) -> Option<Digest> {
             query,
             right,
             body,
-        } => json!(["github", method, path, query, right, body.sha256]),
+        } => json!(["github", method, path, query, right, part(body)]),
         Call::Fetch {} => json!(["fetch"]),
         Call::PushRefs {} => json!(["push_refs"]),
         // The commits say what the pack has to hold, and git can pack the same ones in many ways.
@@ -128,14 +131,14 @@ pub(crate) fn pass_kind(access: &CallAccess, call: &Call) -> Option<Digest> {
             query,
             headers,
             body,
-        } => json!(["api", service, method, path, query, headers, body.sha256]),
+        } => json!(["api", service, method, path, query, headers, part(body)]),
         Call::Ssh {
             target,
             user,
             command,
             stdin,
-        } => json!(["ssh", target, user, command, stdin.sha256]),
-        Call::Commit { object } => json!(["commit", object.sha256]),
+        } => json!(["ssh", target, user, command, part(stdin)]),
+        Call::Commit { object } => json!(["commit", part(object)]),
     };
     let all = json!([
         "warden-launch-pass-v1",
@@ -228,7 +231,7 @@ pub(super) async fn stop_left_approval(
     let given = AuditEvent::LaunchPass(LaunchPass {
         app_id: access.app.clone(),
         request_id: request.clone(),
-        outcome: "given".to_owned(),
+        outcome: PassOutcome::Given,
         ends_at,
         used_by: None,
         by: None,
@@ -429,7 +432,7 @@ impl Requests {
         events.push(AuditEvent::LaunchPass(LaunchPass {
             app_id: access.app.clone(),
             request_id: pass.request.clone(),
-            outcome: "used".to_owned(),
+            outcome: PassOutcome::Used,
             ends_at: pass.ends_at,
             used_by: Some(id.clone()),
             by: None,
@@ -448,20 +451,54 @@ impl Requests {
             use_before,
         }))
     }
+}
 
-    /// End the open pass that the approval of `request` gave, for the owner. Returns whether there was
-    /// one.
-    pub(super) async fn end_pass_once(&self, log: Log, request: &Id) -> Result<bool, RequestError> {
-        let now = self.clock.now();
-        let mut tx = begin(&self.pool).await?;
-        let events = end_passes(&mut tx, Passes::Of(request), EndedBy::Owner, now).await?;
-        if events.is_empty() {
-            return Ok(false);
-        }
-        let entries = commit_ending(&log, tx, events, now).await?;
-        self.settle_entries(&entries).await;
-        Ok(true)
+/// What was left of the owner's answer to a request after its command, and is ended.
+#[derive(Default)]
+pub(super) struct TakenBack {
+    /// The request of the call that had used the answer and was not sent.
+    pub(super) later: Option<Id>,
+    /// The audit entries: none if nothing was left.
+    pub(super) events: Vec<AuditEvent>,
+}
+
+/// End in `tx`, at `now`, for the owner, what the approval of `request` became: the open pass, or the
+/// call that used it if that was not sent.
+///
+/// # Errors
+/// Storage failures.
+pub(super) async fn take_back(
+    tx: &mut WriteTx,
+    request: &Id,
+    now: i64,
+) -> Result<TakenBack, RequestError> {
+    if !has_passes(tx).await? {
+        return Ok(TakenBack::default());
     }
+    let events = end_passes(tx, Passes::Of(request), EndedBy::Owner, now).await?;
+    if !events.is_empty() {
+        return Ok(TakenBack {
+            later: None,
+            events,
+        });
+    }
+    let stopped = stop_later_call(tx, request, now).await?;
+    Ok(
+        stopped.map_or_else(TakenBack::default, |(later, event)| TakenBack {
+            later: Some(later),
+            events: vec![event],
+        }),
+    )
+}
+
+/// Whether the database has passes. An app, a device or a passkey can be removed before migration 0025
+/// is applied.
+async fn has_passes(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT to_regclass(quote_ident(current_schema()) || '.launch_passes') IS NOT NULL",
+    )
+    .fetch_one(conn)
+    .await
 }
 
 /// Which open passes end.
@@ -490,13 +527,7 @@ pub(crate) async fn end_passes(
     by: EndedBy,
     now: i64,
 ) -> Result<Vec<AuditEvent>, sqlx::Error> {
-    // An app, a device or a passkey can be removed before migration 0025 is applied.
-    let has_passes: bool = sqlx::query_scalar(
-        "SELECT to_regclass(quote_ident(current_schema()) || '.launch_passes') IS NOT NULL",
-    )
-    .fetch_one(&mut *conn)
-    .await?;
-    if !has_passes {
+    if !has_passes(conn).await? {
         return Ok(Vec::new());
     }
     let (request, app, generation) = match which {
@@ -543,7 +574,7 @@ fn ended_event(row: &PgRow, by: EndedBy) -> Result<AuditEvent, sqlx::Error> {
     Ok(AuditEvent::LaunchPass(LaunchPass {
         app_id,
         request_id,
-        outcome: "revoked".to_owned(),
+        outcome: PassOutcome::Revoked,
         ends_at: row.try_get("ends_at")?,
         used_by: None,
         by: Some(by.as_str().to_owned()),

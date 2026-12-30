@@ -356,9 +356,9 @@ impl Requests {
 
     /// Cancel, as a caller timeout, the pending requests that somebody listened to
     /// and nobody has for [`UNHEARD_AFTER`]. Returns how many. The call of a trusted app is marked as
-    /// left instead, and waits on. Call it every few seconds: each call first checks
-    /// that a client could be heard now. An approval of such a call that was not sent, and that the
-    /// owner gave for one time, becomes a pass instead. That time begins again for all
+    /// left instead, and waits on. An approval of such a call that was not sent, and that the owner
+    /// gave for one time, becomes a pass. Call it every few seconds: each call first checks
+    /// that a client could be heard now. That time begins again for all
     /// - at the first call after a start;
     /// - when a client could not be heard, or when the last check that found it could is over
     ///   45 seconds ago: the sweep was stuck, or the process was suspended.

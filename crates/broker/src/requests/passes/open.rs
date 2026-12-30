@@ -3,7 +3,7 @@
 
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
-use warden_broker_proto::launch::call::CallAccess;
+use warden_broker_proto::launch::call::{CallAccess, CallPass};
 use warden_broker_proto::operation::Operation;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Goal, Id};
 
@@ -105,6 +105,48 @@ fn read(row: &PgRow) -> Result<(OpenPass, Operation), RequestError> {
 }
 
 impl Requests {
+    /// What `app` is told of the pass that the approval of its request `answered` became: until when it
+    /// covers a call, or which used it. `None` if there is none, or if nothing used it and nothing can
+    /// any more. The call that used it is one of the same app and session.
+    ///
+    /// # Errors
+    /// Storage failures, and [`RequestError::Corrupt`].
+    pub(crate) async fn pass_told_app(
+        &self,
+        app: &Id,
+        answered: &Id,
+    ) -> Result<Option<CallPass>, RequestError> {
+        let now = self.clock.now();
+        let mut conn = self.pool.acquire().await?;
+        let row = sqlx::query(concat!(
+            "SELECT p.generation, p.ends_at, p.used_by FROM launch_passes p
+             WHERE p.request_id = $1 AND p.launcher_app = $2
+                 AND (p.used_by IS NOT NULL
+                      OR (p.revoked_at IS NULL AND p.ends_at > $3 AND ",
+            approver_stands!(),
+            "))"
+        ))
+        .bind(answered.as_str())
+        .bind(app.as_str())
+        .bind(now)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let ends_at = row.try_get("ends_at")?;
+        if row.try_get::<Option<&str>, _>("used_by")?.is_some() {
+            let used_by = Some(parse(&row, "used_by")?);
+            return Ok(Some(CallPass { ends_at, used_by }));
+        }
+        let generation = parse(&row, "generation")?;
+        let lease = live_app_lease(&mut conn, app, &generation, now).await?;
+        Ok(lease.map(|_| CallPass {
+            ends_at,
+            used_by: None,
+        }))
+    }
+
     /// The approved calls and the open passes that the owner can end, each kind the first to end
     /// first. A pass that cannot be read is listed with the calls that cannot. That of a launch that
     /// is over is left out. Nothing that gives access goes by this list.

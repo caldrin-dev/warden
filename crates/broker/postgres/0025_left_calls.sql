@@ -50,7 +50,10 @@ BEGIN
         -- The request of the call that used it.
         used_by TEXT UNIQUE REFERENCES requests(id),
         revoked_at BIGINT,
-        CONSTRAINT launch_passes_approver CHECK (num_nonnulls(passkey_id, approver_device_id) = 1)
+        CONSTRAINT launch_passes_approver CHECK (num_nonnulls(passkey_id, approver_device_id) = 1),
+        -- One that a call used is over, and one that was ended covers no call.
+        CONSTRAINT launch_passes_end CHECK (num_nonnulls(used_by, revoked_at) <= 1),
+        CONSTRAINT launch_passes_later_call CHECK (used_by <> request_id)
     );
     CREATE INDEX launch_passes_open ON launch_passes (launcher_app, session_id, kind)
         WHERE used_by IS NULL AND revoked_at IS NULL;

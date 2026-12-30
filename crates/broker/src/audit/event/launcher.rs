@@ -80,16 +80,28 @@ pub struct LaunchCallLeft {
     pub request_id: Id,
 }
 
+/// What became of a pass. One that ends by itself has no entry for that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PassOutcome {
+    /// An approval became one.
+    Given,
+    /// A later call used it.
+    Used,
+    /// It was ended before a call used it.
+    Revoked,
+}
+
 /// The fields of [`super::AuditEvent::LaunchPass`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchPass {
     /// The ID of the app, which no later app with its name has.
     pub app_id: Id,
-    /// The request that the owner approved after its command had left.
+    /// The request that the owner approved for one time, and whose command left before the call was
+    /// sent.
     pub request_id: Id,
-    /// `given`, `used`, or `revoked` before it was used. One that ends by itself has no entry.
-    pub outcome: String,
+    pub outcome: PassOutcome,
     /// When it ends by itself, Unix seconds.
     pub ends_at: i64,
     /// The request of the call that used it. Left out otherwise.
