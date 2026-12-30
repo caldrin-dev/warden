@@ -198,6 +198,18 @@ async fn an_unapproved_first_start_does_not_bind_the_deployment() {
 async fn a_working_setup_exits_0_and_lists_what_only_the_owner_can_check() {
     let deployment = Deployment::new().await;
     deployment.enroll_a_passkey().await;
+    // warden-z7mj: a full broker and its lease leave one session for doctor.
+    let admin = store::open(&deployment.dir.path().join("warden.db"))
+        .await
+        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "ALTER ROLE {} CONNECTION LIMIT 1",
+        deployment.role
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
+    admin.close().await;
     let output = deployment.command().arg("doctor").output().unwrap();
     let text = stdout(&output);
     assert_eq!(output.status.code(), Some(0), "{text}");

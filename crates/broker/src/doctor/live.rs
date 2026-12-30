@@ -51,8 +51,9 @@ pub async fn report(asked: Asked) -> Report {
                     result.checks.push(Check::fail(
                         "deployment",
                         format!("The deployment's database, audience or catalog is refused: {e:#}"),
-                        "Correct WARDEN_DEPLOYMENT, the PG* variables, the database role or the \
-                                         approved revision.",
+                        "Check WARDEN_DEPLOYMENT, the PG* variables, the database role and the \
+                         approved revision. For a pool timeout, check the PostgreSQL role, \
+                         database and server connection limits.",
                     ));
                 }
                 result

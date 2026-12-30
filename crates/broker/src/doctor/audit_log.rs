@@ -273,7 +273,7 @@ mod tests {
                 "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
                  UPDATE broker_identity SET version = 13",
                 "0022_launcher_rules.sql",
-                "Upgrading from 0.40.0",
+                "Upgrading from 0.41.0",
             ),
         ] {
             let files = three_entries().await;

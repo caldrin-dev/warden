@@ -15,21 +15,22 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
-## Upgrading from 0.40.0
+## Upgrading from 0.41.0
 
-**The release after 0.40.0 needs [migration 0022](postgres.md#migration-0022), applied while the broker is
-stopped.** Without it the new broker does not start, and says so. It deletes nothing, and changes the
-state version from 13 to 14. **0.40.0 then refuses the database**, so the way back is the backup that you
-make before. From 0.37.0 to 0.39.0, follow the steps for your version below first, then these. Or do it in one
-stop: apply 0022 after 0021, before you start the new broker. From 0.36.0 or earlier, follow the steps for your
-version below instead: they apply this migration too.
+**The release after 0.41.0 needs [migration 0022](postgres.md#migration-0022), applied while the broker is
+stopped.** Without it the new broker does not start, and says so. It deletes nothing, and changes the state
+version from 13 to 14. **0.41.0 and 0.40.0 then refuse the database**, so the way back is the backup that you
+make before. From 0.40.0, which has the same state version as 0.41.0, [review the launcher
+permissions](#upgrading-from-0400) and follow these steps. From 0.37.0 to 0.39.0, follow the steps for your
+version below first, then these. Or do it in one stop: apply 0022 after 0021, before you start the new broker.
+From 0.36.0 or earlier, follow the steps for your version below instead: they apply this migration too.
 
 Let running `warden launch` commands and the calls of your trusted apps end first: an operation in progress is
 cut off, and may have been carried out.
 
-Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, with the same variables
-and functions. There, `broker_identity` must show `13|` instead of `2|`, and read 0.40.0 for 0.36.0. [Verify the
-new image](verifying-releases.md) and pull it, or with systemd [install the new
+Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, with the same variables and
+functions. There, `broker_identity` must show `13|` instead of `2|`, and read the version that you run for
+0.36.0. [Verify the new image](verifying-releases.md) and pull it, or with systemd [install the new
 binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Stop the
 broker and back up, as in steps 1 and 2 there. Get the migration at the tag of the new release:
 
@@ -51,9 +52,22 @@ release, or with systemd move the link, start it, and upgrade the CLIs after the
 *If it fails:* nothing has changed while the version is `13`. The errors are those of [Upgrading from
 0.38.0](#upgrading-from-0380). `migration 0022 … already applied` says that it is done.
 
-To go back to 0.40.0 after that, follow [Going back to 0.36.0](#going-back-to-0360) with the backup, and read
-0.40.0 for 0.36.0 there. In its step 2, the restored database prints `13`. **You lose what happened since the
-backup.**
+To go back to the release that you ran after that, follow [Going back to 0.36.0](#going-back-to-0360) with the
+backup, and read its version for 0.36.0 there. In its step 2, the restored database prints `13`. **You lose what
+happened since the backup.**
+
+## Upgrading from 0.40.0
+
+0.41.0 uses the same PostgreSQL state version, 13. Review [enrolled
+projects](launchers.md#reading-it-back) before switching. A launcher can now
+ask to use a project's API, SSH and commit signing entries. Each request
+needs approval. A signature can be used in any repository, and an SSH
+command may continue after the connection closes.
+
+Let active operations finish. Back up the database and configuration, replace
+the broker, run `warden-server doctor` and `warden-server audit verify`, then
+upgrade the CLIs. Check [connection limits](postgres.md#isolation-and-provisioning)
+if diagnostics time out. Keep the backup until verification is complete.
 
 ## Upgrading from 0.39.0
 
@@ -73,10 +87,11 @@ Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, wi
 and functions, `runtime` included. There, `broker_identity` must show `12|` instead of `2|`, and read
 0.39.0 for 0.36.0. [Verify the new image](verifying-releases.md) and pull it, or with systemd [install the
 new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Stop the
-broker and back up, as in steps 1 and 2 there. Get the migration at the tag of 0.40.0:
+broker and back up, as in steps 1 and 2 there. Review [the new launcher
+permissions](#upgrading-from-0400). Get the same migration from the 0.41.0 tag:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.40.0/crates/broker/postgres/0021_launch_call_uses.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.41.0/crates/broker/postgres/0021_launch_call_uses.sql"
 ```
 
 Apply it, once, as the schema owner, with the grant that [the documents of 0.39.0
@@ -90,7 +105,7 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
 
 *Check:* it ends with `GRANT`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints
 `13`. The migration first waits 5 seconds, so that a broker that just lost its connection has ended. Then pin
-0.40.0, or with systemd move the link, start it, and upgrade the CLIs after the broker.
+0.41.0, or with systemd move the link, start it, and upgrade the CLIs after the broker.
 
 *If it fails:* nothing has changed while the version is `12`. The errors are those of [Upgrading from
 0.38.0](#upgrading-from-0380). `migration 0021 … already applied` says that it is done.
@@ -485,7 +500,7 @@ changed. Do what the error says and run it again, or start 0.36.0 again:
   of [Upgrading from 0.37.0](#upgrading-from-0370), then 0012 to 0020, as in step 2 of [Upgrading
   from 0.38.0](#upgrading-from-0380), which also says what to do if 0012 is `already applied`, then 0021, as
   in [Upgrading from 0.39.0](#upgrading-from-0390), and 0022, as in [Upgrading from
-  0.40.0](#upgrading-from-0400). If 0011, 0021 or 0022 says that, it is done. Then go on with step 4.
+  0.41.0](#upgrading-from-0410). If 0011, 0021 or 0022 says that, it is done. Then go on with step 4.
 
 **From here on, the database refuses 0.36.0**, whose server and commands say that it `belongs to
 another deployment or a later version of warden`, and change nothing.
