@@ -1053,6 +1053,7 @@ answer after that.
 | What happens | While it waits | Approved, and not sent | Being sent |
 | --- | --- | --- | --- |
 | The launcher withdraws it | `409` `not_approved`; `cancelled`, `agent` | `409` `ended`; `cancelled`, `agent` | Nothing changes: it cannot be withdrawn any more |
+| The launcher says that its command left, with `abandon` | `409` `not_approved`; still `pending`, and you can still approve it, which gives a [pass](#when-the-command-stops-waiting) and not this call | `409` `ended`; `revoked`, `caller timeout` | Nothing changes |
 | The launch is closed | `410` `launch_over`; `cancelled`, `launch closed` | `410` `launch_over`; `revoked`, `launch closed` | `410` `launch_over`; `uncertain` |
 | The lease ends | `410` `launch_over`; `expired`, `no answer` | `410` `launch_over`; `revoked`, `launch not renewed` | `410` `launch_over`; `uncertain` |
 | The app is removed, or its role `launcher` is removed or runs out | `410` `launch_over` from both | `410` `launch_over` from both | `410` `launch_over` from both |
@@ -1072,7 +1073,8 @@ names the same causes. For a call that was being sent it says that the outcome i
 a restart.
 
 **A launcher that wants an answer keeps asking.** Once it has asked for the first time, warden takes [its command to have
-left](#when-the-command-stops-waiting) two minutes after the last `status`, also if that waited.
+left](#when-the-command-stops-waiting) two minutes after the last `status`, also if that waited. An approved call that can
+become no [pass](#when-the-command-stops-waiting) is the exception: silence does not end it.
 
 - Withdrawing the same call again gives the same answer. One that you denied, or whose approval is over, stays as
   it is. If the approval had become a [pass](#when-the-command-stops-waiting), withdrawing ends that.
@@ -1090,14 +1092,16 @@ left](#when-the-command-stops-waiting) two minutes after the last `status`, also
 
 A command that asks for a call often gives up before you answer: it runs into its own time limit, or someone interrupts
 it. The launcher then sends `POST /v1/launch/abandon`, with the body of `cancel`. Warden also takes a command to have
-left when the launcher asked where its call stands, and then not for two minutes.
+left when the launcher asked where its call stands, and then not for two minutes. If the launcher never asked, the
+request waits until it expires.
 
 - **`abandon` keeps the question open.** The request goes on waiting for you until it expires, and its page, **Pending**
   and an approver device say that the command stopped waiting and what each answer does. `cancel` takes the question
   back.
 - **If you approve it once, the approval becomes a pass.** The next call that does the same goes through once without
   asking you, if the same session asks for it within 10 minutes of your answer. The same happens to an approval
-  whose command leaves before the call was sent.
+  whose command leaves before the call was sent: that operation is then `revoked`, by `caller timeout`, and the 10 minutes
+  still count from your answer.
 - **A page or a display from before the command left approves nothing.** Warden refuses the answer and says to load the
   request again.
 - Denying or ignoring it gives nothing: the next call asks you again.
@@ -1127,8 +1131,8 @@ For a launcher:
 
 - When its command gives up, send `abandon`, and tell the person that the request still waits for you, and that running
   the same command again within 10 minutes of your approval needs no second one.
-- After `approved`, send the call or keep asking for its `status`. If it does neither for two minutes, the approval
-  becomes a pass and the operation is over: ask again with a new nonce, and the pass covers that.
+- After `approved`, send the call or keep asking for its `status`. If it asked before and does neither for two minutes,
+  the approval becomes a pass and the operation is over: ask again with a new nonce, and the pass covers that.
 - A call [that never asks you](#calls-that-never-ask-you) can use a pass as well. `/v1/launch/check` uses none up.
 
 ### The lease
