@@ -467,8 +467,8 @@ by its size and SHA-256, the page says so in the place of the button. You can st
 **Access** and **Automatic approvals** list the rule by what it lets the app do, where, and until when, with **Pause** and
 **Remove**. It has the name of the session or the project only while a launch of it goes on, as the launcher gives that
 name and the rule goes by the ID. A rule for a repository names its project too, as it holds in that project only. You
-cannot turn a stopped rule on again there: choose **Always approve…** on the next call of this kind, and choose the same
-reach. Another reach saves another rule, and the stopped one stays off.
+cannot turn a stopped rule on again there: choose **Always approve…** on the next such call from the same session,
+project or repository, and choose the same reach. Another reach saves another rule, and the stopped one stays off.
 
 What stops a rule:
 
@@ -478,8 +478,8 @@ What stops a rule:
   The rule then needs review.
 - You remove the app. An app that you trust later under the same name gets nothing from the rule.
 
-A rule that needs review approves nothing. To have it again, choose **Always approve…** on the next call of this kind,
-and choose the same reach: that replaces it. You cannot edit such a rule.
+A rule that needs review approves nothing. To have it again, choose **Always approve…** on the next such call from the
+same session, project or repository, and choose the same reach: that replaces it. You cannot edit such a rule.
 
 What does **not** stop a rule:
 

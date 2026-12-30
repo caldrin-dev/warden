@@ -9,8 +9,8 @@ mod saving;
 const NOT_SHOWN: &str = "Always approve is not possible: part of this is not shown to you.";
 
 /// What the card of a stopped rule says.
-const AGAIN: &str = "It is off. To use it again, choose Always approve… on the next call of this kind, and \
-                     choose the same reach.";
+const AGAIN: &str = "It is off. To use it again, choose Always approve… on the next such call from the \
+                     same session, project or repository, and choose the same reach.";
 
 /// `asked` with only the size and the hash of what it has in `field`.
 fn hiding(asked: &CreateCall, field: &str) -> CreateCall {

@@ -267,7 +267,8 @@ pub(crate) const UNTIL_YOU_REMOVE: &str = "Until you remove it";
 /// How the owner gets back a rule that is stopped. Only a call saves one, and approving a call of
 /// another kind, or with another reach, saves another rule.
 pub(crate) const USE_AGAIN: &str = "It is off. To use it again, choose Always approve… on the next \
-                                    call of this kind, and choose the same reach.";
+                                    such call from the same session, project or repository, and \
+                                    choose the same reach.";
 
 /// A part of the title of a card.
 #[derive(Debug, PartialEq, Eq)]

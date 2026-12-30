@@ -308,9 +308,9 @@ WCAG AA contrast in both modes.
   while a launch of that session or project goes on, and otherwise "Only in one session" or "Any session of one project".
   A rule for any command has its `.danger-note` while it is on. Then "For desk-app · Until you remove it", Pause and Remove,
   and closed Details with IDs, limits and the history. There is no Edit rule: a stopped rule has its chip,
-  loses Pause and says that "Always approve…" on the next call of this kind, with the same reach, turns it on again. A
-  rule for a repository names its project too. An end reads "Until 16 Jan 2027, 08:00 UTC". Names in the title move to
-  the next line whole.
+  loses Pause and says that "Always approve…" on the next such call from the same session, project or repository, with
+  the same reach, turns it on again. A rule for a repository names its project too. An end reads
+  "Until 16 Jan 2027, 08:00 UTC". Names in the title move to the next line whole.
 - **Without JavaScript**. A page that needs the script to decide or change anything says so in a
   line on `--soft` under the header. Everything that would then do nothing is hidden, not disabled:
   buttons, choices, durations, and the forms and links to add or edit a rule. What is asked, granted

@@ -663,8 +663,8 @@ fn a_card_says_what_goes_on_and_offers_only_what_stops_it() {
                    (from the launcher)</p>";
     let danger = "<span>Can do all that deploy can do there.</span></strong> You do not see the \
                   commands.</p>";
-    let again = "It is off. To use it again, choose Always approve… on the next call of this kind, \
-                     and choose the same reach.";
+    let again = "It is off. To use it again, choose Always approve… on the next such call from the \
+                     same session, project or repository, and choose the same reach.";
     let cards = [
         (
             "Run any command on <bdi class=\"name\">build-host</bdi> as <bdi class=\"name\">deploy</bdi>",
