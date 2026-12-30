@@ -173,24 +173,72 @@ pub(crate) fn check(repository: &RepoName, call: &Call) -> Result<(), NotDescrib
         let (of, described) = describe(payload.to_string().as_bytes())?;
         of == *repository && described == *call
     } else {
-        let (is_known, most) = if path == "/graphql" {
-            (method == "POST", MAX_BODY)
+        let most = if path == "/graphql" {
+            MAX_BODY
         } else {
-            let needed = github::right_to_write(repository, method, path);
-            (needed == Some(right.as_str()), github::MAX_REST_BODY)
+            github::MAX_REST_BODY
         };
         let fits = usize::try_from(body.bytes).is_ok_and(|bytes| bytes <= most);
-        let action = Action::Github {
-            method: method.clone(),
-            path: path.clone(),
-            right: right.clone(),
-        };
-        is_known && fits && query.is_empty() && action.valid(repository)
+        fits && query.is_empty() && writes(repository, (method, path), right)
     };
     if is_taken {
         Ok(())
     } else {
         Err(Failure::Denied.into())
+    }
+}
+
+/// Whether a call of `method` at `path` that has a body needs `right`. Those of a GraphQL call are in
+/// its body, so any right is taken for one.
+fn writes(repository: &RepoName, (method, path): (&str, &str), right: &str) -> bool {
+    let is_known = if path == "/graphql" {
+        method == "POST"
+    } else {
+        github::right_to_write(repository, method, path) == Some(right)
+    };
+    let action = Action::Github {
+        method: method.to_owned(),
+        path: path.to_owned(),
+        right: right.to_owned(),
+    };
+    is_known && action.valid(repository)
+}
+
+/// As [`check`], for a call of which only `action` is known: refused if no call that does this is
+/// taken, whatever else it has.
+///
+/// # Errors
+/// Those of [`check`].
+pub(crate) fn check_action(repository: &RepoName, action: &CallAction) -> Result<(), NotDescribed> {
+    match action {
+        CallAction::Github {
+            method,
+            path,
+            right,
+        } => {
+            if writes(repository, (method, path), right) {
+                return Ok(());
+            }
+            let without_body = Call::Github {
+                method: method.clone(),
+                path: path.clone(),
+                query: String::new(),
+                right: right.clone(),
+                body: Shown::of(b""),
+            };
+            check(repository, &without_body)
+        }
+        CallAction::Push { branch } if git::is_reserved(branch) => Err(NotDescribed::Push),
+        CallAction::Api { path, .. } if !service::is_possible(path, &Shown::of(b"")) => {
+            Err(NotDescribed::Service)
+        }
+        // What else is wrong with one of these is in what it sends.
+        CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. }
+        | CallAction::Api { .. }
+        | CallAction::Ssh { .. }
+        | CallAction::Commit {} => Ok(()),
     }
 }
 

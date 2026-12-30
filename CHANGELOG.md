@@ -15,6 +15,11 @@ no rule that you have.
 
 ### Added
 
+- A launcher that runs with nobody at the screen can say that you are [never
+  asked](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#calls-that-never-ask-you): with
+  `"without_rule":"refuse"` a call that no rule of yours approves is refused at once, with the reason `no_rule`. It can
+  also check ahead with `POST /v1/launch/check` which of up to 20 calls a rule would approve now. That asks nobody and
+  changes nothing. The audit entry `calls_refused` has the new field `no_rule`.
 - You can [always approve a kind of
   call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#always-approving-a-kind-of-call) of a launcher: a
   rule, saved with your passkey when you approve such a call, for this session, this repository, this project or all sessions. A

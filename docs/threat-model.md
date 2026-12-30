@@ -312,7 +312,12 @@ that the app is not enrolled for. For a project that may sign commits it also ha
 public key of the commit signer, which every signed commit shows too. The answer never has a secret. The secret backend
 reads each item whole and gives warden's code for launches only these public parts: it derives the public key
 from the private one and wipes that before it answers. With a stolen key, someone can ask the owner for
-calls of such a launch. Only the owner approves one, or a rule that the owner saved for the app: a stolen key gets everything that [such a
+calls of such a launch, and [check](launchers.md#calls-that-never-ask-you) which calls a rule of this app would approve
+now. The check says only what asking for the call would say: the ID of a rule of the same app, and nothing of the
+rules, projects or enrolment of another app. It does not notify the owner, and it is in the server's log only, not in the
+audit log, so whoever has the key can look for what a rule allows and only that log shows it. That is no more than the
+rule gives them, as a call that it covers does not notify the owner either. A check that meets a limit is counted in the
+audit log, as a call is. It changes no rule and takes no use of one. Only the owner approves a call, or a rule that the owner saved for the app: a stolen key gets everything that [such a
 rule](#automatic-approvals) allows, without the owner being asked. Whoever holds the credential and
 the bytes of an approved call can send it in the launcher's place. The launcher and whatever holds a credential must
 keep it as a password.
@@ -331,6 +336,10 @@ registrations and uses need:
   Nomad cluster costs every Nomad item. The local backend reads its policy file again for each name. If the project
   may sign commits, the commit signing key is read too, with the SSH CA key and every release signing key to compare
   it with.
+- **A check** of up to 20 calls looks up each destination of the calls that a rule covers once, one after the other, for
+  at most 20 seconds in all. Each counts as the call itself would. A check of what no rule covers reads nothing of the
+  backend, but it reads the rules of the app, once, from the database that approvals use too. So one app has at most 2
+  checks under way at once.
 - **At once**, one app has at most 2 registrations, calls or uses looked up, and all apps together 4. A registration
   reads up to 8 names at once, and a call or a use one, so 1Password is asked for at most 32 names at a time, whatever the
   number of apps and connections. Two launchers can hold all 4 places, and warden then refuses the registrations and
@@ -338,7 +347,7 @@ registrations and uses need:
 - **Over time**, one app begins at most 1,024 lookups in 15 minutes. Each counts from before its first read, also
   if the backend then fails or the app hangs up, neither of which leaves a launch or a call that would count.
 
-A registration, call or use beyond these is refused with `429` before anything is read for it. The reads of a use
+A registration, call, use or check beyond these is refused with `429` before anything is read for it. The reads of a use
 after its approval is spent are [not counted here](#actors-and-trust). The counts are in memory: a restart of
 warden forgets them, and the limits begin anew. An app that hangs up gives its place back at once. With the local
 backend, the reads of files that it had begun still end by themselves, so the limit of 32 does not hold there for an

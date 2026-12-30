@@ -34,11 +34,11 @@ mod pages;
 mod race;
 mod reach;
 
-const APP: &str = "desk-app";
+pub(super) const APP: &str = "desk-app";
 const DAY: i64 = 86_400;
 
 /// What one rule approves in a day, as `docs/configuration.md` says.
-const LIMIT: i32 = 100_000;
+pub(super) const LIMIT: i32 = 100_000;
 
 /// What becomes of `asked`. If it waits, the owner was rung for it.
 async fn ask(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> Decided {
@@ -60,7 +60,7 @@ async fn ask(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> De
 }
 
 /// Whether a rule approves `asked`, so that nobody is asked.
-async fn passes(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> bool {
+pub(super) async fn passes(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> bool {
     match ask(broker, launch, asked).await {
         Decided::Approved { rule, .. } => {
             assert!(rule.is_some(), "the owner approved it");
@@ -72,7 +72,11 @@ async fn passes(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) ->
 }
 
 /// The operation of `asked`, which a rule approves, and the rule.
-async fn passed(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> (Id, Id) {
+pub(super) async fn passed(
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    asked: &CreateCall,
+) -> (Id, Id) {
     let decided = ask(broker, launch, asked).await;
     let Decided::Approved {
         operation,
@@ -86,7 +90,12 @@ async fn passed(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) ->
 }
 
 /// Have the owner approve `asked`, and with that save a rule for it that reaches as far as `reach`.
-async fn always(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall, reach: &str) {
+pub(super) async fn always(
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    asked: &CreateCall,
+    reach: &str,
+) {
     always_until(broker, launch, asked, (reach, None)).await;
 }
 
@@ -132,7 +141,7 @@ async fn always_until(
 
 /// How often the owner was rung, once the broker has done all that it does in the background, such as
 /// ringing.
-async fn rung_in_the_end(broker: &TestBroker) -> usize {
+pub(super) async fn rung_in_the_end(broker: &TestBroker) -> usize {
     let deadline = tokio::time::Instant::now() + HANG;
     let requests = &broker.state().requests;
     within_hang("the background", requests.finish_at_shutdown(deadline)).await;
@@ -140,7 +149,7 @@ async fn rung_in_the_end(broker: &TestBroker) -> usize {
 }
 
 /// The one rule.
-async fn the_rule(broker: &TestBroker) -> Id {
+pub(super) async fn the_rule(broker: &TestBroker) -> Id {
     let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules")
         .fetch_one(&broker.state().pool)
         .await
@@ -149,7 +158,7 @@ async fn the_rule(broker: &TestBroker) -> Id {
 }
 
 /// `asked` as another call, with `fields` of what it does changed.
-fn but(asked: &CreateCall, fields: &Value) -> CreateCall {
+pub(super) fn but(asked: &CreateCall, fields: &Value) -> CreateCall {
     let mut asked = json!(asked);
     asked["nonce"] = json!(Id::random());
     for (field, value) in fields.as_object().unwrap() {
@@ -159,13 +168,13 @@ fn but(asked: &CreateCall, fields: &Value) -> CreateCall {
 }
 
 /// Have the owner pause (`pause`) or remove (`delete`) the rule.
-async fn stop(broker: &TestBroker, rule: &Id, how: &str) {
+pub(super) async fn stop(broker: &TestBroker, rule: &Id, how: &str) {
     let path = format!("/automatic/{rule}/{how}");
     let answer = broker.post_json(&path, &json!({})).await;
     assert!(answer.status.is_success(), "{}", answer.body);
 }
 
-async fn state_of(broker: &TestBroker, rule: &Id) -> String {
+pub(super) async fn state_of(broker: &TestBroker, rule: &Id) -> String {
     sqlx::query_scalar("SELECT state FROM automatic_rules WHERE id = $1")
         .bind(rule.as_str())
         .fetch_one(&broker.state().pool)
@@ -235,7 +244,7 @@ async fn a_saved_rule_approves_the_next_call() {
 }
 
 /// Leave to sign commits in each of `places`, a project and a repository.
-fn signs_in(places: &[(&str, &str)]) -> Value {
+pub(super) fn signs_in(places: &[(&str, &str)]) -> Value {
     let entries = places.iter().map(|(project, repository)| {
         json!({"project": project, "repository": repository, "permission": {"kind": "commit"}})
     });

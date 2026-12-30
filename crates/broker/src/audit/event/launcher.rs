@@ -55,8 +55,8 @@ pub struct CallsRefused {
     pub waiting: u64,
     /// Refused because the broker held as many calls of the app as it can.
     pub room: u64,
-    /// Refused because the secret backend was read, or had been, for too many calls and
-    /// registrations.
+    /// Refused because the secret backend was read, or had been, for too many calls, checks and
+    /// registrations, or because too many checks were under way.
     pub lookups: u64,
     /// Refused because the app asked for too many in a short time.
     pub rate: u64,
@@ -64,6 +64,10 @@ pub struct CallsRefused {
     /// when there are none, as in the entries that had no such count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mismatched: Option<NonZeroU64>,
+    /// Refused because no rule approves them and the app wants nobody asked. Left out when there
+    /// are none, as above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_rule: Option<NonZeroU64>,
 }
 
 /// The fields of [`super::AuditEvent::LaunchCommitSigned`].
