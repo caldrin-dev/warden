@@ -265,8 +265,9 @@ impl Requests {
                 .await?;
             let mut ended_grants = Vec::new();
             if let Some(prepared) = &prepared {
-                // One of another reach may have been stopped since the plan was made.
-                if stopped_rule_covers(&mut tx, &access, now).await? {
+                // For a device, one of another reach may have been stopped since the plan was made.
+                // The passkey can bring a stopped rule back.
+                if device.is_some() && stopped_rule_covers(&mut tx, &access, now).await? {
                     return Err(RequestError::Rejected(REVIEWED_RULE_CHANGED.to_owned()));
                 }
                 ended_grants = prepared
