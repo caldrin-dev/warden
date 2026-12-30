@@ -543,3 +543,6 @@ fn ended_event(row: &PgRow, by: EndedBy) -> Result<AuditEvent, sqlx::Error> {
         by: Some(by.as_str().to_owned()),
     }))
 }
+
+#[cfg(test)]
+mod tests;
