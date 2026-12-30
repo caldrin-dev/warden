@@ -235,7 +235,7 @@ pub(crate) async fn record(
     } else if let (Access::Call(access), Destination::Call(held)) =
         (&view.request.access, &view.destination)
     {
-        let of = (&link, &view.id);
+        let of = (&link, &view.id, view.is_left);
         Box::pin(record_app_call(
             state,
             of,
@@ -289,14 +289,14 @@ pub(crate) async fn record(
 /// that this stores as `access`, and save `rule` with that, if there is one.
 async fn record_app_call(
     state: &AppState,
-    (link, id): (&LinkHash, &Id),
+    (link, id, is_left): (&LinkHash, &Id, bool),
     (held, access): (Arc<AppCall>, &CallAccess),
     proof: Proof,
     rule: Option<RulePlan>,
 ) -> Result<Recorded, RequestError> {
     let saved = state
         .requests
-        .approve_call(state, (link, id), held, access, proof, rule)
+        .approve_call(state, (link, id, is_left), held, access, proof, rule)
         .await?;
     let rule = saved.as_ref().map(Id::as_str);
     tracing::info!(request = %id, rule, "the call of an app approved");

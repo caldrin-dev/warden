@@ -439,6 +439,7 @@ pub(super) fn view_of(
     };
     let who = (agent(name), request.goal.clone(), device);
     PendingView {
+        is_left: false,
         id: id(1),
         agent: agent(name),
         fingerprint: fingerprint(1),

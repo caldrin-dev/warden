@@ -20,7 +20,7 @@ pub use self::github_token::{
     GithubTokenMinted, GithubTokenRefusalsHeld, GithubTokenRefused, GithubUnscopedEnded,
 };
 pub use self::launcher::{
-    CallsRefused, LaunchCallLeft, LaunchCommitSigned, LaunchRegistered, LaunchRenewed,
+    CallsRefused, LaunchCallLeft, LaunchCommitSigned, LaunchPass, LaunchRegistered, LaunchRenewed,
     LauncherEnrolment,
 };
 pub use self::operation::{
@@ -679,6 +679,8 @@ pub enum AuditEvent {
     LaunchRenewed(LaunchRenewed),
     /// The command behind a call of a trusted app stopped waiting for the owner, who can still answer.
     LaunchCallLeft(LaunchCallLeft),
+    /// The owner's approval of such a call became good for the next same one, was used by it, or ended.
+    LaunchPass(LaunchPass),
     /// Warden signed a commit for a trusted app. Written before the app gets the signature.
     LaunchCommitSigned(LaunchCommitSigned),
     /// Calls that a trusted app asked for were refused, and the owner was not asked. Written for the

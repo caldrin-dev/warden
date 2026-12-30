@@ -420,6 +420,9 @@ fn lines_of(view: &PendingView) -> Result<Lines, NoDisplay> {
                 &request.goal,
             )
             .write(&mut lines);
+            if view.is_left {
+                lines.say("caller", launcher::words::LEFT);
+            }
         }
         (Access::Release { .. }, _) => return Err(NeedsPasskey::Release.into()),
         (Access::TrustedApp(_), _) => return Err(NeedsPasskey::TrustedApp.into()),

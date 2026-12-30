@@ -31,6 +31,8 @@ pub struct PendingView {
     /// What the owner keeps of an API request, when that is not all of it; `None` for all
     /// of it and for other kinds.
     pub api: Option<ApiPart>,
+    /// Whether the command behind the call of a trusted app stopped waiting.
+    pub(crate) is_left: bool,
     /// The call of an operation request, held in memory only; `None` for other kinds.
     pub(crate) operation: Option<Arc<Review>>,
 }

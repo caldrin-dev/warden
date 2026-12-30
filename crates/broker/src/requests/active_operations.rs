@@ -8,6 +8,7 @@ use warden_broker_proto::operation::{Operation, OperationAccess};
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Goal, Id};
 
 use super::app_call::asker;
+use super::revocation::end_access;
 use super::transition::detached;
 use super::{
     LISTED_BY_WRONG_CLOCK, LinkedRule, RequestError, Requests, is_unusable, over_by, parse,
@@ -250,12 +251,16 @@ impl Requests {
         state: &AppState,
         id: &Id,
     ) -> Result<bool, RequestError> {
-        let (pool, state, id) = (self.pool.clone(), state.clone(), id.clone());
+        let (this, state, id) = (self.clone(), state.clone(), id.clone());
         detached(&self.background, async move {
+            // The approval of a call whose command had left: what can still do something is its pass.
+            if end_access(&this.audit, |log| this.end_pass_once(log, &id)).await? {
+                return Ok(true);
+            }
             let envelope: Vec<u8> =
                 sqlx::query_scalar("SELECT envelope FROM proxy_operations WHERE request_id = $1")
                     .bind(id.as_str())
-                    .fetch_optional(&pool)
+                    .fetch_optional(&this.pool)
                     .await?
                     .ok_or(RequestError::NotFound)?;
             let op = Operation::decode(&envelope)

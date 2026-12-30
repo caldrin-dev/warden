@@ -80,6 +80,26 @@ pub struct LaunchCallLeft {
     pub request_id: Id,
 }
 
+/// The fields of [`super::AuditEvent::LaunchPass`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchPass {
+    /// The ID of the app, which no later app with its name has.
+    pub app_id: Id,
+    /// The request that the owner approved after its command had left.
+    pub request_id: Id,
+    /// `given`, `used`, or `revoked` before it was used. One that ends by itself has no entry.
+    pub outcome: String,
+    /// When it ends by itself, Unix seconds.
+    pub ends_at: i64,
+    /// The request of the call that used it. Left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_by: Option<Id>,
+    /// Who or what ended it, for `revoked`. Left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
 /// The fields of [`super::AuditEvent::LaunchCommitSigned`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

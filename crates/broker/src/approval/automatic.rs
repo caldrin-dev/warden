@@ -640,7 +640,7 @@ async fn approve_app_call(
     let Access::Call(access) = &view.request.access else {
         return request_error(&RequestError::Internal("a request for another kind"));
     };
-    let (of, held, rules) = ((link, &view.id), held.clone(), Some(plan));
+    let (of, held, rules) = ((link, &view.id, view.is_left), held.clone(), Some(plan));
     let approved = state
         .requests
         .approve_call(state, of, held, access, assertion.into(), rules)

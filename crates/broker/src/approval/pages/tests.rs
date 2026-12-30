@@ -170,6 +170,7 @@ fn any_method_destination() -> Destination {
 
 fn pending(agent: AgentName, request: CreateRequest, destination: Destination) -> PendingView {
     PendingView {
+        is_left: false,
         id: id(1),
         agent,
         fingerprint: fingerprint(1),

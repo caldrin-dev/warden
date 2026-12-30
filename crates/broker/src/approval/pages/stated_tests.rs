@@ -69,6 +69,7 @@ fn destination() -> Destination {
 fn pages(link: &str, hosts: &LinkHosts) -> Vec<(&'static str, String)> {
     let request = request(link);
     let view = PendingView {
+        is_left: false,
         id: id(),
         agent: agent(),
         fingerprint: fingerprint(),
@@ -269,6 +270,7 @@ fn a_request_without_them_shows_neither() {
     plain.session = None;
     plain.link = None;
     let view = PendingView {
+        is_left: false,
         id: id(),
         agent: agent(),
         fingerprint: fingerprint(),

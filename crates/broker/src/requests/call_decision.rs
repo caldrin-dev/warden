@@ -65,7 +65,7 @@ impl Known {
     }
 
     /// What the backend has for `place`. Reading it counts as a lookup of `app`.
-    async fn at(
+    pub(super) async fn at(
         &mut self,
         Judging {
             state,

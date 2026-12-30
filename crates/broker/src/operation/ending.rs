@@ -15,6 +15,7 @@ use super::{
 };
 use crate::audit::{AuditEvent, Log};
 use crate::requests::launches::Ending;
+use crate::requests::passes::{Passes, end_passes};
 use crate::requests::revocation::{commit_ending, end_access};
 use crate::requests::{RequestError, begin, is_unusable, over_by, parse};
 
@@ -348,10 +349,10 @@ pub(crate) async fn stop_without_approver(
     let requests = stopped
         .iter()
         .filter_map(|row| parse(row, "request_id").ok());
-    Ok(NoApprover {
-        requests: requests.collect(),
-        events: stopped_events(&stopped, by)?,
-    })
+    let requests = requests.collect();
+    let mut events = stopped_events(&stopped, by)?;
+    events.extend(end_passes(tx, Passes::WithoutApprover, by, now).await?);
+    Ok(NoApprover { requests, events })
 }
 
 /// Whether the database can hold the uses of the calls of apps.
@@ -589,10 +590,12 @@ impl Ledger<'_> {
         .bind(by.as_str())
         .fetch_all(&mut *tx)
         .await?;
-        if stopped.is_empty() {
+        let mut events = stopped_events(&stopped, by)?;
+        events.extend(end_passes(&mut tx, Passes::All, by, now).await?);
+        if events.is_empty() {
             return Ok(0);
         }
-        let events = stopped_events(&stopped, by)?;
+
         commit_ending(&log, tx, events, now).await?;
         Ok(stopped.len())
     }

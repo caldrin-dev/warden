@@ -15,6 +15,7 @@ use super::automatic::{PreparedRules, REVIEWED_RULE_CHANGED, RulePlan, StoppedRu
 use super::call::is_used;
 use super::launches::Cancelled;
 use super::operation::slot;
+use super::passes::turn_into_pass;
 use super::transition::detached;
 use super::{LinkHash, RequestError, Requests, WriteTx, commit_recorded};
 use crate::AppState;
@@ -61,6 +62,10 @@ const fn other_destination(action: &CallAction) -> &'static str {
 /// What the owner is told of a call that no approval can be stored for.
 pub(crate) const NONCE_USED: &str = "another call has the nonce of this one and was approved, so \
                                      this one cannot be: the app has to ask again with a new nonce";
+
+/// What the owner is told once the command stopped waiting while a device was approving its call.
+const REVIEWED_CALL_LEFT: &str = "the command behind this call stopped waiting since you were shown \
+                                  it, so nothing was approved: show it again";
 
 fn refused(why: &str) -> RequestError {
     RequestError::Rejected(why.to_owned())
@@ -126,8 +131,8 @@ pub(super) async fn standing(
 }
 
 /// Mark the request `id` behind the link hashed as `hash` approved in `tx`, at `now`, if it is the
-/// one of `held`. Returns what it stores of the call. History names the approver device `device`,
-/// if one approved it.
+/// one of `held`. Returns what it stores of the call, and whether its command had left. History names
+/// the approver device `device`, if one approved it.
 ///
 /// # Errors
 /// [`RequestError::AlreadyDecided`] if it does not wait any more, and [`RequestError::Corrupt`] if
@@ -138,11 +143,11 @@ async fn approve_row(
     held: &AppCall,
     device: Option<&Id>,
     now: i64,
-) -> Result<CallAccess, RequestError> {
+) -> Result<(CallAccess, bool), RequestError> {
     let row = sqlx::query(
         "UPDATE requests SET status = 'approved', decided_at = $1, approver_device_id = $4
          WHERE id = $2 AND approval_token_hash = $3 AND status = 'pending' AND expires_at > $1
-         RETURNING launcher_app, dedupe_key, call_nonce, body",
+         RETURNING launcher_app, dedupe_key, call_nonce, body, left_at IS NOT NULL AS is_left",
     )
     .bind(now)
     .bind(id.as_str())
@@ -164,7 +169,7 @@ async fn approve_row(
         && row.try_get::<&str, _>("dedupe_key")? == slot
         && row.try_get::<Option<&str>, _>("call_nonce")? == Some(scope.nonce.as_str());
     if is_its_own {
-        Ok(*access)
+        Ok((*access, row.try_get("is_left")?))
     } else {
         Err(RequestError::Corrupt(
             "a request does not match its call".to_owned(),
@@ -221,6 +226,10 @@ impl Requests {
     ///
     /// The same commit cancels the calls of other apps that wait by the nonce of this one.
     ///
+    /// If the command behind the call stopped waiting, which the owner was shown if it `was_left`, no
+    /// command can use the approval: the same commit [ends it](turn_into_pass), and it covers the next
+    /// same call instead.
+    ///
     /// The broker does not hold the call after that: whoever sends it hands over its bytes, and the
     /// ledger has what they must be.
     ///
@@ -230,7 +239,7 @@ impl Requests {
     pub(crate) async fn approve_call(
         &self,
         state: &AppState,
-        (link, id): (&LinkHash, &Id),
+        (link, id, was_left): (&LinkHash, &Id, bool),
         held: Arc<AppCall>,
         access: &CallAccess,
         proof: Proof,
@@ -255,7 +264,12 @@ impl Requests {
             // enrolment takes it, so what holds now holds until the commit.
             let now = this.clock.now();
             let (hash, device) = (link.as_str(), enrolled.approver().device_id());
-            let access = approve_row(&mut tx, (&id, hash), &held, device, now).await?;
+            let (access, is_left) = approve_row(&mut tx, (&id, hash), &held, device, now).await?;
+            // The text of a device says whether the command still waits, which decides what the
+            // approval is worth.
+            if device.is_some() && is_left != was_left {
+                return Err(RequestError::Rejected(REVIEWED_CALL_LEFT.to_owned()));
+            }
             let revision = standing(&mut tx, (&held.op, &access), &destination, now).await?;
             let origin = Origin::Call {
                 request: &id,
@@ -279,6 +293,10 @@ impl Requests {
                     .await?;
                 let operation = &held.op.scope().operation;
                 prepared.link_operation(&mut tx, &id, operation).await?;
+            }
+            if is_left {
+                let (of, by) = ((&*held, &access), (&id, enrolled.approver()));
+                events.extend(turn_into_pass(&mut tx, of, by, rules.is_some(), now).await?);
             }
             let overtaken = end_overtaken(&mut tx, &held.op.scope().nonce, now).await?;
             events.extend(overtaken.events);

@@ -208,6 +208,7 @@ impl Requests {
                     return Ok(None);
                 }
                 let view = PendingView {
+                    is_left: false,
                     id: id.clone(),
                     agent: agent.clone(),
                     request: request.clone(),

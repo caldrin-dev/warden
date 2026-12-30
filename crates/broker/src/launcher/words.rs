@@ -15,12 +15,14 @@ use crate::requests::call_outcome::COMPLETED;
 
 mod commit;
 mod git;
+mod left;
 mod outcome;
 mod rule;
 mod service;
 mod ssh;
 
 pub(crate) use commit::{Block, Commit, Message};
+pub(crate) use left::LEFT;
 pub(crate) use outcome::{
     CALL_NOT_PREPARED, READY_UNREAD, UNANSWERED_CALL, Unanswered, and_ask_again, has_status,
     not_prepared, not_sent, nothing, unanswered, uncertain,
