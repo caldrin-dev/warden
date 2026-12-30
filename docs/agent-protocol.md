@@ -826,7 +826,7 @@ its own launches, also of a project that is not enrolled any more.
 | 409 | `conflict` | The generation was registered before, or the session has another project or provider. |
 | 410 | `launch_over` | Renew, describe, create: the launch was closed, its lease is over, or the app is no launcher. Register a new one. Status: the app is no launcher. |
 | 429 | `busy` | Register, check: a limit is reached, which `error` names. Close a launch first, or try again later. There is no `Retry-After`. |
-| 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. For a registration, also a secret backend that does not answer within 20 seconds or fails as said under the registration, or an enrolment that changed meanwhile: the same generation can be registered again. For a renewal, describe, create and status, also an unusable clock. Try again. |
+| 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. For a registration, also a secret backend that does not answer within 20 seconds or fails as said under the registration, or an enrolment that changed meanwhile: the same generation can be registered again. For a check, also a secret backend that fails, or a check that takes longer than 20 seconds in all. For a renewal, describe, create and status, also an unusable clock. Try again. |
 | 503 | `unconfirmed` | The change may have been made. After a registration, use a new generation. A renewal or a close can be sent again. |
 
 The checks that every signed call has answer without a code, as `{"error":"…"}`: a refused signature, a removed

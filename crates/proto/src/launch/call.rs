@@ -336,7 +336,8 @@ pub struct CheckedCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<Id>,
     /// Why none would. Neither this nor a rule is there for a call that is not taken at all, whoever
-    /// approves it.
+    /// approves it. With [`RefusedCall::NoRule`] the broker did not look whether it is configured for
+    /// the call, so asking the owner for it can still give an error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<RefusedCall>,
 }

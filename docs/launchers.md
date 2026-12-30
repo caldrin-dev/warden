@@ -496,7 +496,8 @@ none does, the answer is `refused` with the reason `no_rule`, at once:
 
 - You are not asked, and the call is not on **Pending**.
 - It takes no place among the calls that wait, and does not count as a new call of the app.
-- Its nonce stays free, so the same call can be asked for again with it once there is a rule.
+- Its nonce stays free, so the same call can be asked for again with it once there is a rule. Wait for the first answer
+  before you do: while a rule is approving the call, a second one with its nonce can still be told `no_rule`.
 
 It is also `no_rule` if the rule is stopped while warden prepares the call, if the rule then needs review, and if its
 calls of the day are used up, which you are told once that day as for any rule. Without the field, or with `"ask"`, you
@@ -529,24 +530,30 @@ be left out. Then no rule for one session covers a call. The answer has one entr
 | Entry | What asking for the call now would give |
 |---|---|
 | `covered` with a `rule` | That rule approves it. |
-| `no_rule` | You are asked, or it is refused if the launcher says so. |
+| `no_rule` | You are asked, or it is refused if the launcher says so. Without a rule, a check does not look whether warden has the service, SSH target, GitHub App or signing key for the call. If it does not, asking you gives `400` `not_configured`. |
 | `not_enrolled` | It is refused: the project may not ask for it. |
-| `covered` is `false`, without a `reason` | An error that no rule changes: warden takes no such call, or does not have the service, SSH target, GitHub App or signing key for it. Asking for the call says which. |
+| `covered` is `false`, without a `reason` | An error that no rule changes: warden takes no such call, or a rule covers it and warden does not have the service, SSH target, GitHub App or signing key for it. Asking for the call says which. |
 
 **A check promises nothing.** You can stop a rule, or its calls of the day can be used up, before the call is asked for.
 Each call is looked at by itself, so 20 can be `covered` by a rule that has one call left today. A check also knows only
 what a call does: the service can still refuse its query, headers or body, and the bytes of a GraphQL call can need other
 permissions. So send `without_rule` with the call itself too.
 
-A check asks nobody, stores nothing, writes no audit entry, takes no call from a rule and stops none. It does count
-against the [lookups](#registering) of the app: one for each call that a rule covers, as warden then reads where the call
-goes, just as when the call is asked for. So a launcher that checks all the time has fewer left for its calls.
+A check asks nobody, stores nothing of the calls, takes no call from a rule and stops none. So if a rule was saved for
+another destination than the call has now, a check goes on saying `no_rule`, while asking for the call stops that rule for
+review, and a wider rule can approve the next one. A check is in the server's log, with the app, the project and how many
+calls a rule covers, and not in the audit log.
+
+It does count against the [lookups](#registering) of the app: for each call for which warden finds a rule with a use left,
+it reads where the call goes, as when the call is asked for. Calls to the same service, to the same user on an SSH target,
+of the GitHub App or of the signing key share one lookup within a check. So a launcher that checks all the time has fewer
+left for its calls. One app has at most 2 checks under way at once.
 
 | Status and code | Why |
 | --- | --- |
 | `400` `invalid` | Not such a body, or none or more than 20 calls |
 | `403` `not_enrolled` | Nothing is enrolled for this launcher in the project. A project of another launcher gets the same answer as one that does not exist |
-| `429` `busy` | The app has no lookup left, or 2 of the app or 4 of all apps are under way |
+| `429` `busy` | 2 checks of the app are under way, the app has no lookup left, or 2 lookups of the app or 4 of all apps are under way. The audit log counts it in `calls_refused`, as `lookups` |
 | `503` `unavailable` | The secret backend or the database failed, or the whole check took longer than 20 seconds. Nothing is said of any call |
 
 ### Using a call
