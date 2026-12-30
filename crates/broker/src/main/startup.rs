@@ -243,6 +243,17 @@ async fn end_unscoped_github(requests: &Requests) -> Result<()> {
 #[path = "standby.rs"]
 mod standby;
 
+async fn acquire_lease(pool: &sqlx::PgPool, activation: Option<&Path>) -> Result<BrokerLease> {
+    if let Some(path) = activation {
+        let lease = BrokerLease::handover(pool, lease_lost).await?;
+        standby::require_active(path).await?;
+        return Ok(lease);
+    }
+    BrokerLease::claim(pool, lease_lost)
+        .await
+        .context("could not become the only broker of this deployment")
+}
+
 async fn build_app(config: &Arc<Config>, activation: Option<&Path>) -> Result<App> {
     // First, as neither the database nor waiting for it can make a refused key right.
     let (relay, relay_key) = relay_endpoint(config).await?.unzip();
@@ -259,16 +270,7 @@ async fn build_app(config: &Arc<Config>, activation: Option<&Path>) -> Result<Ap
     };
     let pause = |wait: server_cli::Wait| tokio::time::sleep(wait.duration());
     let pool = server_cli::open_database_or_tell(config, teller, pause, || began.elapsed()).await?;
-    let lease = match activation {
-        Some(path) => {
-            let lease = BrokerLease::handover(&pool, lease_lost).await?;
-            standby::require_active(path).await?;
-            lease
-        }
-        None => BrokerLease::claim(&pool, lease_lost)
-            .await
-            .context("could not become the only broker of this deployment")?,
-    };
+    let lease = acquire_lease(&pool, activation).await?;
     let (audience, initial_pin) = check_binding(config, &pool)
         .await
         .context("could not check the audience and the catalog of this deployment")?;
