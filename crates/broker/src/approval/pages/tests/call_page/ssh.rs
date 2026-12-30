@@ -73,6 +73,16 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
     ]
 }
 
+/// The target is a name in the title, like the app and the repository: the stylesheet keeps each
+/// whole and marks it.
+#[test]
+fn the_title_of_a_command_marks_its_target_as_a_name() {
+    let page = page_of(&view(restart(Shown::of(b"")))).into_string();
+    let title = "to run one command on <em><bdi>build-host</bdi></em> for \
+                 <em><bdi>example/service</bdi></em>";
+    assert!(page.contains(title), "{page}");
+}
+
 #[test]
 fn pending_says_where_the_rest_of_a_held_command_is() {
     let card = waiting(view(restart(Shown::of(b"canary-input")))).into_string();

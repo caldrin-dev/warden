@@ -13,17 +13,31 @@ use crate::operation::permission::Reach;
 
 /// What a request asks to be allowed to do, after the name of its agent.
 pub(crate) struct Asks<'a> {
-    pub(crate) before: [&'a str; 3],
+    pub(crate) before: &'a str,
+    /// Where the call of a trusted app goes, and the word before what it is of. A commit goes to
+    /// nobody: Warden signs it itself.
+    pub(crate) to: Option<(To<'a>, &'static str)>,
     /// What the request names, which the pages emphasise.
     pub(crate) name: Option<&'a str>,
     pub(crate) after: [&'static str; 2],
 }
 
+/// Where the call of a trusted app goes.
+#[derive(Clone, Copy)]
+pub(crate) enum To<'a> {
+    /// A provider that Warden calls by its own word for it.
+    Provider(&'a str),
+    /// A target or a service, which the pages emphasise like what the request names.
+    Named(&'a str),
+}
+
 impl fmt::Display for Asks<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.before
-            .iter()
-            .try_for_each(|words| f.write_str(words))?;
+        f.write_str(self.before)?;
+        if let Some((To::Provider(to) | To::Named(to), word)) = self.to {
+            f.write_str(to)?;
+            f.write_str(word)?;
+        }
         f.write_str(self.name.unwrap_or_default())?;
         self.after.iter().try_for_each(|words| f.write_str(words))
     }
@@ -77,16 +91,18 @@ pub(crate) fn asks(access: &Access, is_unmerged: bool) -> Asks<'_> {
                 CallAction::Github { .. }
                 | CallAction::Fetch {}
                 | CallAction::PushRefs {}
-                | CallAction::Push { .. } => [provider, " on "],
-                CallAction::Api { .. } | CallAction::Ssh { .. } => [provider, " for "],
-                // Warden signs it itself, so it goes to nobody.
-                CallAction::Commit {} => ["", ""],
+                | CallAction::Push { .. } => Some((To::Provider(provider), " on ")),
+                CallAction::Api { .. } | CallAction::Ssh { .. } => {
+                    Some((To::Named(provider), " for "))
+                }
+                CallAction::Commit {} => None,
             }
         }
-        _ => ["", ""],
+        _ => None,
     };
     Asks {
-        before: [before, to[0], to[1]],
+        before,
+        to,
         name,
         after,
     }
