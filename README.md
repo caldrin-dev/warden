@@ -60,7 +60,7 @@ approve** reviews the exact permission for that agent and lets you limit each
 future grant and set an end date. In **Access**, revoke a grant to stop it now,
 or remove the rule to stop future approvals too.
 
-**Status: early.** The current release is **0.43.0**. warden has a single
+**Status: early.** The current release is **0.44.0**. warden has a single
 maintainer and has not had an independent security review. Before 1.0,
 expect this to change:
 
@@ -241,7 +241,7 @@ it; follow it for a real setup.
    before deployment.
 
    ```sh
-   gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.43.0 --owner caldrin-dev
+   gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.44.0 --owner caldrin-dev
    ```
 
    [The Compose file](docs/deployment.md#5-run-warden),
@@ -389,6 +389,17 @@ warden release tag example-owner/example-repo v1.2.3
 warden release sign-manifest example-owner/example-repo v1.2.3 warden-1.2.3-SHA256SUMS
 warden release publish example-owner/example-repo v1.2.3
 ```
+
+You can also approve the next releases of a repository ahead, up to 20 and until an end date, so
+that a release does not wait for you when it is ready:
+
+```sh
+warden request release example-owner/example-repo --next 2 --for 7d --goal "The new import, and a fix release if needed"
+```
+
+You then do not see a release before it is made: any commit on the default branch can be released. warden
+notifies you of each one, and what the rule does not cover still asks you. See [Asking for releases
+ahead](docs/agent-usage.md#asking-for-releases-ahead).
 
 The release key lives only in the broker. Two risks stay: the agent's routine GitHub token can still
 publish a draft early, and until agents run as a separate user (#186) they can read your own `gh`

@@ -284,7 +284,7 @@ mod tests {
             "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
                  UPDATE broker_identity SET version = 15",
             "0025_left_calls.sql",
-            "Upgrading from 0.43.0",
+            "Upgrading from 0.44.0",
         ),
     ];
 

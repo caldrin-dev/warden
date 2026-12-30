@@ -593,7 +593,7 @@ GRANT SELECT, INSERT, UPDATE ON warden.launch_passes TO run_warden;
 Last, it changes `broker_identity.version` from 15, which 0023 sets, to 16, the only value that the table
 then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
 installation, apply it as 0014 is, after 0024 and before you start the new broker, as [Upgrading from
-0.43.0](upgrading.md#upgrading-from-0430) says. Without it, the new release refuses what it refuses [without
+0.44.0](upgrading.md#upgrading-from-0440) says. Without it, the new release refuses what it refuses [without
 0010](#migration-0010), and names this file.
 
 ## Proxy operation records

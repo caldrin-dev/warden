@@ -15,37 +15,35 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
-## Upgrading from 0.43.0
+## Upgrading from 0.44.0
 
 **The next release needs [migration 0025](postgres.md#migration-0025), applied while the broker is
 stopped.** Without it the new broker does not start, and says so. It deletes nothing, and changes the state
-version from 15 to 16. **0.43.0 then refuses the database**, so the way back is the backup that you make in
-step 1. From 0.37.0 to 0.42.0, follow the steps for your version below first, then these. Or do it in one stop:
-apply 0025 after 0024, with its grant, before you start the new broker. From 0.36.0 or earlier, follow the steps
-for your version below instead: they apply this migration too.
+version from 15 to 16. **0.44.0 and earlier then refuse the database**, so the way back is the backup that you make
+in step 1. From 0.43.0, follow these steps too: 0.44.0 has no migration, so there is nothing to do in between. Read
+what [Upgrading from 0.43.0](#upgrading-from-0430) says about releases that are asked for ahead. From 0.37.0 to
+0.42.0, follow the steps for your version below first, then these. Or do it in one stop: apply 0025 after 0024,
+with its grant, before you start the new broker. From 0.36.0 or earlier, follow the steps for your version below
+instead: they apply this migration too.
 
 **Update each launcher before the broker, or in the same stop**: build it with the `warden-broker-proto` crate of the
-new release, which also reads every answer of 0.43.0. The answers of `POST /v1/launch/status`, `/v1/launch/cancel` and
+new release, which also reads every answer of 0.44.0 and 0.43.0. The answers of `POST /v1/launch/status`, `/v1/launch/cancel` and
 `/v1/launch/abandon`, which is new for launchers, can now have `pass`, which says [what the approval of a call whose command stopped waiting
-covers](launchers.md#when-the-command-stops-waiting). The crate refuses fields that it does not know, so with 0.43.0 or
+covers](launchers.md#when-the-command-stops-waiting). The crate refuses fields that it does not know, so with 0.44.0 or
 earlier such an answer fails to parse, with ``unknown field `pass`, expected one of `status`, `request`, `rule`, `ended`,
 `use_before` ``. The broker sends the field only for a call that you approved once and whose command left before the call
 was sent, also when the launcher only stopped asking for two minutes. Every other answer is as before. The failure sends
-nothing and approves nothing: the launcher only does not learn that this call is over. 0.43.0 refuses `abandon` of a
-launcher with `403`; ignore that until the broker is updated.
-
-An agent can now ask for [the next releases of a repository](agent-protocol.md#post-v1requests) ahead.
-Nothing is allowed until you approve such a request with your passkey. A CLI of 0.43.0 or earlier is not
-shown these requests among its pending ones. Your rule approves its ordinary release requests all the same.
+nothing and approves nothing: the launcher only does not learn that this call is over. 0.44.0 and earlier refuse
+`abandon` of a launcher with `403`; ignore that until the broker is updated.
 
 Let running `warden launch` commands and the calls of your trusted apps end first: an operation in progress is
 cut off, and may have been carried out.
 
 Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, with the same variables and
 functions, up to its list of migrations, which you do not need. There, `broker_identity` must show `15|`
-instead of `2|`, and read 0.43.0 for 0.36.0. [Verify the new image](verifying-releases.md) and pull it, or with
-systemd [install the new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without
-moving the link. Get the migration at the tag of the new release, before you stop anything:
+instead of `2|`, and read the version that you run for 0.36.0. [Verify the new image](verifying-releases.md) and
+pull it, or with systemd [install the new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old
+one without moving the link. Get the migration at the tag of the new release, before you stop anything:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0025_left_calls.sql"
@@ -66,7 +64,7 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
 `16`. The migration first waits 5 seconds, so that a broker that just lost its connection has ended.
 
 *If it fails:* it is applied whole or not at all, also when it is interrupted, so nothing has changed while the
-version is `15`. Do what the error says and run it again, or start 0.43.0 again:
+version is `15`. Do what the error says and run it again, or start the release that you ran again:
 
 - `a broker … is running`: it has not stopped yet, or something started it again. A run of this migration that was
   just cut off gives the same error for a few seconds, until the server has ended its session.
@@ -80,13 +78,34 @@ link](deployment-systemd.md#9-upgrades-and-rollback). **Start it with traffic cl
 of [Upgrading from 0.36.0](#upgrading-from-0360) before you open traffic. Change no other setting. Upgrade the
 CLIs after the broker.
 
+### Going back to 0.44.0
+
+While step 2 of the upgrade has not succeeded, start 0.44.0 again: nothing has changed. After that, 0.44.0 and
+earlier say that the database `belongs to another deployment or a later version of warden`, and change nothing. The
+way back is the backup of step 1, in a **new database**: follow [Going back to 0.36.0](#going-back-to-0360) with it,
+and read 0.44.0 for 0.36.0 there. In its step 2, the restored database prints `15`. **You lose what happened since the
+backup**, as that section says, approvals that wait for a retry included. If you came from 0.43.0, read 0.43.0 for
+0.44.0 here.
+
+## Upgrading from 0.43.0
+
+There is no migration: the state version stays 15. Let active operations finish. Back up the database and
+configuration, replace the broker, run `warden-server doctor` and `warden-server audit verify`, then upgrade
+the CLIs.
+
+An agent can now ask for [the next releases of a repository](agent-protocol.md#post-v1requests) ahead.
+Nothing is allowed until you approve such a request with your passkey. A CLI of 0.43.0 or earlier is not
+shown these requests among its pending ones. Your rule approves its ordinary release requests all the same.
+
 ### Going back to 0.43.0
 
-While step 2 of the upgrade has not succeeded, start 0.43.0 again: nothing has changed. After that, 0.43.0 says
-that the database `belongs to another deployment or a later version of warden`, and changes nothing. The way back
-is the backup of step 1, in a **new database**: follow [Going back to 0.36.0](#going-back-to-0360) with it, and
-read 0.43.0 for 0.36.0 there. In its step 2, the restored database prints `15`. **You lose what happened since the
-backup**, as that section says, approvals that wait for a retry included.
+As long as no agent has asked for releases ahead, start 0.43.0 again. **It cannot read such a request, nor
+the rule that approving one saves**, and a rule that it cannot read keeps the server from starting. Removing
+the rule first is not enough, because History keeps the request, approved or not. So once an agent asked for
+one, the way back is a backup made before the first such request, in a **new database**: follow [Going back to
+0.36.0](#going-back-to-0360) with it, and read 0.43.0 for 0.36.0 there. In its step 2, the restored database
+prints `15`. **You lose what happened since the backup**, as that section says. Keep the backup of this
+upgrade, or make one before the first such request.
 
 ## Upgrading from 0.42.0
 
@@ -97,8 +116,8 @@ that the state version is 15 before starting the new broker. Migration 0023 wait
 five seconds. A failed transaction leaves version 14 in place. To roll back after
 the migration commits, restore the stopped backup before starting 0.42.0.
 
-These steps are for 0.43.0. For a later release, go on with [Upgrading from
-0.43.0](#upgrading-from-0430) in the same stop, before you start the new broker.
+These steps are for 0.43.0 and 0.44.0. For a later release, go on with [Upgrading from
+0.44.0](#upgrading-from-0440) in the same stop, before you start the new broker.
 
 ## Upgrading from 0.41.0
 
@@ -121,9 +140,9 @@ pull it, or with systemd [install the new binary](deployment-systemd.md#9-upgrad
 one without moving the link. Get the migrations at the new release tag, before you stop anything:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.43.0/crates/broker/postgres/0022_launcher_rules.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.43.0/crates/broker/postgres/0023_cloudflare_tokens.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.43.0/crates/broker/postgres/0024_cloudflare_catalog.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.44.0/crates/broker/postgres/0022_launcher_rules.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.44.0/crates/broker/postgres/0023_cloudflare_tokens.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.44.0/crates/broker/postgres/0024_cloudflare_catalog.sql"
 ```
 
 **1. Stop the broker, check the log and back up**, as in steps 1 and 2 of [Upgrading from
@@ -165,7 +184,7 @@ change nothing. They cannot read a rule for the calls of an app. The way back is
 database**: follow [Going back to 0.36.0](#going-back-to-0360) with it, and read the version that you ran for
 0.36.0 there. In its step 2, the restored database prints `13`. **You lose what happened since the backup**, as
 that section says, the rules that you saved for apps included. In its step 6, you do not have to put the CLI back to
-0.41.0 if you still use the 0.42.0 CLI. Replace the 0.43.0 CLI when rolling back.
+0.41.0 if you still use the 0.42.0 CLI. Replace the 0.44.0 CLI when rolling back.
 
 ## Upgrading from 0.40.0
 
@@ -199,10 +218,10 @@ and functions, `runtime` included. There, `broker_identity` must show `12|` inst
 0.39.0 for 0.36.0. [Verify the new image](verifying-releases.md) and pull it, or with systemd [install the
 new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Stop the
 broker and back up, as in steps 1 and 2 there. Review [the new launcher
-permissions](#upgrading-from-0400). Get the migration at the tag of 0.43.0, where it is the same file as in 0.40.0:
+permissions](#upgrading-from-0400). Get the migration at the tag of 0.44.0, where it is the same file as in 0.40.0:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.43.0/crates/broker/postgres/0021_launch_call_uses.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.44.0/crates/broker/postgres/0021_launch_call_uses.sql"
 ```
 
 Apply it, once, as the schema owner, with the grant that [the documents of 0.39.0
@@ -216,7 +235,7 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
 
 *Check:* it ends with `GRANT`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints
 `13`. The migration first waits 5 seconds, so that a broker that just lost its connection has ended. To go to
-0.43.0 in the same stop, go on with step 2 of [Upgrading from 0.41.0](#upgrading-from-0410): 0.43.0 does not start
+0.44.0 in the same stop, go on with step 2 of [Upgrading from 0.41.0](#upgrading-from-0410): 0.44.0 does not start
 before that. Otherwise pin 0.41.0, or with systemd move the link, start it, and upgrade the CLIs after the broker.
 
 *If it fails:* nothing has changed while the version is `12`. The errors are those of [Upgrading from
@@ -619,7 +638,7 @@ changed. Do what the error says and run it again, or start 0.36.0 again:
   from 0.38.0](#upgrading-from-0380), which also says what to do if 0012 is `already applied`, then 0021, as
   in [Upgrading from 0.39.0](#upgrading-from-0390), 0022, as in [Upgrading from
   0.41.0](#upgrading-from-0410), with 0023 and 0024, and 0025, as in [Upgrading from
-  0.43.0](#upgrading-from-0430). If 0011, 0021, 0022, 0023 or 0025 says that, it is done. Then go on with step 4.
+  0.44.0](#upgrading-from-0440). If 0011, 0021, 0022, 0023 or 0025 says that, it is done. Then go on with step 4.
 
 **From here on, the database refuses 0.36.0**, whose server and commands say that it `belongs to
 another deployment or a later version of warden`, and change nothing.

@@ -497,7 +497,7 @@ impl MissingMigration {
             | Self::LaunchCalls => "Upgrading from 0.38.0",
             Self::LaunchCallUses => "Upgrading from 0.39.0",
             Self::LauncherRules | Self::CloudflareTokens => "Upgrading from 0.41.0",
-            Self::LeftCalls => "Upgrading from 0.43.0",
+            Self::LeftCalls => "Upgrading from 0.44.0",
         }
     }
 }

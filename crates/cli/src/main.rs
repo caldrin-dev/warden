@@ -414,7 +414,14 @@ async fn run_request(set: SetArgs, kind: Option<RequestKind>) -> Result<()> {
             need,
             goal,
             context,
-        } => request_one(need.asked(), goal, context).await,
+        } => {
+            let asked = need.asked()?;
+            if asked.0.asks_ahead() {
+                request_permission(asked, goal, context).await
+            } else {
+                request_one(asked, goal, context).await
+            }
+        }
         RequestKind::Nomad {
             need,
             goal,

@@ -372,7 +372,7 @@ impl Server {
         } else if file.starts_with("0022") {
             "\"Upgrading from 0.41.0\" in docs/upgrading.md"
         } else if file.starts_with("0025") {
-            "\"Upgrading from 0.43.0\" in docs/upgrading.md"
+            "\"Upgrading from 0.44.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
         };

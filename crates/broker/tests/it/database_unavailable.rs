@@ -388,7 +388,7 @@ const LACKING: [(&str, &str, &str); 16] = [
         "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
              UPDATE $SCHEMA.broker_identity SET version=15",
         "0025_left_calls.sql",
-        "\"Upgrading from 0.43.0\" in docs/upgrading.md",
+        "\"Upgrading from 0.44.0\" in docs/upgrading.md",
     ),
 ];
 

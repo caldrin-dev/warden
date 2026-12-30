@@ -278,7 +278,7 @@ fn files_in(command: &str) -> Vec<&str> {
 }
 
 /// The steps from each earlier version apply the same migrations and give the same grants. Those
-/// from 0.38.0 are for 0.39.0, and go on with the ones from there, then from 0.41.0 and from 0.43.0.
+/// from 0.38.0 are for 0.39.0, and go on with the ones from there, then from 0.41.0 and from 0.44.0.
 fn upgrade_grants() -> Vec<String> {
     let mut grants = grants_in(steps_from("0.38.0"));
     grants.extend(later_grants());
@@ -287,7 +287,7 @@ fn upgrade_grants() -> Vec<String> {
 
 /// What the steps after those for 0.41.0 give.
 fn later_grants() -> Vec<String> {
-    ["0.41.0", "0.43.0"].map(steps_from).map(grants_in).concat()
+    ["0.41.0", "0.44.0"].map(steps_from).map(grants_in).concat()
 }
 
 #[test]
@@ -305,7 +305,7 @@ fn every_upgrade_gives_the_same_grants() {
             grants.extend(later_grants());
             files.extend(files_in(from_0_39));
             files.extend(files_in(steps_from("0.41.0")));
-            files.extend(files_in(steps_from("0.43.0")));
+            files.extend(files_in(steps_from("0.44.0")));
         }
         assert!(files.ends_with(&expected), "{command}");
         assert_eq!(grants, upgrade_grants(), "{command}");

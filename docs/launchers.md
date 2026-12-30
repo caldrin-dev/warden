@@ -1156,8 +1156,8 @@ answer. While one has, the pass covers nothing, and the next call is treated as 
  "pass":{"ends_at":1790000600,"used_by":"55555555555555555555555555555555"}}
 ```
 
-A launcher built with `warden-broker-proto` 0.43.0 or earlier cannot read an answer that has `pass`: [update the crate
-first](upgrading.md#upgrading-from-0430).
+A launcher built with `warden-broker-proto` 0.44.0 or earlier cannot read an answer that has `pass`: [update the crate
+first](upgrading.md#upgrading-from-0440).
 
 The audit log has `launch_call_left` when a command left a call that waits, with the ID of the app and of the request.
 It has `launch_pass` for each step of a pass, with the ID of the app, the answered request as `request_id`, when the

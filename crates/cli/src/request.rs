@@ -261,6 +261,9 @@ async fn decision(
         }
         Err(refused) => return Err(refused),
     };
+    if let Some(note) = &created.rule_note {
+        tell(&sanitize(&guidance::not_covered(note)));
+    }
     show_request_decision(&created);
 
     let created_at = unix_now();

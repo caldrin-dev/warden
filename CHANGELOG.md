@@ -8,13 +8,13 @@ All notable changes to this project are recorded here. The format follows
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0025, then start the new
 version. Follow [the upgrade
-steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0430) in order. The migration
-takes the state version from 15 to 16, and 0.43.0 refuses the database once it is applied. **The backup made before is
-the only way back.**
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0440) in order. The migration
+takes the state version from 15 to 16, and 0.44.0 and earlier refuse the database once it is applied. **The backup made
+before is the only way back.**
 
-**Update your launchers before the broker, or with it.** A launcher built with `warden-broker-proto` 0.43.0 or earlier
+**Update your launchers before the broker, or with it.** A launcher built with `warden-broker-proto` 0.44.0 or earlier
 cannot read the new field `pass` in an answer of `POST /v1/launch/status` or `/v1/launch/cancel`. See [the upgrade
-steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0430).
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0440).
 
 ### Added
 
@@ -24,9 +24,22 @@ steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgradi
   through one time within 10 minutes. **Access** shows such an approval and ends it, and **History** links it with
   the call that used it. A launcher says that its command left with `POST /v1/launch/abandon`. A page or an approver
   device that showed the request before the command left cannot approve it: load it again.
+
+## [0.44.0] - 2026-12-30
+
+**No migration.** [Upgrading from 0.43.0](https://github.com/caldrin-dev/warden/blob/v0.44.0/docs/upgrading.md#upgrading-from-0430)
+keeps state version 15. Once an agent has asked for releases ahead, 0.43.0 cannot read what is stored, and
+[going back](https://github.com/caldrin-dev/warden/blob/v0.44.0/docs/upgrading.md#going-back-to-0430) means
+restoring a backup made before.
+
+**Security fixes:** none in this release.
+
 ### Added
 
-- You can approve the next releases of a repository ahead, before there is a tag or a commit: up to 20, until an end date, and only with your passkey. warden notifies you of each release that the rule approves.
+- You can approve the next releases of a repository ahead, before there is a tag or a commit: up to 20, until an end date, and only with your passkey. You then do not see a release before it is made. warden notifies you of each release that the rule approves.
+- An agent asks for that with [`warden request release <owner/name> --next <n> --for <window>`](https://github.com/caldrin-dev/warden/blob/v0.44.0/docs/agent-usage.md#asking-for-releases-ahead), and `warden check release` with the
+  same words says whether a rule allows it already. When a rule does not cover a release, `warden request release` says why
+  before it waits for you.
 
 ## [0.43.0] - 2026-12-30
 

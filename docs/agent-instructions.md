@@ -345,6 +345,20 @@ Run `sign-manifest` once the draft release exists. When a step fails, its messag
   the person what it said.
 
 Never try another way, and never publish the draft yourself with another credential.
+
+If the person asked for several releases, or to approve them in advance, you can ask once for the
+next ones, before there is a tag or a commit. Never do so on your own. `--next` is how many, from 1 to
+20, `--for` is required, and the goal says what the releases are for:
+
+```sh
+warden request release <owner/name> --next 2 --for <window> --goal "<what these releases are>"
+```
+
+The person can approve fewer, or another time. Then request each release as above when it is ready: one
+on the default branch is approved without asking. That approves the access, not the decision to release,
+so release only what you were told to. If the command says that the rule does not cover a release, as
+after a failed step, the person is asked: wait for them. Do not ask for more ahead while a release is
+in progress, because the new approval ends its grant.
 <!-- warden:end -->
 
 ### When you are finished

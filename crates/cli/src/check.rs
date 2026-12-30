@@ -44,7 +44,7 @@ enum Kind {
     Signing(SigningNeed),
     /// GitHub tokens for git and gh.
     Github(GithubNeed),
-    /// A release made by the broker.
+    /// A release made by the broker, or the next releases of a repository.
     Release(ReleaseNeed),
     /// Calls to Nomad through `warden launch`.
     Nomad(NomadNeed),
@@ -64,7 +64,7 @@ impl Kind {
             Self::Api(need) => need.asked(),
             Self::Signing(need) => need.asked(),
             Self::Github(need) => need.asked()?,
-            Self::Release(need) => need.asked(),
+            Self::Release(need) => need.asked()?,
             Self::Nomad(need) => need.asked(Launches::here)?,
             Self::Cloudflare(need) => need.asked()?,
             Self::Tailscale(need) => need.asked(Launches::here, offered_tailnets).await?,

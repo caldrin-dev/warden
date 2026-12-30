@@ -12,6 +12,8 @@ restart, by any clock, end it; and that revoking the answered request also stops
 sent or while it is, when what was already sent may still take effect. New point: whoever controls the session within
 those minutes chooses when the approved call happens. No rating changes.
 
+**2026-12-30, release 0.44.0.** Since 0.43.0, the owner can approve the next releases of a repository ahead. The assessment below covers it. No rule exists until the owner approves one with the passkey, so the upgrade itself gives no access. It has no migration and keeps state version 15. Once an agent has asked for releases ahead, 0.43.0 cannot read what is stored, and going back means restoring a backup. See [Upgrading from 0.43.0](upgrading.md#upgrading-from-0430). No rating changes.
+
 **2026-12-30, the next releases of a repository can be approved ahead.** An agent can ask for the next 1 to 20
 releases of a repository until an end date, before there is a tag or a commit. Approving that saves a rule, which
 then approves ordinary release requests. **This is the first time that a release is made without the owner seeing
