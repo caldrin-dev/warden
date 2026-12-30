@@ -1,6 +1,10 @@
 //! What the owner read on the device is what is saved, or nothing is.
 
+use tokio::sync::Notify;
+use warden_broker::testkit::wait::within_hang;
+
 use super::super::overtaken;
+use super::super::rules::but;
 use super::*;
 
 /// That nothing was approved or saved, and that the call of `request` still waits.
@@ -98,27 +102,27 @@ async fn nothing_is_saved_for_a_call_that_goes_elsewhere_or_is_not_enrolled_any_
 
 /// After all checks, while the approval waits to be stored.
 #[tokio::test]
-async fn what_changes_right_before_the_rule_is_stored_is_found_or_not_in_it() {
+async fn what_changes_right_before_the_rule_is_stored_is_found() {
     for (what, change, why) in [
         (
             "withdrawn",
             "DELETE FROM proxy_launcher_policy",
-            Some("what this project may ask for changed"),
+            "what this project may ask for changed",
         ),
         (
             "no launcher",
             "UPDATE trusted_app_roles SET removed_at = 1 WHERE role = 'launcher'",
-            Some("nothing was approved"),
+            "nothing was approved",
         ),
         (
             "no approval screen",
             "UPDATE trusted_app_roles SET removed_at = 1 WHERE role = 'approval_screen'",
-            Some("approval screen"),
+            "approval screen",
         ),
         (
             "device removed",
             "UPDATE approver_devices SET removed_at = 1",
-            Some("approver device was removed"),
+            "approver device was removed",
         ),
     ] {
         let (broker, _github) = at_github(10).await;
@@ -131,8 +135,83 @@ async fn what_changes_right_before_the_rule_is_stored_is_found_or_not_in_it() {
             sqlx::query(change).execute(conn).await.unwrap();
         })
         .await;
-        let why = why.unwrap();
         assert_refused_with(&phone, &begun, &answer, why);
         still_waits(&broker, &request, what).await;
     }
+}
+
+/// The operator allows one more prefix while the approval waits to be stored. The owner did not see
+/// it, so the rule is not for it.
+#[tokio::test]
+async fn what_is_allowed_right_before_the_rule_is_stored_is_not_in_it() {
+    let (broker, _github) = at_github(10).await;
+    let (app, launch) = pusher(&broker, APP).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
+    let (request, _) = waiting(&broker, &launch, &pushing(&launch, &pack())).await;
+    let begun = begin_for(&broker, &app.app, &phone, (&request, "none", "session")).await;
+    let deciding = decide(&broker, &app.app, &phone, &begun);
+    let answer = overtaken(&broker, deciding, async |conn| {
+        let more = "INSERT INTO proxy_launcher_policy
+                        (launcher_app, project, repository, repository_id, permission)
+                    SELECT launcher_app, project, repository, repository_id,
+                           replace(permission, 'topic/', 'fix/')
+                    FROM proxy_launcher_policy WHERE permission LIKE '%topic/%'";
+        let more = sqlx::query(more).execute(conn).await.unwrap();
+        assert_eq!(more.rows_affected(), 1);
+    })
+    .await;
+    let (outcome, _) = receipt(&phone, &begun, &answer);
+    assert_eq!(line(&outcome, "outcome"), "approved", "{outcome}");
+    assert_eq!(prefixes(&broker).await, json!(["topic/"]));
+    let fix = but(&pushing(&launch, &pack()), &json!({"branch": "fix/a"}));
+    assert!(!passes(&broker, &launch, &fix).await);
+}
+
+/// The device was given a challenge for each of two scopes of one call, and both are signed.
+#[tokio::test]
+async fn two_decisions_about_one_call_save_one_rule() {
+    let broker = TestBroker::new().await;
+    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
+    let launch = app.register(&Id::random()).await;
+    let (request, _) = waiting(&broker, &launch, &a_commit(&launch).0).await;
+    let session = begin_for(&broker, &app.app, &phone, (&request, "none", "session")).await;
+    let project = begin_for(&broker, &app.app, &phone, (&request, "none", "project")).await;
+
+    // The second one is through all its checks, of which the look at the signing key is the last,
+    // before the first one is stored.
+    let (first_waits, looks) = (Notify::new(), || broker.backend.commit_signing_reads());
+    let before = looks();
+    let first = decide(&broker, &app.app, &phone, &session);
+    let first = overtaken(&broker, first, async |_| {
+        let each = looks() - before;
+        assert!(each > 0);
+        first_waits.notify_one();
+        within_hang("the checks of the second decision", async {
+            while looks() < before + 2 * each {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    });
+    let second = async {
+        first_waits.notified().await;
+        decide(&broker, &app.app, &phone, &project).await
+    };
+    let (first, second) = tokio::join!(first, second);
+
+    assert_refused_with(&phone, &project, &second, "already decided");
+    assert_eq!(saved(&broker).await, (1, 1, 1));
+    let rule = the_rule(&broker).await;
+    let (outcome, _) = receipt(&phone, &session, &first);
+    assert_eq!(line(&outcome, "outcome"), "approved", "{outcome}");
+    assert_eq!(line(&outcome, "rule"), rule.as_str(), "{outcome}");
+    let reach: String = sqlx::query_scalar(
+        "SELECT scope::jsonb #>> '{target,call,reach,scope}' FROM automatic_rule_versions",
+    )
+    .fetch_one(&broker.state().pool)
+    .await
+    .unwrap();
+    assert_eq!(reach, "session");
+    assert_eq!(notices(&broker).await, 1);
 }

@@ -294,9 +294,6 @@ async fn record_app_call(
     proof: Proof,
     rule: Option<RulePlan>,
 ) -> Result<Recorded, RequestError> {
-    let mut scopes = rule.iter().flat_map(|rule| &rule.scopes);
-    let ends = scopes.find_map(|scope| scope.expires_at);
-    let ends = ends.map(end).transpose()?;
     let saved = state
         .requests
         .approve_call(state, (link, id), held, access, proof, rule)
@@ -306,7 +303,8 @@ async fn record_app_call(
     Ok(match saved {
         Some(id) => Recorded {
             message: SAVED_TOO.to_owned(),
-            gave: Gave::Rule { id, ends },
+            // Only an approver device saves one here, and that offers no end date.
+            gave: Gave::Rule { id, ends: None },
         },
         None => Recorded {
             message: format!("Approved for {}.", extent(access).to_ascii_lowercase()),

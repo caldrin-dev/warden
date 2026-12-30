@@ -60,6 +60,22 @@ fn a_decision_and_its_outcome_name_the_scope() {
             message.contains(&format!("\nwindow: none\nscope: {word}\n")),
             "{message}"
         );
+        let outcome = Outcome {
+            audience: &audience(),
+            device: &id(DEVICE),
+            request: &id(REQUEST),
+            challenge: repeated("ef"),
+            kind: OutcomeKind::Approved,
+            scope,
+            rule: None,
+            until: None,
+            at: at(1_800_000_001),
+        }
+        .message();
+        assert!(
+            outcome.contains(&format!("\noutcome: approved\nscope: {word}\nrule: none\n")),
+            "{outcome}"
+        );
     }
     let digests: std::collections::BTreeSet<_> = SCOPES
         .iter()

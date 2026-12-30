@@ -251,6 +251,7 @@ async fn a_failed_notice_keeps_the_rule_and_a_failed_audit_keeps_neither() {
     rung_in_the_end(&broker).await;
     let rule = the_rule(&broker).await;
     assert_eq!(line(&outcome, "rule"), rule.as_str(), "{outcome}");
+    assert_eq!(state_of(&broker, &rule).await, "enabled");
     let (_, by) = passed(&broker, &launch, &a_commit(&launch).0).await;
     assert_eq!(by, rule);
 }
