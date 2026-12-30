@@ -42,7 +42,10 @@ pub(crate) async fn request_permission(
         link,
     };
     match decision(&config, &client, &req, &subject, Pending::Same).await? {
-        Approval::Allowed { until } => tell(&format!("approved: {what}, {}", approved(until))),
+        Approval::Allowed { until } => tell(&format!(
+            "approved: {what}, {}",
+            approved(&req.access, until)
+        )),
         Approval::Grant(..) => bail!("the broker returned a grant for a permission"),
     }
 }
@@ -64,12 +67,28 @@ fn time(until: Option<i64>) -> String {
     )
 }
 
-/// How long what the owner approved lasts, and what it is good for.
-pub(super) fn approved(until: Option<i64>) -> String {
-    format!(
-        "{}. `warden launch` makes these calls without asking while it lasts",
-        time(until)
-    )
+/// How long what the owner approved of `access` lasts, and what it is good for. The broker does
+/// not say how many releases the owner approved, which may be fewer than were asked.
+pub(super) fn approved(access: &Access, until: Option<i64>) -> String {
+    let good_for = match access {
+        Access::ReleasePermission { .. } => {
+            "`warden request release` for a tag and commit on the default branch is then \
+             approved without asking, until the number that the owner approved, which may be \
+             lower than asked, is used up"
+        }
+        Access::Ssh { .. }
+        | Access::Api { .. }
+        | Access::CommitSigning {}
+        | Access::GithubToken(_)
+        | Access::Release { .. }
+        | Access::Operation(_)
+        | Access::Call(_)
+        | Access::Permission(_)
+        | Access::TrustedApp(_) => {
+            "`warden launch` makes these calls without asking while it lasts"
+        }
+    };
+    format!("{}. {good_for}", time(until))
 }
 
 /// What is said of request `id`, which was approved before it could be withdrawn. An agent

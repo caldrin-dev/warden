@@ -10,12 +10,53 @@ use std::process::{Child, ChildStderr, Command, Output, Stdio};
 use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use getrandom::{SysRng, rand_core::UnwrapErr};
 use serde_json::Value;
+use ssh_key::{Algorithm, PrivateKey};
 use tempfile::TempDir;
+use warden_broker::policy::{ReleaseAppKey, ReleaseSigningKey};
 use warden_broker::test_wait::within_hang;
+use warden_broker::testkit::github_app::{RSA2048_PKCS8, token_answer};
+use warden_broker::testkit::github_release::INSTALLATION_ID;
 use warden_broker::testkit::sshd::current_user;
+use warden_broker::testkit::upstream::HttpsUpstream;
 use warden_broker::testkit::{FakeBackend, TestBroker};
 use warden_broker_proto::Window;
+use warden_broker_proto::release::RepoName;
+
+/// The repository that [`offer_releases`] makes releasable, its ID on the fake GitHub, and the
+/// commit on its default branch.
+pub(crate) const RELEASE_REPO: &str = "example-owner/example-repo";
+pub(crate) const RELEASE_REPO_ID: u64 = 1001;
+pub(crate) const RELEASE_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// Have `broker`, whose GitHub is `upstream`, able to tag and publish releases of
+/// [`RELEASE_REPO`].
+pub(crate) fn offer_releases(broker: &TestBroker, upstream: &HttpsUpstream) {
+    let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
+    let release = ReleaseSigningKey::for_tests(RELEASE_REPO, key, None, true);
+    broker.backend.add_release_key(release);
+    let pem = std::str::from_utf8(RSA2048_PKCS8).unwrap();
+    let app = ReleaseAppKey::new("987654".to_owned(), pem).unwrap();
+    broker.backend.set_release_app(Some(app));
+
+    let repository: RepoName = RELEASE_REPO.to_owned().try_into().unwrap();
+    let github = upstream.github_release();
+    github.install(&repository);
+    let date = "2026-11-07T10:30:00Z";
+    github.add_commit(&repository, RELEASE_HEAD, "Fix it\n", date, &[]);
+    github.set_default_branch(&repository, "main", RELEASE_HEAD);
+    // The fake's own token has ended by the real time, which this broker keeps.
+    let token = token_answer(
+        "ghs_example_release_token",
+        now() + 3600,
+        &[(RELEASE_REPO_ID, RELEASE_REPO)],
+        &[("contents", "write"), ("metadata", "read")],
+        "selected",
+    );
+    let route = format!("/{INSTALLATION_ID}/access_tokens");
+    github.answer_path_with(&route, token);
+}
 
 /// A broker that offers SSH to `pi`, the API secret `github` and commit signing, and the CLI of
 /// its agent `build-agent`.

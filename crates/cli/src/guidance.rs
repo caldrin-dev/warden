@@ -218,8 +218,14 @@ pub(crate) fn set_done_but_not_written(report: &str, error: &std::io::Error) -> 
     )
 }
 
-/// The error for `warden request nomad` or `tailscale` when the calls are allowed but `report`,
-/// which says so, could not be written because of `error`.
+/// Why a rule of the owner did not approve a request that they are asked to decide, where `note`
+/// is the broker's words for it, which are not yet safe to print.
+pub(crate) fn not_covered(note: &str) -> String {
+    format!("warden: {note}, so the owner is asked")
+}
+
+/// The error for a request that asks ahead when it is allowed but `report`, which says so, could
+/// not be written because of `error`.
 pub(crate) fn calls_allowed_but_not_written(report: &str, error: &std::io::Error) -> String {
     format!(
         "this was done, but could not be written out ({error}), so do not ask the owner again: \

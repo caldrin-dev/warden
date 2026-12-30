@@ -1,55 +1,21 @@
 //! `warden request --file` for a GitHub token and a release, which only this broker, with its
 //! fake GitHub, can give.
 
-use getrandom::{SysRng, rand_core::UnwrapErr};
 use serde_json::{Value, json};
-use ssh_key::{Algorithm, PrivateKey};
-use warden_broker::policy::{ReleaseAppKey, ReleaseSigningKey};
 use warden_broker::testkit::CapturingNotifier;
-use warden_broker::testkit::github_app::{RSA2048_PKCS8, token_answer};
-use warden_broker::testkit::github_release::INSTALLATION_ID;
-use warden_broker_proto::release::RepoName;
+use warden_broker::testkit::github_app::token_answer;
 
-use super::{REPO, REPO_ID, Setup, now, setup, text};
-use crate::common::KillOnDrop;
-
-const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
-
-/// Have the broker able to tag and publish releases of [`REPO`], with [`HEAD`] on its default
-/// branch.
-fn offer_releases(s: &Setup) {
-    let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
-    let release = ReleaseSigningKey::for_tests(REPO, key, None, true);
-    s.broker.backend.add_release_key(release);
-    let pem = std::str::from_utf8(RSA2048_PKCS8).unwrap();
-    let app = ReleaseAppKey::new("987654".to_owned(), pem).unwrap();
-    s.broker.backend.set_release_app(Some(app));
-
-    let repository: RepoName = REPO.to_owned().try_into().unwrap();
-    let github = s.upstream.github_release();
-    github.install(&repository);
-    github.add_commit(&repository, HEAD, "Fix it\n", "2026-11-07T10:30:00Z", &[]);
-    github.set_default_branch(&repository, "main", HEAD);
-    // The fake's own token has ended by the real time, which this broker keeps.
-    let token = token_answer(
-        "ghs_example_release_token",
-        now() + 3600,
-        &[(REPO_ID, REPO)],
-        &[("contents", "write"), ("metadata", "read")],
-        "selected",
-    );
-    let route = format!("/{INSTALLATION_ID}/access_tokens");
-    github.answer_path_with(&route, token);
-}
+use super::{REPO, REPO_ID, now, setup, text};
+use crate::common::{KillOnDrop, RELEASE_HEAD, offer_releases};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_github_token_and_a_release_are_asked_for_together() {
     let s = setup().await;
-    offer_releases(&s);
+    offer_releases(&s.broker, &s.upstream);
     let file = s.machine.root.path().join("needs.json");
     let needs = json!([
         {"access": {"kind": "github_token", "repositories": [REPO]}, "secs": 3600},
-        {"access": {"kind": "release", "repository": REPO, "tag": "v1.2.3", "commit": HEAD},
+        {"access": {"kind": "release", "repository": REPO, "tag": "v1.2.3", "commit": RELEASE_HEAD},
          "secs": 3600},
     ]);
     std::fs::write(&file, needs.to_string()).unwrap();
