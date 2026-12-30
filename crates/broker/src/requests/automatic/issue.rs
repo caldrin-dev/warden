@@ -429,11 +429,14 @@ impl Requests {
         )
         .await?;
         limits::give_up(&mut tx, &snapshot.agent, checked.place).await?;
-        // Counted before this decision is stored.
+        // Counted before this decision is stored. A release that the rule does not have is not
+        // given: the owner would not be told of it.
         let left = match &candidate.taken {
-            Some(taken) if !reused => {
-                left_after(&mut tx, &candidate.rule.id, candidate.rule.revision, taken).await?
-            }
+            Some(taken) if !reused => Some(
+                left_after(&mut tx, &candidate.rule.id, candidate.rule.revision, taken)
+                    .await?
+                    .ok_or(RequestError::Internal("the rule cannot give this release"))?,
+            ),
             Some(_) | None => None,
         };
         let decision = Decision {
@@ -459,7 +462,8 @@ impl Requests {
         }
         commit_recorded(&self.audit, tx, events).await?;
         if let (Some(left), GrantAccess::Release(release)) = (left, &decision.grant.access) {
-            self.tell_owner_of_release(&decision.response.id, &snapshot.agent, release, left);
+            self.tell_owner_of_release(&decision.response.id, &snapshot.agent, release, left)
+                .await;
         }
 
         Ok(Some(decision.response))

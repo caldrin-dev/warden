@@ -8,6 +8,7 @@ use warden_broker_proto::release::{CommitId, ReleaseCount, ReleaseGrant, RepoNam
 use warden_broker_proto::{Access, AgentName, CreateRequest, Id, Window};
 
 use super::{ENABLED, NEEDS_REVIEW, PAUSED, Rule, RuleTarget};
+use crate::audit::AuditEvent;
 use crate::notify::Doorbell;
 use crate::policy::{ManifestSpec, ReleaseAppKey, ReleaseSigningKey};
 use crate::requests::github_permissions::extras_slot;
@@ -189,7 +190,7 @@ async fn had_grant(
 impl Requests {
     /// Tell the owner that a rule approved `request`, after its commit. A channel that fails
     /// stops nothing: the audit log says so and the request is in History.
-    pub(super) fn tell_owner_of_release(
+    pub(super) async fn tell_owner_of_release(
         &self,
         request: &Id,
         agent: &AgentName,
@@ -198,6 +199,11 @@ impl Requests {
     ) {
         let Some(mut url) = history_link(&self.public_url) else {
             tracing::error!("public URL cannot be a base; not sending a release notice");
+            let event = AuditEvent::Error {
+                context: "release notice".to_owned(),
+                message: format!("{agent}: the public URL cannot hold a link"),
+            };
+            self.audit.append_late(event).await;
             return;
         };
         url.query_pairs_mut()
@@ -334,6 +340,7 @@ pub(crate) use tests::example;
 mod tests {
     use super::*;
     use crate::requests::automatic::{RuleScope, RuleTarget, page_fixture};
+    use crate::testkit::TestBroker;
 
     /// A rule for `count` releases, with the same fixed text each time.
     pub(crate) fn example(count: u8) -> ReleasesScope {
@@ -380,6 +387,7 @@ mod tests {
     fn an_incomplete_scope_is_not_read() {
         let mut scope = page_fixture().0.scope;
         scope.target = RuleTarget::Releases(example(2));
+        scope.expires_at = Some(3600);
         let whole = serde_json::to_value(&scope).unwrap();
         assert_eq!(RuleScope::decode(&whole.to_string()).unwrap(), scope);
         for field in [
@@ -394,11 +402,55 @@ mod tests {
             assert!(target.remove(field).is_some(), "{field}");
             assert!(RuleScope::decode(&cut.to_string()).is_err(), "{field}");
         }
+        // Without its end it would never end.
+        for field in ["agent", "key_fingerprint", "target", "cap", "expires_at"] {
+            let mut cut = whole.clone();
+            assert!(
+                cut.as_object_mut().unwrap().remove(field).is_some(),
+                "{field}"
+            );
+            assert!(RuleScope::decode(&cut.to_string()).is_err(), "{field}");
+        }
+        let mut endless = whole.clone();
+        endless["expires_at"] = serde_json::Value::Null;
+        assert!(RuleScope::decode(&endless.to_string()).is_err());
         for count in [0, 21] {
             let mut other = whole.clone();
             other["target"]["releases"]["count"] = count.into();
             assert!(RuleScope::decode(&other.to_string()).is_err(), "{count}");
         }
+    }
+
+    /// A grant to release `tag`.
+    fn grant(tag: &str) -> ReleaseGrant {
+        serde_json::from_value(serde_json::json!({
+            "repository": "example-owner/example-repo",
+            "tag": tag,
+            "commit": "0123456789".repeat(4),
+            "key_fingerprint": "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8",
+            "steps": {"tag": true, "publish": true},
+            "digest": "4".repeat(64),
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_notice_without_a_link_is_audited() {
+        let broker = TestBroker::new().await;
+        let mut requests = broker.state().requests.clone();
+        requests.public_url = "mailto:owner@example.com".parse().unwrap();
+        let agent = "build-agent".parse().unwrap();
+        requests
+            .tell_owner_of_release(&Id::random(), &agent, &grant("v1.2.3"), 1)
+            .await;
+        let errors = broker.audit_events("error").await;
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0]["context"], "release notice");
+        assert_eq!(
+            errors[0]["message"],
+            "build-agent: the public URL cannot hold a link"
+        );
+        assert_eq!(broker.capture.rung().len(), 0);
     }
 
     #[test]
@@ -414,17 +466,8 @@ mod tests {
                 "2 more releases are left on it. The tag has characters that can look like others.",
             ),
         ] {
-            let grant: ReleaseGrant = serde_json::from_value(serde_json::json!({
-                "repository": "example-owner/example-repo",
-                "tag": tag,
-                "commit": "0123456789".repeat(4),
-                "key_fingerprint": "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8",
-                "steps": {"tag": true, "publish": true},
-                "digest": "4".repeat(64),
-            }))
-            .unwrap();
             assert_eq!(
-                notice(&agent, &grant, left),
+                notice(&agent, &grant(tag), left),
                 (
                     format!("warden: build-agent can release {tag}"),
                     format!(

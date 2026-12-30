@@ -19,6 +19,7 @@ use crate::common::ahead::{PATH, answer, need, put_rules_in, stored};
 use crate::common::automatic::{AGENT, Credential, change_agent_key, create, revoke, submit};
 
 mod edit;
+mod fail_closed;
 mod had_grant;
 
 const DAY: i64 = 86400;
@@ -575,6 +576,7 @@ async fn check_agrees_with_the_rule() {
         Answer::NeedsApproval
     );
     assert_eq!(stored(&h.broker).await, before);
+    assert_eq!(h.broker.capture.rung().len(), 0);
 
     let grant = granted(&h, &key, TAG, HEAD).await;
     assert_eq!(

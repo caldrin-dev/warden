@@ -482,7 +482,13 @@ struct LegacyScope {
 
 impl RuleScope {
     pub(in crate::requests) fn decode(stored: &str) -> Result<Self, RequestError> {
-        if let Ok(scope) = serde_json::from_str(stored) {
+        if let Ok(scope) = serde_json::from_str::<Self>(stored) {
+            // Saving refuses it, so what is stored is damaged, and must not approve without an end.
+            if matches!(scope.target, RuleTarget::Releases(_)) && scope.expires_at.is_none() {
+                return Err(RequestError::Corrupt(
+                    "a rule for releases has no end date".to_owned(),
+                ));
+            }
             return Ok(scope);
         }
         let old: LegacyScope = serde_json::from_str(stored)?;
