@@ -210,7 +210,7 @@ fn a_long_path_is_whole_in_the_sentence_only() {
     let (does, _) = rule_does(&permission);
     assert!(does.ends_with("... (shortened)"), "{does}");
     let whole = said(&long, &reaches(false)[0]);
-    assert!(whole.contains(&path), "{whole}");
+    assert!(whole.contains(&path));
 }
 
 #[test]
