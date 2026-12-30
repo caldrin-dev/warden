@@ -41,6 +41,7 @@ impl StoppedRules {
                 RuleTarget::Installation { .. }
                 | RuleTarget::Github(_)
                 | RuleTarget::Exact(_)
+                | RuleTarget::Releases(_)
                 | RuleTarget::Operation(_) => None,
             });
         }
@@ -62,6 +63,7 @@ impl StoppedRules {
             RuleTarget::Installation { .. }
             | RuleTarget::Github(_)
             | RuleTarget::Exact(_)
+            | RuleTarget::Releases(_)
             | RuleTarget::Operation(_) => !self.0.is_empty(),
         })
     }

@@ -93,6 +93,33 @@ pub struct ReleaseSettings {
     pub app_id: String,
 }
 
+impl ReleaseSettings {
+    /// What `key` and `app` set.
+    pub(super) fn of(key: &ReleaseSigningKey, app: &ReleaseAppKey) -> Self {
+        Self {
+            tagger_name: key.tagger_name().to_owned(),
+            tagger_email: key.tagger_email().to_owned(),
+            manifest: key.manifest().cloned(),
+            app_id: app.app_id().to_owned(),
+        }
+    }
+}
+
+/// [`ReleasePolicy::digest`] of releasing with `key` and `app`, which is the same for every tag.
+pub(super) fn policy_digest(key: &ReleaseSigningKey, app: &ReleaseAppKey) -> String {
+    digest_of(&key.destination_digest(), &app.digest())
+}
+
+/// Lowercase hex digest of the digests of a release key and of the App.
+fn digest_of(key: &str, app: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"warden release v1\0");
+    hasher.update(key.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(app.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
 impl ReleasePolicy {
     /// The policy of releasing `tag` with `key` and `app`.
     #[must_use]
@@ -106,12 +133,7 @@ impl ReleasePolicy {
             publish: key.publish(),
             key_digest: key.destination_digest(),
             app_digest: app.digest(),
-            settings: ReleaseSettings {
-                tagger_name: key.tagger_name().to_owned(),
-                tagger_email: key.tagger_email().to_owned(),
-                manifest: key.manifest().cloned(),
-                app_id: app.app_id().to_owned(),
-            },
+            settings: ReleaseSettings::of(key, app),
         }
     }
 
@@ -119,12 +141,7 @@ impl ReleasePolicy {
     /// The approval is refused if either changed meanwhile.
     #[must_use]
     pub fn digest(&self) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(b"warden release v1\0");
-        hasher.update(self.key_digest.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(self.app_digest.as_bytes());
-        hex::encode(hasher.finalize())
+        digest_of(&self.key_digest, &self.app_digest)
     }
 
     /// The steps a grant covers, given whether the tag was already in place.
@@ -171,16 +188,15 @@ fn github_failed(e: &GithubError) -> RequestError {
 }
 
 impl Requests {
-    /// The policy of releasing `tag` of `repository` as the key and App are now.
+    /// The key and the App that release `repository`, as they are now.
     ///
     /// # Errors
     /// [`RequestError::Rejected`] with [`release::NOT_CONFIGURED`] when the
     /// repository has no key or there is no App, or the backend's errors.
-    pub(super) async fn release_policy(
+    pub(super) async fn release_keys(
         &self,
         repository: &RepoName,
-        tag: &ReleaseTag,
-    ) -> Result<ReleasePolicy, RequestError> {
+    ) -> Result<(ReleaseSigningKey, ReleaseAppKey), RequestError> {
         let key = self
             .backend
             .release_signing(repository)
@@ -191,6 +207,19 @@ impl Requests {
             .release_app(repository)
             .await
             .map_err(not_configured)?;
+        Ok((key, app))
+    }
+
+    /// The policy of releasing `tag` of `repository` as the key and App are now.
+    ///
+    /// # Errors
+    /// As [`Self::release_keys`].
+    pub(super) async fn release_policy(
+        &self,
+        repository: &RepoName,
+        tag: &ReleaseTag,
+    ) -> Result<ReleasePolicy, RequestError> {
+        let (key, app) = self.release_keys(repository).await?;
         Ok(ReleasePolicy::new(&key, &app, tag))
     }
 
@@ -211,16 +240,7 @@ impl Requests {
         else {
             return Err(RequestError::Internal("not a release request"));
         };
-        let key = self
-            .backend
-            .release_signing(repository)
-            .await
-            .map_err(not_configured)?;
-        let app = self
-            .backend
-            .release_app(repository)
-            .await
-            .map_err(not_configured)?;
+        let (key, app) = self.release_keys(repository).await?;
         if let Some(spec) = key.manifest() {
             let signature = format!("{}.sig", spec.file_name(&tag.file_version()));
             if !is_asset_name(&signature) {

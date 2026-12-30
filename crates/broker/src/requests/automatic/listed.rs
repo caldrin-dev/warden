@@ -77,6 +77,7 @@ fn one_launch(scope: &RuleScope) -> Option<(&Id, &Id, Option<&Id>)> {
         RuleTarget::Installation { .. }
         | RuleTarget::Github(_)
         | RuleTarget::Exact(_)
+        | RuleTarget::Releases(_)
         | RuleTarget::Operation(_) => None,
     }
 }

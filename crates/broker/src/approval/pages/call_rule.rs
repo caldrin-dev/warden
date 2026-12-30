@@ -51,6 +51,7 @@ impl<'a> ForCall<'a> {
             RuleTarget::Installation { .. }
             | RuleTarget::Github(_)
             | RuleTarget::Exact(_)
+            | RuleTarget::Releases(_)
             | RuleTarget::Operation(_) => return None,
         };
         Some(Self {
@@ -156,7 +157,7 @@ impl<'a> ForCall<'a> {
                 }
                 form.rule-form action=(CHOSEN) method="get" {
                     input type="hidden" name="reach" value=(reach);
-                    (automatic::limits(Some(self.rule)))
+                    (automatic::limits(Some(self.rule), None))
                     button.btn.ghost type="submit" { "Review new end date" }
                 }
                 @if self.rule.expires_at.is_some() {
@@ -175,7 +176,7 @@ impl<'a> ForCall<'a> {
                 ul { @for limit in rule_limits(self.covers) { li { (limit) } } }
                 (automatic::identity(self.rule))
                 @if let Some(replaced) = self.replaced.filter(|replaced| *replaced != self.rule) {
-                    (rule_changes::section(replaced, self.rule, None))
+                    (rule_changes::section(replaced, self.rule, None, None))
                 }
                 h2 { (approves_now(self.access)) }
                 (call::in_review(self.access, self.held, &self.view.request.goal))

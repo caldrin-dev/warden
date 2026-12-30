@@ -1246,6 +1246,12 @@ equivalent GitHub, commit signing or release grant that is already live. It retu
 as submitted. A reused grant has `"created":false`. Read the approved grant and
 actual expiry from the status endpoint. Neither result sends an approval prompt.
 
+A release request that waits for the owner although the owner has a rule for the next
+releases of its repository adds `rule_note`, which says why that rule did not approve it:
+`"rule_note":"the owner's rule for releases of this repository does not cover this: no release is left on it"`.
+It is a fixed text of the broker, to show and not to parse. It is left out when there is no
+such rule, when a rule approved the request, and when the request was already pending.
+
 ### `GET /v1/requests`
 
 The agent's own requests still waiting for a decision, soonest expiry first, so a
@@ -1496,6 +1502,7 @@ requests were made, `200` if none was, with a result for each need in order:
 
 - `waiting`: poll `id` as for a single request. `created` is `false` for a request
   that waited already: compare its `fingerprint` with your own before you wait for it.
+  A release can have a `rule_note`, as in the answer of `POST /v1/requests`.
 - `allowed`: as the check answers. No request was made.
 - `approved`: a rule approved its request. `GET /v1/requests/{id}` has the grant.
 - `impossible`: no approval gives it, for the `reason` stated. The others are

@@ -44,6 +44,7 @@ impl FileEntry {
             expires_at: None,
             replace: None,
             reach: None,
+            releases: None,
         }
     }
 

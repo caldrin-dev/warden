@@ -18,6 +18,7 @@ mod broken_off;
 mod cut_publish;
 mod manifest;
 mod names;
+mod pre_approval;
 mod publish;
 mod publish_changed;
 mod publish_outcome;

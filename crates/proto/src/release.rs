@@ -77,6 +77,66 @@ impl RepoName {
     }
 }
 
+/// How many releases the owner approves ahead: from 1 to 20.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub struct ReleaseCount(u8);
+
+impl ReleaseCount {
+    /// The fewest releases: one.
+    pub const MIN: Self = Self(1);
+    /// The most releases.
+    pub const MAX: Self = Self(20);
+
+    /// The number.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// Why a number of releases is refused.
+fn not_a_count() -> ParseError {
+    ParseError::new("number of releases", "must be a whole number from 1 to 20")
+}
+
+impl TryFrom<u8> for ReleaseCount {
+    type Error = ParseError;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        let count = Self(value);
+        if (Self::MIN..=Self::MAX).contains(&count) {
+            Ok(count)
+        } else {
+            Err(not_a_count())
+        }
+    }
+}
+
+impl From<ReleaseCount> for u8 {
+    fn from(count: ReleaseCount) -> Self {
+        count.0
+    }
+}
+
+impl FromStr for ReleaseCount {
+    type Err = ParseError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        // `u8` also reads a leading `+`, which is not a plain number.
+        if !text.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(not_a_count());
+        }
+        Self::try_from(text.parse::<u8>().map_err(|_| not_a_count())?)
+    }
+}
+
+impl fmt::Display for ReleaseCount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
 /// A release tag: any name of at most 245 bytes that git takes as `refs/tags/<tag>`,
 /// `git tag` makes and GitHub stores, such as `v1.2.3`, `2026.12.1`, `cli/v1.2.0` or
 /// `nightly`. So it has no space, no `~^:?*[\`, no `..` or `@{`, no empty part between

@@ -409,6 +409,7 @@ impl RuleScope {
             RuleTarget::Installation { .. }
             | RuleTarget::Github(_)
             | RuleTarget::Exact(_)
+            | RuleTarget::Releases(_)
             | RuleTarget::Operation(_) => None,
         }
     }
@@ -573,6 +574,7 @@ impl Requests {
             RuleTarget::Installation { .. }
             | RuleTarget::Github(_)
             | RuleTarget::Exact(_)
+            | RuleTarget::Releases(_)
             | RuleTarget::Operation(_) => {
                 return Err(RequestError::Internal("a rule for no call of an app"));
             }
@@ -623,6 +625,7 @@ impl Requests {
                     | RuleTarget::Installation { .. }
                     | RuleTarget::Github(_)
                     | RuleTarget::Exact(_)
+                    | RuleTarget::Releases(_)
                     | RuleTarget::Operation(_) => return None,
                 };
                 let is_live = rule.key == BoundKey::Live && !rule.ended(now);

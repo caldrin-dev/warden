@@ -39,7 +39,7 @@ fn a_review_says_that_the_kind_of_secret_changed() {
         }),
         provider_limit: Some(Window::M15),
     });
-    let html = rule_changes::section(&old, &new, None).into_string();
+    let html = rule_changes::section(&old, &new, None, None).into_string();
     assert!(html.contains("The kind of secret changed."), "{html}");
     assert!(!html.contains("may have changed"), "{html}");
 }

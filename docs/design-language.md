@@ -311,6 +311,14 @@ WCAG AA contrast in both modes.
   loses Pause and says that "Always approve…" on the next such call from the same session, project or repository, with
   the same reach, turns it on again. A rule for a repository names its project too. An end reads
   "Until 16 Jan 2027, 08:00 UTC". Names in the title move to the next line whole.
+- **The card of a rule for the next releases** (`.rule-card`, in Access and Automatic approvals). The title says who can
+  release which repository. Then "2 of 3 releases left", what each release does, and that only commits on the default
+  branch count, with the key. A `.sensitive-note` with the heading "You will not see a release before it is made" says that
+  whatever reaches the default branch can be released until the end, and that a published release cannot be recalled.
+  Edit has a number field, "Releases left from now on", from 1 to 20, that starts at what is left, and an end date that is
+  required. It has no longest approval to choose. The form and its review say in a `.warning` that saving ends the release
+  grants that the rule gave. The review compares what is left on the saved rule with the new number, as "Releases left",
+  and not with the number once approved.
 - **Without JavaScript**. A page that needs the script to decide or change anything says so in a
   line on `--soft` under the header. Everything that would then do nothing is hidden, not disabled:
   buttons, choices, durations, and the forms and links to add or edit a rule. What is asked, granted

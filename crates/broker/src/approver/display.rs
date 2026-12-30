@@ -360,6 +360,7 @@ fn line_of(plan: &RulePlan) -> Result<Line, NoDisplay> {
         RuleTarget::Installation { .. }
         | RuleTarget::Github(_)
         | RuleTarget::Exact(_)
+        | RuleTarget::Releases(_)
         | RuleTarget::Operation(_) => Err(NoDisplay::Inconsistent),
     }
 }

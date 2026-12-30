@@ -230,6 +230,7 @@ mod tests {
             created: None,
             automatic: None,
             expires_at: None,
+            rule_note: None,
         };
         assert_eq!(
             serde_json::to_string(&created).unwrap(),

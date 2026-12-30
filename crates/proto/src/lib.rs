@@ -393,6 +393,9 @@ pub struct CreatedResponse {
     /// rule answered it, and from brokers older than the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    /// Why the owner's rule for releases of this repository did not approve the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_note: Option<String>,
 }
 
 /// How a matching automatic approval rule answered a request.

@@ -7,7 +7,7 @@ use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::github_permissions::PermissionSet;
 #[cfg(test)]
 use warden_broker_proto::github_token::GrantRepository;
-use warden_broker_proto::release::RepoName;
+use warden_broker_proto::release::{ReleaseCount, RepoName};
 use warden_broker_proto::{AgentName, Id, Window};
 
 use super::github_permissions::extras_slot;
@@ -32,6 +32,12 @@ macro_rules! asks_permission {
     };
 }
 pub(super) use asks_permission;
+
+// Before the query below, which its macro is part of.
+#[macro_use]
+mod releases;
+#[cfg(test)]
+pub(crate) use releases::example as releases_example;
 
 /// The query for the rules that match a condition, with every column that
 /// [`Rule::from_row`] and [`UnreadableRule`] read. `enrolled_key` is the identity that
@@ -59,7 +65,11 @@ macro_rules! rules_where {
                              AND d.grant_id IS NULL AND d.operation IS NULL
                              AND ",
             asks_permission!(),
-            ") AS asked_ahead
+            ") AS asked_ahead,
+                    CASE WHEN c.repository LIKE 'releases:%' THEN ",
+            // Only for those: a rule for calls can have a million decisions.
+            releases_given!("c.id", "c.revision"),
+            " ELSE 0 END AS releases_given
              FROM current_automatic_rules c WHERE ",
             $condition
         )
@@ -71,6 +81,7 @@ mod call;
 mod current;
 mod eligible;
 mod file;
+mod fit;
 mod issue;
 pub(crate) use by_device::REMOVING_LEAVES;
 pub use by_device::{DeviceRule, rules_saved_by_device};
@@ -103,6 +114,8 @@ pub(super) use prepared::PreparedRules;
 
 pub(crate) use listed::{RuleList, UnreadableRule};
 pub(crate) use on_offer::OnOffer;
+pub(crate) use releases::ReleasesScope;
+use releases::left_of;
 pub(crate) use scope::{
     ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleTarget,
 };
@@ -138,6 +151,9 @@ pub(crate) struct RuleInput {
     /// How far the rule for the call of a trusted app reaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach: Option<ReachKind>,
+    /// The releases left from now on, for a rule for the next releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub releases: Option<ReleaseCount>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -167,8 +183,22 @@ impl RuleScope {
             RuleTarget::Installation { .. }
             | RuleTarget::Github(_)
             | RuleTarget::Exact(_)
+            | RuleTarget::Releases(_)
             | RuleTarget::Operation(_)
             | RuleTarget::Call(_) => self.cap,
+        }
+    }
+
+    /// The releases that a version of the rule can still approve after `given` of them; `None` for
+    /// another kind.
+    fn releases_left(&self, given: i64) -> Option<u8> {
+        match &self.target {
+            RuleTarget::Releases(scope) => Some(left_of(scope.count, given)),
+            RuleTarget::Installation { .. }
+            | RuleTarget::Github(_)
+            | RuleTarget::Exact(_)
+            | RuleTarget::Operation(_)
+            | RuleTarget::Call(_) => None,
         }
     }
 
@@ -191,14 +221,18 @@ impl RuleScope {
         {
             return Err(refused("grant cap exceeds the provider limit"));
         }
+        if matches!(self.target, RuleTarget::Releases(_)) && self.expires_at.is_none() {
+            return Err(refused("a rule for releases needs an end date"));
+        }
         let is_over = match &self.target {
             // It gives no grant, so there is no shortest one that has to fit.
             RuleTarget::Operation(_) | RuleTarget::Call(_) => {
                 self.expires_at.is_some_and(|end| end <= now)
             }
-            RuleTarget::Installation { .. } | RuleTarget::Github(_) | RuleTarget::Exact(_) => {
-                self.window_at(self.cap, now).is_none()
-            }
+            RuleTarget::Installation { .. }
+            | RuleTarget::Github(_)
+            | RuleTarget::Exact(_)
+            | RuleTarget::Releases(_) => self.window_at(self.cap, now).is_none(),
         };
         if is_over {
             return Err(refused("choose an end date in the future"));
@@ -246,6 +280,7 @@ pub(crate) fn page_fixture() -> (Rule, RulePlan) {
         state: "enabled".to_owned(),
         key: BoundKey::Live,
         asked_ahead: false,
+        releases_given: 0,
         label: None,
         generation: 1,
     };
@@ -261,6 +296,8 @@ struct Replacement {
     /// What it covered, which the review compares with the new version. Part of the
     /// digest, as everything the owner is shown.
     scope: RuleScope,
+    /// [`Rule::releases_given`] as the owner saw it. Saving counts again.
+    releases_given: i64,
 }
 
 impl From<Rule> for Replacement {
@@ -270,6 +307,7 @@ impl From<Rule> for Replacement {
             generation: rule.generation,
             revision: rule.revision,
             scope: rule.scope,
+            releases_given: rule.releases_given,
         }
     }
 }
@@ -296,6 +334,12 @@ impl RulePlan {
         self.replacement.as_ref().map(|rule| &rule.scope)
     }
 
+    /// [`Rule::releases_left`] of the rule that this plan replaces.
+    pub(crate) fn replaced_left(&self) -> Option<u8> {
+        let rule = self.replacement.as_ref()?;
+        rule.scope.releases_left(rule.releases_given)
+    }
+
     pub(crate) fn digest(&self) -> Result<String, RequestError> {
         Ok(sha256_hex(&serde_json::to_string(self)?))
     }
@@ -311,6 +355,8 @@ pub(crate) struct Rule {
     pub key: BoundKey,
     /// Whether an agent asked for a version of it before any call needed it.
     pub asked_ahead: bool,
+    /// How many releases this version of a rule for releases approved, and 0 for another kind.
+    pub releases_given: i64,
     /// What the launcher calls the session or the project that the rule is for, while a launch of
     /// that goes on. No rule stores it.
     pub label: Option<String>,
@@ -360,9 +406,15 @@ impl Rule {
             scope,
             state: row.try_get("state")?,
             asked_ahead: row.try_get("asked_ahead")?,
+            releases_given: row.try_get("releases_given")?,
             label: None,
             generation: row.try_get("generation")?,
         })
+    }
+
+    /// The releases that this version of the rule can still approve; `None` for another kind.
+    pub(crate) fn releases_left(&self) -> Option<u8> {
+        self.scope.releases_left(self.releases_given)
     }
 
     /// Whether warden stopped the rule because what the owner reviewed changed.

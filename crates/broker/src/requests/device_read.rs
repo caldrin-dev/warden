@@ -103,6 +103,7 @@ fn reused(row: &PgRow) -> Result<CreatedResponse, RequestError> {
         created: Some(false),
         automatic: Some(AutomaticApproval::Reused),
         expires_at: None,
+        rule_note: None,
     })
 }
 
@@ -264,6 +265,7 @@ impl Requests {
             created: Some(true),
             automatic: Some(AutomaticApproval::Granted),
             expires_at: None,
+            rule_note: None,
         };
         self.store_read(read, &response, &grant, duration, events)
             .await?;
