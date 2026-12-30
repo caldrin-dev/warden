@@ -77,27 +77,27 @@ fn the_messages_about_a_call_with_four_scopes_are_these() {
     for (message, digest) in [
         (
             display.to_owned(),
-            "3e6173e9eae24a0ce24ab0280681451a8e0506b825160a1ffc9e7e933216723a",
+            "750e4eefae24e885826df3ff7ed73c8d63140b2d55ea765e11ff87748eebe16e",
         ),
         (
             statement(display, &[DecidedWindow::None], &all),
-            "790f40eb2dd2d0f5acb6b90ffc2f547efb18ac656ffecbcf437ef50d95a2a829",
+            "01b8e45afd7d46e1232303a8183ad99427f6c3bd057c5587af2d013349521712",
         ),
         (
             decision(display, DecisionScope::Once),
-            "c54ad4263d52314220bc6f4234d61e9afc01797aca40e083b660a8eb3e1aa5ec",
+            "e0ddb7641c65614250165607dfa4dde4993ffd25305ceb1f4c527c23c75a4213",
         ),
         (
             decision(display, DecisionScope::Session),
-            "df74686018e171029cbc25649bd2224b7f8ec2253aba14e007c251dbe73c6bfa",
+            "17b8f5912ee57056a1437650c03be39020b62404e7477a7f4ff2267d58655675",
         ),
         (
             decision(display, DecisionScope::Repository),
-            "56315091b8b2fd0dd5eeed7b497a380a1f772dae18fbbe33c8ae7a8b00d531d4",
+            "c7d60126c6f7c205972c4e0386b370ecdf6b9e102f456f9a8cfb685521507996",
         ),
         (
             decision(display, DecisionScope::Project),
-            "eb2fdc66dae3183c748544455fa757c1e6f7aa3750cb99144870f4a40b5d93f2",
+            "10c46935566c6216a217b54dec2edd8b5d02bde6bbad33bd53bc8b6680b1a160",
         ),
     ] {
         assert_eq!(sha256(&message), digest, "{message}");

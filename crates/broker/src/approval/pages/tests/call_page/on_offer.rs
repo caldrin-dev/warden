@@ -1,8 +1,8 @@
 //! What an approver device shows of the rules that the owner can save with the approval of a call.
 
-use warden_broker_proto::Access;
 use warden_broker_proto::approver::DecisionScope;
 use warden_broker_proto::launch::call::{Call, Shown};
+use warden_broker_proto::{Access, Fingerprint};
 
 use super::rule::{calls, plan};
 use super::{PendingView, ssh, view};
@@ -40,8 +40,10 @@ fn split(text: &str) -> (Vec<&str>, Vec<&str>) {
 
 #[test]
 fn a_device_says_what_each_scope_saves() {
-    let text = shown(&view(ssh::ssh("systemctl restart app", Shown::of(b"")))).text;
-    assert_eq!(text, FOUR_SCOPES);
+    let mut view = view(ssh::ssh("systemctl restart app", Shown::of(b"")));
+    // That of the statement and of the decisions in the vectors, as in the documents.
+    view.fingerprint = Fingerprint::try_from("0123-4567-89ab".to_owned()).unwrap();
+    assert_eq!(shown(&view).text, FOUR_SCOPES);
 }
 
 #[test]

@@ -14,4 +14,4 @@ allow for this project: desk-app can run any command on build-host as deploy in 
 command (from the launcher): systemctl restart app
 session (from the launcher): Fix the build
 project (from the launcher): service
-fingerprint: exquisite-nautically-cakewalk-oscillator-angelfish (ab01-cd01-ef01)
+fingerprint: upcountry-also-pry-idiocy-aardvark (0123-4567-89ab)
