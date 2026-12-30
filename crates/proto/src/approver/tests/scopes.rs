@@ -68,6 +68,42 @@ fn a_decision_and_its_outcome_name_the_scope() {
     assert_eq!(digests.len(), SCOPES.len());
 }
 
+/// A command for which the owner can save a rule: each message about it. The broker has a test that
+/// it shows this text.
+#[test]
+fn the_messages_about_a_call_with_four_scopes_are_these() {
+    let display = include_str!("four-scopes.txt");
+    let all = SCOPES.map(|(scope, _)| scope);
+    for (message, digest) in [
+        (
+            display.to_owned(),
+            "3e6173e9eae24a0ce24ab0280681451a8e0506b825160a1ffc9e7e933216723a",
+        ),
+        (
+            statement(display, &[DecidedWindow::None], &all),
+            "790f40eb2dd2d0f5acb6b90ffc2f547efb18ac656ffecbcf437ef50d95a2a829",
+        ),
+        (
+            decision(display, DecisionScope::Once),
+            "c54ad4263d52314220bc6f4234d61e9afc01797aca40e083b660a8eb3e1aa5ec",
+        ),
+        (
+            decision(display, DecisionScope::Session),
+            "df74686018e171029cbc25649bd2224b7f8ec2253aba14e007c251dbe73c6bfa",
+        ),
+        (
+            decision(display, DecisionScope::Repository),
+            "56315091b8b2fd0dd5eeed7b497a380a1f772dae18fbbe33c8ae7a8b00d531d4",
+        ),
+        (
+            decision(display, DecisionScope::Project),
+            "eb2fdc66dae3183c748544455fa757c1e6f7aa3750cb99144870f4a40b5d93f2",
+        ),
+    ] {
+        assert_eq!(sha256(&message), digest, "{message}");
+    }
+}
+
 /// The messages of the document from before there was more than one scope.
 #[test]
 fn step_one_vectors_are_unchanged() {
