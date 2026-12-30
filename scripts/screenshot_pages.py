@@ -67,9 +67,12 @@ def take(context, address, final, viewport, clicks=(), whole=False):
         if clicks and "data-stop-rule" in clicks[-1]:
             page.locator(".rule-card").wait_for(state="detached")
         if whole:
-            # A screen as high as the page, so that no pinned panel covers a part of it.
-            high = page.evaluate("document.documentElement.scrollHeight")
-            page.set_viewport_size({"width": viewport[0], "height": high})
+            # A screen as high as the page, so that no pinned panel covers a part of it. The page grows
+            # once with it, as a high screen has more space between the lines than a small phone.
+            for _ in range(2):
+                high = page.evaluate("document.documentElement.scrollHeight")
+                page.set_viewport_size({"width": viewport[0], "height": high})
+            page.evaluate("window.scrollTo(0, 0)")
         page.screenshot(path=str(final))
         page.close()
     except Error as e:
