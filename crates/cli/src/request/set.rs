@@ -361,6 +361,16 @@ impl Asking<'_> {
     fn say_asked(&self, made: &SetResponse) {
         for (member, result) in self.members.iter().zip(&made.results) {
             let what = describe(&member.req.access);
+            if let Requested::Waiting {
+                rule_note: Some(note),
+                ..
+            } = result
+            {
+                tell(&sanitize(&format!(
+                    "{}: {what}",
+                    guidance::not_covered(note)
+                )));
+            }
             tell(&sanitize(&match result {
                 Requested::Allowed { .. } => format!("allowed already: {what}"),
                 Requested::Approved { id } => {
@@ -474,7 +484,10 @@ impl Asking<'_> {
                     until,
                     covers_request: None,
                     left_out: None,
-                    said: format!("approved {}", permission::approved(until)),
+                    said: format!(
+                        "approved {}",
+                        permission::approved(&self.members[wait.member].req.access, until)
+                    ),
                 };
             }
             RequestStatus::Error { message } => {
@@ -679,7 +692,11 @@ fn approved_outcome(request: &Id, grant: &GrantView, more: Option<String>) -> Ou
 
 /// What became of `access`, for people.
 fn line(access: &Access, outcome: &Outcome) -> String {
-    let what = sanitize(&describe(access));
+    let what = sanitize(&if matches!(outcome, Outcome::Approved { .. }) {
+        permission::approved_what(access)
+    } else {
+        describe(access)
+    });
     match outcome {
         Outcome::Allowed { until: None } => format!("{what}: allowed already"),
         Outcome::Allowed { until: Some(until) } => {

@@ -9,6 +9,9 @@ All notable changes to this project are recorded here. The format follows
 ### Added
 
 - You can approve the next releases of a repository ahead, before there is a tag or a commit: up to 20, until an end date, and only with your passkey. warden notifies you of each release that the rule approves.
+- An agent asks for that with `warden request release <owner/name> --next <n> --for <window>`, and `warden check release` with the
+  same words says whether a rule allows it already. When a rule does not cover a release, `warden request release` says why
+  before it waits for you.
 
 ## [0.43.0] - 2026-12-30
 

@@ -28,6 +28,8 @@ mod e2e_offers;
 #[cfg(test)]
 mod e2e_relay;
 #[cfg(test)]
+mod e2e_release_ahead;
+#[cfg(test)]
 mod e2e_request_app;
 #[cfg(test)]
 mod e2e_request_set;

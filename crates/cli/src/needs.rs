@@ -11,7 +11,7 @@ use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::offers::TailscaleOffer;
 use warden_broker_proto::permissions::{Need, Needs};
-use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
+use warden_broker_proto::release::{CommitId, ReleaseCount, ReleaseTag, RepoName};
 use warden_broker_proto::{Access, GithubTokenAccess, SecretName, TargetName, UnixUser, Window};
 
 use crate::cli::parse_permissions;
@@ -88,20 +88,25 @@ pub(crate) struct GithubNeed {
     pub extra_permissions: Option<PermissionSet>,
 }
 
-/// A release of one tag at one commit.
+/// A release of one tag at one commit, or the next releases of a repository.
 #[derive(Debug, Args)]
 pub(crate) struct ReleaseNeed {
     /// The repository, `owner/name`.
     pub repository: RepoName,
     /// The tag to release, such as v1.2.3, 2026.12.1 or cli/v1.2.0.
-    pub tag: ReleaseTag,
+    #[arg(required_unless_present = "next", conflicts_with = "next")]
+    pub tag: Option<ReleaseTag>,
     /// The commit the tag points at: 40 lowercase hex characters. The owner is
     /// warned when it is not on the repository's default branch.
-    #[arg(long)]
-    pub commit: CommitId,
-    /// Requested duration, 1m to 365d (for example 2h30m).
-    #[arg(long = "for", default_value = "1d")]
-    pub window: Window,
+    #[arg(long, required_unless_present = "next", conflicts_with = "next")]
+    pub commit: Option<CommitId>,
+    /// Ask ahead for the next releases, from 1 to 20, before there is a tag or a commit. Needs
+    /// --for.
+    #[arg(long, value_name = "N", requires = "window")]
+    pub next: Option<ReleaseCount>,
+    /// Requested duration, 1m to 365d (default 1d for one release).
+    #[arg(long = "for")]
+    pub window: Option<Window>,
 }
 
 /// The broker takes methods in upper case.
@@ -155,13 +160,26 @@ impl GithubNeed {
 }
 
 impl ReleaseNeed {
-    pub(crate) fn asked(self) -> (Access, Window) {
-        let access = Access::Release {
-            repository: self.repository,
-            tag: self.tag,
-            commit: self.commit,
-        };
-        (access, self.window)
+    /// # Errors
+    /// A usage error if it neither names one release nor counts the next ones.
+    pub(crate) fn asked(self) -> Result<(Access, Window)> {
+        let repository = self.repository;
+        match (self.tag, self.commit, self.next, self.window) {
+            (Some(tag), Some(commit), None, window) => {
+                let access = Access::Release {
+                    repository,
+                    tag,
+                    commit,
+                };
+                Ok((access, window.unwrap_or(Window::D1)))
+            }
+            (None, None, Some(count), Some(window)) => {
+                Ok((Access::ReleasePermission { repository, count }, window))
+            }
+            _ => Err(usage(
+                &"give a tag and --commit, or --next with --for, not a mix",
+            )),
+        }
     }
 }
 
@@ -286,6 +304,68 @@ mod tests {
         };
         let file = file.path().to_str().unwrap();
         from_file(file, key_for, calls::tests::here, tailnets).await
+    }
+
+    #[test]
+    fn a_release_is_named_or_counted() {
+        #[derive(clap::Parser)]
+        struct Line {
+            #[command(flatten)]
+            need: ReleaseNeed,
+        }
+
+        const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+        let parse = |args: &[&str]| {
+            let line = [&["release"], args].concat();
+            <Line as clap::Parser>::try_parse_from(line).map(|line| line.need)
+        };
+        let named = Access::Release {
+            repository: "o/r".parse().unwrap(),
+            tag: "v1.2.3".parse().unwrap(),
+            commit: COMMIT.parse().unwrap(),
+        };
+        let counted = Access::ReleasePermission {
+            repository: "o/r".parse().unwrap(),
+            count: "2".parse().unwrap(),
+        };
+        let cases: [(&[&str], &Access, Window); 3] = [
+            (&["o/r", "v1.2.3", "--commit", COMMIT], &named, Window::D1),
+            (
+                &["o/r", "v1.2.3", "--commit", COMMIT, "--for", "2h"],
+                &named,
+                "2h".parse().unwrap(),
+            ),
+            (&["o/r", "--next", "2", "--for", "7d"], &counted, Window::D7),
+        ];
+        for (args, access, window) in cases {
+            let asked = parse(args).unwrap().asked().unwrap();
+            assert_eq!((&asked.0, asked.1), (access, window), "{args:?}");
+        }
+
+        for args in [
+            &["o/r"][..],
+            &["o/r", "v1.2.3"],
+            &["o/r", "--commit", COMMIT],
+            &["o/r", "--next", "2"],
+            &["o/r", "v1.2.3", "--next", "2", "--for", "7d"],
+            &["o/r", "--commit", COMMIT, "--next", "2", "--for", "7d"],
+            &["o/r", "--next", "0", "--for", "7d"],
+            &["o/r", "--next", "21", "--for", "7d"],
+            &["o/r", "--next", "abc", "--for", "7d"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+
+        // A mix that the parser let through is still no release.
+        let mixed = ReleaseNeed {
+            repository: "o/r".parse().unwrap(),
+            tag: Some("v1.2.3".parse().unwrap()),
+            commit: None,
+            next: Some("2".parse().unwrap()),
+            window: Some(Window::D7),
+        };
+        let error = mixed.asked().unwrap_err();
+        assert_eq!(error.downcast_ref::<Exit>().unwrap().code, EXIT_USAGE);
     }
 
     #[tokio::test]

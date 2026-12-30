@@ -726,13 +726,15 @@ warden check api home-api --methods GET,POST --path /api/ --for 2h
 warden check signing --for 1d
 warden check github example-owner/example-repo --for 1d
 warden check release example-owner/example-repo v1.2.3 --commit <sha> --for 2h
+warden check release example-owner/example-repo --next 2 --for 7d
 warden check nomad deploy_job web --for 8h
 warden check tailscale list_devices --for 8h
 warden check --file needs.json
 ```
 
 `nomad` and `tailscale` are about calls through `warden launch`: see [Calls of `warden
-launch`](#calls-of-warden-launch-ahead).
+launch`](#calls-of-warden-launch-ahead). `release` with `--next` says whether a rule already allows that
+many more releases until then: see [Asking for releases ahead](#asking-for-releases-ahead).
 
 Each takes the arguments of the matching `warden request`, without `--goal`,
 `--session` and `--link`. A file, or standard input with `--file -`, lists 1 to
@@ -778,8 +780,16 @@ The answer is a snapshot, and its limits are these:
   a check without them, as only the secret's settings say what the default is.
   Give both, as you did in the request.
 - `waiting for the owner` matches as a new request would: for SSH by target only,
-  so the pending request may be for another user, and for a release by
-  repository and tag, not commit.
+  so the pending request may be for another user, for a release by
+  repository and tag, not commit, and for the next releases by repository, not number.
+- A release that the owner's rule for [the next releases](#asking-for-releases-ahead) would approve
+  answers `allowed` from the broker's database alone. The check cannot tell whether the commit is on
+  the default branch, the tag is in place, or the release setup changed. It also looks at each release
+  alone: with one left on the rule, two are both `allowed`. The real request decides, and asks the
+  owner for what the rule does not cover.
+- `release` with `--next` is answered from the database alone too. It cannot tell that the release setup
+  changed since the owner approved the rule, such as another signing key or release App: the first release
+  then asks the owner.
 - A rule for a whole GitHub installation answers `needs the owner's approval`,
   though the request may be approved at once.
 - A grant whose daily calls, sessions or signatures are used up does not count,
@@ -882,13 +892,13 @@ each permission in the order of the list:
 | `result` | Meaning | Other fields |
 |---|---|---|
 | `allowed` | It was allowed already. If a rule allows it, there is no grant yet: ask for it when you need it. | `until` if it ends |
-| `approved` | Its grant is ready to use. Calls of `warden launch` have no grant: they are made without asking. | `request`, `grant` if there is one, `until` if it ends, `covers_request`, `left_out` |
+| `approved` | Its grant is ready to use. Calls of `warden launch` have no grant: they are made without asking. Nor have the next releases: ask for each one when it is ready. | `request`, `grant` if there is one, `until` if it ends, `covers_request`, `left_out` |
 | `not_granted` | Its request ended without a grant. | `request`, `status` (such as `denied`, `expired` or `cancelled`), `reason` |
 | `impossible` | No approval would give it. | `reason` |
 | `failed` | It could not be asked for or set up. | `reason` |
 
 `covers_request` is `false` when the owner approved less than was asked, such as a
-shorter time, and `null` when the broker could not be asked.
+shorter time or fewer releases, and `null` when the broker could not be asked.
 
 It exits:
 
@@ -903,12 +913,14 @@ It exits:
 - 130 after Ctrl-C or SIGTERM. That withdraws what still waits, and revokes a grant
   approved just before that the command had not set up. What was approved before stays,
   and the message names it: a grant with the command that revokes it, and calls of `warden
-  launch`, which only the owner can end.
+  launch` or the next releases of a repository, which only the owner can end.
 
 Two permissions that replace each other, such as two SSH accounts on one target,
 cannot be in one list: the broker refuses it whole and says which. [Calls of `warden
 launch`](#calls-of-warden-launch-ahead) can be in the list, as
 `{"access": {"kind": "permission", "action": {"nomad": "deploy_job"}, "resource": "web"}, "secs": 28800}`.
+So can [the next releases of a repository](#asking-for-releases-ahead), as
+`{"access": {"kind": "release_permission", "repository": "example-owner/example-repo", "count": 2}, "secs": 604800}`.
 
 `warden request cancel <set>` withdraws all that waits of a set. If the command is
 killed, the broker ends all of it, [as for a single
@@ -1286,7 +1298,8 @@ warden request release example-owner/example-repo v1.2.3 \
 
 Asks the owner to approve one release: one tag, at one commit, of one repository. Ask for it
 when you are ready for the owner to read the
-changelog and sign off. The repository, the tag and the commit (all 40
+changelog and sign off. Before there is a tag or a commit, you can [ask for the next
+releases](#asking-for-releases-ahead) instead. The repository, the tag and the commit (all 40
 lowercase hex characters, not a branch name) are checked on your machine first, and the broker
 checks them against GitHub before the owner is asked, so a refusal comes at once and says what is
 wrong: GitHub cannot be asked, the tag already exists on
@@ -1420,6 +1433,74 @@ A step refused for `policy changed; request access again` means the release item
 tagger, the manifest's name and namespace, or the publish setting) or the release App changed
 since the owner approved: ask again. `this step is not part of the approved release`
 means the owner's approval did not include it, such as the tag when it was already in place.
+
+#### Asking for releases ahead
+
+The owner can approve the next releases of a repository before there is a tag or a commit, so that
+they do not have to be there when each one is ready:
+
+```sh
+warden check release example-owner/example-repo --next 2 --for 7d
+warden request release example-owner/example-repo --next 2 --for 7d \
+  --goal "Two releases this week: the new import, and a fix release if needed"
+```
+
+Ask for this only when the person you work for asked for several releases, or for approval in
+advance. Say in the goal what the releases are for: the owner sees no version, commit or changelog.
+
+- `--next` is how many releases, from 1 to 20. It takes the place of the tag and `--commit`, and
+  the command exits 64 if you mix them.
+- `--for` is required with it, from `1m` to `365d`.
+- The owner approves it with the passkey: an [approver device](approver-devices.md) cannot. They can
+  choose another number and another time than you asked for. On the page of a list asked with
+  [`--file`](#asking-for-several-permissions-at-once), they can change only the time there, and the number too once they open that request alone.
+- Only one such request of yours per repository can be pending. If one is, the command waits on it only if
+  yours is the same in every word: number, time, goal, session and link (a pending one that has no
+  session and no link also counts when the rest is the same). Otherwise it stops with exit 1 and
+  names the pending one, with the command that withdraws it. In a `--file` list, that permission fails and
+  the command exits 1.
+
+There is no grant. The approval saves a rule for this agent and repository, which replaces an
+earlier one: nothing of that one carries over. When the owner approved, the command exits 0 and prints:
+
+```text
+approved: releases of example-owner/example-repo ahead, until <end>. `warden request release` for a tag and commit on the default branch is then approved without asking, until the number that the owner approved, which may be lower than asked, is used up
+```
+
+The end is the one that the owner chose. The output does not have their number: the owner sees it on the
+Access page and in History. `warden check release … --next <n> --for <window>` answers whether a rule
+allows `n` releases for all of `--for`, so give a `--for` that ends before the rule does.
+
+If a rule allows that many already for all of the time, the owner is not asked: the command prints
+`allowed already: …` with the end of the rule, and exits 0. This answer, like that of `check`, cannot see a
+changed release setup: the first release then asks the owner.
+
+Then ask for each release when it is ready, with its tag and commit as above, and take its steps.
+**The rule approves the access, not the decision to release:** make only the releases that you were told
+to make. The request is approved at once, and the owner is notified of it, if:
+
+- the commit is on the repository's default branch;
+- the tag is not in place yet;
+- this agent never had a release grant for this tag and commit, from the owner or from any rule;
+- no other release grant for this tag is live, so the same tag at another commit asks the owner while the first
+  grant is;
+- the release item and the release App are as the owner saw them; and
+- a release is left on the rule, and it has not ended.
+
+What the rule does not cover is not refused for that, though what is refused for any release still is.
+Otherwise the owner is asked as for any release. While the rule is there, a new request says why on standard
+error before it waits, such as below. A rerun that waits on your pending request does not say it again.
+
+```text
+warden: the owner's rule for releases of this repository does not cover this: no release is left on it, so the owner is asked
+```
+
+- **One grant for each release.** When a step failed and you need a new grant for the same tag and commit, or
+  the first grant has ended, the owner is asked. The same tag at another commit counts as another release.
+- **The grant ends no later than the rule.** It also ends at once when the owner edits, pauses, removes or replaces
+  the rule. Its next step is then refused, and a new request for that release asks the owner. So do not ask
+  for more releases ahead while one is in progress.
+- **You cannot end the rule yourself.** Tell the owner if it is no longer needed.
 
 ### Telling sessions apart
 

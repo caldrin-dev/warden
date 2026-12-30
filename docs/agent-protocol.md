@@ -1102,8 +1102,8 @@ target's policy decides which, and the agent does not need to know):
 
 Approving it gives no grant. It saves a rule for the next `count` releases of this repository by this
 agent, which ends after the approved time. It replaces the agent's earlier rule for the repository, and
-nothing of that one carries over. The owner can change the number and the time first, and approves with the
-passkey only. A `400` before the owner is asked if releases are not configured for the repository, the
+nothing of that one carries over. The owner can change the number and the time first (on the page of a set,
+only the time; the number too once that request is opened alone), and approves with the passkey only. A `400` before the owner is asked if releases are not configured for the repository, the
 release App is not installed on it, or a rule allows at least as many releases already for the whole
 `window`. A rule does not count for that once the signing key, the tagger, the manifest, whether the broker
 publishes, or the release App is not what the owner saw: the owner is asked. A `503` if GitHub cannot be
