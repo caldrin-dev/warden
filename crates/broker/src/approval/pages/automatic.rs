@@ -510,7 +510,7 @@ pub(super) fn limits(scope: Option<&RuleScope>) -> Html {
                 autocapitalize="off" autocomplete="off" aria-describedby="rule-cap-range";
             p.detail #rule-cap-range { "Use 1m to 365d, e.g. 2h30m." }
         }
-        label.label for="rule-end" { "End date (optional)" }
+        label.label for="rule-end" { "End date, in your local time (optional)" }
         input #rule-end type="datetime-local" data-end=[expires_at];
         input type="hidden" name="expires_at" disabled;
     }

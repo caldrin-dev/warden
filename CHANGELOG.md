@@ -49,6 +49,7 @@ you have.
 ### Changed
 
 - The project page moved to [warden.caldrin.dev](https://warden.caldrin.dev/). The old address redirects to it.
+- The field for the end date of an automatic rule says that it takes your local time.
 
 ## [0.40.0] - 2026-12-29
 
