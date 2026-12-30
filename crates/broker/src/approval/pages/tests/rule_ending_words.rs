@@ -3,6 +3,7 @@
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, ApiGrant, CommitSigningGrant, Window};
 
+use super::super::rule_changes;
 use super::super::rule_ending::{after, before};
 use super::operation_fixtures::{DEPLOY, view};
 use super::{api_request, goal, ssh_request};
@@ -167,4 +168,20 @@ fn a_rule_of_a_device_says_what_the_device_keeps() {
         assert!(said.ends_with(kept), "{said}");
     }
     assert!(!before(Some(&target), KEY).contains(kept));
+}
+
+/// A date is shown to the minute, and is another date when only its seconds differ.
+#[test]
+fn a_review_lists_an_end_that_differs_by_seconds() {
+    let listed = |was: i64, is: i64| {
+        let ending = |at| {
+            let mut scope = page_fixture().0.scope;
+            scope.expires_at = Some(at);
+            scope
+        };
+        let changed = rule_changes::section(&ending(was), &ending(is), None).into_string();
+        changed.contains("<bdi>End</bdi>")
+    };
+    assert!(listed(1_800_000_000, 1_800_000_030));
+    assert!(!listed(1_800_000_000, 1_800_000_000));
 }

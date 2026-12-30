@@ -206,7 +206,11 @@ fn between(old_scope: &RuleScope, new_scope: &RuleScope) -> Changes {
         window_words(old_scope.cap),
         window_words(new_scope.cap),
     );
-    changes.compare("End", end(old_scope), end(new_scope));
+    // By the moment itself: what is shown of it has no seconds.
+    if old_scope.expires_at != new_scope.expires_at {
+        let (old, new) = (end(old_scope), end(new_scope));
+        changes.values.push(("End".to_owned(), old, new));
+    }
     changes
 }
 
