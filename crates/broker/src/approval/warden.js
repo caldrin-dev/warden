@@ -207,7 +207,9 @@
       }
     };
     /** Opens the review of a rule no further down than it takes to have all of the chosen row above the
-     *  panel, below the warnings, with the start of the row after it. An unpinned one opens at its top. */
+     *  panel, below the warnings, with the start of the row after it. An unpinned one has nothing over
+     *  the chosen row, so it goes down only for the start of the next row that is below the screen.
+     *  Neither goes past the first warning. */
     const openAtChosen = () => {
       const isUnpinned = approval.classList.contains('unpinned');
       const shown = isUnpinned ? window.innerHeight : fold;
