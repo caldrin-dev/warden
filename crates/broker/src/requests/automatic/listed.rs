@@ -29,13 +29,15 @@ pub(crate) struct UnreadableRule {
 
 impl UnreadableRule {
     pub(super) fn of(row: &PgRow) -> Self {
+        let app = row.try_get::<Option<String>, _>("launcher_app");
+        let is_app = app.is_ok_and(|app| app.is_some());
+        // A rule of an app has the app's ID where that of an agent has its name.
+        let named_in = if is_app { "app_name" } else { "agent" };
         Self {
             id: parse(row, "id").ok(),
-            agent: parse(row, "agent").ok(),
+            agent: parse(row, named_in).ok(),
             agent_revoked: row.try_get("agent_revoked").unwrap_or(false),
-            is_app: row
-                .try_get::<Option<String>, _>("launcher_app")
-                .is_ok_and(|app| app.is_some()),
+            is_app,
         }
     }
 
@@ -43,7 +45,8 @@ impl UnreadableRule {
     /// server from starting, when there is no page to remove the rule on.
     pub(super) fn error(&self) -> RequestError {
         let named = self.id.as_ref().map_or("with a damaged id", Id::as_str);
-        let or_revoke = self.agent.as_ref().map_or_else(String::new, |agent| {
+        let agent = self.agent.as_ref().filter(|_| !self.is_app);
+        let or_revoke = agent.map_or_else(String::new, |agent| {
             format!(
                 ", or run `warden-server agent revoke {agent}`, which ends everything that \
                  agent holds"
@@ -58,15 +61,18 @@ impl UnreadableRule {
     }
 }
 
-/// The app, the project and the session that `rule` is for, if it is for one session or one project.
+/// The app, the project and the session that `rule` is for, if it is for one session or one project,
+/// which one for a repository is too.
 fn one_launch(rule: &Rule) -> Option<(&Id, &Id, Option<&Id>)> {
     match &rule.scope.target {
         RuleTarget::Call(covers) => match &covers.reach {
             CallReach::Session {
                 project, session, ..
             } => Some((&covers.app, project, Some(session))),
-            CallReach::Project { project, .. } => Some((&covers.app, project, None)),
-            CallReach::Repository { .. } | CallReach::AllSessions { .. } => None,
+            CallReach::Repository { project, .. } | CallReach::Project { project, .. } => {
+                Some((&covers.app, project, None))
+            }
+            CallReach::AllSessions { .. } => None,
         },
         RuleTarget::Installation { .. }
         | RuleTarget::Github(_)

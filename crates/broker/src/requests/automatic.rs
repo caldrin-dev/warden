@@ -45,6 +45,8 @@ macro_rules! rules_where {
                         OR EXISTS(SELECT 1 FROM trusted_apps app
                                   WHERE app.id = c.launcher_app AND app.removed_at IS NOT NULL)
                         AS agent_revoked,
+                    (SELECT app.name FROM trusted_apps app WHERE app.id = c.launcher_app)
+                        AS app_name,
                     CASE WHEN c.launcher_app IS NULL
                          THEN (SELECT i.rule_identity FROM agent_identities i
                                WHERE i.name = c.agent AND i.revoked_at IS NULL)
