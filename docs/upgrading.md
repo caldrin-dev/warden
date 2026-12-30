@@ -15,6 +15,19 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading from 0.40.0
+
+0.41.0 uses the same PostgreSQL state version, 13. Review [enrolled
+projects](launchers.md#reading-it-back) before switching. A launcher can now
+ask to use a project's API, SSH and commit signing entries. Each request
+needs approval. A signature can be used in any repository, and an SSH
+command may continue after the connection closes.
+
+Let active operations finish. Back up the database and configuration, replace
+the broker, run `warden-server doctor` and `warden-server audit verify`, then
+upgrade the CLIs. Check [connection limits](postgres.md#isolation-and-provisioning)
+if diagnostics time out. Keep the backup until verification is complete.
+
 ## Upgrading from 0.39.0
 
 **0.40.0 needs [migration 0021](postgres.md#migration-0021), applied while the broker is
@@ -33,10 +46,11 @@ Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, wi
 and functions, `runtime` included. There, `broker_identity` must show `12|` instead of `2|`, and read
 0.39.0 for 0.36.0. [Verify the new image](verifying-releases.md) and pull it, or with systemd [install the
 new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Stop the
-broker and back up, as in steps 1 and 2 there. Get the migration at the tag of 0.40.0:
+broker and back up, as in steps 1 and 2 there. Review [the new launcher
+permissions](#upgrading-from-0400). Get the same migration from the 0.41.0 tag:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.40.0/crates/broker/postgres/0021_launch_call_uses.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.41.0/crates/broker/postgres/0021_launch_call_uses.sql"
 ```
 
 Apply it, once, as the schema owner, with the grant that [the documents of 0.39.0
@@ -50,7 +64,7 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
 
 *Check:* it ends with `GRANT`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints
 `13`. The migration first waits 5 seconds, so that a broker that just lost its connection has ended. Then pin
-0.40.0, or with systemd move the link, start it, and upgrade the CLIs after the broker.
+0.41.0, or with systemd move the link, start it, and upgrade the CLIs after the broker.
 
 *If it fails:* nothing has changed while the version is `12`. The errors are those of [Upgrading from
 0.38.0](#upgrading-from-0380). `migration 0021 … already applied` says that it is done.
