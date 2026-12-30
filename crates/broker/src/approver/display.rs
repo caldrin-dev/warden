@@ -421,7 +421,7 @@ fn lines_of(view: &PendingView) -> Result<Lines, NoDisplay> {
             )
             .write(&mut lines);
             if view.is_left {
-                let answers = launcher::words::left_answers(access, held.call());
+                let answers = launcher::words::left_answer(access, held.call());
                 lines.say("caller", format!("{} {answers}", launcher::words::STOPPED));
             }
         }

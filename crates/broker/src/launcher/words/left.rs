@@ -85,19 +85,23 @@ const fn done(action: &CallAction) -> &'static str {
     }
 }
 
-/// What each answer to the call `held`, which its request stores as `access`, does once its command
+/// What an approval of the call `held`, which its request stores as `access`, does once its command
 /// left: nothing can be held to an approval of what the owner was not shown.
-pub(crate) fn left_answers(access: &CallAccess, held: &Call) -> String {
+pub(crate) fn left_answer(access: &CallAccess, held: &Call) -> String {
     if hides_body(held) {
-        return "Approving once does nothing now, as a part of this is not shown to you. If this \
-                session tries again, it asks again."
-            .to_owned();
+        return "Approve once does nothing now: a part of this is not shown.".to_owned();
     }
     let goes = goes(&access.action);
-    format!(
-        "Approve once: {goes} one time if this session tries again within 10 minutes. Deny or \
-         ignore: it asks again."
-    )
+    format!("Approve once: {goes} one time if this session tries again within 10 minutes.")
+}
+
+/// What the details of a left call say of every answer that lets nothing through.
+pub(crate) fn left_asks_again(held: &Call) -> &'static str {
+    if hides_body(held) {
+        "Whatever you answer, it asks you again if this session tries again."
+    } else {
+        "If you deny or ignore this, it asks you again if this session tries again."
+    }
 }
 
 /// What an approval of `held` becomes if its command leaves later. `None` if it becomes nothing.

@@ -12,7 +12,7 @@ use super::{
     stated_fields, trusted_app, window_words,
 };
 use crate::api::launch::{AppCall, Review};
-use crate::launcher::words::carries_over;
+use crate::launcher::words::{carries_over, left_asks_again};
 use crate::requests::automatic::{ENROLL_COMMAND, Eligibility, offered};
 use crate::requests::{Destination, LinkHosts, PendingView};
 
@@ -96,13 +96,17 @@ pub(super) fn technical_details(view: &PendingView) -> Html {
     let heading = of_app.map_or("Technical details", |(access, _)| {
         call::details_heading(access)
     });
-    let carries_over = of_app
-        .filter(|_| !view.is_left)
-        .and_then(|(access, held)| carries_over(access, held.call()));
+    let retried = of_app.and_then(|(access, held)| {
+        if view.is_left {
+            Some(left_asks_again(held.call()).to_owned())
+        } else {
+            carries_over(access, held.call())
+        }
+    });
     html! {
         details.disclosure {
             summary { (heading) }
-            @if let Some(said) = carries_over { p.detail { (said) } }
+            @if let Some(said) = retried { p.detail { (said) } }
             (in_details(view))
         }
     }
@@ -190,10 +194,6 @@ pub(in crate::approval) fn for_identity(
                     }
                 }
                 (question(view))
-                // Before the call, as it says what the buttons do.
-                @if let Some((access, held)) = of_app.filter(|_| view.is_left) {
-                    (call::left(access, Some(held.call())))
-                }
                 @if let Some((access, review)) = call {
                     (operation_details::request(access, review, &reason))
                     // Not in the decision panel, which would then cover the call on a small phone.
@@ -226,6 +226,11 @@ pub(in crate::approval) fn for_identity(
                 }
                 @if call.is_none() && of_app.is_none() { (technical_details(view)) }
                 div.actions {
+                    // Beside the buttons, as it says what they do: it is read before them wherever they
+                    // are, and what is asked for keeps the first view.
+                    @if let Some((access, held)) = of_app.filter(|_| view.is_left) {
+                        (call::left(access, Some(held.call())))
+                    }
                     div.btns {
                         button.btn.deny #deny type="button" { "Deny" }
                         @if not_approvable.is_none() {

@@ -14,7 +14,9 @@ use super::{
     unreadable, window_words,
 };
 use crate::approval::api_scope;
-use crate::launcher::words::{extent, session_heading, summary as call_summary, waiting};
+use crate::launcher::words::{
+    extent, left_asks_again, session_heading, summary as call_summary, waiting,
+};
 use crate::operation::permission::{Permission, summary, summary_ahead};
 use crate::requests::{Destination, LinkHosts, PendingEntry, PendingList, PendingSet, is_unusable};
 
@@ -135,6 +137,9 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
                 @if let Access::Operation(call) = &entry.request.access {
                     (operation_details::whole_path(call))
                 } @else if let Access::Call(call) = &entry.request.access {
+                    @if let Some(held) = held.filter(|_| entry.is_left) {
+                        p.detail { (left_asks_again(held)) }
+                    }
                     (waiting(call, held))
                 }
                 (stated_fields(&entry.request, hosts))

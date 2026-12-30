@@ -189,7 +189,10 @@
         notice.hidden = true;
         notice.hidden = at(parts.at(-1), 'bottom') <= fold;
       }
-      const hidden = Boolean(warnings().some((warning) => at(warning, 'bottom') > fold)
+      // A warning in the panel itself is in view with the buttons, unless the panel is too high.
+      const isOut = (warning) => (panel.contains(warning)
+        ? warning.getBoundingClientRect().bottom > window.innerHeight : at(warning, 'bottom') > fold);
+      const hidden = Boolean(warnings().some(isOut)
         // Nor is there anything to decide on before the first line of the call.
         || (notice && at(parts[0].lastElementChild, 'top') + A_LINE > fold)
         // Nor before the whole of what the rule covers, and the start of the row after it.
@@ -290,7 +293,7 @@
       const focused = panel.contains(document.activeElement);
       close(ended.title, false);
       document.title = document.title.replace('Approve access', 'Request ended');
-      for (const gone of panel.querySelectorAll('.btns, .duration, #grant-window, #set-up-rule, #no-rule')) {
+      for (const gone of panel.querySelectorAll('.caller-left, .btns, .duration, #grant-window, #set-up-rule, #no-rule')) {
         gone.remove();
       }
       const result = document.getElementById('result');

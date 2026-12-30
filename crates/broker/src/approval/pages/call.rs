@@ -13,16 +13,16 @@ use super::{app_call, icon, warning_icon};
 use crate::api::launch::AppCall;
 use crate::approver::display::Line;
 use crate::launcher::words::{
-    Block, Body, Commit, Message, Permissions, STOPPED, Told, Warning, extent, left_answers, told,
+    Block, Body, Commit, Message, Permissions, STOPPED, Told, Warning, extent, left_answer, told,
 };
 
-/// Says that the command behind the call stopped waiting, and what each answer does then, if the
+/// Says that the command behind the call stopped waiting, and what an approval does then, if the
 /// broker still has the call as `held`.
 pub(super) fn left(access: &CallAccess, held: Option<&Call>) -> Html {
     html! {
         div.caller-left {
             strong { (STOPPED) }
-            @if let Some(held) = held { span { (left_answers(access, held)) } }
+            @if let Some(held) = held { span { (left_answer(access, held)) } }
         }
     }
 }

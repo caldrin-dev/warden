@@ -21,9 +21,11 @@ use crate::approver_display::{challenge, display_line, line, show, shown, text};
 /// What the owner reads of every call whose command stopped waiting.
 const STOPPED: &str = "The command that asked stopped waiting.";
 
-/// What the owner reads of the answers to a call that is shown whole.
-const ANSWERS: &str = "Approve once: the same call goes through one time if this session tries again \
-                       within 10 minutes. Deny or ignore: it asks again.";
+/// What the owner reads of an approval of a call that is shown whole.
+const ANSWERS: &str = "Approve once: the same call goes through one time if this session tries again within 10 minutes.";
+
+/// What the details say of the other answers.
+const ASKS_AGAIN: &str = "it asks you again if this session tries again.";
 
 /// What the details of a call that waits say of what an approval becomes.
 const CARRIES_OVER: &str = "If the command that asked stops waiting before the call is sent, your \
@@ -89,13 +91,16 @@ async fn the_page_says_that_the_command_left_and_what_each_answer_does() {
     assert_eq!(details.matches(CARRIES_OVER).count(), 1, "{details}");
 
     abandon(&broker, &launch, &call.operation).await;
-    let (view, details) = page_of(&broker, &call).await;
-    // Under the question, before all that is said of the call itself.
-
-    let before_call = view.split_once("Read-only").unwrap().0;
+    let (view, after) = page_of(&broker, &call).await;
+    assert!(!view.contains(STOPPED), "{view}");
+    // Right above the buttons, as it says what they do.
+    let (details, decision) = after.split_once("</details>").unwrap();
+    let (before_buttons, _) = decision.split_once("<button").unwrap();
     for said in [STOPPED, ANSWERS] {
-        assert_eq!(before_call.matches(said).count(), 1, "{said}: {view}");
+        assert_eq!(before_buttons.matches(said).count(), 1, "{said}: {after}");
+        assert!(!details.contains(said), "{said}: {details}");
     }
+    assert_eq!(details.matches(ASKS_AGAIN).count(), 1, "{details}");
     assert!(!details.contains(CARRIES_OVER), "{details}");
 }
 
@@ -169,13 +174,14 @@ async fn an_answer_to_a_left_call_that_is_not_shown_whole_does_nothing_and_says_
     let (_, details) = page_of(&broker, &call).await;
     assert!(!details.contains("counts for 10 minutes"), "{details}");
     abandon(&broker, &launch, &call.operation).await;
-    let (view, _) = page_of(&broker, &call).await;
-    let nothing = "Approving once does nothing now, as a part of this is not shown to you. If this \
-                   session tries again, it asks again.";
-    for said in [STOPPED, nothing] {
-        assert_eq!(view.matches(said).count(), 1, "{said}: {view}");
+    let (view, after) = page_of(&broker, &call).await;
+    let nothing = "Approve once does nothing now: a part of this is not shown.";
+    let whatever = format!("Whatever you answer, {ASKS_AGAIN}");
+    for said in [STOPPED, nothing, &whatever] {
+        assert_eq!(after.matches(said).count(), 1, "{said}: {after}");
     }
     assert!(!view.contains("10 minutes"), "{view}");
+    assert!(!after.contains("10 minutes"), "{after}");
     let answer = broker.approve(&call.link, Window::M15).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     assert_eq!(

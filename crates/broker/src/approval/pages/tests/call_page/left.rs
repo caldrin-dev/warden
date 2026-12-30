@@ -31,6 +31,11 @@ fn incident() -> PendingView {
     view(modifies)
 }
 
+fn signed() -> PendingView {
+    let [signed, ..] = commit::calls();
+    view(signed)
+}
+
 /// Access with the pass of `answered`, which covers something if it `stands`.
 fn access(answered: PendingView, stands: bool) -> Html {
     let Access::Call(access) = answered.request.access else {
@@ -96,6 +101,12 @@ pub(in crate::approval::pages::tests) fn pages() -> Vec<(&'static str, Html)> {
     let unshown = || left(view(service::unshown()));
     vec![
         ("approve-app-call-left-ssh", page_of(&left(restart()))),
+        // Two lines on the smallest phone.
+        (
+            "approve-app-call-left-ssh-input",
+            page_of(&left(view(ssh::with_input()))),
+        ),
+        ("approve-app-call-left-commit", page_of(&left(signed()))),
         ("approve-app-call-left-service", page_of(&left(incident()))),
         (
             "approve-app-call-left-push",
@@ -114,7 +125,6 @@ pub(in crate::approval::pages::tests) fn pages() -> Vec<(&'static str, Html)> {
 /// Each kind of call has its own words for what an approval lets through, on every page alike.
 #[test]
 fn every_page_says_what_an_approval_of_a_left_call_lets_through() {
-    let [signed, ..] = commit::calls();
     for (call, does, done) in [
         (
             view(push("topic/a", OLD)),
@@ -124,25 +134,32 @@ fn every_page_says_what_an_approval_of_a_left_call_lets_through() {
         (incident(), "the same call goes through", "the call is sent"),
         (restart(), "the same command runs", "the command runs"),
         (
-            view(signed),
+            signed(),
             "the same commit is signed",
             "the commit is signed",
         ),
     ] {
         let answers = format!(
-            "Approve once: {does} one time if this session tries again within 10 minutes. Deny or \
-             ignore: it asks again."
+            "<span>Approve once: {does} one time if this session tries again within 10 \
+             minutes.</span>"
         );
+        let refused = "If you deny or ignore this, it asks you again if this session tries again.";
         let later = format!(
             "If the command that asked stops waiting before {done}, your approval counts for 10 \
              minutes: {does} one time if this session tries again."
         );
         let before = page_of(&call).into_string();
         assert!(before.contains(&later) && !before.contains(&answers));
+        assert!(!before.contains(refused), "{before}");
         let call = left(call);
         let after = page_of(&call).into_string();
         assert!(after.contains(&answers) && !after.contains(&later));
-        assert!(waiting(call.clone()).into_string().contains(&answers));
+        for page in [after, waiting(call.clone()).into_string()] {
+            assert!(page.contains(&answers), "{page}");
+            let (_, details) = page.split_once("<details").unwrap();
+            assert_eq!(details.matches(refused).count(), 1, "{page}");
+            assert_eq!(page.matches(refused).count(), 1, "{page}");
+        }
         let on_access = format!("If this session tries again, {does} one time without asking you.");
         let access = access(call, true).into_string();
         assert!(access.contains(&on_access), "{access}");

@@ -52,6 +52,10 @@ can approve, which takes JavaScript, something of the next one shows. Where it o
 does not start above the screen. The run fails if no review of a rule opens pinned at PINS_AT in text of the
 usual size.
 
+The page of a call whose command stopped waiting says so, and what an approval does then, right above the
+buttons, and shows all of it if it shows any of them. At LEFT_PINS_AT it is pinned if the page of the same call
+that waits is. The run fails if it found no such page of a pinned call.
+
 Once an end date is typed, the button that approves is off, the message that says why is in view, and the field and
 the button that reviews the date can be brought above the panel.
 """
@@ -240,25 +244,39 @@ COMMAND_KINDS = ("without input", "with its input shown", "with its input not sh
 
 
 # What is wrong with what the page of a launcher's call says once its command stopped waiting, or null on
-# any other page. It says what the buttons do, so all of it is in view as the page opens, right under the
-# title, and it names nothing. In large text it may start lower, if the buttons come after it.
-LEFT = """(large) => {
-  if (!document.getElementById("approve")) return null;
+# any other page. It says what the buttons do, so it is read before them: it comes before them on the page
+# and ends above them. All of it is in view as the page opens if anything of a button is, and it is right above
+# them, so that it is on the way to them if the page has to be scrolled there. It names nothing.
+LEFT = """() => {
+  const approve = document.getElementById("approve");
+  if (!approve) return null;
   const line = document.querySelector("#approval .caller-left");
   if (!line) return null;
   const wrong = [];
-  if (line.previousElementSibling?.tagName !== "H1") wrong.push("what says that the command left is not right under the title");
   if (/[0-9a-f]{12}/.test(line.innerText)) wrong.push("what says that the command left has an identifier");
   const box = line.getBoundingClientRect();
-  const panel = document.getElementById("approval").lastElementChild;
+  const buttons = [...document.querySelectorAll("#deny, #approve, #set-up-rule")];
+  if (!buttons.every((button) => line.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING
+      && button.getBoundingClientRect().top >= box.bottom)) {
+    wrong.push("what says that the command left is not above the buttons");
+  }
+  const shows = (button) => {
+    const at = button.getBoundingClientRect();
+    return at.bottom > 0 && at.top < innerHeight;
+  };
   const inView = [0, 0.5, 1].every((y) => {
     const at = document.elementFromPoint(box.left + box.width * 0.1, box.top + 1 + (box.height - 2) * y);
     return at !== null && line.contains(at);
   });
-  const passed = large && getComputedStyle(panel).position !== "sticky" && panel.getBoundingClientRect().top >= box.bottom;
-  if (!inView && !passed) wrong.push("what says that the command left is out of sight");
+  if (buttons.some(shows) && !inView) wrong.push("a button is in view, and what says that the command left is not");
+  if (!line.nextElementSibling?.contains(approve)) wrong.push("what says that the command left is not right above the buttons");
   return wrong;
 }"""
+
+# The size of screen at which that line takes no page its pinned panel, in the usual text: where the page of a
+# call that waits is pinned, that of the same call is once its command left. The two have the same name but for
+# "left-".
+LEFT_PINS_AT = (320, 568)
 
 
 # Which commit the page of a signature is of, and what is wrong with what it shows as it opens, or null on
@@ -521,6 +539,7 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=pages))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     failed, checked, launcher_calls, left_calls, pinned, pinned_rules = 0, 0, 0, 0, 0, 0
+    pinned_left = 0
     of_git = dict.fromkeys(GIT_KINDS, 0)
     of_service = dict.fromkeys(SERVICE_KINDS, 0)
     of_command = dict.fromkeys(COMMAND_KINDS, 0)
@@ -543,6 +562,7 @@ def main():
                         if styles:
                             context.route("**/*.css", styles)
                         page = context.new_page()
+                        pinned_names = set()
                         for name in names:
                             page.goto(f"http://127.0.0.1:{server.server_port}/{name}.html")
                             unsaid = page.evaluate(UNSAID)
@@ -562,7 +582,7 @@ def main():
                             if command is not None:
                                 of_command[command["kind"]] += 1
                                 unseen += command["wrong"]
-                            left = page.evaluate(LEFT, text == "large")
+                            left = page.evaluate(LEFT)
                             left_calls += left is not None
                             unseen += left or []
                             commit = page.evaluate(COMMIT, text == "large")
@@ -582,11 +602,22 @@ def main():
                             cut = page.evaluate(CUT) if unsaid is not None else None
                             pinned += cut is not None
                             unseen += cut or []
+                            if cut is not None:
+                                pinned_names.add(name)
                             checked += 1
                             if unseen:
                                 failed += 1
                                 print(f"FAILED: {name} at {width}x{height}, {mode}, {text} text: {unseen}")
                         context.close()
+                        if text == "usual" and (width, height) == LEFT_PINS_AT:
+                            for name in names:
+                                if "-left-" not in name or name.replace("-left-", "-") not in pinned_names:
+                                    continue
+                                pinned_left += 1
+                                if name not in pinned_names:
+                                    failed += 1
+                                    print(f"FAILED: {name} at {width}x{height}, {mode}: it is not pinned, "
+                                          "and the page of the same call that waits is")
         finally:
             browser.close()
             server.shutdown()
@@ -621,7 +652,9 @@ def main():
     kinds = [*of_git.values(), *of_service.values(), *of_command.values(), *of_commit.values(), *of_rule.values()]
     if not left_calls:
         print("FAILED: found no page of a call whose command stopped waiting to check")
-    all_found = checked and launcher_calls and left_calls and pinned and pinned_rules and all(kinds)
+    if not pinned_left:
+        print(f"FAILED: found no call to compare at {LEFT_PINS_AT[0]}x{LEFT_PINS_AT[1]} with the same one once its command left")
+    all_found = checked and launcher_calls and left_calls and pinned_left and pinned and pinned_rules and all(kinds)
     return 1 if failed or not all_found else 0
 
 
