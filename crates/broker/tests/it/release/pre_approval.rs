@@ -9,11 +9,13 @@ use warden_broker::policy::{ReleaseAppKey, ReleaseSigningKey};
 use warden_broker::requests::ReleasePolicy;
 use warden_broker::testkit::github_app::RSA2048_PKCS8;
 use warden_broker::testkit::{CapturingNotifier, TestBroker};
+use warden_broker_proto::permissions::Answer;
 use warden_broker_proto::{
     AutomaticApproval, CreateRequest, CreatedResponse, GrantAccess, GrantView, Id, Window,
 };
 
 use super::{HEAD, Harness, MANIFEST, NOW, PARENT, REPO, SIDE, Shape, TAG, harness, repo};
+use crate::common::ahead::{PATH, answer, need, put_rules_in, stored};
 use crate::common::automatic::{
     AGENT, Credential, change_agent_key, create, enable, revoke, submit,
 };
@@ -549,4 +551,98 @@ async fn a_failed_notification_does_not_stop_the_release() {
     let target = json!({"repository": REPO, "tag": TAG});
     let tagged = key.post(&h.broker, "/v1/release/tag", &target).await;
     assert_eq!(tagged.status, StatusCode::OK, "{}", tagged.body);
+}
+
+/// What a check says of releasing `tag` at `commit` for `secs`.
+async fn check(h: &Harness, key: &PrivateKey, tag: &str, commit: &str, secs: i64) -> Answer {
+    let access = serde_json::to_value(ask(tag, commit).access).unwrap();
+    answer(&key.post(&h.broker, PATH, &need(&access, secs)).await)
+}
+
+fn allowed_until(until: i64) -> Answer {
+    Answer::Allowed { until: Some(until) }
+}
+
+#[tokio::test]
+async fn check_agrees_with_the_rule() {
+    let (h, key) = ready().await;
+    pre_approve(&h, 1, NOW + 7 * DAY).await;
+    let before = stored(&h.broker).await;
+    assert_eq!(
+        check(&h, &key, TAG, HEAD, DAY).await,
+        allowed_until(NOW + 7 * DAY)
+    );
+    assert_eq!(
+        check(&h, &key, TAG, HEAD, 8 * DAY).await,
+        Answer::NeedsApproval
+    );
+    assert_eq!(stored(&h.broker).await, before);
+
+    let grant = granted(&h, &key, TAG, HEAD).await;
+    assert_eq!(
+        check(&h, &key, TAG, HEAD, DAY).await,
+        allowed_until(NOW + DAY)
+    );
+    assert_eq!(
+        check(&h, &key, "v1.2.4", HEAD, DAY).await,
+        Answer::NeedsApproval
+    );
+    revoke(&h.broker, &key, &grant.grant_id).await;
+    assert_eq!(check(&h, &key, TAG, HEAD, DAY).await, Answer::NeedsApproval);
+}
+
+#[tokio::test]
+async fn check_knows_which_releases_the_rule_gave() {
+    let (h, key) = ready().await;
+    pre_approve(&h, 2, NOW + 7 * DAY).await;
+    let ruled = allowed_until(NOW + 7 * DAY);
+    let grant = granted(&h, &key, TAG, PARENT).await;
+    // Only the owner replaces a live grant for the tag.
+    assert_eq!(check(&h, &key, TAG, HEAD, DAY).await, Answer::NeedsApproval);
+    revoke(&h.broker, &key, &grant.grant_id).await;
+    assert_eq!(
+        check(&h, &key, TAG, PARENT, DAY).await,
+        Answer::NeedsApproval
+    );
+    assert_eq!(check(&h, &key, TAG, HEAD, DAY).await, ruled);
+    assert_eq!(check(&h, &key, "v1.2.4", PARENT, DAY).await, ruled);
+    put_rules_in(&h.broker, "paused").await;
+    assert_eq!(
+        check(&h, &key, "v1.2.4", PARENT, DAY).await,
+        Answer::NeedsApproval
+    );
+}
+
+#[tokio::test]
+async fn check_answers_from_the_rule_when_an_exact_rule_ends_too_soon() {
+    let (h, key) = ready().await;
+    let (_, exact) = enable(&h.broker, &key, &ask(TAG, HEAD)).await;
+    let live: Id = sqlx::query_scalar::<_, String>("SELECT id FROM grants")
+        .fetch_one(&h.broker.state().pool)
+        .await
+        .unwrap()
+        .parse()
+        .unwrap();
+    revoke(&h.broker, &key, &live).await;
+    let pool = &h.broker.state().pool;
+    let scope: String =
+        sqlx::query_scalar("SELECT scope FROM automatic_rule_versions WHERE rule_id = $1")
+            .bind(exact.as_str())
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let mut scope: Value = serde_json::from_str(&scope).unwrap();
+    scope["expires_at"] = (NOW + 3600).into();
+    add_version(&h, &exact, 2, &scope.to_string()).await;
+    sqlx::query("UPDATE automatic_rules SET revision = 2")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(check(&h, &key, TAG, HEAD, DAY).await, Answer::NeedsApproval);
+
+    pre_approve(&h, 1, NOW + 7 * DAY).await;
+    assert_eq!(
+        check(&h, &key, TAG, HEAD, DAY).await,
+        allowed_until(NOW + 7 * DAY)
+    );
 }

@@ -138,6 +138,13 @@ impl Requests {
                 ) => Answer::Impossible {
                     reason: refusal.to_string(),
                 },
+                // Here and not in `check_need`, which also spares a set its request: a release
+                // that this rule approves takes one of its count, so the set must make it.
+                Ok(Answer::NeedsApproval) => {
+                    let end = must_last_until(self.clock.now(), need.secs);
+                    let rule = self.releases_ahead(agent, key, &need.access, end);
+                    rule.await?.unwrap_or(Answer::NeedsApproval)
+                }
                 answer => answer?,
             };
             answers.push(answer);

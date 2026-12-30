@@ -3,10 +3,11 @@
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
+use warden_broker_proto::permissions::Answer;
 use warden_broker_proto::release::{CommitId, ReleaseCount, ReleaseGrant, RepoName};
 use warden_broker_proto::{Access, AgentName, CreateRequest, Id, Window};
 
-use super::{ENABLED, NEEDS_REVIEW, PAUSED, Rule};
+use super::{ENABLED, NEEDS_REVIEW, PAUSED, Rule, RuleTarget};
 use crate::notify::Doorbell;
 use crate::policy::{ManifestSpec, ReleaseAppKey, ReleaseSigningKey};
 use crate::requests::github_permissions::extras_slot;
@@ -215,6 +216,47 @@ impl Requests {
         };
         let rule = self.rule_in_slot(agent, slot_of(repository)).await?;
         Ok(rule.filter(|rule| rule.scope.is_usable(key, self.clock.now())))
+    }
+
+    /// What the rule for the releases of its repository answers for `access`: it allows a
+    /// release that it would give a grant now, if it does not end before `end`.
+    ///
+    /// Only the database is read. Whether the commit is on the default branch and whether the
+    /// release policy changed since the owner saw it are found out by the real request, as for
+    /// every rule, which then asks the owner.
+    ///
+    /// # Errors
+    /// Storage failures, and a rule, a live grant or a count that cannot be read.
+    pub(in crate::requests) async fn releases_ahead(
+        &self,
+        agent: &AgentName,
+        key: &str,
+        access: &Access,
+        end: i64,
+    ) -> Result<Option<Answer>, RequestError> {
+        let Access::Release {
+            repository,
+            tag,
+            commit,
+        } = access
+        else {
+            return Ok(None);
+        };
+        let Some(rule) = self.releases_rule(agent, key, access).await? else {
+            return Ok(None);
+        };
+        let RuleTarget::Releases(releases) = &rule.scope.target else {
+            return Ok(None);
+        };
+        // Only the owner replaces a live grant for the tag.
+        if self.active_release(agent, repository, tag).await?.is_some() {
+            return Ok(None);
+        }
+        let slot = release::slot(agent, repository, tag);
+        let taken = Taken::new(slot, commit.clone(), releases.count);
+        let mut conn = self.pool.acquire().await?;
+        let left = left_after(&mut conn, &rule.id, rule.revision, &taken).await?;
+        Ok(left.and_then(|_| rule.scope.answer_until(end)))
     }
 
     /// Why the rule for releases of this repository, if there is one in any state but removed, did

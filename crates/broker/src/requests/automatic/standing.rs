@@ -20,7 +20,7 @@ pub(super) const NOT_ENROLLED: &str = "this agent is not enrolled for launches o
 impl RuleScope {
     /// The answer of a rule that approves, if it does not end before `end`. Each grant that it
     /// gives can be shorter: the next request is approved in the same way.
-    fn answer_until(&self, end: i64) -> Option<Answer> {
+    pub(super) fn answer_until(&self, end: i64) -> Option<Answer> {
         let until = self.expires_at;
         until
             .is_none_or(|until| until >= end)
