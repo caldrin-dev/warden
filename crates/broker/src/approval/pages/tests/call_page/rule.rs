@@ -9,14 +9,19 @@ use warden_broker_proto::operation::Digest;
 
 use super::super::super::approve::TOKEN;
 use super::super::super::automatic;
-use super::super::super::call_rule::{ForCall, not_possible};
+use super::super::super::call_rule::{ForCall, end_is_over, not_possible};
 use super::{
-    BODY, FETCH_UNSEEN, MUTATION, NOW, OLD, PUSH_REFS_ONLY, PUSH_UNSEEN, PendingView, Shown,
-    commit, escaped, github, issue, lines_of, page_of, push, service, ssh, view,
+    BODY, FETCH_UNSEEN, MUTATION, NOW, OLD, PUSH_REFS_ONLY, PUSH_UNSEEN, PendingView,
+    REPOSITORY_ID, Shown, commit, escaped, github, issue, lines_of, long_branch, page_of, push,
+    service, ssh, view, view_of,
 };
 use crate::requests::automatic::{
-    BoundKey, Eligibility, Rule, RulePlan, RuleTarget, RuleVersion, page_fixture,
+    BoundKey, CallPermission, Eligibility, ReachKind, Rule, RulePlan, RuleTarget, RuleVersion,
+    page_fixture,
 };
+
+/// How far a rule can reach, the narrowest first.
+const REACHES: [&str; 4] = ["session", "repository", "project", "all_sessions"];
 
 /// The plan of a rule for the call of `view` that reaches as far as `reach`.
 fn plan(view: &PendingView, reach: &str) -> RulePlan {
@@ -125,31 +130,159 @@ fn renewed() -> Html {
     review_of(&view, &until.replacing(old, None))
 }
 
-pub(in super::super) fn pages() -> Vec<(&'static str, Html)> {
-    let [_, send, _] = service::calls();
-    let [sign, ..] = commit::calls();
-    vec![
-        ("automatic-call-read", review(read_pulls(), "project")),
-        (
+/// Every reach of a call of each kind, by the name of its page. The list for a push has the reviews of
+/// the push.
+fn reviews() -> Vec<(&'static str, Html)> {
+    let names = [
+        [
+            "automatic-call-read-session",
+            "automatic-call-read-repository",
+            "automatic-call-read",
+            "automatic-call-read-all",
+        ],
+        [
             "automatic-call-change",
-            review(issue(Shown::of(BODY.as_bytes())), "session"),
-        ),
-        ("automatic-call-fetch", review(Call::Fetch {}, "repository")),
-        (
-            "automatic-call-push",
-            review(push("topic/a", OLD), "repository"),
-        ),
-        ("automatic-call-service", review(send, "session")),
-        ("automatic-call-ssh", review(restart(), "session")),
-        ("automatic-call-ssh-all", review(restart(), "all_sessions")),
-        ("automatic-call-ssh-renewed", renewed()),
-        ("automatic-call-commit", review(sign, "repository")),
-        ("automatic-call-unshown", not_possible(TOKEN)),
-        (
-            "automatic-call-list",
-            automatic::page(&listed(), &[], None, NOW, None),
-        ),
+            "automatic-call-change-repository",
+            "automatic-call-change-project",
+            "automatic-call-change-all",
+        ],
+        [
+            "automatic-call-fetch-session",
+            "automatic-call-fetch",
+            "automatic-call-fetch-project",
+            "automatic-call-fetch-all",
+        ],
+        ["automatic-call-push-session", "automatic-call-push", "", ""],
+        [
+            "automatic-call-service",
+            "automatic-call-service-repository",
+            "automatic-call-service-project",
+            "automatic-call-service-all",
+        ],
+        [
+            "automatic-call-ssh",
+            "automatic-call-ssh-repository",
+            "automatic-call-ssh-project",
+            "automatic-call-ssh-all",
+        ],
+        [
+            "automatic-call-commit-session",
+            "automatic-call-commit",
+            "automatic-call-commit-project",
+            "automatic-call-commit-all",
+        ],
+    ];
+    let calls = calls().into_iter().filter(|(kind, _)| *kind != "push-refs");
+    let mut pages = Vec::new();
+    for (names, (_, call)) in names.into_iter().zip(calls) {
+        for (name, reach) in names.into_iter().zip(REACHES) {
+            if !name.is_empty() {
+                pages.push((name, review(call.clone(), reach)));
+            }
+        }
+    }
+    pages
+}
+
+/// `call` where everything that its launcher and its project name is as long as it can be.
+fn long(call: Call) -> PendingView {
+    let repository = format!(
+        "{}/{}",
+        &"example-".repeat(5)[..39],
+        &"long-service-name-".repeat(6)[..100]
+    );
+    let project = "long-project-".repeat(5)[..64].parse().unwrap();
+    let session = "long-session-".repeat(5)[..64].parse().unwrap();
+    view_of(call, &repository, project, session)
+}
+
+/// Calls with long names of their own: of a push, of a service and on a host.
+fn long_calls() -> [PendingView; 3] {
+    let path = format!("/v1/{}", "generated-directory/".repeat(20));
+    let service = Call::Api {
+        service: "long-service-name-".repeat(2)[..32].parse().unwrap(),
+        method: "POST".to_owned(),
+        path,
+        query: String::new(),
+        headers: Vec::new(),
+        body: Shown::of(b"{}"),
+    };
+    [
+        long(push(&long_branch(), OLD)),
+        long(service),
+        long(ssh::longest()),
     ]
+}
+
+/// The plan of a rule for `view`, one of [`long_calls`]. A push has a long prefix too.
+fn long_plan(view: &PendingView, reach: &str) -> RulePlan {
+    let mut plan = plan(view, reach);
+    if let RuleTarget::Call(covers) = &mut plan.scopes[0].target
+        && let CallPermission::Push { prefixes } = &mut covers.permission
+    {
+        *prefixes = vec![
+            format!("topic/{}", "generated-branch/".repeat(8)),
+            "fix/".to_owned(),
+        ];
+    }
+    plan
+}
+
+fn long_reviews() -> Vec<(&'static str, Html)> {
+    let [push, service, command] = long_calls();
+    let of = |view, reach| review_of(view, &long_plan(view, reach));
+    vec![
+        ("automatic-call-push-long", of(&push, "repository")),
+        ("automatic-call-service-long", of(&service, "session")),
+        ("automatic-call-ssh-long", of(&command, "session")),
+        ("automatic-call-ssh-project-long", of(&command, "project")),
+    ]
+}
+
+/// A list of `rules` alone.
+fn list(rules: &[Rule]) -> Html {
+    automatic::page(rules, &[], None, NOW, None)
+}
+
+/// A rule that is on for a call of each kind.
+fn each_kind() -> Vec<Rule> {
+    let calls = calls().into_iter().filter(|(kind, _)| *kind != "push-refs");
+    calls
+        .map(|(_, call)| saved(call, "repository", BoundKey::Live))
+        .collect()
+}
+
+/// Rules with the longest names, for a session, a repository and a project.
+fn long_rules() -> Vec<Rule> {
+    let reaches = ["session", "repository", "project"];
+    let labels = ["long-session-", "long-project-", "long-project-"];
+    let calls = long_calls().into_iter().rev();
+    let rules = calls
+        .zip(reaches)
+        .zip(labels)
+        .map(|((view, reach), label)| {
+            let mut rule = page_fixture().0;
+            rule.scope = long_plan(&view, reach).scopes.remove(0);
+            rule.label = Some(label.repeat(5)[..64].to_owned());
+            rule
+        });
+    rules.collect()
+}
+
+pub(in super::super) fn pages() -> Vec<(&'static str, Html)> {
+    let mut pages = reviews();
+    pages.extend(long_reviews());
+    let session = Some(ReachKind::Session);
+    pages.extend([
+        ("automatic-call-ssh-renewed", renewed()),
+        ("automatic-call-unshown", not_possible(TOKEN)),
+        ("automatic-call-over", end_is_over(TOKEN, session)),
+        ("automatic-call-list", list(&listed())),
+        ("automatic-call-list-paused", list(&listed()[2..3])),
+        ("automatic-call-list-kinds", list(&each_kind())),
+        ("automatic-call-list-long", list(&long_rules())),
+    ]);
+    pages
 }
 
 /// What is in view before the owner opens anything, without the details.
@@ -323,13 +456,26 @@ fn a_review_asks_warns_and_has_the_call_that_it_approves() {
 #[test]
 fn no_identifier_is_in_view() {
     for (name, call) in calls() {
-        for reach in ["session", "repository"] {
+        let is_on_github = !["service", "ssh", "commit"].contains(&name);
+        for reach in REACHES {
+            // A push stays in its repository.
+            let is_of_one = ["session", "repository"].contains(&reach);
+            if name.starts_with("push") && !is_of_one {
+                continue;
+            }
             let page = review(call.clone(), reach).into_string();
             let seen = in_view(&page);
             for id in 30..=35 {
                 let id = format!("{id:032x}");
                 assert!(!seen.contains(&id), "{name}: {id}: {seen}");
             }
+            // Nor the one by which GitHub knows the repository.
+            assert_eq!(
+                page.contains(&REPOSITORY_ID.to_string()),
+                is_on_github && is_of_one,
+                "{name}: {page}"
+            );
+            assert!(!seen.contains(&REPOSITORY_ID.to_string()), "{name}: {seen}");
             assert!(!seen.contains("Technical details"), "{name}: {seen}");
             assert!(!seen.contains("SHA256:"), "{name}: {seen}");
             assert!(!seen.contains("SHA-256"), "{name}: {seen}");
@@ -360,7 +506,7 @@ fn the_rule_names_whose_calls_it_covers() {
         (
             "repository",
             "in any session of this project that works on example/service.",
-            None,
+            Some(project),
         ),
         (
             "project",
@@ -415,8 +561,9 @@ fn each_reach_on_offer_is_a_link_to_its_own_review() {
                 let end = end.map_or_else(String::new, |end| format!("&amp;expires_at={end}"));
                 for (i, (reach, said)) in names.iter().enumerate() {
                     let row = "<span class=\"radio\"></span>";
-                    let link =
-                        format!("<a class=\"choice\" href=\"?reach={reach}{end}\">{row}{said}</a>");
+                    let link = format!(
+                        "<a class=\"choice\" href=\"?reach={reach}{end}#chosen\">{row}{said}</a>"
+                    );
                     let is_link = i < on_offer && reach != chosen;
                     assert_eq!(page.contains(&link), is_link, "{name}: {link}: {page}");
                     let row = format!(
@@ -426,7 +573,7 @@ fn each_reach_on_offer_is_a_link_to_its_own_review() {
                     assert_eq!(page.contains(&row), reach == chosen, "{name}: {page}");
                 }
                 // An end can be taken away again.
-                let endless = format!("href=\"?reach={chosen}\">No end date</a>");
+                let endless = format!("href=\"?reach={chosen}#chosen\">No end date</a>");
                 assert_eq!(page.contains(&endless), !end.is_empty(), "{name}: {page}");
                 assert_eq!(page.matches("aria-current=\"true\"").count(), 1, "{page}");
                 let kept = format!("<input type=\"hidden\" name=\"reach\" value=\"{chosen}\">");
@@ -442,7 +589,8 @@ fn a_renewed_rule_says_what_it_replaces_and_when_it_ends() {
     let replaced = "This replaces the rule that you saved for the same calls before";
     assert_eq!(page.matches(replaced).count(), 1, "{page}");
     assert!(in_view(&page).contains(replaced), "{page}");
-    assert!(page.contains("Ends <strong>20"), "{page}");
+    let end = "Ends <strong>16 Jan 2027, 08:00 UTC</strong>";
+    assert!(page.contains(end), "{page}");
     let first = review(restart(), "session").into_string();
     assert!(!first.contains("This replaces"), "{first}");
     assert!(
@@ -500,6 +648,7 @@ fn listed() -> Vec<Rule> {
     on_host.label = Some("Fix <the> build".to_owned());
     let mut pushes = saved(push("topic/a", OLD), "repository", BoundKey::Live);
     pushes.scope.expires_at = Some(NOW + 86_400);
+    pushes.label = Some("service".to_owned());
     let mut reads = saved(read_pulls(), "project", BoundKey::Live);
     reads.state = "paused".to_owned();
     let signs = saved(calls().remove(7).1, "all_sessions", BoundKey::Revoked);
@@ -514,18 +663,19 @@ fn a_card_says_what_goes_on_and_offers_only_what_stops_it() {
                    (from the launcher)</p>";
     let danger = "<span>Can do all that deploy can do there.</span></strong> You do not see the \
                   commands.</p>";
-    let again = "It is off. To use it again, choose Always approve… the next time Warden asks you.";
+    let again = "It is off. To use it again, choose Always approve… on the next call of this kind, \
+                     and choose the same reach.";
     let cards = [
         (
-            "Run any command on build-host as deploy",
+            "Run any command on <bdi class=\"name\">build-host</bdi> as <bdi class=\"name\">deploy</bdi>",
             vec![session, danger, " · Until you remove it", ">Pause<"],
             vec![again, "class=\"chip\""],
         ),
         (
-            "Push to topic/ branches",
+            "Push to <bdi class=\"name\">topic/</bdi> branches",
             vec![
-                "<p>Any session on example/service</p>",
-                " · Until 20",
+                "<p>Any session of the project <bdi class=\"said\">service</bdi> (from the launcher) on example/service</p>",
+                " · Until 16 Jan 2027, 08:00 UTC",
                 ">Pause<",
             ],
             vec![again, "danger-note", "class=\"chip\""],
@@ -569,7 +719,7 @@ fn a_card_says_what_goes_on_and_offers_only_what_stops_it() {
 /// project and the session tell two with one label apart.
 #[test]
 fn the_details_of_a_rule_tell_apart_what_has_the_same_name() {
-    let repository = "<p class=\"detail\">example/service · ID 1001</p>";
+    let repository = &format!("<p class=\"detail\">example/service · ID {REPOSITORY_ID}</p>");
     let project = format!("Project ID <code>{:032x}</code>", 31);
     let session = format!("Session ID (from the launcher) <code>{:032x}</code>", 32);
     let named = "<p class=\"detail\">example/service</p>";
@@ -589,6 +739,32 @@ fn the_details_of_a_rule_tell_apart_what_has_the_same_name() {
             let found = [repository, &project, &session, named].map(|part| own.contains(part));
             assert_eq!(found, expected, "{reach}: {own}");
         }
+    }
+}
+
+/// The passkey approves the call too, which is said beside the button. Every review opens at the end
+/// of what its reach says, and one with an end that has passed leads back to one without.
+#[test]
+fn a_review_says_what_else_is_approved_and_opens_at_its_reach() {
+    let beside = "<p class=\"detail\">This also approves the call that is waiting.</p>\
+                  <div class=\"btns\">";
+    for (name, call) in calls() {
+        let page = review(call, "session").into_string();
+        assert!(in_view(&page).contains(beside), "{name}: {page}");
+        assert!(
+            page.contains("</div><span id=\"chosen\"></span><a "),
+            "{name}: {page}"
+        );
+        assert!(page.contains("action=\"#chosen\""), "{name}: {page}");
+    }
+    let call = format!("/approve/{TOKEN}");
+    let review = format!("{call}/automatic?reach=session#chosen");
+    for (reach, back) in [(Some(ReachKind::Session), &review), (None, &call)] {
+        let page = end_is_over(TOKEN, reach).into_string();
+        assert!(
+            page.contains(&format!("href=\"{back}\">Back</a>")),
+            "{page}"
+        );
     }
 }
 

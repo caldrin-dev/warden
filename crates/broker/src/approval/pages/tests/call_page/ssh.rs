@@ -37,7 +37,7 @@ fn restart(stdin: Shown) -> Call {
 }
 
 /// A command of 32 KiB, for the longest names of a target and of a user.
-fn longest() -> Call {
+pub(super) fn longest() -> Call {
     let mut command = "systemctl restart app && ".repeat(1_400);
     command.truncate(32 * 1024);
     Call::Ssh {

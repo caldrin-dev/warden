@@ -11,8 +11,8 @@ use super::{
 };
 use crate::api::launch::AppCall;
 use crate::launcher::words::{
-    FROM_LAUNCHER, NO_RULE_UNSHOWN, RuleNote, UNTIL_REMOVED, approves_now, reach_name, rule_does,
-    rule_lets, rule_limits, rule_note, whose,
+    ALSO_APPROVES, CHOOSE_LATER, END_IS_OVER, FROM_LAUNCHER, NO_RULE_UNSHOWN, RuleNote,
+    UNTIL_REMOVED, approves_now, reach_name, rule_does, rule_lets, rule_limits, rule_note, whose,
 };
 use crate::requests::automatic::{
     CallReach, CallScope, ReachKind, RulePlan, RuleScope, RuleTarget, offered,
@@ -20,6 +20,9 @@ use crate::requests::automatic::{
 use crate::requests::{Destination, PendingView};
 
 const TITLE: &str = "Review automatic approval";
+
+/// Opens a review at the end of what its chosen reach says.
+const CHOSEN: &str = "#chosen";
 
 /// A call that waits, and the rule that its approval would save.
 pub(in crate::approval) struct ForCall<'a> {
@@ -86,6 +89,7 @@ impl<'a> ForCall<'a> {
                         span { "Fingerprint · match with the app" }
                         code.fingerprint { (view.fingerprint.words()) }
                     }
+                    p.detail { (ALSO_APPROVES) }
                     div.btns {
                         a.btn.ghost href=(format!("/approve/{token}")) { "Back" }
                         button.btn.approve #enable-rule type="button" data-input=(input) data-digest=(digest)
@@ -117,11 +121,13 @@ impl<'a> ForCall<'a> {
                             }
                         }
                     } @else {
-                        a.choice href=(format!("?reach={}{until}", reach.as_str())) {
+                        a.choice href=(format!("?reach={}{until}{CHOSEN}", reach.as_str())) {
                             span.radio {}
                             (reach_name(*reach))
                         }
                     }
+                    // Where the page opens, so that nothing above it is under the pinned buttons.
+                    @if *reach == chosen { span #chosen {} }
                 }
             }
         }
@@ -144,19 +150,17 @@ impl<'a> ForCall<'a> {
                 summary {
                     "Ends "
                     strong {
-                        @if let Some(end) = self.rule.expires_at {
-                            @let (date, time) = super::utc_parts(end);
-                            (date) " " (time)
-                        } @else { (UNTIL_REMOVED) }
+                        @if let Some(end) = self.rule.expires_at { (super::end_date(end)) }
+                        @else { (UNTIL_REMOVED) }
                     }
                 }
-                form.rule-form action="" method="get" {
+                form.rule-form action=(CHOSEN) method="get" {
                     input type="hidden" name="reach" value=(reach);
                     (automatic::limits(Some(self.rule)))
                     button.btn.ghost type="submit" { "Review new end date" }
                 }
                 @if self.rule.expires_at.is_some() {
-                    a.text-link href=(format!("?reach={reach}")) { "No end date" }
+                    a.text-link href=(format!("?reach={reach}{CHOSEN}")) { "No end date" }
                 }
             }
         }
@@ -240,13 +244,26 @@ pub(super) fn danger(what: &str, more: &str) -> Html {
 
 /// In place of the review, for the call behind `token` of which a part is not shown.
 pub(in crate::approval) fn not_possible(token: &str) -> Html {
+    let back = format!("/approve/{token}");
+    instead("No rule for this call", NO_RULE_UNSHOWN, &back)
+}
+
+/// In place of the review of a rule for the call behind `token` that would have ended already. Back
+/// leads to the review without an end date, of the same `reach`.
+pub(in crate::approval) fn end_is_over(token: &str, reach: Option<ReachKind>) -> Html {
+    let call = format!("/approve/{token}");
+    let review = |reach: ReachKind| format!("{call}/automatic?reach={}{CHOSEN}", reach.as_str());
+    let back = reach.map_or_else(|| call.clone(), review);
+    instead(END_IS_OVER, CHOOSE_LATER, &back)
+}
+
+/// A page that says why there is no review here, with the way `back`.
+fn instead(title: &str, why: &str, back: &str) -> Html {
     let content = html! {
-        main.review {
-            h1 { "No rule for this call" }
-            p { (NO_RULE_UNSHOWN) }
-            div.actions {
-                a.btn.ghost href=(format!("/approve/{token}")) { "Back" }
-            }
+        main.review.of-call {
+            h1 { (title) }
+            p { (why) }
+            div.actions { div.btns { a.btn.ghost href=(back) { "Back" } } }
         }
     };
     layout(TITLE, Some(Nav::Automatic), false, &content)

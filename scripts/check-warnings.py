@@ -45,6 +45,10 @@ The review of a rule for a launcher's calls is not wider than the screen, has on
 identifiers and the call that it approves only in its details, which are closed. That of a rule for any
 command shows its red warning without scrolling. In large text the warning may be further down, if the
 buttons are too, after it. The run fails if it found no such page of each kind in RULE_KINDS.
+
+It opens with all that the chosen reach says above the panel with the buttons, in large text too: by itself,
+from the link of a reach, and from there without JavaScript. Where another reach is out of sight on a page that
+can approve, which takes JavaScript, something of the next one shows.
 """
 
 import re
@@ -353,6 +357,47 @@ RULE = """(large) => {
 # What `RULE` has to find at least one page of.
 RULE_KINDS = ("for any command", "for other calls")
 
+# What is wrong with where the review of a rule opens, or null on any other page. All that the chosen reach says
+# is above the panel with the fingerprint and the buttons. While that is pinned, a reach that is under it
+# is not all out of sight: something of the next one shows.
+OPENS = """() => {
+  const review = document.querySelector('main.review.of-call');
+  const row = review?.querySelector('.reach .choice[aria-current="true"]');
+  if (!row) return null;
+  const wrong = [];
+  const range = document.createRange();
+  range.selectNodeContents(row);
+  const lines = [...range.getClientRects()].filter((rect) => rect.width && rect.height);
+  const panel = review.lastElementChild;
+  const fold = panel.getBoundingClientRect().top;
+  const end = Math.max(...lines.map((rect) => rect.bottom));
+  if (end > fold + 0.5) wrong.push(`what the chosen reach says ends ${Math.round(end - fold)} px under the panel`);
+  const isPinned = getComputedStyle(panel).position === 'sticky';
+  if (isPinned && Math.min(...lines.map((rect) => rect.top)) < 0) wrong.push('what the chosen reach says starts above the screen');
+  const shown = Math.min(fold, innerHeight);
+  const next = [...review.querySelectorAll('.reach .choice')].find((each) => each.getBoundingClientRect().bottom > shown);
+  const decides = document.getElementById('enable-rule').checkVisibility();
+  if (decides && next && next.getBoundingClientRect().top + 16 > shown) wrong.push('nothing shows that there is another reach');
+  return wrong;
+}"""
+
+
+def opens_wrong(browser, address, options, styles):
+    """What is wrong with where the review of a rule at `address` opens: by itself, from the link of a
+    reach, and from there without JavaScript, when there is no button that approves."""
+    wrong = []
+    for script, anchor in ((True, ""), (True, "#chosen"), (False, "#chosen")):
+        context = browser.new_context(java_script_enabled=script, **options)
+        if styles:
+            context.route("**/*.css", styles)
+        page = context.new_page()
+        page.goto(address + anchor)
+        found = page.evaluate(OPENS)
+        if found:
+            wrong.append([f"opened {anchor or 'by itself'} {'with' if script else 'without'} JavaScript", *found])
+        context.close()
+    return wrong
+
 
 # The parts of the call of which the pinned panel hides a first line although something of them shows
 # above it, or null on a page without a pinned panel. A part is its label and then its value.
@@ -419,12 +464,15 @@ def main():
             for width, height in SIZES:
                 for mode in ("light", "dark"):
                     for text in ("usual", "large"):
-                        context = browser.new_context(viewport={"width": width, "height": height},
-                                                      color_scheme=mode)
+                        options = {"viewport": {"width": width, "height": height}, "color_scheme": mode}
+                        styles = None
                         if text == "large":
-                            context.route("**/*.css", lambda route: route.fulfill(
-                                content_type="text/css",
-                                body=larger((pages / route.request.url.split("/", 3)[3]).read_text())))
+                            def styles(route):
+                                route.fulfill(content_type="text/css", body=larger(
+                                    (pages / route.request.url.split("/", 3)[3]).read_text()))
+                        context = browser.new_context(**options)
+                        if styles:
+                            context.route("**/*.css", styles)
                         page = context.new_page()
                         for name in names:
                             page.goto(f"http://127.0.0.1:{server.server_port}/{name}.html")
@@ -453,6 +501,7 @@ def main():
                             if rule is not None:
                                 of_rule[rule["kind"]] += 1
                                 unseen += rule["wrong"] + page.evaluate(TOO_WIDE)
+                                unseen += opens_wrong(browser, page.url, options, styles)
                             # Only a launcher's call: see above why agents' pages are not held to this yet.
                             cut = page.evaluate(CUT) if unsaid is not None else None
                             pinned += cut is not None

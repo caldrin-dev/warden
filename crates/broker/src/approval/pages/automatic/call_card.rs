@@ -4,19 +4,19 @@
 
 use maud::{Html, html};
 
-use super::super::{call_rule, rule_ending, utc_parts};
+use super::super::{call_rule, end_date, rule_ending};
 use super::cards::state_chip;
 use super::{identity, key_note};
 use crate::launcher::words::{
-    FROM_LAUNCHER, UNTIL_YOU_REMOVE, USE_AGAIN, rule_lets, rule_limits, rule_reveals, rule_title,
-    rule_where,
+    FROM_LAUNCHER, TitlePart, UNTIL_YOU_REMOVE, USE_AGAIN, rule_lets, rule_limits, rule_reveals,
+    rule_title, rule_where,
 };
-use crate::requests::automatic::{BoundKey, CallScope, Rule, RuleScope};
+use crate::requests::automatic::{BoundKey, CallPermission, CallScope, Rule, RuleScope};
 
 /// The card of `rule`, which `covers` calls and is `enabled` or stopped.
 pub(super) fn card(rule: &Rule, covers: &CallScope, enabled: bool) -> Html {
     let (id, scope) = (&rule.id, &rule.scope);
-    let title = rule_title(&covers.permission);
+    let title = title(&covers.permission);
     let is_on = enabled && rule.key == BoundKey::Live;
     html! {
         section.card.rule-card {
@@ -71,11 +71,21 @@ fn place(rule: &Rule, covers: &CallScope) -> Html {
     }
 }
 
+/// What the rule lets the app do, with each name whole on its line.
+fn title(permission: &CallPermission) -> Html {
+    html! {
+        @for part in rule_title(permission) {
+            @match part {
+                TitlePart::Said(words) => (words),
+                TitlePart::Name(name) => bdi.name { (name) },
+            }
+        }
+    }
+}
+
 fn until(scope: &RuleScope) -> Html {
     html! {
-        @if let Some(end) = scope.expires_at {
-            @let (date, time) = utc_parts(end);
-            "Until " (date) " " (time)
-        } @else { (UNTIL_YOU_REMOVE) }
+        @if let Some(end) = scope.expires_at { "Until " (end_date(end)) }
+        @else { (UNTIL_YOU_REMOVE) }
     }
 }

@@ -4,7 +4,13 @@ use warden_broker_proto::operation::Digest;
 
 use super::*;
 
+mod saving;
+
 const NOT_SHOWN: &str = "Always approve is not possible: part of this is not shown to you.";
+
+/// What the card of a stopped rule says.
+const AGAIN: &str = "It is off. To use it again, choose Always approve… on the next call of this kind, and \
+                     choose the same reach.";
 
 /// `asked` with only the size and the hash of what it has in `field`.
 fn hiding(asked: &CreateCall, field: &str) -> CreateCall {
@@ -60,7 +66,9 @@ async fn saves_no_rule(broker: &TestBroker, link: &str) {
 /// The addresses of the reviews that `page` leads to, without the address of its own.
 fn leads_to(page: &str) -> Vec<&str> {
     let links = page.split("href=\"?").skip(1);
-    links.map(|link| link.split_once('"').unwrap().0).collect()
+    links
+        .map(|link| link.split_once("#chosen\"").unwrap().0)
+        .collect()
 }
 
 fn digest_in(page: &str) -> &str {
@@ -160,7 +168,7 @@ async fn access_lists_such_a_rule_and_stops_it() {
         .await
         .unwrap();
     let named = format!("Only in the session <bdi class=\"said\">{label}</bdi>");
-    let again = "It is off. To use it again, choose Always approve… the next time Warden asks you.";
+
     let pause = format!("/automatic/{id}/pause");
     for path in ["/grants", "/automatic"] {
         let page = broker.get(path).await.body;
@@ -172,11 +180,11 @@ async fn access_lists_such_a_rule_and_stops_it() {
     let paused = broker.post_json(&pause, &json!({})).await;
     assert_eq!(paused.status, StatusCode::OK, "{}", paused.body);
     let page = broker.get("/automatic").await.body;
-    assert!(page.contains(again) && !page.contains(&pause), "{page}");
+    assert!(page.contains(AGAIN) && !page.contains(&pause), "{page}");
     // The next call asks, and approving it with a rule turns that on again.
     always(&broker, &launch, &a_command(&launch).0, "session").await;
     assert!(passes(&broker, &launch, &a_command(&launch).0).await);
-    assert!(!broker.get("/automatic").await.body.contains(again));
+    assert!(!broker.get("/automatic").await.body.contains(AGAIN));
 
     // Without a launch that goes on, nothing says what its name is.
     sqlx::query("UPDATE proxy_launches SET is_open = FALSE")
@@ -192,7 +200,7 @@ async fn access_lists_such_a_rule_and_stops_it() {
         .unwrap();
     let page = broker.get("/automatic").await.body;
     assert!(page.contains("It approves nothing. Calls it approved"));
-    assert!(!page.contains("Unknown agent"), "{page}");
+    assert!(page.contains("<h2><bdi>launch-app</bdi></h2>"), "{page}");
     let remove = format!("/automatic/{id}/delete");
     assert!(page.contains(&remove), "{page}");
     let removed = broker.post_json(&remove, &json!({})).await;

@@ -28,6 +28,9 @@ mod ssh;
 
 use git::{FETCH_UNSEEN, OLD, PUSH_REFS_ONLY, PUSH_UNSEEN, long_branch, push};
 
+/// As long as the IDs that GitHub gives now.
+const REPOSITORY_ID: u64 = 815_204_377;
+
 const ISSUES: &str = "/repos/example/service/issues";
 const BODY: &str =
     r#"{"body":"It says \"no route\".\nSeen twice.","title":"The nightly build fails"}"#;
@@ -55,7 +58,7 @@ fn view_of(call: Call, repository: &str, label: SessionLabel, why: Goal) -> Pend
         project: id(31),
         project_label: label,
         repository: repository.parse().unwrap(),
-        repository_id: Some(1001),
+        repository_id: Some(REPOSITORY_ID),
         session: id(32),
         generation: id(33),
         action: call.action(),

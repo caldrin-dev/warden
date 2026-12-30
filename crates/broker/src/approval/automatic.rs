@@ -276,6 +276,11 @@ pub(super) async fn for_request(
         ) => {}
         Err(e) => return request_error(&e),
     }
+    let is_over = form.expires_at.is_some_and(|end| end <= state.clock.now());
+    if is_over && matches!(view.destination, Destination::Call(_)) {
+        let page = pages::call_rule::end_is_over(&token, form.reach);
+        return (StatusCode::BAD_REQUEST, page).into_response();
+    }
     let window = form.window.unwrap_or(view.request.window);
     let rule = RuleInput {
         reach: form.reach,

@@ -49,8 +49,8 @@ pub(crate) const FROM_LAUNCHER: &str = "(from the launcher)";
 pub(crate) const UNTIL_REMOVED: &str = "When you remove it";
 
 /// What the launcher calls the session or the project that a rule for a call with this `reach` is
-/// for, after what that is. A rule for a repository names it, and one for all sessions is for no
-/// single one.
+/// for, after what that is. A rule for a repository holds in one project only, and one for all
+/// sessions is for no single one.
 pub(crate) fn whose<'a>(
     access: &'a CallAccess,
     goal: &'a Goal,
@@ -58,8 +58,10 @@ pub(crate) fn whose<'a>(
 ) -> Option<(&'static str, &'a str)> {
     match reach {
         ReachKind::Session => Some(("Session", goal.as_str())),
-        ReachKind::Project => Some(("Project", access.project_label.as_str())),
-        ReachKind::Repository | ReachKind::AllSessions => None,
+        ReachKind::Repository | ReachKind::Project => {
+            Some(("Project", access.project_label.as_str()))
+        }
+        ReachKind::AllSessions => None,
     }
 }
 
@@ -186,6 +188,13 @@ pub(crate) const fn reach_name(reach: ReachKind) -> &'static str {
     }
 }
 
+/// What the review of a rule says in view of the call that the same passkey approves.
+pub(crate) const ALSO_APPROVES: &str = "This also approves the call that is waiting.";
+
+/// Why the owner is asked for another end date, and what to do.
+pub(crate) const END_IS_OVER: &str = "This end date has passed";
+pub(crate) const CHOOSE_LATER: &str = "Choose an end date in the future.";
+
 /// What the passkey that saves a rule approves beside it, above all that is shown of that.
 pub(crate) const fn approves_now(access: &CallAccess) -> &'static str {
     match access.action {
@@ -255,33 +264,68 @@ pub(crate) fn rule_note(permission: &CallPermission) -> RuleNote {
 /// When a rule without an end date ends, in the line of its card that names the app.
 pub(crate) const UNTIL_YOU_REMOVE: &str = "Until you remove it";
 
-/// How the owner gets back a rule that is stopped. Only a call saves one.
-pub(crate) const USE_AGAIN: &str = "It is off. To use it again, choose Always approve… the next time \
-                                    Warden asks you.";
+/// How the owner gets back a rule that is stopped. Only a call saves one, and approving a call of
+/// another kind, or with another reach, saves another rule.
+pub(crate) const USE_AGAIN: &str = "It is off. To use it again, choose Always approve… on the next \
+                                    call of this kind, and choose the same reach.";
+
+/// A part of the title of a card.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TitlePart {
+    /// Warden's own words.
+    Said(String),
+    /// What stays whole on its line, such as the name of a host.
+    Name(String),
+}
 
 /// What a saved rule lets the launcher do, as the title of its card.
-pub(crate) fn rule_title(permission: &CallPermission) -> String {
+pub(crate) fn rule_title(permission: &CallPermission) -> Vec<TitlePart> {
+    let said = |words: &str| TitlePart::Said(words.to_owned());
+    let name = |name: &str| TitlePart::Name(name.to_owned());
     match permission {
         CallPermission::Github { rights } => {
             let mut does = by_rights(rights);
             if let Some(first) = does.get_mut(..1) {
                 first.make_ascii_uppercase();
             }
-            does
+            vec![TitlePart::Said(does)]
         }
-        CallPermission::Fetch {} => "Fetch with git".to_owned(),
+        CallPermission::Fetch {} => vec![said("Fetch with git")],
         CallPermission::Push { prefixes } => {
-            format!("Push to {} branches", in_a_row(prefixes, "and"))
+            let mut parts = vec![said("Push to ")];
+            for (i, prefix) in prefixes.iter().enumerate() {
+                if i > 0 {
+                    let is_last = i + 1 == prefixes.len();
+                    parts.push(said(if is_last { " and " } else { ", " }));
+                }
+                parts.push(name(prefix));
+            }
+            parts.push(said(" branches"));
+            parts
         }
         CallPermission::Api {
             service,
             method,
             path,
-        } => format!("Send {} to {service}", plain(&method_line(method, path))),
-        CallPermission::Ssh { target, user } => format!("Run any command on {target} as {user}"),
-        CallPermission::Commit {} => "Sign any commit".to_owned(),
+        } => vec![
+            said("Send "),
+            TitlePart::Name(plain(&method_line(method, path))),
+            said(" to "),
+            name(service.as_str()),
+        ],
+        CallPermission::Ssh { target, user } => vec![
+            said("Run any command on "),
+            name(target.as_str()),
+            said(" as "),
+            name(user.as_str()),
+        ],
+        CallPermission::Commit {} => vec![said("Sign any commit")],
     }
 }
+
+/// Where a saved rule holds that is for one project, with and without the name of that.
+const OF_THE_PROJECT: &str = "Any session of the project";
+const OF_ONE_PROJECT: &str = "Any session of one project";
 
 /// In which sessions a saved rule holds: warden's words before and after what the launcher calls the
 /// session or the project, which is the `label` if a launch of it goes on.
@@ -298,13 +342,10 @@ pub(crate) fn rule_where<'a>(
     let (named, unnamed, after) = match reach {
         CallReach::Session { .. } => ("Only in the session", "Only in one session", String::new()),
         CallReach::Repository { repository, .. } => {
-            return (format!("Any session on {repository}"), None, String::new());
+            let on = format!(" on {repository}");
+            (OF_THE_PROJECT, OF_ONE_PROJECT, on)
         }
-        CallReach::Project { account: of, .. } => (
-            "Any session of the project",
-            "Any session of one project",
-            account(of),
-        ),
+        CallReach::Project { account: of, .. } => (OF_THE_PROJECT, OF_ONE_PROJECT, account(of)),
         CallReach::AllSessions { account: of } => {
             return ("Any session of any project".to_owned(), None, account(of));
         }

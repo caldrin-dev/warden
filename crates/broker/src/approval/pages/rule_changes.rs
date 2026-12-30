@@ -6,7 +6,7 @@
 
 use maud::{Html, html};
 
-use super::{utc_parts, window_words};
+use super::{end_date, window_words};
 use crate::policy::{ManifestSpec, methods_label};
 use crate::requests::automatic::{
     CurrentSettings, ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleScope,
@@ -367,11 +367,7 @@ const fn yes_no(value: bool) -> &'static str {
 }
 
 fn end(scope: &RuleScope) -> String {
-    scope.expires_at.map_or_else(
-        || "until paused or removed".to_owned(),
-        |end| {
-            let (date, time) = utc_parts(end);
-            format!("{date} {time}")
-        },
-    )
+    scope
+        .expires_at
+        .map_or_else(|| "until paused or removed".to_owned(), end_date)
 }

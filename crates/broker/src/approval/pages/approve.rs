@@ -162,7 +162,7 @@ pub(in crate::approval) fn for_identity(
     // For the call of an app, the script looks whether its names leave room above the panel.
     let unpins = call.is_some_and(|(access, review)| operation_details::unpins(access, review));
     let content = html! {
-        main.split.unpinned[unpins]
+        main.split.unpinned[unpins].whole-names[of_app.is_some()]
             #approval data-target=(view.destination_digest()) data-keep=[choose::keep(view)]
             data-request=(view.id) data-single=[is_single.then_some("yes")] {
             div.col {
