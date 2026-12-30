@@ -6,39 +6,46 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- An approver device can [save a rule for a launcher's calls with its
+  approval](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#saving-a-rule-with-an-approval) of one
+  of them, for this session, this repository or this project, and never for all sessions. The rule has no end
+  until you remove it, you are notified, and removing the device does not end it. While a rule of the app is paused or needs
+  review, a device saves none that could approve [the same calls](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#rules-that-share-a-call). A statement about such a call now lists
+  `once,session,repository,project` or fewer. A device app that knows only `once` refuses a statement that lists more, so
+  until it is updated it can only deny such a call, and you approve it on the passkey page.
+
+## [0.42.0] - 2026-12-29
+
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0022, then start the new
 version. Follow [the upgrade
-steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0410) in order. The new
+steps](https://github.com/caldrin-dev/warden/blob/v0.42.0/docs/upgrading.md#upgrading-from-0410) in order. The new
 broker does not start without the migration, which takes the state version from 13 to 14, and 0.41.0 and 0.40.0
-refuse the database once it is applied. It lets an automatic rule be for the calls of a trusted app, and changes
-no rule that you have.
+refuse the database once it is applied. **The backup made before is the only way back**, and going back loses what
+happened since. The migration lets an automatic rule be for the calls of a trusted app, and changes no rule that
+you have.
+
+**Security fixes:** none in this release.
 
 ### Added
 
-- A scheduler can [stage a replacement broker](https://github.com/caldrin-dev/warden/blob/main/docs/deployment.md#staging-a-replacement)
+- A scheduler can [stage a replacement broker](https://github.com/caldrin-dev/warden/blob/v0.42.0/docs/deployment.md#staging-a-replacement)
   and check its database and Connect access before stopping the serving broker. This requires
   compatible versions and cannot be used for the stopped upgrade above.
-
 - A launcher that runs with nobody at the screen can say that you are [never
-  asked](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#calls-that-never-ask-you): with
+  asked](https://github.com/caldrin-dev/warden/blob/v0.42.0/docs/launchers.md#calls-that-never-ask-you): with
   `"without_rule":"refuse"` a call that no rule of yours approves is refused at once, with the reason `no_rule`. It can
   also check ahead with `POST /v1/launch/check` which of up to 20 calls a rule would approve now. That asks nobody and
   changes nothing. The audit entry `calls_refused` has the new field `no_rule`.
 - You can [always approve a kind of
-  call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#always-approving-a-kind-of-call) of a launcher: a
+  call](https://github.com/caldrin-dev/warden/blob/v0.42.0/docs/launchers.md#always-approving-a-kind-of-call) of a launcher: a
   rule, saved with your passkey when you approve such a call, for this session, this repository, this project or all sessions. A
   rule for a push stays in its repository. Warden then approves the calls that the rule covers without asking you, and you do not see
   them: a rule for SSH covers any command, and one for a service any query, headers and body. No rule can be saved with a call of which a
   part is not shown to you. Access and Automatic approvals list each rule by what it lets the launcher do, with Pause and
   Remove. To use a stopped one again, save it with the next call. A rule never goes beyond what the project is enrolled for, and approves as many calls a day as
   `WARDEN_LAUNCH_MAX_CALLS_PER_DAY` says. After that you are asked.
-- An approver device can [save such a rule with its
-  approval](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#saving-a-rule-with-an-approval) of a
-  launcher's call, for this session, this repository or this project, and never for all sessions. The rule has no end
-  until you remove it, you are notified, and removing the device does not end it. While a rule of the app is paused or needs
-  review, a device saves none that could approve [the same calls](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#rules-that-share-a-call). A statement about such a call now lists
-  `once,session,repository,project` or fewer. A device app that knows only `once` refuses a statement that lists more, so
-  until it is updated it can only deny such a call, and you approve it on the passkey page.
 
 ### Changed
 
