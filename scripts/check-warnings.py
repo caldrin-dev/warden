@@ -54,7 +54,8 @@ usual size.
 
 The page of a call whose command stopped waiting says so, and what an approval does then, right above the
 buttons, and shows all of it if it shows any of them. At LEFT_PINS_AT it is pinned if the page of the same call
-that waits is. The run fails if it found no such page of a pinned call.
+that waits is. The run fails if it found no such page of a pinned call. One with nothing to approve once has only
+Deny, which then stands for that button in every rule above.
 
 Once an end date is typed, the button that approves is off, the message that says why is in view, and the field and
 the button that reviews the date can be brought above the panel.
@@ -82,7 +83,8 @@ UNSEEN = """() => {
       return at !== null && (node.contains(at) || at.contains(node));
     });
   };
-  const offers = [...document.querySelectorAll('#approve, #set-up-rule, #enable-rule')];
+  const offers = [...document.querySelectorAll(
+    '#approve, #set-up-rule, #enable-rule, .split:has(.caller-left):not(:has(#approve)) #deny')];
   if (!offers.some((button) => seen(button, [[0.5, 0.5]]))) return [];
   return [...document.querySelectorAll(`main :is(${WARNINGS})`)]
     .filter((warning) => warning.checkVisibility() && !seen(warning, [[0.1, 0], [0.1, 0.5], [0.1, 1]]))
@@ -99,7 +101,7 @@ TOO_WIDE = """() => {
 # or null on any other page.
 UNSAID = """() => {
   const end = document.querySelector('#approval > .col > .receipt-row');
-  const button = document.getElementById('approve');
+  const button = document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny');
   if (!end || !button || !/(Call|Command|Commit|Author) \\(from the launcher\\)/.test(document.body.innerText)) return null;
   const box = (node) => node.getBoundingClientRect();
   const shows = (node) => node !== null && node.checkVisibility();
@@ -127,7 +129,7 @@ UNSAID = """() => {
 # what the owner is not shown of it, or null on any other page. The line is between the badge and the
 # call. All of it is in view as the page opens, and so is the badge of a push, which names the branch.
 UNSHOWN = """() => {
-  if (!document.getElementById('approve')) return null;
+  if (!document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny')) return null;
   const calls = [...document.querySelectorAll('#approval .request-bytes')].map((call) => call.innerText.trim());
   const push = calls.find((call) => call.startsWith('git push '));
   const of = push ? { kind: 'push', badge: '.badge.modify', says: ['git push', 'is not shown'] }
@@ -167,7 +169,7 @@ GIT_KINDS = ("fetch", "list for a push", "push")
 # two it is, and the call: its service, its method and its path. Of one that is longer than a few lines
 # the start is, up to the first line of the path, and the page says that there is more below.
 SERVICE = """() => {
-  if (!document.getElementById('approve')) return null;
+  if (!document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny')) return null;
   const calls = [...document.querySelectorAll('#approval .request-bytes')];
   const call = calls.find((node) => /^[\\w.-]+: [A-Z]+ \\//.test(node.innerText.trim()));
   if (!call) return null;
@@ -205,7 +207,7 @@ SERVICE_KINDS = ("read", "change")
 # runs a command, where and as whom, and the command: all of a short one, and the first line of a long one.
 # In large text the command may start lower, if the buttons come after it.
 COMMAND = """(large) => {
-  if (!document.getElementById('approve')) return null;
+  if (!document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny')) return null;
   const part = (label) => [...document.querySelectorAll('#approval > .col > .reason')]
     .find((node) => node.firstElementChild.textContent === `${label} (from the launcher)`);
   const command = part('Command')?.querySelector('.request-bytes');
@@ -233,7 +235,7 @@ COMMAND = """(large) => {
   if (!line || !lines(line).every(inView)) wrong.push('where and as whom it runs is out of sight');
   const all = lines(command);
   const shown = command.innerText.length <= 80 ? all : all.slice(0, 1);
-  const button = document.getElementById('approve').getBoundingClientRect();
+  const button = document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny').getBoundingClientRect();
   const passed = large && button.top > innerHeight && button.top > all.at(-1).bottom;
   if (!shown.length || !(shown.every(inView) || passed)) wrong.push('the command, or the start of a long one, is out of sight');
   return { kind, wrong };
@@ -248,10 +250,9 @@ COMMAND_KINDS = ("without input", "with its input shown", "with its input not sh
 # and ends above them. All of it is in view as the page opens if anything of a button is, and it is right above
 # them, so that it is on the way to them if the page has to be scrolled there. It names nothing.
 LEFT = """() => {
-  const approve = document.getElementById("approve");
-  if (!approve) return null;
   const line = document.querySelector("#approval .caller-left");
-  if (!line) return null;
+  const approve = document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny');
+  if (!line || !approve) return null;
   const wrong = [];
   if (/[0-9a-f]{12}/.test(line.innerText)) wrong.push("what says that the command left has an identifier");
   const box = line.getBoundingClientRect();
@@ -285,7 +286,7 @@ LEFT_PINS_AT = (320, 568)
 # may start lower if the buttons come after them. Of a commit that is not shown, a warning says so instead.
 # No hash and no written-out character is in view anywhere, but for the SHA-256 of a commit not shown.
 COMMIT = """(large) => {
-  if (!document.getElementById('approve')) return null;
+  if (!document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny')) return null;
   const access = [...document.querySelectorAll('#approval > .col .field.tight code')];
   if (!access.some((node) => node.textContent.trim() === 'commit signature')) return null;
   const parts = [...document.querySelectorAll('#approval > .col > .field')];
@@ -350,7 +351,7 @@ COMMIT = """(large) => {
     const subject = message.querySelector('.subject') ?? message.lastElementChild;
     if (blank && subject.textContent !== 'No message') wrong.push('it does not say that there is no message');
     const all = [message.firstElementChild, subject].flatMap(lines);
-    const button = document.getElementById('approve').getBoundingClientRect();
+    const button = document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny').getBoundingClientRect();
     const passed = large && button.top > innerHeight && button.top > all.at(-1).bottom;
     if (!all.every(inView) && !passed) wrong.push('the first line of the message is out of sight');
   } else if (!/size and the hash of this commit/.test(document.querySelector('#approval .danger-note')?.innerText ?? '')) {
@@ -535,7 +536,7 @@ def main():
         return 2
     pages = Path(sys.argv[1])
     names = sorted(page.stem for page in pages.glob("*.html")
-                   if re.search(r'id="(approve|enable-rule)"', page.read_text()))
+                   if re.search(r'id="(approve|enable-rule)"|class="caller-left"', page.read_text()))
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=pages))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     failed, checked, launcher_calls, left_calls, pinned, pinned_rules = 0, 0, 0, 0, 0, 0

@@ -31,9 +31,8 @@ pub(crate) const PASS_COVERS_NOTHING: &str = "This covers nothing any more: what
 /// What the dialog that ends a pass says, and what the owner is told once it ended.
 pub(crate) const END_PASS: &str = "End this approval?";
 pub(crate) const ENDING_PASS: &str =
-    "If this session tries again, it asks you, unless a saved rule covers it.";
-pub(crate) const PASS_ENDED: &str =
-    "Ended. If this session tries again, it asks you, unless a saved rule covers it.";
+    "If this session tries again, it asks you, unless a saved rule or another approval covers it.";
+pub(crate) const PASS_ENDED: &str = "Ended. If this session tries again, it asks you, unless a saved rule or another approval covers it.";
 
 /// What History says after [`STOPPED`] of a pass that a call used, and of one that none can use any
 /// more.
@@ -86,21 +85,31 @@ const fn done(action: &CallAction) -> &'static str {
 }
 
 /// What an approval of the call `held`, which its request stores as `access`, does once its command
-/// left: nothing can be held to an approval of what the owner was not shown.
+/// left: nothing can be held to an approval of what the owner was not shown. It names no button, as a
+/// card on Pending has none that approves.
 pub(crate) fn left_answer(access: &CallAccess, held: &Call) -> String {
     if hides_body(held) {
-        return "Approve once does nothing now: a part of this is not shown.".to_owned();
+        return "There is nothing to approve once now: a part of this is not shown.".to_owned();
     }
-    let goes = goes(&access.action);
-    format!("Approve once: {goes} one time if this session tries again within 10 minutes.")
+    let through = match access.action {
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. }
+        | CallAction::Api { .. } => "the same call through",
+        CallAction::Ssh { .. } => "the same command run",
+        CallAction::Commit {} => "the same commit be signed",
+    };
+    format!("Approving once lets {through} one time if this session tries again within 10 minutes.")
 }
 
-/// What the details of a left call say of every answer that lets nothing through.
+/// What the details of a left call say of every answer that lets nothing through. The session may have
+/// asked for the same more than once, and each answer is for one of these requests.
 pub(crate) fn left_asks_again(held: &Call) -> &'static str {
     if hides_body(held) {
-        "Whatever you answer, it asks you again if this session tries again."
+        "Whatever you answer, the next try asks you again, unless a saved rule covers it."
     } else {
-        "If you deny or ignore this, it asks you again if this session tries again."
+        "If you deny or ignore this, the next try asks you again, unless an approval on Access or a saved rule covers it."
     }
 }
 

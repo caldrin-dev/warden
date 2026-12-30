@@ -45,7 +45,7 @@ pub(super) fn card(pass: &OpenPass, now: i64) -> Html {
                     div { "Fingerprint " (fingerprint_forms(&pass.fingerprint)) }
                     span #(named) { "Request " code { (id) } }
                 }
-                button.btn.deny type="button" data-remove-rule=(id)
+                button.revoke type="button" data-remove-rule=(id)
                     aria-describedby=(format!("{who} {named}")) { "End approval" }
             }
             dialog.rule-confirm data-rule=(id) aria-labelledby=(asks) {

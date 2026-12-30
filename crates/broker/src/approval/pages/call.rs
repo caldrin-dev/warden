@@ -67,7 +67,7 @@ fn permissions(permissions: &Permissions, address: Option<&Line>, details: &[&st
 /// Says that a part of the call is out of sight beside the buttons. Only the script can tell, so
 /// it is on every page until the script finds all of the call in view. The script also shows where
 /// the buttons are once it has them follow the call.
-fn more_below(access: &CallAccess) -> Html {
+fn more_below(access: &CallAccess, can_approve: bool) -> Html {
     let of = match access.action {
         CallAction::Commit {} => "commit",
         CallAction::Github { .. }
@@ -80,7 +80,9 @@ fn more_below(access: &CallAccess) -> Html {
     html! {
         div.field.target.call-length {
             strong { "There is more of this " (of) " below. Scroll to read it." }
-            span.at-end hidden { "Deny and Approve once are at the end." }
+            span.at-end hidden {
+                @if can_approve { "Deny and Approve once are at the end." } @else { "Deny is at the end." }
+            }
         }
     }
 }
@@ -184,9 +186,9 @@ fn told_of(access: &CallAccess, held: &AppCall, goal: &Goal) -> Told {
 }
 
 /// All that is asked for with the call `held`, which its request stores as `access`. `goal` is that
-/// of the request.
-pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html {
-    parts(access, held, goal, &more_below(access))
+/// of the request. `can_approve` says whether the page has a button for that.
+pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal, can_approve: bool) -> Html {
+    parts(access, held, goal, &more_below(access, can_approve))
 }
 
 /// As [`request`], in the details of the review of a rule: without a word on what is out of sight.

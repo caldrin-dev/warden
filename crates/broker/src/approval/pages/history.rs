@@ -280,7 +280,7 @@ fn decided_with(details: &Details) -> Html {
             // It has the passkey or the device of that answer, which was to another command.
             Some(_) if let Some(answered) = &details.carried.answered => {
                 span.detail {
-                    a href=(format!("/history?request={answered}")) { "Approved by your earlier answer" } "."
+                    a.text-link href=(format!("/history?request={answered}")) { "Approved by your earlier answer" }
                 }
             }
             Some(ApprovedBy::Passkey) => { span.detail { "Approved with your passkey." } }

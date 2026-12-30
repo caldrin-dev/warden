@@ -292,20 +292,25 @@ WCAG AA contrast in both modes.
   value was not kept, the card says so and shows the current one under "… now".
 - **The note that a command left** (`.caller-left`). When the command behind a launcher's call stopped waiting, the
   decision panel begins with it, right above the buttons, so it is read before them: "The command that asked stopped
-  waiting." in bold, and one sentence on what "Approve once" does now, such as "Approve once: the same call goes through one
-  time if this session tries again within 10 minutes." It has no identifier. What denying or ignoring gives is in Details.
+  waiting." in bold, and one sentence on what an approval does now, such as "Approving once lets the same call through one
+  time if this session tries again within 10 minutes." It names no button, as a card on Pending has only Deny and Review.
+  Where a part of the call is not shown, it says "There is nothing to approve once now: a part of this is not shown.",
+  and the page has no **Approve once**. It has no identifier. What denying or ignoring gives is in Details.
   It is short so that the panel stays pinned at 320 × 568 in usual text wherever it is pinned without the note. Where a
   warning is too tall for that, or in large text, the decision follows the page as it does without the note. A card on
   Pending has the same words. A call that still waits has only a line in Details, that the approval counts for 10 minutes if
   the command leaves.
 - **The card of a pass** (in Access, before the approved calls). An approval that covers the next same call of a session.
-  A chip says for how long and the line above it when it ends. Under what the call does, a muted line says "If this session
-  tries again, the same call goes through one time without asking you.", or that it covers nothing any more. **End
-  approval** opens a dialog (`.rule-confirm`): "End this approval?", what the call does, "If this session tries again, it
-  asks you, unless a saved rule covers it.", then End approval and Cancel, which has the focus. The page then loads again
-  and says that it ended.
+  A chip says how much it covers, such as "One call", and beside it is when it ends, such as "Ends 14:05 (in 7 min)". Under
+  what the call does, a muted line says "If this session tries again, the same call goes through one time without asking
+  you.", or that it covers nothing any more. **End approval** looks like Revoke on the other cards. It opens a dialog
+  (`.rule-confirm`): "End this approval?", what the call does, "If this session tries again, it asks you, unless a saved
+  rule or another approval covers it.", then End approval and Cancel, which has the focus. The page then loads again and
+  says that it ended.
 - **What an action on Access gave** (`.result`) stays at the bottom of the screen, on a surface of its own, wherever the
-  page is scrolled to. It is empty, and takes no room, until there is something to say.
+  page is scrolled to. It is empty, and takes no room, until there is something to say. It is the last thing on the page
+  and has its own place there, so at the end of the page it covers no button. A button that gets the focus is scrolled
+  above it.
 - **A rule for a launcher's calls**. The title is the question, in plain words: "Let … without asking
   you?", with the app and a host in the accent colour. Right under it is what the owner will not see: muted
   for what only reads, `.warning.rule-warning` for what changes something, `.danger-note` where nothing bounds it.

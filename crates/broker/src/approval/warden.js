@@ -179,7 +179,8 @@
     let fold = 0;
     const look = () => {
       // A phone also changes its height, while it scrolls: the page must not move then.
-      if (window.innerWidth === width || !document.querySelector('#approve, #enable-rule')) return;
+      // A call that its command left can have nothing to approve, and still a question to answer.
+      if (window.innerWidth === width || !document.querySelector('#approve, #enable-rule, .split .caller-left')) return;
       width = window.innerWidth;
       approval.classList.remove('unpinned');
       uncut();
@@ -562,7 +563,8 @@
   // --- grants page --------------------------------------------------------------
 
   const setupGrants = () => {
-    for (const button of document.querySelectorAll('button.revoke')) {
+    // The one of a pass opens a dialog that asks first.
+    for (const button of document.querySelectorAll('button.revoke:not([data-remove-rule])')) {
       const { grant, request } = button.dataset;
       const what = grant ? `/grants/${encodeURIComponent(grant)}` : `/requests/${encodeURIComponent(request)}`;
       button.addEventListener('click', async () => {

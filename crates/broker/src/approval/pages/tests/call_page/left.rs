@@ -6,7 +6,7 @@ use warden_broker_proto::{Access, Id};
 
 use super::super::operation_fixtures;
 use super::{
-    LinkHosts, NOW, OLD, PendingView, commit, id, longest, page_of, push, service, ssh, view,
+    LinkHosts, NOW, OLD, PendingView, commit, id, longest, page_of, push, rule, service, ssh, view,
     waiting,
 };
 use crate::approval::pages::history;
@@ -114,7 +114,12 @@ pub(in crate::approval::pages::tests) fn pages() -> Vec<(&'static str, Html)> {
         ),
         ("approve-app-call-left-unshown", page_of(&unshown())),
         ("approve-app-call-left-long", page_of(&left(longest()))),
+        (
+            "automatic-call-ssh-left",
+            rule::review_of(&left(restart()), &rule::plan(&restart(), "session")),
+        ),
         ("pending-app-call-left", waiting(left(restart()))),
+        ("pending-app-call-left-unshown", waiting(unshown())),
         ("grants-app-call-pass", access(restart(), true)),
         ("grants-app-call-pass-long", access(longest(), true)),
         ("grants-app-call-pass-void", access(incident(), false)),
@@ -125,25 +130,38 @@ pub(in crate::approval::pages::tests) fn pages() -> Vec<(&'static str, Html)> {
 /// Each kind of call has its own words for what an approval lets through, on every page alike.
 #[test]
 fn every_page_says_what_an_approval_of_a_left_call_lets_through() {
-    for (call, does, done) in [
+    for (call, lets, does, done) in [
         (
             view(push("topic/a", OLD)),
+            "the same call through",
             "the same call goes through",
             "the call is sent",
         ),
-        (incident(), "the same call goes through", "the call is sent"),
-        (restart(), "the same command runs", "the command runs"),
+        (
+            incident(),
+            "the same call through",
+            "the same call goes through",
+            "the call is sent",
+        ),
+        (
+            restart(),
+            "the same command run",
+            "the same command runs",
+            "the command runs",
+        ),
         (
             signed(),
+            "the same commit be signed",
             "the same commit is signed",
             "the commit is signed",
         ),
     ] {
+        // No button is named: that of Pending is Review.
         let answers = format!(
-            "<span>Approve once: {does} one time if this session tries again within 10 \
+            "<span>Approving once lets {lets} one time if this session tries again within 10 \
              minutes.</span>"
         );
-        let refused = "If you deny or ignore this, it asks you again if this session tries again.";
+        let refused = "If you deny or ignore this, the next try asks you again, unless an approval on Access or a saved rule covers it.";
         let later = format!(
             "If the command that asked stops waiting before {done}, your approval counts for 10 \
              minutes: {does} one time if this session tries again."
@@ -164,6 +182,44 @@ fn every_page_says_what_an_approval_of_a_left_call_lets_through() {
         let access = access(call, true).into_string();
         assert!(access.contains(&on_access), "{access}");
     }
+}
+
+/// What cannot be done is left out, and the page says why. The call that waits has the button, as its
+/// approval is for that call.
+#[test]
+fn a_left_call_with_a_part_not_shown_has_nothing_to_approve_once() {
+    let waits = page_of(&view(service::unshown())).into_string();
+    assert!(waits.contains("id=\"approve\""), "{waits}");
+    let gone = left(view(service::unshown()));
+    let page = page_of(&gone).into_string();
+    let why = "There is nothing to approve once now: a part of this is not shown.";
+    assert_eq!(page.matches(why).count(), 1, "{page}");
+    assert!(page.contains("id=\"deny\""), "{page}");
+    for wrong in ["id=\"approve\"", "Approve once", "with passkey"] {
+        assert!(!page.contains(wrong), "{wrong}: {page}");
+    }
+    let list = waiting(gone).into_string();
+    assert_eq!(list.matches(why).count(), 1, "{list}");
+    assert!(!list.contains("Approve once"), "{list}");
+}
+
+/// The button of a pass looks like the others that end something on Access.
+#[test]
+fn a_pass_is_ended_with_the_button_of_every_card() {
+    let page = access(restart(), true).into_string();
+    let button = "<button class=\"revoke\" type=\"button\" data-remove-rule=";
+    assert_eq!(page.matches(button).count(), 1, "{page}");
+}
+
+/// A link that stands on its own is as high as a finger needs.
+#[test]
+fn the_link_to_the_earlier_answer_is_a_text_link() {
+    let page = links().into_string();
+    let link = format!(
+        "<a class=\"text-link\" href=\"/history?request={}\">",
+        id(42)
+    );
+    assert_eq!(page.matches(&link).count(), 1, "{page}");
 }
 
 /// The passkey is bound to what the page said, so to whether the command still waited.

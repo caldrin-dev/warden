@@ -22,10 +22,10 @@ use crate::approver_display::{challenge, display_line, line, show, shown, text};
 const STOPPED: &str = "The command that asked stopped waiting.";
 
 /// What the owner reads of an approval of a call that is shown whole.
-const ANSWERS: &str = "Approve once: the same call goes through one time if this session tries again within 10 minutes.";
+const ANSWERS: &str = "Approving once lets the same call through one time if this session tries again within 10 minutes.";
 
 /// What the details say of the other answers.
-const ASKS_AGAIN: &str = "it asks you again if this session tries again.";
+const ASKS_AGAIN: &str = "the next try asks you again, unless";
 
 /// What the details of a call that waits say of what an approval becomes.
 const CARRIES_OVER: &str = "If the command that asked stops waiting before the call is sent, your \
@@ -175,13 +175,15 @@ async fn an_answer_to_a_left_call_that_is_not_shown_whole_does_nothing_and_says_
     assert!(!details.contains("counts for 10 minutes"), "{details}");
     abandon(&broker, &launch, &call.operation).await;
     let (view, after) = page_of(&broker, &call).await;
-    let nothing = "Approve once does nothing now: a part of this is not shown.";
+    let nothing = "There is nothing to approve once now: a part of this is not shown.";
     let whatever = format!("Whatever you answer, {ASKS_AGAIN}");
     for said in [STOPPED, nothing, &whatever] {
         assert_eq!(after.matches(said).count(), 1, "{said}: {after}");
     }
     assert!(!view.contains("10 minutes"), "{view}");
     assert!(!after.contains("10 minutes"), "{after}");
+    assert!(!after.contains("id=\"approve\""), "{after}");
+    // The page has no such button. An answer that is sent all the same gives nothing.
     let answer = broker.approve(&call.link, Window::M15).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     assert_eq!(
@@ -310,7 +312,7 @@ async fn a_pass_is_listed_and_ended_on_access() {
     assert_eq!(ended.status, StatusCode::OK, "{}", ended.body);
     assert_eq!(
         ended.json()["message"],
-        "Ended. If this session tries again, it asks you, unless a saved rule covers it."
+        "Ended. If this session tries again, it asks you, unless a saved rule or another approval covers it."
     );
     assert!(!page(&broker, "/grants").await.contains(ON_ACCESS));
     assert!(!is_live(&broker, &call).await);
@@ -356,6 +358,59 @@ async fn access_does_not_offer_a_pass_that_covers_nothing_any_more() {
         let ended = end(&broker, &call).await;
         assert_eq!(ended.status, StatusCode::OK, "{what}: {}", ended.body);
         assert!(!page(&broker, "/grants").await.contains(truth), "{what}");
+    }
+}
+
+/// The lease of the launch ran out, and no sweep came yet: nothing can use its pass any more.
+#[tokio::test]
+async fn access_leaves_out_the_pass_of_a_launch_that_is_over() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (_app, launch) = reader(&broker, &upstream).await;
+    let (asked, _) = reading(&launch);
+    broker.clock.advance(PASS_SECS);
+    let call = given(&broker, &launch, &asked).await;
+    assert!(is_live(&broker, &call).await);
+    // 900 s after it was registered, and half of the time of the pass.
+    broker.clock.advance(PASS_SECS / 2);
+    let open = [(call.request.to_string(), None, false)];
+    assert_eq!(passes_of(&broker).await, open);
+    assert!(!is_live(&broker, &call).await);
+    assert!(!page(&broker, "/grants").await.contains(ON_ACCESS));
+}
+
+/// What cannot be read does not hide the pass, and the owner can end it.
+#[tokio::test]
+async fn access_lists_a_pass_that_cannot_be_read() {
+    let upstream = HttpsUpstream::start().await;
+    for damage in [
+        "UPDATE requests SET body = 'planted' WHERE id = $1",
+        "UPDATE proxy_operations SET envelope = '\\x00' WHERE request_id = $1",
+    ] {
+        let broker = TestBroker::new().await;
+        let (_app, launch) = reader(&broker, &upstream).await;
+        let (asked, _) = reading(&launch);
+        let call = given(&broker, &launch, &asked).await;
+        sqlx::query(damage)
+            .bind(call.request.as_str())
+            .execute(broker.operator())
+            .await
+            .unwrap();
+        let access = page(&broker, "/grants").await;
+        assert!(!access.contains(ON_ACCESS), "{damage}: {access}");
+        let revoke = format!(
+            "class=\"revoke\" type=\"button\" data-request=\"{}\"",
+            call.request
+        );
+        assert_eq!(access.matches(&revoke).count(), 1, "{damage}: {access}");
+        let ended = end(&broker, &call).await;
+        assert_eq!(ended.status, StatusCode::OK, "{damage}: {}", ended.body);
+        let ended = [(call.request.to_string(), None, true)];
+        assert_eq!(passes_of(&broker).await, ended, "{damage}");
+        assert!(
+            !page(&broker, "/grants").await.contains(&revoke),
+            "{damage}"
+        );
     }
 }
 
@@ -431,7 +486,9 @@ async fn a_withdrawn_request_leaves_no_pass() {
     assert_eq!(answer.status, StatusCode::NOT_FOUND, "{}", answer.body);
     assert!(!passes_of(&broker).await[0].2);
 
-    let before = told(&broker, &launch, &call.operation).await;
+    let mut before = told(&broker, &launch, &call.operation).await;
+    let pass = before.as_object_mut().unwrap().remove("pass");
+    assert!(pass.is_some());
     assert_eq!(cancel(&broker, &launch, &call.operation).await, before);
     let ended = [(call.request.to_string(), None, true)];
     assert_eq!(passes_of(&broker).await, ended);

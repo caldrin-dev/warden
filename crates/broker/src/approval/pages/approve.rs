@@ -12,7 +12,7 @@ use super::{
     stated_fields, trusted_app, window_words,
 };
 use crate::api::launch::{AppCall, Review};
-use crate::launcher::words::{carries_over, left_asks_again};
+use crate::launcher::words::{carries_over, hides_body, left_asks_again};
 use crate::requests::automatic::{ENROLL_COMMAND, Eligibility, offered};
 use crate::requests::{Destination, LinkHosts, PendingView};
 
@@ -178,6 +178,8 @@ pub(in crate::approval) fn for_identity(
     // ended.
     let is_app = matches!(view.destination, Destination::TrustedApp(_));
     let of_app = app_call_in(view);
+    // Its command left, and no later call can be held to an answer to what is not shown.
+    let nothing_once = view.is_left && of_app.is_some_and(|(_, held)| hides_body(held.call()));
     let is_single =
         is_app || of_app.is_some() || call.is_some_and(|(access, _)| !access.deployment);
     // For the call of an app, the script looks whether its names leave room above the panel.
@@ -199,7 +201,7 @@ pub(in crate::approval) fn for_identity(
                     // Not in the decision panel, which would then cover the call on a small phone.
                     (technical_details(view))
                 } @else if let Some((access, held)) = of_app {
-                    (call::request(access, held, &view.request.goal))
+                    (call::request(access, held, &view.request.goal, !nothing_once))
                     (technical_details(view))
                 } @else {
                     (access_asked(view, now))
@@ -233,7 +235,7 @@ pub(in crate::approval) fn for_identity(
                     }
                     div.btns {
                         button.btn.deny #deny type="button" { "Deny" }
-                        @if not_approvable.is_none() {
+                        @if not_approvable.is_none() && !nothing_once {
                             // A permission is for any number of calls in the time above, and an
                             // app keeps its role for that time.
                             @let how = if is_app || matches!(view.destination, Destination::Permission(_)) { "Approve" } else { "Approve once" };
