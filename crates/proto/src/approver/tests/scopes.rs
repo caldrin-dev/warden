@@ -90,33 +90,42 @@ fn a_decision_and_its_outcome_name_the_scope() {
 fn the_messages_about_a_call_with_four_scopes_are_these() {
     let display = include_str!("four-scopes.txt");
     let all = SCOPES.map(|(scope, _)| scope);
-    for (message, digest) in [
+    shown(
+        display,
+        "750e4eefae24e885826df3ff7ed73c8d63140b2d55ea765e11ff87748eebe16e",
+    );
+    shown(
+        &statement(display, &[DecidedWindow::None], &all),
+        "01b8e45afd7d46e1232303a8183ad99427f6c3bd057c5587af2d013349521712",
+    );
+    let session = decision(display, DecisionScope::Session);
+    shown(
+        &session,
+        "17b8f5912ee57056a1437650c03be39020b62404e7477a7f4ff2267d58655675",
+    );
+    // The document has the digest of each decision that differs from that one only in its scope.
+    for (scope, word, digest) in [
         (
-            display.to_owned(),
-            "750e4eefae24e885826df3ff7ed73c8d63140b2d55ea765e11ff87748eebe16e",
-        ),
-        (
-            statement(display, &[DecidedWindow::None], &all),
-            "01b8e45afd7d46e1232303a8183ad99427f6c3bd057c5587af2d013349521712",
-        ),
-        (
-            decision(display, DecisionScope::Once),
+            DecisionScope::Once,
+            "once",
             "e0ddb7641c65614250165607dfa4dde4993ffd25305ceb1f4c527c23c75a4213",
         ),
         (
-            decision(display, DecisionScope::Session),
-            "17b8f5912ee57056a1437650c03be39020b62404e7477a7f4ff2267d58655675",
-        ),
-        (
-            decision(display, DecisionScope::Repository),
+            DecisionScope::Repository,
+            "repository",
             "c7d60126c6f7c205972c4e0386b370ecdf6b9e102f456f9a8cfb685521507996",
         ),
         (
-            decision(display, DecisionScope::Project),
+            DecisionScope::Project,
+            "project",
             "10c46935566c6216a217b54dec2edd8b5d02bde6bbad33bd53bc8b6680b1a160",
         ),
     ] {
+        let message = decision(display, scope);
+        let differs = session.replace("\nscope: session\n", &format!("\nscope: {word}\n"));
+        assert_eq!(message, differs);
         assert_eq!(sha256(&message), digest, "{message}");
+        assert!(DOC.contains(digest), "{digest}");
     }
 }
 
