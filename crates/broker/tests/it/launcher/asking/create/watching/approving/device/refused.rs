@@ -159,9 +159,9 @@ async fn what_changes_right_before_a_devices_approval_is_stored_is_found() {
     }
 }
 
-/// A call is approved once. No window, no rule and no other scope is offered, and none is taken.
+/// A call has no window, and its decision has no other scope than those on offer.
 #[tokio::test]
-async fn a_device_cannot_choose_a_window_or_a_rule_for_a_call() {
+async fn a_device_cannot_choose_a_window_or_another_scope_for_a_call() {
     let broker = TestBroker::new().await;
     let (screen, phone, _, launch) = with_phone(&broker).await;
     let (_, request, _) = rung(&broker, &launch).await;
@@ -178,9 +178,9 @@ async fn a_device_cannot_choose_a_window_or_a_rule_for_a_call() {
         let why = "window must be one that the statement offers";
         assert_eq!(answer.json(), json!({ "error": why }), "{window}");
     }
-    for scope in ["project", "always", ""] {
+    for scope in ["all_sessions", "always", ""] {
         let answer = asked("none", scope).await;
-        refused(&answer, StatusCode::BAD_REQUEST, "unsupported_scope");
+        refused(&answer, StatusCode::BAD_REQUEST, "not_offered");
     }
     // Nor does the device get more by what it signs.
     let now = broker.clock.now();

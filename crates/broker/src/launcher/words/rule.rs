@@ -9,8 +9,8 @@ use warden_broker_proto::launch::call::{CallAccess, CallAction};
 use warden_broker_proto::operation::method_line;
 use warden_broker_proto::{AgentName, Goal};
 
-use crate::approver::display::plain;
-use crate::requests::automatic::{CallPermission, CallReach, CallScope, ReachKind};
+use crate::approver::display::{Line, plain, replaces_yours};
+use crate::requests::automatic::{CallPermission, CallReach, CallScope, ReachKind, RuleScope};
 
 /// What the owner is told who would change such a rule, or enable it again, by itself: only a call
 /// says where it goes now, and by what its project may ask for it.
@@ -191,6 +191,9 @@ pub(crate) const fn reach_name(reach: ReachKind) -> &'static str {
 /// What the review of a rule says in view of the call that the same passkey approves.
 pub(crate) const ALSO_APPROVES: &str = "This also approves the call that is waiting.";
 
+/// What the owner is told once a rule is saved with the approval of a call.
+pub(crate) const SAVED_TOO: &str = "Approved, and the rule is saved.";
+
 /// Why the owner is asked for another end date, and what to do.
 pub(crate) const END_IS_OVER: &str = "This end date has passed";
 pub(crate) const CHOOSE_LATER: &str = "Choose an end date in the future.";
@@ -263,6 +266,29 @@ pub(crate) fn rule_note(permission: &CallPermission) -> RuleNote {
 
 /// When a rule without an end date ends, in the line of its card that names the app.
 pub(crate) const UNTIL_YOU_REMOVE: &str = "Until you remove it";
+
+/// The line that an approver device shows for one of the scopes that the owner can choose there: what
+/// the rule of `scope` lets the launcher `app` do, when it ends and what it lets through unseen. The
+/// words are those of the review page. `replaced` is the rule for the same calls that it takes the
+/// place of.
+pub(crate) fn rule_on_offer(
+    app: &AgentName,
+    scope: &CallScope,
+    replaced: Option<&RuleScope>,
+) -> Line {
+    let reach = reach_name(scope.reach.kind()).to_ascii_lowercase();
+    let lets = rule_lets(app, scope);
+    let note = match rule_note(&scope.permission) {
+        RuleNote::Calm(note) => note.to_owned(),
+        RuleNote::Warning(first, rest) => format!("{first} {rest}"),
+        RuleNote::Danger(first, rest) => format!("{first} {rest}"),
+    };
+    let ending = replaced.map_or_else(String::new, |rule| {
+        format!(" This {}", replaces_yours(rule.expires_at))
+    });
+    let said = format!("{lets}. {UNTIL_YOU_REMOVE}. {note}{ending}");
+    Line::said_as_shown(format!("allow for {reach}"), &said)
+}
 
 /// How the owner gets back a rule that is stopped. Only a call saves one, and approving a call of
 /// another kind, or with another reach, saves another rule.

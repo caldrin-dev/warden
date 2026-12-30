@@ -81,6 +81,7 @@ impl Chosen {
             fingerprint: self.fingerprint.clone(),
             destination_digest: hex::encode(self.destination),
             choice: None,
+            scope: self.scope,
             request_expires_at: self.request_expires_at,
         }
     }

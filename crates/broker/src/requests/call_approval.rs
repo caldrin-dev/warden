@@ -214,8 +214,9 @@ impl Requests {
     /// Approve the pending request `id` behind `link` for `held`, the call that the owner was
     /// shown and which the request stores as `access`: the request, its row in the ledger and the
     /// audit entry are one commit, made only if whoever gave `proof` is still enrolled. The
-    /// same commit saves the plan of `rules`, if the owner made a rule of the call. That an approver
-    /// device decided about this request, and showed all of the call, is for the caller to check.
+    /// same commit saves the plan of `rules`, if the owner made a rule of the call, and this returns
+    /// the ID of that. The owner is told of a rule that an approver device saved. That it decided
+    /// about this request, and showed all of the call and the rule, is for the caller to check.
     ///
     /// The same commit cancels the calls of other apps that wait by the nonce of this one.
     ///
@@ -233,13 +234,14 @@ impl Requests {
         access: &CallAccess,
         proof: Proof,
         rules: Option<RulePlan>,
-    ) -> Result<(), RequestError> {
+    ) -> Result<Option<Id>, RequestError> {
         let (this, state) = (self.clone(), state.clone());
         let (link, id) = (link.clone(), id.clone());
         let destination = destination_of(&state, &held, access).await?;
         detached(&self.background, async move {
             let _change = this.recorded_change.lock().await;
             let prepared = rules.as_ref().map(PreparedRules::new).transpose()?;
+            let rule = prepared.as_ref().map(PreparedRules::rule).transpose()?;
             let (mut tx, enrolled, mut events) = proof
                 .begin_recorded((&this.audit, &this.pool), &*this.clock, |approver| {
                     let rules = prepared.iter().flat_map(|rules| rules.events(approver));
@@ -271,12 +273,17 @@ impl Requests {
             }
             let overtaken = end_overtaken(&mut tx, &held.op.scope().nonce, now).await?;
             events.extend(overtaken.events);
-            commit_recorded(&this.audit, tx, events).await?;
+            let committed = commit_recorded(&this.audit, tx, events).await;
+            // Here and not where the decision is answered: an app that hangs up does not stop it.
+            if let Some(plan) = &rules {
+                this.tell_owner_of_saving(plan, enrolled.approver(), &committed);
+            }
+            committed?;
             this.end_rule_activity(ended_grants);
             for ended in overtaken.requests.iter().chain([&id]) {
                 this.publish_ended(ended);
             }
-            Ok(())
+            Ok(rule)
         })
         .await
     }

@@ -81,6 +81,7 @@ pub(crate) use eligible::{ENROLL_COMMAND, Eligibility};
 pub(crate) use file::FileEntry;
 mod end;
 mod listed;
+mod on_offer;
 mod operation;
 mod permission;
 mod prepare;
@@ -97,6 +98,7 @@ pub(super) use permission::{NO_RULE, PreparedPermission, check_neither, permissi
 pub(super) use prepared::PreparedRules;
 
 pub(crate) use listed::{RuleList, UnreadableRule};
+pub(crate) use on_offer::OnOffer;
 pub(crate) use scope::{
     ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleTarget,
 };
@@ -255,11 +257,15 @@ struct Replacement {
     /// What it covered, which the review compares with the new version. Part of the
     /// digest, as everything the owner is shown.
     scope: RuleScope,
+    /// Whether nothing stopped it. Its generation is another one after each change of this.
+    #[serde(skip)]
+    is_enabled: bool,
 }
 
 impl From<Rule> for Replacement {
     fn from(rule: Rule) -> Self {
         Self {
+            is_enabled: rule.is_enabled(),
             id: rule.id,
             generation: rule.generation,
             revision: rule.revision,
@@ -288,6 +294,13 @@ impl RulePlan {
     /// What the rule that this plan replaces covered.
     pub(crate) fn replaced(&self) -> Option<&RuleScope> {
         self.replacement.as_ref().map(|rule| &rule.scope)
+    }
+
+    /// Whether it enables a rule again that was paused or needs review.
+    pub(crate) fn enables_again(&self) -> bool {
+        self.replacement
+            .as_ref()
+            .is_some_and(|rule| !rule.is_enabled)
     }
 
     pub(crate) fn digest(&self) -> Result<String, RequestError> {

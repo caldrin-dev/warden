@@ -207,17 +207,26 @@ fn replaces(rule: &Rule) -> Result<String, NeedsPasskey> {
     if !rule.is_enabled() {
         return Err(NeedsPasskey::StoppedRule);
     }
-    let end = rule.scope.expires_at.map_or_else(
+    Ok(format!(
+        "Approving this {}",
+        replaces_yours(rule.scope.expires_at)
+    ))
+}
+
+/// What becomes of a rule that ends at `expires_at` when another one takes its place, after what does
+/// that.
+pub(crate) fn replaces_yours(expires_at: Option<i64>) -> String {
+    let end = expires_at.map_or_else(
         || "no end date".to_owned(),
         |end| {
             let (date, time) = utc_parts(end);
             format!("the end date {date} {time}")
         },
     );
-    Ok(format!(
-        "Approving this replaces your rule for the same calls, which has {end}. Calls that it \
-         approved and that have not finished end."
-    ))
+    format!(
+        "replaces your rule for the same calls, which has {end}. Calls that it approved and that \
+         have not finished end."
+    )
 }
 
 /// The rule that approving `terms` saves, for calls that nobody made yet.

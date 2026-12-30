@@ -75,6 +75,14 @@ impl<'a> PreparedRules<'a> {
         })
     }
 
+    /// The ID of the one rule that this saves.
+    pub(in crate::requests) fn rule(&self) -> Result<Id, RequestError> {
+        match self.writes.as_slice() {
+            [write] => Ok(write.id.clone()),
+            _ => Err(RequestError::Internal("an approval saves one rule")),
+        }
+    }
+
     pub(in crate::requests) async fn link_grant(
         &self,
         conn: &mut PgConnection,

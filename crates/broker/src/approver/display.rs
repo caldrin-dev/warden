@@ -19,12 +19,13 @@ use crate::approval::pages::window_words;
 use crate::approval::{api_scope, words};
 use crate::launcher;
 use crate::policy::{ApiSecretPolicy, SshMode, SshTarget, methods_label};
+use crate::requests::automatic::{OnOffer, RulePlan, RuleTarget};
 use crate::requests::{Destination, PendingView};
 
 mod github;
 mod launch;
 
-pub(crate) use self::launch::rule_in_words;
+pub(crate) use self::launch::{replaces_yours, rule_in_words};
 
 /// The most that a text can have, in bytes.
 const TEXT_MAX: usize = 16 * 1024;
@@ -149,6 +150,12 @@ impl Line {
     /// A line of warden's.
     pub(crate) fn said(label: &str, value: &str) -> Self {
         Self::new(label.to_owned(), value, Form::Plain)
+    }
+
+    /// As [`Self::said`], for a sentence in which [`plain`] wrote out what a launcher gave: its escapes
+    /// stay as they are.
+    pub(crate) fn said_as_shown(label: String, value: &str) -> Self {
+        Self::new(label, value, Form::Escaped)
     }
 
     /// A line of `what` a launcher wrote, under a label that says so.
@@ -303,12 +310,74 @@ impl Lines {
     }
 }
 
-/// What a device shows of a `view` that `check_policy` takes. The same view gives the same bytes.
+/// What a device shows of a `view` that `check_policy` takes, with nothing on offer but the request
+/// itself. The same view gives the same bytes.
 ///
 /// # Errors
 /// Why only the passkey can decide. A `view` that no approval would take can also give a text:
 /// whoever asks for one checks that first.
 pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
+    display_offering(view, &OnOffer::default())
+}
+
+/// As [`display`], with a line for each of the `rules` that the owner can save with the approval. If
+/// the text has no room for all of these lines, it has none and nothing is on offer but the request:
+/// a device never offers what it does not say.
+///
+/// # Errors
+/// As [`display`]. Both have the same ones for the same view.
+pub(crate) fn display_offering(view: &PendingView, rules: &OnOffer) -> Result<Display, NoDisplay> {
+    let mut lines = lines_of(view)?;
+    let mut text = text_of(view, &lines)?;
+    let mut scopes = vec![DecisionScope::Once];
+    for (scope, plan) in rules.plans() {
+        lines.push_said(&line_of(plan)?);
+        scopes.push(scope);
+    }
+    match text_of(view, &lines) {
+        Ok(with_rules) => text = with_rules,
+        Err(NeedsPasskey::TooLong) => scopes.truncate(1),
+        Err(why) => return Err(why.into()),
+    }
+    Ok(Display {
+        text,
+        windows: windows(view),
+        scopes,
+    })
+}
+
+/// What a device says of the rule that `plan` saves for the calls of a trusted app.
+fn line_of(plan: &RulePlan) -> Result<Line, NoDisplay> {
+    let [rule] = plan.scopes.as_slice() else {
+        return Err(NoDisplay::Inconsistent);
+    };
+    match &rule.target {
+        RuleTarget::Call(covers) => Ok(launcher::words::rule_on_offer(
+            &rule.agent,
+            covers,
+            plan.replaced(),
+        )),
+        RuleTarget::Installation { .. }
+        | RuleTarget::Github(_)
+        | RuleTarget::Exact(_)
+        | RuleTarget::Operation(_) => Err(NoDisplay::Inconsistent),
+    }
+}
+
+/// The whole text that has `lines`.
+fn text_of(view: &PendingView, lines: &Lines) -> Result<String, NeedsPasskey> {
+    let mut text = format!("warden-display-v1\n{}{}", lines.warden, lines.agent);
+    let fingerprint = &view.fingerprint;
+    let forms = format!("{} ({fingerprint})", fingerprint.words());
+    push_line(&mut text, &Line::said("fingerprint", &forms));
+    if text.len() > TEXT_MAX {
+        return Err(NeedsPasskey::TooLong);
+    }
+    Ok(text)
+}
+
+/// The lines about the request of `view`.
+fn lines_of(view: &PendingView) -> Result<Lines, NoDisplay> {
     let request = &view.request;
     let asker = Asker::of(&request.access);
     let mut lines = Lines {
@@ -378,18 +447,7 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
     if let Some(link) = &request.link {
         lines.quote("link", link.to_string());
     }
-    let mut text = format!("warden-display-v1\n{}{}", lines.warden, lines.agent);
-    let fingerprint = &view.fingerprint;
-    let forms = format!("{} ({fingerprint})", fingerprint.words());
-    push_line(&mut text, &Line::said("fingerprint", &forms));
-    if text.len() > TEXT_MAX {
-        return Err(NeedsPasskey::TooLong.into());
-    }
-    Ok(Display {
-        text,
-        windows: windows(view),
-        scopes: vec![DecisionScope::Once],
-    })
+    Ok(lines)
 }
 
 /// The longest window that the approval can have.

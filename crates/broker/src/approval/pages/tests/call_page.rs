@@ -22,6 +22,7 @@ use crate::requests::automatic::Eligibility;
 
 mod commit;
 mod git;
+mod on_offer;
 mod rule;
 mod service;
 mod ssh;

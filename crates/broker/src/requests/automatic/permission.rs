@@ -14,7 +14,7 @@ use super::{
 };
 use crate::approver::display::rule_in_words;
 use crate::approver::proof::{Approver, Enrolled, Proof};
-use crate::audit::AuditEvent;
+use crate::audit::{AuditError, AuditEvent};
 use crate::notify::Doorbell;
 use crate::operation::permission::Permission;
 use crate::requests::ahead::must_last_until;
@@ -146,14 +146,6 @@ impl<'a> PreparedPermission<'a> {
 
     pub(in crate::requests) const fn id(&self) -> &Id {
         &self.id
-    }
-
-    /// The id of the one rule that this saves.
-    fn rule(&self) -> Result<Id, RequestError> {
-        match self.rules.writes.as_slice() {
-            [write] => Ok(write.id.clone()),
-            _ => Err(RequestError::Internal("a permission needs one rule")),
-        }
     }
 
     /// The entries of this approval by passkey `passkey_id`: which request was approved, and the
@@ -312,7 +304,7 @@ impl Requests {
             }
             proof.check_device(&id, || false)?;
             let prepared = PreparedPermission::new(id, hash, &plan)?;
-            let rule = prepared.rule()?;
+            let rule = prepared.rules.rule()?;
             let (mut tx, enrolled, mut events) = proof
                 .begin_recorded((&this.audit, &this.pool), &*this.clock, |approver| {
                     prepared.entries(approver)
@@ -321,22 +313,33 @@ impl Requests {
             let affected = prepared
                 .apply(&mut tx, &enrolled, this.clock.now(), &mut events)
                 .await?;
-            let is_by_device = enrolled.approver().device_id().is_some();
             let committed = commit_recorded(&this.audit, tx, events).await;
             // Here and not where the decision is answered: an app that hangs up does not stop it.
-            if is_by_device {
-                match &committed {
-                    Ok(()) => this.tell_owner_of_rule(&plan, &SAVED),
-                    Err(e) if e.is_unconfirmed() => this.tell_owner_of_rule(&plan, &MAY_BE_SAVED),
-                    Err(_) => {}
-                }
-            }
+            this.tell_owner_of_saving(&plan, enrolled.approver(), &committed);
             committed?;
             this.end_rule_activity(affected);
             this.bus.publish(prepared.id());
             Ok(rule)
         })
         .await
+    }
+
+    /// Tell the owner of the rule of `plan` if `approver` is an approver device, unless `committed`
+    /// says that it was not saved.
+    pub(in crate::requests) fn tell_owner_of_saving(
+        &self,
+        plan: &RulePlan,
+        approver: &Approver,
+        committed: &Result<(), AuditError>,
+    ) {
+        if approver.device_id().is_none() {
+            return;
+        }
+        match committed {
+            Ok(()) => self.tell_owner_of_rule(plan, &SAVED),
+            Err(e) if e.is_unconfirmed() => self.tell_owner_of_rule(plan, &MAY_BE_SAVED),
+            Err(_) => {}
+        }
     }
 
     /// Tell the owner, in the background and as `notice` says, that an approver device saved the

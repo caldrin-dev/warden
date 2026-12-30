@@ -28,7 +28,6 @@ pub(crate) async fn approve(
         }
         Err(e) => return Err(Refusal::from(&e)),
     };
-    let checked = checked::check(state, chosen.binding(link)).await?;
-    checked.shows(chosen)?;
+    let checked = checked::check_shown(state, chosen, link).await?;
     checked::record(state, checked, proof).await
 }

@@ -9,6 +9,7 @@ use sqlx::Row as _;
 use warden_broker::approval::passkeys::{ApprovalBinding, PasskeyError};
 use warden_broker::requests::{Clock as _, FAR_FUTURE, LinkHash};
 use warden_broker::testkit::{TEST_ORIGIN, TestBroker};
+use warden_broker_proto::approver::DecisionScope;
 use warden_broker_proto::{AgentName, CreatedResponse, Fingerprint, Id, RequestStatus, Window};
 
 fn bot() -> AgentName {
@@ -174,6 +175,7 @@ async fn approval_ceremonies_as_a_whole_are_bounded_without_touching_enrollment(
         fingerprint: Fingerprint::try_from("abcd-ef01-2345".to_owned()).unwrap(),
         destination_digest: "not a real digest".to_owned(),
         choice: None,
+        scope: DecisionScope::Once,
         request_expires_at: broker.clock.now() + 600,
     };
     let passkeys = &broker.state().passkeys;
@@ -207,6 +209,7 @@ async fn no_ceremony_begins_on_an_unusable_clock() {
         fingerprint: Fingerprint::try_from("abcd-ef01-2345".to_owned()).unwrap(),
         destination_digest: "not a real digest".to_owned(),
         choice: None,
+        scope: DecisionScope::Once,
         request_expires_at: broker.clock.now() + 600,
     };
     let passkeys = &broker.state().passkeys;

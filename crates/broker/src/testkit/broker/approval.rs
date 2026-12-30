@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use url::Url;
 use warden_broker_proto::Window;
+use warden_broker_proto::approver::DecisionScope;
 use webauthn_authenticator_rs::WebauthnAuthenticator;
 use webauthn_authenticator_rs::softpasskey::SoftPasskey;
 use webauthn_rs::prelude::{
@@ -42,6 +43,7 @@ impl TestBroker {
             window,
             fingerprint: view.fingerprint,
             choice: None,
+            scope: DecisionScope::Once,
             request_expires_at: view.expires_at,
         };
         let recorded = async {
@@ -165,6 +167,7 @@ impl TestBroker {
             window: view.request.window,
             fingerprint: view.fingerprint,
             choice: None,
+            scope: DecisionScope::Once,
             request_expires_at: view.expires_at,
         };
         let begun = self.state.passkeys.begin_approval(binding).await;

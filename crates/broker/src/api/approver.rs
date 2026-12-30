@@ -18,7 +18,7 @@ use super::{ApiJson, Failure};
 use crate::AppState;
 use crate::approval::{Refusal, call_ended, check_policy};
 use crate::approver::challenge::{ApproverError, Chosen};
-use crate::approver::display::{Display, NeedsPasskey, NoDisplay, display};
+use crate::approver::display::{Display, NeedsPasskey, NoDisplay, display_offering};
 use crate::approver::enrolment::{EnrolmentError, Progress, label_shown};
 use crate::approver::{self, ReceiptKey, store};
 use crate::identity::{ApprovalScreen, WithRole};
@@ -269,7 +269,13 @@ async fn described(state: &AppState, id: &Id) -> Result<(PendingView, Display), 
         let why = format!("{why}: open the request on the approval page");
         Refused::Coded(StatusCode::CONFLICT, "needs_passkey", why)
     };
-    let shown = display(&view).map_err(|why| match why {
+    let rules = state.requests.rules_on_offer(&view).await;
+    let rules = rules.map_err(|e| match e {
+        // It could be approved a moment ago.
+        RequestError::Rejected(why) => not_approvable(why),
+        e => Refusal::from(&e).into(),
+    })?;
+    let shown = display_offering(&view, &rules).map_err(|why| match why {
         NoDisplay::NeedsPasskey(why) => needs_passkey(why),
         NoDisplay::Inconsistent => {
             RequestError::Internal("a request does not match what it is for").into()
@@ -390,7 +396,7 @@ pub(super) async fn challenge(
         .find(|scope| scope.to_string() == choice.scope)
         .ok_or_else(|| {
             let why = "scope must be one that the statement offers".to_owned();
-            Refused::Coded(StatusCode::BAD_REQUEST, "unsupported_scope", why)
+            Refused::Coded(StatusCode::BAD_REQUEST, "not_offered", why)
         })?;
     let destination = destination_of(&view)?;
     let now = usable_now(&state)?;
