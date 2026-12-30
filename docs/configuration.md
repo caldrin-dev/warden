@@ -1,5 +1,8 @@
 # Configuration reference
 
+For a scheduler-managed standby, see [`warden-server serve --activation-file`](deployment.md#staging-a-replacement).
+Without that option a broker still refuses to start if another holds the database lock.
+
 `WARDEN_GITHUB_RULES_FILE` selects a broker-local TOML file for
 [file-managed installation rules](github-app.md#file-managed-approvals).
 It is independent of which permissions agents can request.
