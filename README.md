@@ -403,7 +403,7 @@ to approve individual operations for verified local sessions. This is a
 separate trust decision. No controller or permissions exist on upgrade.
 Agents can request [Nomad job names and status](docs/agent-usage.md#nomad-workload-counts)
 with a 15-minute API grant. Only a passkey decision can save a recurring rule from such a request.
-A [phone that you enrolled](docs/approver-devices.md) saves one only by approving a permission asked ahead,
+A [phone that you enrolled](docs/approver-devices.md) saves one only by approving a permission asked ahead for calls of `warden launch`,
 or, for a [launcher's call](docs/launchers.md#always-approving-a-kind-of-call), with its approval.
 
 On macOS, the [standalone launcher](docs/agent-usage.md#standalone-launcher)
@@ -456,7 +456,7 @@ a fixed template](docs/native-controller.md#nomad) without receiving an ACL toke
 
 - **An agent can only ask.** Your passkey authorizes individual approvals and automatic approval
   rules. A phone that you enrolled with it can approve ordinary requests too. It saves a rule only by
-  approving a permission asked ahead, or with its approval of a [launcher's
+  approving a permission asked ahead for calls of `warden launch`, or with its approval of a [launcher's
   call](docs/launchers.md#always-approving-a-kind-of-call). A [broker file](docs/github-app.md#file-managed-approvals)
   can reduce GitHub installation access. Increases require a passkey.
   [Installation rules](docs/github-app.md#installation-rules)

@@ -37,6 +37,7 @@ fn named(access: &Access) -> Option<&str> {
         Access::CommitSigning {}
         | Access::GithubToken(_)
         | Access::Release { .. }
+        | Access::ReleasePermission { .. }
         | Access::TrustedApp(_) => None,
         Access::Call(call) => match &call.action {
             CallAction::Api { service, .. } => Some(service.as_str()),

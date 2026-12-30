@@ -4,11 +4,11 @@ use serde::Deserialize;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row as _};
 use url::form_urlencoded::Serializer;
-use warden_broker_proto::release::RepoName;
+use warden_broker_proto::release::{ReleaseCount, RepoName};
 use warden_broker_proto::{Access, AgentName, AppName, CreateRequest, Id, fingerprint};
 
 use super::app_call::asker;
-use super::automatic::{NO_RULE, asks_permission, check_neither};
+use super::automatic::{NO_RULE, approved_count, asks_permission, check_neither};
 use super::call_outcome::CallOutcome;
 use super::ended::Ended;
 use super::operation::is_call_of_rule;
@@ -79,6 +79,8 @@ pub(crate) struct Details {
     pub denied_in: Option<AppName>,
     /// The rule that approving a permission asked for ahead saved.
     pub saved_rule: Option<LinkedRule>,
+    /// How many releases the owner approved with that rule, if it is for releases and can be read.
+    pub saved_releases: Option<ReleaseCount>,
     pub grant: Option<Id>,
     pub grant_request: Option<Id>,
     pub refused: Option<String>,
@@ -171,6 +173,9 @@ macro_rules! select_history {
            d.rule_id AS saved_rule, r.status = 'approved' AS is_approved,
            EXISTS (SELECT 1 FROM automatic_rules a JOIN automatic_rule_versions v ON v.rule_id = a.id
                    WHERE a.id = d.rule_id AND v.revision = d.revision) AS has_rule,
+           CASE WHEN d.request_id IS NOT NULL AND d.grant_id IS NULL AND d.operation IS NULL THEN
+               (SELECT scope FROM automatic_rule_versions
+                WHERE rule_id = d.rule_id AND revision = d.revision) END AS saved_scope,
            d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request,
            COALESCE(g.window_secs, a.ends_at - a.approved_at) AS window_secs,
            COALESCE(g.not_after, CASE WHEN o.phase = 'approved' THEN o.live_until END, a.ends_at) AS not_after,
@@ -524,7 +529,7 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
     check_neither(row, &request.access)?;
     let gives_neither: bool = row.try_get("gives_neither")?;
     // A removed rule is kept with its versions, so one that is not there is damage.
-    if matches!(request.access, Access::Permission(_))
+    if request.access.asks_ahead()
         && row.try_get("is_approved")?
         && !(gives_neither && row.try_get("has_rule")?)
     {
@@ -535,6 +540,12 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
             rule: parse(row, "saved_rule")?,
             revision: row.try_get("revision")?,
         })
+    } else {
+        None
+    };
+    let saved_releases = if matches!(request.access, Access::ReleasePermission { .. }) {
+        let scope: Option<&str> = row.try_get("saved_scope")?;
+        scope.and_then(approved_count)
     } else {
         None
     };
@@ -569,6 +580,7 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
             approved_by,
             denied_in,
             saved_rule,
+            saved_releases,
             grant,
             grant_request,
             revoked_at,

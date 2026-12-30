@@ -17,6 +17,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::Id;
+use warden_broker_proto::release::ReleaseCount;
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 use crate::AppState;
@@ -246,6 +247,9 @@ struct BeginApproval {
     target: String,
     /// What the page shows of the request, when that is not all of it.
     keep: Option<Choice>,
+    /// The number of releases that the owner chose; `None` for the number asked for, and for any
+    /// other kind.
+    releases: Option<ReleaseCount>,
 }
 
 #[derive(Deserialize)]

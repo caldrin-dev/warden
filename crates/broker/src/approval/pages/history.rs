@@ -1,6 +1,7 @@
 //! The history page: recent requests, newest first.
 
 use maud::{Html, html};
+use warden_broker_proto::release::{ReleaseCount, RepoName};
 use warden_broker_proto::{Access, Id};
 
 use super::automatic::version_link;
@@ -98,7 +99,7 @@ pub(in crate::approval) fn filtered(
                                     span.nowrap { (date) } " " span.nowrap { (time) }
                                 }
                             }
-                            td data-label="Access" { (access(&entry.request.access)) }
+                            td data-label="Access" { (access(&entry.request.access, &entry.details)) }
                             @if by_app {
                                 // The header says "Goal", so the cell says itself what it has.
                                 td { (super::app_call::session(&entry.request.goal)) }
@@ -192,7 +193,25 @@ fn unreadable(id: Option<&Id>) -> Html {
     }
 }
 
-fn access(access: &Access) -> Html {
+/// The next releases of `repository`: the number that the owner approved, or the `asked` one of a
+/// request that they did not approve. An approved number that cannot be read is left out.
+fn releases(repository: &RepoName, asked: ReleaseCount, details: &Details) -> Html {
+    let count = match details.saved_rule {
+        Some(_) => details.saved_releases,
+        None => Some(asked),
+    };
+    html! {
+        code {
+            @match count {
+                Some(count) => (count.next_of(repository)),
+                None => { "releases of " (repository) }
+            }
+        }
+    }
+}
+
+/// What was asked for, with what the owner made of it where `details` say so.
+fn access(access: &Access, details: &Details) -> Html {
     html! {
         @match access {
             Access::Ssh { target, user, .. } => { code { (user) "@" (target) } }
@@ -213,6 +232,7 @@ fn access(access: &Access) -> Html {
                 code { "release " (tag) " of " (repository) }
                 code { (commit) }
             }
+            Access::ReleasePermission { repository, count } => (releases(repository, *count, details)),
             Access::Permission(permission) => { code { bdi { (summary_ahead(permission)) } } }
             Access::TrustedApp(asked) => { span { bdi { (asked.summary()) } } }
             Access::Call(call) => {

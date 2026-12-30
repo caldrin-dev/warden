@@ -93,6 +93,15 @@ impl ReleaseCount {
     pub const fn get(self) -> u8 {
         self.0
     }
+
+    /// The next releases of `repository`, this many: `the next 2 releases of owner/name`.
+    #[must_use]
+    pub fn next_of(self, repository: &RepoName) -> String {
+        match self.0 {
+            1 => format!("the next release of {repository}"),
+            count => format!("the next {count} releases of {repository}"),
+        }
+    }
 }
 
 /// Why a number of releases is refused.

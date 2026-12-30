@@ -142,6 +142,8 @@ of several permissions asked for at once, and its card on Pending.
 removing a phone on the page of approver devices.
 `scripts/playwright-run.sh scripts/check-warnings.py <out-dir>/warden-pages` checks that no page
 offers to approve while its warning is out of sight, on small screens and in large text.
+`scripts/playwright-run.sh scripts/check-release-count.py <out-dir>/warden-pages` checks that the page
+of the next releases says the number that Approve sends.
 
 Run the full workspace test suite with the same checks as CI.
 

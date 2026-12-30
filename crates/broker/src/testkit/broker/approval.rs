@@ -44,6 +44,7 @@ impl TestBroker {
             fingerprint: view.fingerprint,
             choice: None,
             scope: DecisionScope::Once,
+            releases: None,
             request_expires_at: view.expires_at,
         };
         let recorded = async {
@@ -73,7 +74,8 @@ impl TestBroker {
         let (state, link) = (&self.state, LinkHash::of_token(token));
         let view = state.requests.pending_with_choice(&link, None).await;
         let view = view.expect("a waiting request");
-        let plan = permission::plan(&state.requests, state.clock.now(), &view, window).await;
+        let now = state.clock.now();
+        let plan = permission::plan(&state.requests, now, &view, window, None).await;
         let plan = plan.expect("a rule").expect("a permission");
         permission::approve(state, (&link, &view.id), window, plan, proof.into())
             .await
@@ -168,6 +170,7 @@ impl TestBroker {
             fingerprint: view.fingerprint,
             choice: None,
             scope: DecisionScope::Once,
+            releases: None,
             request_expires_at: view.expires_at,
         };
         let begun = self.state.passkeys.begin_approval(binding).await;

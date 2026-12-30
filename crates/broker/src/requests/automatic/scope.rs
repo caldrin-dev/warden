@@ -324,6 +324,19 @@ impl RuleTarget {
         }
     }
 
+    /// Whether only the passkey can save a rule for this, whatever an approver device was shown.
+    /// What stores a rule asks this by itself.
+    pub(super) const fn keeps_passkey(&self) -> bool {
+        match self {
+            Self::Releases(_) => true,
+            Self::Installation { .. }
+            | Self::Github(_)
+            | Self::Exact(_)
+            | Self::Operation(_)
+            | Self::Call(_) => false,
+        }
+    }
+
     /// Whether the rule itself limits how long each grant lasts. Not for calls, which get none,
     /// nor for releases, where the request says it.
     pub(crate) const fn limits_each_grant(&self) -> bool {

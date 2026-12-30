@@ -176,6 +176,7 @@ async fn approval_ceremonies_as_a_whole_are_bounded_without_touching_enrollment(
         destination_digest: "not a real digest".to_owned(),
         choice: None,
         scope: DecisionScope::Once,
+        releases: None,
         request_expires_at: broker.clock.now() + 600,
     };
     let passkeys = &broker.state().passkeys;
@@ -210,6 +211,7 @@ async fn no_ceremony_begins_on_an_unusable_clock() {
         destination_digest: "not a real digest".to_owned(),
         choice: None,
         scope: DecisionScope::Once,
+        releases: None,
         request_expires_at: broker.clock.now() + 600,
     };
     let passkeys = &broker.state().passkeys;

@@ -175,6 +175,9 @@ fn access_summary(access: &Access) -> String {
         } => format!("release {tag} of {repository} --commit {commit}"),
         Access::Operation(call) => sanitize(&call.summary()),
         Access::Call(_) => APP_CALL.to_owned(),
+        Access::ReleasePermission { repository, count } => {
+            format!("release {repository} --next {count}")
+        }
         Access::Permission(permission) => calls_command(permission),
         Access::TrustedApp(asked) => {
             // The fingerprint names the key as the owner sees it.

@@ -10,8 +10,8 @@ use warden_broker_proto::{Access, Id};
 use super::{
     Chip, Nav, app_call, can_modify_badge, clock, commit_signing, destination_access, empty_icon,
     end_state_parts, fingerprint_forms, github_token, icon, is_of_app, key_icon, layout,
-    modify_line, operation_details, release, server_clock, stated_fields, trusted_app, unreadable,
-    window_words,
+    modify_line, operation_details, release, release_rule, server_clock, stated_fields,
+    trusted_app, unreadable, window_words,
 };
 use crate::approval::api_scope;
 use crate::launcher::words::{extent, session_heading, summary as call_summary, waiting};
@@ -30,6 +30,7 @@ fn subject(access: &Access) -> String {
         } => format!("release {tag} of {repository}"),
         Access::Operation(call) => summary(call),
         Access::Call(call) => call_summary(call),
+        Access::ReleasePermission { repository, count } => count.next_of(repository),
         Access::Permission(permission) => summary_ahead(permission),
         Access::TrustedApp(asked) => asked.summary(),
     }
@@ -236,6 +237,9 @@ fn marks(entry: &PendingEntry, permissions: Option<&PermissionSet>) -> Html {
         (Destination::Permission(terms), _) => {
             let Permission { action, resource } = &terms.scope.permission;
             operation_details::whole_warning(action, resource.as_deref(), terms.scope.logs)
+        }
+        (Destination::ReleasePermission(terms), _) => {
+            release_rule::request_warnings(&entry.agent, terms)
         }
         (Destination::TrustedApp(terms), _) => trusted_app::warning(terms.role),
     }

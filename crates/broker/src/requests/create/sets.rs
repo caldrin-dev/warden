@@ -159,7 +159,8 @@ impl Requests {
     }
 
     /// The answer for `need` if it is allowed for all of the asked time or requested already,
-    /// from the database.
+    /// from the database. That a rule allows the next releases of a repository is left to
+    /// [`Self::missing`].
     ///
     /// # Errors
     /// As [`Self::repeated`].
@@ -171,6 +172,9 @@ impl Requests {
         grants: &Grants,
     ) -> Result<Option<Requested>, RequestError> {
         match Box::pin(self.check_need(agent, key, need, grants)).await {
+            // `missing` compares the rule with the release policy, which is not in the database.
+            Ok(Answer::Allowed { .. })
+                if matches!(need.access, Access::ReleasePermission { .. }) => {}
             Ok(Answer::Allowed { until }) => return Ok(Some(Requested::Allowed { until })),
             // The checks of a real request say what becomes of it.
             Ok(Answer::Pending { .. } | Answer::NeedsApproval | Answer::Impossible { .. })
@@ -197,6 +201,16 @@ impl Requests {
         for (need, request) in requests.into_iter().enumerate() {
             if answers[need].is_some() {
                 continue;
+            }
+            match once.release_permission_held(agent, key, &request).await {
+                Ok(Answer::Allowed { until }) => {
+                    answers[need] = Some(Requested::Allowed { until });
+                    continue;
+                }
+                // The checks below say why, if it can never be given.
+                Ok(Answer::Pending { .. } | Answer::NeedsApproval | Answer::Impossible { .. })
+                | Err(RequestError::Rejected(_)) => {}
+                Err(error) => return Err(error),
             }
             match once.check_against_policy(agent, &request, place).await {
                 Ok(checked) => missing.push(Missing {

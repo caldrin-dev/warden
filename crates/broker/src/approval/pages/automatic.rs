@@ -146,16 +146,19 @@ fn agent_options(agents: &[AgentInfo]) -> Html {
 /// What a rule means for an agent that has a bearer key. Such a rule can be used by whoever
 /// copies the key, which warden cannot tell from the agent.
 fn token_warning(scope: &RuleScope) -> Html {
+    html! { @if scope.uses_plain_token() { (plain_token_note()) } }
+}
+
+/// What [`token_warning`] says, also of a request that saves a rule.
+pub(super) fn plain_token_note() -> Html {
     html! {
-        @if scope.uses_plain_token() {
-            p.danger-note {
-                strong {
-                    (icon(14, "2.4", &warning_icon()))
-                    span { "This agent uses a plain token." }
-                }
-                " Whoever copies it gets what this rule allows without asking you; to end \
-                 that, remove the rule or revoke the agent."
+        p.danger-note {
+            strong {
+                (icon(14, "2.4", &warning_icon()))
+                span { "This agent uses a plain token." }
             }
+            " Whoever copies it gets what this rule allows without asking you; to end \
+             that, remove the rule or revoke the agent."
         }
     }
 }
@@ -421,6 +424,7 @@ fn replacing(destination: &Destination, replaced: &RuleTarget) -> Html {
         | Destination::CommitSigning(_)
         | Destination::GithubToken(_)
         | Destination::Release(_)
+        | Destination::ReleasePermission(_)
         | Destination::Operation(_)
         | Destination::Call(_)
         | Destination::TrustedApp(_) => html! { p { (replaces(replaced)) } },

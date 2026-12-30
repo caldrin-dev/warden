@@ -182,6 +182,15 @@ pub enum Access {
         /// The commit the tag points at.
         commit: release::CommitId,
     },
+    /// The next releases of a repository, asked for before there is a tag or a commit. Approving
+    /// it saves a rule and gives no grant.
+    #[serde(rename = "release_permission")]
+    ReleasePermission {
+        /// The repository that the releases are made in.
+        repository: release::RepoName,
+        /// How many of them.
+        count: release::ReleaseCount,
+    },
     /// One call through `warden launch`. Only the broker's launch routes make such a
     /// request.
     Operation(Box<operation::OperationAccess>),
@@ -210,8 +219,25 @@ impl Access {
             Self::Ssh { .. }
             | Self::Api { .. }
             | Self::CommitSigning {}
+            | Self::ReleasePermission { .. }
             | Self::Operation(_)
             | Self::TrustedApp(_) => Ok(()),
+        }
+    }
+
+    /// Whether approving this saves a rule for later and gives nothing now.
+    #[must_use]
+    pub const fn asks_ahead(&self) -> bool {
+        match self {
+            Self::Permission(_) | Self::ReleasePermission { .. } => true,
+            Self::Ssh { .. }
+            | Self::Api { .. }
+            | Self::CommitSigning {}
+            | Self::GithubToken(_)
+            | Self::Release { .. }
+            | Self::Operation(_)
+            | Self::TrustedApp(_)
+            | Self::Call(_) => false,
         }
     }
 }

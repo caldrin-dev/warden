@@ -100,6 +100,7 @@ mod overlap;
 mod permission;
 mod prepare;
 mod prepared;
+mod release_permission;
 mod scheduled;
 mod scope;
 mod standing;
@@ -111,10 +112,13 @@ pub(super) use overlap::StoppedRules;
 pub use permission::PermissionTerms;
 pub(super) use permission::{NO_RULE, PreparedPermission, check_neither, permission_slot};
 pub(super) use prepared::PreparedRules;
+pub use release_permission::ReleasePermissionTerms;
+pub(super) use release_permission::release_permission_slot;
 
 pub(crate) use listed::{RuleList, UnreadableRule};
 pub(crate) use on_offer::OnOffer;
 pub(crate) use releases::ReleasesScope;
+pub(super) use releases::approved_count;
 use releases::left_of;
 pub(crate) use scope::{
     ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleTarget,
@@ -171,7 +175,7 @@ impl RuleScope {
     /// Whether the agent proves who it is with a bearer key, which works for whoever
     /// copies it.
     pub(crate) fn uses_plain_token(&self) -> bool {
-        self.key_fingerprint.starts_with(BEARER_IDENTITY_PREFIX)
+        is_plain_token(&self.key_fingerprint)
     }
 
     /// The longest grant that the rule can give: a scheduled read has a limit of its own.
@@ -445,6 +449,11 @@ impl Rule {
 
 fn refused(message: &str) -> RequestError {
     RequestError::Rejected(message.to_owned())
+}
+
+/// Whether `identity`, which [`enrolled_key`] gave, is that of a bearer key.
+fn is_plain_token(identity: &str) -> bool {
+    identity.starts_with(BEARER_IDENTITY_PREFIX)
 }
 
 /// The identity that a rule of `agent` is bound to now: the fingerprint of its signing

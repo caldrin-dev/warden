@@ -4,7 +4,8 @@ Run scripts/playwright-run.sh scripts/check-warnings.py <rendered pages>, with t
 that scripts/screenshot-pages.sh wrote (<out-dir>/warden-pages). It opens every page of one
 request and of a rule to review on small screens, light and dark, in the usual and in large text.
 Where a button that approves shows as the page opens, all of its warnings must too. On the page
-of a set, the choices for each permission follow its warnings instead.
+of a set, the choices for each permission follow its warnings instead. The field for the number of
+releases that an owner approves unseen counts as a warning.
 
 The page of a launcher's call says that there is more to read when, and only when, a part of the call
 is out of sight beside that button. It also says so when the buttons come after the call, and where
@@ -70,7 +71,7 @@ LARGE = 1.5
 # The names of the warnings that are out of sight although a button that approves is not.
 UNSEEN = """() => {
   const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
-    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning';
+    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning, #release-count';
   const seen = (node, points) => {
     const box = node.getBoundingClientRect();
     return points.every(([x, y]) => {

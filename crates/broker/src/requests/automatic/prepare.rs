@@ -2,7 +2,7 @@
 
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::{GrantRepository, MAX_REPOSITORIES, ReadProfile};
-use warden_broker_proto::release::RepoName;
+use warden_broker_proto::release::{ReleaseCount, RepoName};
 use warden_broker_proto::{Access, Window};
 
 use super::prepared::check_plan;
@@ -39,6 +39,38 @@ const fn cap_of(target: &RuleTarget, chosen: Window) -> Window {
     }
 }
 
+/// What a rule for the request of `view` covers, which is not for GitHub repositories. A rule for
+/// releases gets `releases` of them, or the number asked for.
+fn asked_target(
+    view: &PendingView,
+    releases: Option<ReleaseCount>,
+) -> Result<RuleTarget, RequestError> {
+    if let Some(call) = &view.operation {
+        let scope = call.rule_scope();
+        let scope = scope.ok_or_else(|| refused("this call cannot have a rule"))?;
+        return Ok(RuleTarget::Operation(Box::new(scope)));
+    }
+    Ok(match &view.destination {
+        Destination::Permission(terms) => RuleTarget::Operation(Box::new(terms.scope.clone())),
+        Destination::ReleasePermission(terms) => RuleTarget::Releases(ReleasesScope {
+            count: releases.unwrap_or(terms.scope.count),
+            ..terms.scope.clone()
+        }),
+        Destination::Ssh(_)
+        | Destination::Api(_)
+        | Destination::CommitSigning(_)
+        | Destination::GithubToken(_)
+        | Destination::Release(_)
+        | Destination::Operation(_)
+        | Destination::Call(_)
+        | Destination::TrustedApp(_) => RuleTarget::Exact(ExactScope::new(
+            &view.request.access,
+            &view.destination,
+            view.release.as_ref(),
+        )?),
+    })
+}
+
 impl Requests {
     pub(crate) async fn prepare_rule(
         &self,
@@ -60,7 +92,13 @@ impl Requests {
         } else {
             None
         };
-        let key_fingerprint = self.key_for(input).await?;
+        let shown = pending.map(|view| &view.destination);
+        let key_fingerprint = if let Some(Destination::ReleasePermission(terms)) = shown {
+            // `check_plan` refuses it if the agent has another key by then.
+            terms.agent_key.clone()
+        } else {
+            self.key_for(input).await?
+        };
         if pending.is_some_and(|view| view.agent != input.agent) {
             return Err(refused("the requesting agent changed"));
         }
@@ -92,19 +130,7 @@ impl Requests {
         } else if input.extras.is_some() {
             return Err(refused("choose at least one GitHub repository"));
         } else if let Some(view) = pending {
-            vec![if let Some(call) = &view.operation {
-                let scope = call.rule_scope();
-                let scope = scope.ok_or_else(|| refused("this call cannot have a rule"))?;
-                RuleTarget::Operation(Box::new(scope))
-            } else if let Destination::Permission(terms) = &view.destination {
-                RuleTarget::Operation(Box::new(terms.scope.clone()))
-            } else {
-                RuleTarget::Exact(ExactScope::new(
-                    &view.request.access,
-                    &view.destination,
-                    view.release.as_ref(),
-                )?)
-            }]
+            vec![asked_target(view, input.releases)?]
         } else if let Some(rule) = &existing {
             let (target, now_there) = self.edited_target(rule, input, now).await?;
             current = now_there;
@@ -123,6 +149,7 @@ impl Requests {
                 // The page showed which rule this replaces, also one that still approves:
                 // the agent asks ahead because that ends too soon.
                 Destination::Permission(terms) => terms.replaces.clone(),
+                Destination::ReleasePermission(terms) => terms.replaces.clone(),
                 _ => self.rule_to_review(&input.agent, target).await?,
             };
             if existing.is_some() {

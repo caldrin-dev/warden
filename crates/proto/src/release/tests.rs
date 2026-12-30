@@ -1,4 +1,4 @@
-use super::{CommitId, ReleaseTag, RepoName};
+use super::{CommitId, ReleaseCount, ReleaseTag, RepoName};
 
 fn repo(s: &str) -> Result<RepoName, crate::ParseError> {
     RepoName::try_from(s.to_owned())
@@ -14,6 +14,17 @@ fn repo_name_accepts_owner_slash_name() {
     assert!(repo("a/b").is_ok());
     assert!(repo(&format!("{}/x", "a".repeat(39))).is_ok());
     assert!(repo(&format!("o/{}", "n".repeat(100))).is_ok());
+}
+
+#[test]
+fn the_next_releases_are_named_by_their_number() {
+    let name = repo("example-owner/example-repo").unwrap();
+    for (count, words) in [
+        (1, "the next release of example-owner/example-repo"),
+        (2, "the next 2 releases of example-owner/example-repo"),
+    ] {
+        assert_eq!(ReleaseCount::try_from(count).unwrap().next_of(&name), words);
+    }
 }
 
 #[test]

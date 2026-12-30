@@ -82,6 +82,8 @@ impl Chosen {
             destination_digest: hex::encode(self.destination),
             choice: None,
             scope: self.scope,
+            // Only the approval page has a number to choose.
+            releases: None,
             request_expires_at: self.request_expires_at,
         }
     }

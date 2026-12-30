@@ -111,7 +111,7 @@ async fn a_decision_that_lost_its_grant_still_blocks_its_release() {
     pre_approve(&h, 2, UNTIL).await;
     granted(&h, &key, TAG, HEAD).await;
     for sql in [
-        "UPDATE automatic_decisions SET grant_id = NULL",
+        "UPDATE automatic_decisions SET grant_id = NULL WHERE grant_id IS NOT NULL",
         "DELETE FROM release_steps",
         "DELETE FROM grants",
     ] {

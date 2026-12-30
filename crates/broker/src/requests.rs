@@ -119,7 +119,9 @@ pub(crate) use self::approver_device::{ActingApp, NO_ROLE, OVER};
 pub use self::audit_notices::Teller;
 pub(crate) use self::audit_notices::{Trouble, trouble_read_only};
 pub(crate) use self::automatic::REMOVING_LEAVES;
-pub use self::automatic::{DeviceRule, PermissionTerms, rules_saved_by_device};
+pub use self::automatic::{
+    DeviceRule, PermissionTerms, ReleasePermissionTerms, rules_saved_by_device,
+};
 pub use self::bus::StatusBus;
 pub(crate) use self::call::NotAsked;
 pub use self::call_limits::CallLimit;
@@ -209,6 +211,8 @@ pub enum Destination {
     Call(Arc<AppCall>),
     /// Calls through `warden launch` asked for ahead: the rule that approving saves.
     Permission(Box<PermissionTerms>),
+    /// The next releases of a repository asked for ahead: the rule that approving saves.
+    ReleasePermission(Box<ReleasePermissionTerms>),
     /// Trusting an app for a role: what approving stores.
     TrustedApp(Box<TrustedAppTerms>),
 }
@@ -230,7 +234,24 @@ impl Destination {
             // It commits to all that the owner is shown of the call, and to its launch.
             Self::Call(held) => held.op.digest().as_str().to_owned(),
             Self::Permission(terms) => terms.digest().to_owned(),
+            Self::ReleasePermission(terms) => terms.digest().to_owned(),
             Self::TrustedApp(terms) => terms.digest(),
+        }
+    }
+
+    /// Whether approving the request saves a rule for later and gives nothing now, as
+    /// [`warden_broker_proto::Access::asks_ahead`] says of the request.
+    pub(crate) const fn saves_rule(&self) -> bool {
+        match self {
+            Self::Permission(_) | Self::ReleasePermission(_) => true,
+            Self::Ssh(_)
+            | Self::Api(_)
+            | Self::CommitSigning(_)
+            | Self::GithubToken(_)
+            | Self::Release(_)
+            | Self::Operation(_)
+            | Self::Call(_)
+            | Self::TrustedApp(_) => false,
         }
     }
 }

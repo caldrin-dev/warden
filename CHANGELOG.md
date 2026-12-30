@@ -6,6 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- You can approve the next releases of a repository ahead, before there is a tag or a commit: up to 20, until an end date, and only with your passkey. warden notifies you of each release that the rule approves.
+
 ## [0.43.0] - 2026-12-30
 
 **Schedule a stopped upgrade.** [Upgrading from 0.42.0](https://github.com/caldrin-dev/warden/blob/v0.43.0/docs/upgrading.md#upgrading-from-0420)
