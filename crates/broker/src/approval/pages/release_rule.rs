@@ -5,10 +5,11 @@ use maud::{Html, html};
 use warden_broker_proto::AgentName;
 use warden_broker_proto::release::ReleaseCount;
 
+use super::automatic::plain_token_note;
 use super::format::utc_parts;
 use super::{icon, warning_icon};
 use crate::requests::ReleaseSettings;
-use crate::requests::automatic::{ReleasesScope, Rule, RuleTarget};
+use crate::requests::automatic::{ReleasePermissionTerms, ReleasesScope, Rule, RuleTarget};
 
 /// What a rule of `scope` lets `agent` do. `left` is how many releases a saved one can still
 /// approve.
@@ -26,14 +27,23 @@ pub(super) fn permission(agent: &AgentName, scope: &ReleasesScope, left: Option<
     }
 }
 
-/// What approving a request of `agent` for the releases of `scope` lets it do. The warning comes
-/// before the steps, which a phone can push out of sight.
-pub(super) fn request(agent: &AgentName, scope: &ReleasesScope) -> Html {
+/// What approving a request of `agent` for `terms` lets it do. The warnings come before the steps,
+/// which a phone can push out of sight.
+pub(super) fn request(agent: &AgentName, terms: &ReleasePermissionTerms) -> Html {
+    let scope = &terms.scope;
     html! {
         // The script follows the field for the number here.
         h2 { span.release-words { (next(scope.count)) } " of " bdi { (scope.repository) } }
-        (warning(agent))
+        (request_warnings(agent, terms))
         (covered(scope))
+    }
+}
+
+/// All that a request of `agent` for `terms` has to warn of.
+pub(super) fn request_warnings(agent: &AgentName, terms: &ReleasePermissionTerms) -> Html {
+    html! {
+        (warning(agent))
+        @if terms.uses_plain_token() { (plain_token_note()) }
     }
 }
 
@@ -131,7 +141,7 @@ pub(super) fn ends_grants() -> Html {
 }
 
 /// The red warning that the owner agrees to releases of `agent` that nobody can show yet.
-pub(super) fn warning(agent: &AgentName) -> Html {
+fn warning(agent: &AgentName) -> Html {
     html! {
         div.sensitive-note role="note" {
             strong {

@@ -7,7 +7,9 @@ use warden_broker_proto::{AgentName, Window};
 
 use super::permission::ALREADY_ALLOWED;
 use super::releases::slot_of;
-use super::{ENABLED, NEEDS_REVIEW, PAUSED, ReleasesScope, Rule, enrolled_key, refused};
+use super::{
+    ENABLED, NEEDS_REVIEW, PAUSED, ReleasesScope, Rule, enrolled_key, is_plain_token, refused,
+};
 use crate::requests::ahead::must_last_until;
 use crate::requests::release::NOT_INSTALLED;
 use crate::requests::{ReleaseSettings, RequestError, Requests, sha256_hex};
@@ -15,6 +17,8 @@ use crate::requests::{ReleaseSettings, RequestError, Requests, sha256_hex};
 /// What approving a permission for the next releases of a repository saves.
 #[derive(Debug, Clone)]
 pub struct ReleasePermissionTerms {
+    /// The identity of the agent that the rule works for, as [`enrolled_key`] gives it.
+    pub(super) agent_key: String,
     /// With the number that the agent asked for.
     pub(crate) scope: ReleasesScope,
     /// What the scope has only as a digest, for the owner to see.
@@ -26,6 +30,7 @@ pub struct ReleasePermissionTerms {
 
 impl ReleasePermissionTerms {
     pub(crate) fn new(
+        agent_key: String,
         scope: ReleasesScope,
         settings: ReleaseSettings,
         replaces: Option<Rule>,
@@ -42,8 +47,9 @@ impl ReleasePermissionTerms {
                 given,
             )
         });
-        let digest = sha256_hex(&serde_json::to_string(&(&scope, earlier))?);
+        let digest = sha256_hex(&serde_json::to_string(&(&agent_key, &scope, earlier))?);
         Ok(Self {
+            agent_key,
             scope,
             settings,
             replaces,
@@ -54,6 +60,12 @@ impl ReleasePermissionTerms {
     /// Of everything that the owner is shown, for the passkey to commit to.
     pub(crate) fn digest(&self) -> &str {
         &self.digest
+    }
+
+    /// As [`RuleScope::uses_plain_token`](super::RuleScope::uses_plain_token), for the rule that
+    /// approving saves.
+    pub(crate) fn uses_plain_token(&self) -> bool {
+        is_plain_token(&self.agent_key)
     }
 }
 
@@ -100,20 +112,25 @@ impl Requests {
     /// What approving the next `count` releases of `repository` for `agent` saves now.
     ///
     /// # Errors
-    /// [`RequestError::Rejected`] if releases of `repository` are not configured; failures of the
-    /// storage or of the secret backend, and a rule that cannot be read.
+    /// [`RequestError::AgentRevoked`]; [`RequestError::Rejected`] if releases of `repository` are
+    /// not configured; failures of the storage or of the secret backend, and a rule that cannot be
+    /// read.
     pub(in crate::requests) async fn release_permission_terms(
         &self,
         agent: &AgentName,
         repository: &RepoName,
         count: ReleaseCount,
     ) -> Result<ReleasePermissionTerms, RequestError> {
+        let agent_key = enrolled_key(&mut *self.pool.acquire().await?, agent)
+            .await?
+            .ok_or(RequestError::AgentRevoked)?;
         let (key, app) = self.release_keys(repository).await?;
         let states = [ENABLED, NEEDS_REVIEW, PAUSED];
         let replaces = self
             .rule_in_state(agent, slot_of(repository), &states)
             .await?;
         ReleasePermissionTerms::new(
+            agent_key,
             ReleasesScope::new(&key, &app, count),
             ReleaseSettings::of(&key, &app),
             replaces,

@@ -38,6 +38,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ("automatic-release-review", edit_review(1, 3)),
         ("approve-release-ahead", ahead(None)),
         ("approve-release-ahead-replaces", ahead(Some(saved_rule()))),
+        ("approve-release-ahead-plain-token", ahead_plain_token()),
         ("approve-release-ahead-set", ahead_in_set()),
         ("pending-release-ahead", ahead_pending()),
         ("history-release-ahead", ahead_history()),
@@ -59,11 +60,16 @@ fn ahead_request() -> CreateRequest {
     }
 }
 
-/// What approving the next 2 releases saves, in the place of `replaces`.
-fn ahead_destination(replaces: Option<Rule>) -> Destination {
-    let settings = release_policy().settings;
-    let terms = ReleasePermissionTerms::new(releases_example(2), settings, replaces).unwrap();
+/// What approving the next 2 releases saves for the agent with `key`, in the place of `replaces`.
+fn ahead_for_key(key: String, replaces: Option<Rule>) -> Destination {
+    let (scope, settings) = (releases_example(2), release_policy().settings);
+    let terms = ReleasePermissionTerms::new(key, scope, settings, replaces).unwrap();
     Destination::ReleasePermission(Box::new(terms))
+}
+
+/// [`ahead_for_key`] of an agent with a signing key.
+fn ahead_destination(replaces: Option<Rule>) -> Destination {
+    ahead_for_key(saved_rule().scope.key_fingerprint, replaces)
 }
 
 fn ahead_view(replaces: Option<Rule>) -> PendingView {
@@ -83,6 +89,15 @@ fn ahead_view(replaces: Option<Rule>) -> PendingView {
 
 fn ahead(replaces: Option<Rule>) -> Html {
     approve(&ahead_view(replaces), &LinkHosts::default(), NOW)
+}
+
+/// The page for an agent with a bearer key, whose request also replaces a rule: the most that there
+/// is to warn of.
+fn ahead_plain_token() -> Html {
+    let mut view = ahead_view(None);
+    let key = format!("token:{}", "Ef5".repeat(14) + "z");
+    view.destination = ahead_for_key(key, Some(saved_rule()));
+    approve(&view, &LinkHosts::default(), NOW)
 }
 
 /// The page of a set with this permission, for which there is no Always approve.
@@ -388,6 +403,21 @@ fn the_page_says_what_is_approved_unseen() {
     ]
     .map(|part| page.find(part).unwrap_or_else(|| panic!("{part}: {page}")));
     assert!(order.is_sorted(), "{order:?}: {page}");
+}
+
+#[test]
+fn the_page_warns_of_a_plain_token_beside_the_other_warning() {
+    let page = ahead_plain_token().into_string();
+    let order = [
+        "You will not see a release before it is made",
+        "<p class=\"danger-note\">",
+        "This agent uses a plain token.",
+        "Only commits on the default branch",
+    ]
+    .map(|part| page.find(part).unwrap_or_else(|| panic!("{part}: {page}")));
+    assert!(order.is_sorted(), "{order:?}: {page}");
+    let page = ahead(None).into_string();
+    assert!(!page.contains("plain token"), "{page}");
 }
 
 #[test]

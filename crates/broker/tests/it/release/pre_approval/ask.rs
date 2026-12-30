@@ -5,13 +5,14 @@ use serde_json::{Value, json};
 use ssh_key::PrivateKey;
 use warden_broker::policy::ReleaseSigningKey;
 use warden_broker::requests::RequestError;
+use warden_broker::testkit::TestBroker;
 use warden_broker::testkit::upstream::Scripted;
 use warden_broker_proto::permissions::Answer;
 use warden_broker_proto::release::NOT_CONFIGURED;
-use warden_broker_proto::{CreateRequest, PendingRequest};
+use warden_broker_proto::{CreateRequest, PendingRequest, Window};
 
 use super::super::{HEAD, Harness, MANIFEST, NOW, REPO, TAG, asked_ahead};
-use super::{DAY, ahead, count, granted, pre_approve, ready};
+use super::{DAY, ahead, count, granted, next_token, pre_approve, ready};
 use crate::common::ahead::{PATH, answer, need, put_rules_in};
 use crate::common::automatic::{AGENT, Credential, create, submit};
 
@@ -60,6 +61,47 @@ async fn releases_can_be_asked_for_ahead() {
     }
     assert_eq!(count(&h, REQUESTS).await, 1);
     assert_eq!(h.broker.capture.rung().len(), 1);
+}
+
+/// Whoever copies the key of a bearer agent gets what the rule allows, so each page that leads to the
+/// approval says so before there is a rule.
+#[tokio::test]
+async fn every_page_warns_that_the_agent_uses_a_plain_token() {
+    const WARNING: &str = "This agent uses a plain token.";
+    let needs = json!({"goal": "Release this week", "needs": [
+        {"access": TestBroker::commit_signing_request("Sign", Window::H1).access, "secs": 3600},
+        {"access": ahead(2, 7).access, "secs": 7 * DAY},
+    ]});
+    let set = "/v1/permissions/request";
+    for warns in [true, false] {
+        for (path, body, page) in [
+            (
+                "/v1/requests",
+                serde_json::to_value(ahead(2, 7)).unwrap(),
+                "approve",
+            ),
+            (set, needs.clone(), "sets"),
+        ] {
+            let (h, signing) = ready().await;
+            let made = if warns {
+                h.agent_key.post(&h.broker, path, &body).await
+            } else {
+                signing.post(&h.broker, path, &body).await
+            };
+            assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+            let token = next_token(&h).await;
+            for shown in [format!("/{page}/{token}"), "/pending".to_owned()] {
+                let shown = h.broker.get(&shown).await;
+                assert_eq!(shown.status, StatusCode::OK, "{}", shown.body);
+                assert_eq!(
+                    shown.body.contains(WARNING),
+                    warns,
+                    "{page}: {}",
+                    shown.body
+                );
+            }
+        }
+    }
 }
 
 /// What a repository that cannot be released is without.

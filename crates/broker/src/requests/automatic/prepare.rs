@@ -92,7 +92,13 @@ impl Requests {
         } else {
             None
         };
-        let key_fingerprint = self.key_for(input).await?;
+        let shown = pending.map(|view| &view.destination);
+        let key_fingerprint = if let Some(Destination::ReleasePermission(terms)) = shown {
+            // `check_plan` refuses it if the agent has another key by then.
+            terms.agent_key.clone()
+        } else {
+            self.key_for(input).await?
+        };
         if pending.is_some_and(|view| view.agent != input.agent) {
             return Err(refused("the requesting agent changed"));
         }

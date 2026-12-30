@@ -238,7 +238,9 @@ fn marks(entry: &PendingEntry, permissions: Option<&PermissionSet>) -> Html {
             let Permission { action, resource } = &terms.scope.permission;
             operation_details::whole_warning(action, resource.as_deref(), terms.scope.logs)
         }
-        (Destination::ReleasePermission(_), _) => release_rule::warning(&entry.agent),
+        (Destination::ReleasePermission(terms), _) => {
+            release_rule::request_warnings(&entry.agent, terms)
+        }
         (Destination::TrustedApp(terms), _) => trusted_app::warning(terms.role),
     }
 }

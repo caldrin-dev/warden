@@ -4,15 +4,19 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use warden_broker::policy::{ReleaseAppKey, ReleaseSigningKey};
+use warden_broker::testkit::github_app::RSA2048_PKCS8;
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::{Id, RequestStatus, Window};
 
-use super::super::{HEAD, Harness, NOW, TAG};
+use super::super::{HEAD, Harness, MANIFEST, NOW, REPO, TAG};
+use super::edit::save_edit;
 use super::{
     DAY, GRANTS, HAD_ONE, NONE_LEFT, ahead, ask, assert_waits, count, granted, next_token,
-    pre_approve, ready, rule_of,
+    pre_approve, random_key, ready, rule_of,
 };
-use crate::common::automatic::{AGENT, Credential, create};
+use crate::common::ahead::put_rules_in;
+use crate::common::automatic::{AGENT, Credential, change_agent_key, create};
 
 const RULES: &str = "SELECT count(*) FROM automatic_rules";
 const REVISION: &str = "SELECT max(revision) FROM automatic_rules";
@@ -158,6 +162,92 @@ async fn a_release_taken_during_the_approval_refuses_it() {
     assert_eq!(count(&h, REVISION).await, 1);
     let status = status(&h, &asked.id).await;
     assert!(matches!(status, RequestStatus::Pending), "{status:?}");
+}
+
+/// What changes between the passkey prompt and its answer.
+#[derive(Debug, Clone, Copy)]
+enum Meanwhile {
+    SigningKey,
+    Tagger,
+    App,
+    RuleEdited,
+    RulePaused,
+    RuleRemoved,
+    RuleMade,
+    AgentKey,
+}
+
+impl Meanwhile {
+    async fn happens(self, h: &Harness, rule: &Id) {
+        let backend = &h.broker.backend;
+        let signing = |key| ReleaseSigningKey::for_tests(REPO, key, Some(MANIFEST), true);
+        let on_rule = async |action: &str| {
+            let path = format!("/automatic/{rule}/{action}");
+            let done = h.broker.post_json(&path, &json!({})).await;
+            assert!(done.status.is_success(), "{}", done.body);
+        };
+        match self {
+            Self::SigningKey => backend.replace_release_keys(signing(random_key())),
+            Self::Tagger => {
+                let same = signing(h.key.clone());
+                backend.replace_release_keys(same.with_tagger_email("other@example.com"));
+            }
+            Self::App => {
+                let pem = std::str::from_utf8(RSA2048_PKCS8).unwrap();
+                let app = ReleaseAppKey::new("987655".to_owned(), pem).unwrap();
+                backend.set_release_app(Some(app));
+            }
+            Self::RuleEdited => drop(save_edit(h, rule, 4).await),
+            Self::RulePaused => on_rule("pause").await,
+            Self::RuleRemoved => on_rule("delete").await,
+            Self::RuleMade => put_rules_in(&h.broker, "enabled").await,
+            Self::AgentKey => drop(change_agent_key(&h.broker, AGENT).await),
+        }
+    }
+}
+
+#[tokio::test]
+async fn what_changes_during_the_approval_refuses_it() {
+    for change in [
+        Meanwhile::SigningKey,
+        Meanwhile::Tagger,
+        Meanwhile::App,
+        Meanwhile::RuleEdited,
+        Meanwhile::RulePaused,
+        Meanwhile::RuleRemoved,
+        Meanwhile::RuleMade,
+        Meanwhile::AgentKey,
+    ] {
+        let (h, key) = ready().await;
+        let rule = pre_approve(&h, 3, NOW + 7 * DAY).await;
+        // A new key also stops a rule that is there, which would refuse the approval by itself.
+        if matches!(change, Meanwhile::RuleMade | Meanwhile::AgentKey) {
+            put_rules_in(&h.broker, "deleted").await;
+        }
+        let asked = create(&h.broker, &key, &ahead(5, 30)).await;
+        let token = next_token(&h).await;
+        let begun = h.broker.begin_approval(&token, Window::D30).await;
+        let (ceremony, credential) = h.broker.sign_with_default(&begun).await;
+        change.happens(&h, &rule).await;
+        let before = (count(&h, RULES).await, count(&h, REVISION).await);
+        let finish = h.broker.finish_approval(&token, &ceremony, &credential);
+        let refused = finish.await;
+        assert_eq!(
+            refused.status,
+            StatusCode::CONFLICT,
+            "{change:?}: {}",
+            refused.body
+        );
+        let changed = "policy changed; reload and review";
+        assert_eq!(refused.json()["error"], changed, "{change:?}");
+        let after = (count(&h, RULES).await, count(&h, REVISION).await);
+        assert_eq!(after, before, "{change:?}");
+        let status = status(&h, &asked.id).await;
+        assert!(
+            matches!(status, RequestStatus::Pending),
+            "{change:?}: {status:?}"
+        );
+    }
 }
 
 #[tokio::test]
