@@ -284,6 +284,7 @@ impl Requests {
             created: Some(true),
             automatic: Some(AutomaticApproval::Granted),
             expires_at: None,
+            rule_note: None,
         }))
     }
 

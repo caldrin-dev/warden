@@ -184,7 +184,7 @@ fn a_review_says_that_the_code_is_no_longer_merged() {
         scope
     };
     let changes = |old, new| {
-        crate::approval::pages::rule_changes::section(&release(old), &release(new), None)
+        crate::approval::pages::rule_changes::section(&release(old), &release(new), None, None)
             .into_string()
     };
     let row = "Merged into the default branch";

@@ -267,6 +267,7 @@ fn only_a_request_made_here_is_withdrawn() {
         created,
         automatic: None,
         expires_at: None,
+        rule_note: None,
     };
     for answered in [Answered::Same, Answered::WithoutContext, Answered::Other] {
         // The broker says which: its word stands, whatever the fingerprint.

@@ -3,7 +3,9 @@
 use sqlx::PgConnection;
 use warden_broker_proto::Id;
 
-use super::{REVIEWED_RULE_CHANGED, Revoked, RulePlan, end_rule_grants, file, refused};
+use super::{
+    REVIEWED_RULE_CHANGED, Revoked, RulePlan, RuleTarget, end_rule_grants, file, refused, releases,
+};
 use crate::approver::proof::{Approver, Enrolled};
 use crate::audit::AuditEvent;
 use crate::requests::RequestError;
@@ -23,6 +25,12 @@ pub(super) async fn check_plan(
         .fetch_one(&mut *conn)
         .await?;
         if !exists {
+            return Err(refused(REVIEWED_RULE_CHANGED));
+        }
+        // A release that the rule approved since would be given back.
+        if matches!(prior.scope.target, RuleTarget::Releases(_))
+            && releases::given(conn, &prior.id, prior.revision).await? != prior.releases_given
+        {
             return Err(refused(REVIEWED_RULE_CHANGED));
         }
     }

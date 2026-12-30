@@ -411,6 +411,7 @@ impl Asking<'_> {
                     fingerprint,
                     created,
                     expires_at,
+                    ..
                 } => {
                     let answered = CreatedResponse {
                         id: id.clone(),
@@ -418,6 +419,7 @@ impl Asking<'_> {
                         created: Some(*created),
                         automatic: None,
                         expires_at: *expires_at,
+                        rule_note: None,
                     };
                     let subject = subject(&member.req.access);
                     let same = Pending::Same;

@@ -139,6 +139,14 @@ pub(crate) fn rule_in_words(scope: &RuleScope) -> String {
             (format!("{can} on {}", operation.target), named)
         }
         RuleTarget::Call(call) => (rule_lets(agent, call), None),
+        RuleTarget::Releases(scope) => {
+            let releases = match scope.count.get() {
+                1 => "1 release".to_owned(),
+                count => format!("{count} releases"),
+            };
+            let said = format!("{agent} can make {releases} of {}", scope.repository);
+            (said, None)
+        }
         RuleTarget::Installation { .. } | RuleTarget::Github(_) | RuleTarget::Exact(_) => {
             (format!("{agent} has a new rule"), None)
         }
@@ -171,7 +179,8 @@ pub(crate) fn new_rule_in_words(scope: &RuleScope, label: Option<&str>) -> Strin
         RuleTarget::Operation(_)
         | RuleTarget::Installation { .. }
         | RuleTarget::Github(_)
-        | RuleTarget::Exact(_) => said,
+        | RuleTarget::Exact(_)
+        | RuleTarget::Releases(_) => said,
     }
 }
 

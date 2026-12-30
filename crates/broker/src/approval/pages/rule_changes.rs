@@ -9,8 +9,8 @@ use maud::{Html, html};
 use super::{end_date, window_words};
 use crate::policy::{ManifestSpec, methods_label};
 use crate::requests::automatic::{
-    CurrentSettings, ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleScope,
-    RuleTarget,
+    CurrentSettings, ExactDetails, ExactScope, GithubScope, InstallationPermissions, ReleasesScope,
+    RuleScope, RuleTarget,
 };
 
 /// The values that differ, and what else changed without an old value to show.
@@ -44,9 +44,14 @@ impl Changes {
 }
 
 /// The section of the review that compares `old`, the saved rule, with `new`, which leads
-/// to `current` now.
-pub(super) fn section(old: &RuleScope, new: &RuleScope, current: Option<&CurrentSettings>) -> Html {
-    let changes = between(old, new);
+/// to `current` now. `left` is how many releases a saved rule for releases can still approve.
+pub(super) fn section(
+    old: &RuleScope,
+    new: &RuleScope,
+    current: Option<&CurrentSettings>,
+    left: Option<u8>,
+) -> Html {
+    let changes = between(old, new, left);
     let unread = matches!(current, Some(CurrentSettings::NotRead));
     html! {
         section.card.rule-review {
@@ -136,7 +141,7 @@ fn settings(current: &CurrentSettings) -> Vec<(&'static str, Vec<String>)> {
     }
 }
 
-fn between(old_scope: &RuleScope, new_scope: &RuleScope) -> Changes {
+fn between(old_scope: &RuleScope, new_scope: &RuleScope, left: Option<u8>) -> Changes {
     let mut changes = Changes::default();
     changes.compare(
         "Identity",
@@ -146,6 +151,9 @@ fn between(old_scope: &RuleScope, new_scope: &RuleScope) -> Changes {
     match (&old_scope.target, &new_scope.target) {
         (RuleTarget::Exact(old), RuleTarget::Exact(new)) => exact(&mut changes, old, new),
         (RuleTarget::Github(old), RuleTarget::Github(new)) => github(&mut changes, old, new),
+        (RuleTarget::Releases(old), RuleTarget::Releases(new)) => {
+            releases(&mut changes, old, new, left);
+        }
         (RuleTarget::Call(old), RuleTarget::Call(new)) => {
             if old.destination != new.destination {
                 let elsewhere = "Where these calls go, or by which credential, changed.";
@@ -290,8 +298,11 @@ fn exact(changes: &mut Changes, old: &ExactScope, new: &ExactScope) {
             if facts_digest != new_facts {
                 changes.note_hidden(before, "What GitHub says about this release");
             }
-            let file = |name: &Option<String>| name.clone().unwrap_or_else(|| "none".to_owned());
-            changes.compare("Signed file", file(manifest), file(new_manifest));
+            changes.compare(
+                "Signed file",
+                or_none(manifest.as_ref()),
+                or_none(new_manifest.as_ref()),
+            );
             changes.compare("Publishes", yes_no(*publish), yes_no(*new_publish));
             Some(
                 "The signing key, the tagger name or email, the manifest file pattern or \
@@ -307,6 +318,32 @@ fn exact(changes: &mut Changes, old: &ExactScope, new: &ExactScope) {
         changes.hidden = true;
     }
     changes.compare("Limit on this secret", limit(old), limit(new));
+}
+
+fn releases(changes: &mut Changes, old: &ReleasesScope, new: &ReleasesScope, left: Option<u8>) {
+    // The new number counts from now on, so the old one is what is left and not what was approved.
+    let left = left.map_or_else(|| "not known".to_owned(), |left| left.to_string());
+    changes.compare("Releases left", left, new.count.to_string());
+    // What follows is in the digest, and the number is not.
+    let before = changes.values.len();
+    changes.compare("Signing key", &old.key_fingerprint, &new.key_fingerprint);
+    changes.compare(
+        "Manifest file pattern",
+        or_none(old.manifest.as_ref()),
+        or_none(new.manifest.as_ref()),
+    );
+    changes.compare(
+        "Publishes the draft",
+        yes_no(old.publish),
+        yes_no(new.publish),
+    );
+    if old.destination_digest != new.destination_digest {
+        if changes.values.len() == before {
+            let other = "Something else in the release key's item or the release App changed.";
+            changes.notes.push(other.to_owned());
+        }
+        changes.hidden = true;
+    }
 }
 
 fn github(changes: &mut Changes, old: &GithubScope, new: &GithubScope) {
@@ -364,6 +401,10 @@ const fn connection(relay: bool) -> &'static str {
     } else {
         "SSH certificate"
     }
+}
+
+fn or_none(name: Option<&String>) -> &str {
+    name.map_or("none", String::as_str)
 }
 
 const fn yes_no(value: bool) -> &'static str {

@@ -8,7 +8,7 @@ use super::super::rule_ending::{after, before};
 use super::operation_fixtures::{DEPLOY, view};
 use super::{api_request, goal, ssh_request};
 use crate::requests::automatic::{
-    ExactDetails, ExactScope, InstallationPermissions, RuleTarget, page_fixture,
+    ExactDetails, ExactScope, InstallationPermissions, RuleTarget, page_fixture, releases_example,
 };
 
 fn exact(access: Access, details: ExactDetails) -> RuleTarget {
@@ -123,6 +123,10 @@ fn each_kind_of_rule_says_what_ends_and_what_does_not() {
             "This revokes its release grants. A step that already started may still take effect.",
         ),
         (
+            Some(RuleTarget::Releases(releases_example(2))),
+            "This revokes its release grants. A step that already started may still take effect.",
+        ),
+        (
             // Of any kind, so everything that may go on is said.
             None,
             "This revokes what it approved. Certificates and tokens already issued can work until \
@@ -179,7 +183,7 @@ fn a_review_lists_an_end_that_differs_by_seconds() {
             scope.expires_at = Some(at);
             scope
         };
-        let changed = rule_changes::section(&ending(was), &ending(is), None).into_string();
+        let changed = rule_changes::section(&ending(was), &ending(is), None, None).into_string();
         changed.contains("<bdi>End</bdi>")
     };
     assert!(listed(1_800_000_000, 1_800_000_030));

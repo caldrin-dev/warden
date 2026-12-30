@@ -394,6 +394,7 @@ mod tests {
                     created: Some(false),
                     automatic: None,
                     expires_at: None,
+                    rule_note: None,
                 },
             );
             let shown = format!(
@@ -416,6 +417,7 @@ mod tests {
                 created: Some(true),
                 automatic: None,
                 expires_at: None,
+                rule_note: None,
             },
         );
         assert!(
@@ -436,6 +438,7 @@ mod tests {
             created: Some(false),
             automatic: None,
             expires_at: None,
+            rule_note: None,
         };
         let message = already_pending("for switch-01", &pending);
         assert!(message.contains("for switch-01"), "{message}");
