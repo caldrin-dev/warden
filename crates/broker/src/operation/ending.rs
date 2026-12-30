@@ -282,7 +282,7 @@ pub(crate) async fn stop_agent(
 }
 
 /// Stop in `tx`, at `now`, the approved call that the launch `generation` of `who` asked for with
-/// `request` and gives up, if it was not sent. Returns the audit entry for that.
+/// `request` and gives up, if it was not sent, because of `by`. Returns the audit entry for that.
 ///
 /// # Errors
 /// Storage failures.
@@ -290,9 +290,9 @@ pub(crate) async fn stop_unsent_call(
     tx: &mut Tx,
     request: &Id,
     (who, generation): (&Principal, &Id),
+    by: EndedBy,
     now: i64,
 ) -> Result<Option<AuditEvent>, RequestError> {
-    let by = EndedBy::Agent;
     let stopped = sqlx::query(stop_those!(
         "phase='approved' AND request_id=$4 AND principal=$5 AND generation=$6"
     ))
@@ -631,7 +631,13 @@ mod tests {
             ("once more", &app, &launch.generation, false),
         ] {
             let of = (who, generation);
-            let stopped = stop_unsent_call(&mut tx, &asked.request, of, broker.clock.now());
+            let stopped = stop_unsent_call(
+                &mut tx,
+                &asked.request,
+                of,
+                EndedBy::Agent,
+                broker.clock.now(),
+            );
             assert_eq!(stopped.await.unwrap().is_some(), is_stopped, "{what}");
         }
     }

@@ -15,9 +15,12 @@ use warden_broker_proto::{Access, CreateRequest, Ended, Id};
 use super::call_by_rule::{rule_of, rule_of_call};
 use super::grants::access_field;
 use super::operation::{slot, status_unless_approved};
+use super::passes::mark_left;
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
-use super::{ActingApp, MAX_PENDING_SECS, RequestError, Requests, Scope, begin, over_by, parse};
+use super::{
+    ActingApp, MAX_PENDING_SECS, RequestError, Requests, Scope, WriteTx, begin, over_by, parse,
+};
 use crate::audit::{AuditEvent, Log};
 use crate::operation::{EndedBy, principal, status_of_request, stop_unsent_call};
 
@@ -59,6 +62,42 @@ struct Found {
     live_until: Option<i64>,
     /// The rule that approved it, if the owner did not.
     rule: Option<Id>,
+}
+
+/// How an app gives up a call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GivenUp {
+    /// It wants no answer any more.
+    Withdrawn,
+    /// The command behind the call stopped waiting.
+    Left,
+}
+
+/// Cancel in `tx`, at `now`, the call of `request` that `app` withdraws, if it waits. Returns the audit
+/// entry for that.
+async fn cancel_waiting(
+    tx: &mut WriteTx,
+    app: &ActingApp,
+    request: &Id,
+    now: i64,
+) -> Result<Option<AuditEvent>, RequestError> {
+    let cancelled = sqlx::query(
+        "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2 \
+         WHERE id = $3 AND launcher_app = $4 AND status = 'pending' AND expires_at > $5",
+    )
+    .bind(EndedBy::Agent.as_str())
+    .bind(now)
+    .bind(request.as_str())
+    .bind(app.id.as_str())
+    .bind(over_by(now))
+    .execute(&mut **tx)
+    .await?;
+    let entry = || AuditEvent::RequestCancelled {
+        id: request.clone(),
+        agent: app.name.signer(),
+        app_id: Some(app.id.clone()),
+    };
+    Ok((cancelled.rows_affected() == 1).then(entry))
 }
 
 impl Requests {
@@ -162,54 +201,76 @@ impl Requests {
         call: &NamedCall,
         app: ActingApp,
     ) -> Result<(), RequestError> {
+        self.give_up_call(call, app, GivenUp::Withdrawn).await
+    }
+
+    /// Mark `call`, which `app` names, as one whose command stopped waiting, if it waits for the owner,
+    /// who can still answer it. End its approval if it has one and was not sent. Does nothing to one
+    /// that was left before, denied, sent or ended.
+    ///
+    /// # Errors
+    /// Those of [`Self::request_of_call`].
+    pub(crate) async fn leave_call(
+        &self,
+        call: &NamedCall,
+        app: ActingApp,
+    ) -> Result<(), RequestError> {
+        self.give_up_call(call, app, GivenUp::Left).await
+    }
+
+    async fn give_up_call(
+        &self,
+        call: &NamedCall,
+        app: ActingApp,
+        how: GivenUp,
+    ) -> Result<(), RequestError> {
         let found = self.find_call(call).await?;
         if !matches!(found.status.as_str(), "pending" | "approved") {
             return Ok(());
         }
         let (this, launch) = (self.clone(), call.generation.clone());
         detached(&self.background, async move {
-            let change = |log| this.withdraw_call_once(log, (&app, &launch), &found.request);
+            let change = |log| this.give_up_once(log, (&app, &launch), &found.request, how);
             end_access(&this.audit, change).await
         })
         .await
     }
 
-    /// The owner can approve the call until the transaction has the write lock, so it ends either.
-    async fn withdraw_call_once(
+    /// The owner can approve the call until the transaction has the write lock, so this finds either.
+    async fn give_up_once(
         &self,
         log: Log,
         (app, launch): (&ActingApp, &Id),
         request: &Id,
+        how: GivenUp,
     ) -> Result<(), RequestError> {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
-        let cancelled = sqlx::query(
-            "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2 \
-             WHERE id = $3 AND launcher_app = $4 AND status = 'pending' AND expires_at > $5",
-        )
-        .bind(EndedBy::Agent.as_str())
-        .bind(now)
-        .bind(request.as_str())
-        .bind(app.id.as_str())
-        .bind(over_by(now))
-        .execute(&mut *tx)
-        .await?;
-        let event = if cancelled.rows_affected() == 1 {
-            AuditEvent::RequestCancelled {
-                id: request.clone(),
-                agent: app.name.signer(),
-                app_id: Some(app.id.clone()),
+        let (waited, by) = match how {
+            GivenUp::Withdrawn => {
+                let cancelled = cancel_waiting(&mut tx, app, request, now).await?;
+                (cancelled, EndedBy::Agent)
             }
+            GivenUp::Left => (
+                mark_left(&mut tx, request, now).await?,
+                EndedBy::CallerTimeout,
+            ),
+        };
+        let waits_on = how == GivenUp::Left && waited.is_some();
+        let event = if let Some(event) = waited {
+            event
         } else {
             let of = (&Principal::Launcher(app.id.clone()), launch);
-            let Some(stopped) = stop_unsent_call(&mut tx, request, of, now).await? else {
+            let Some(stopped) = stop_unsent_call(&mut tx, request, of, by, now).await? else {
                 return Ok(());
             };
             stopped
         };
         let entries = commit_ending(&log, tx, vec![event], now).await?;
         self.settle_entries(&entries).await;
-        self.publish_ended(request);
+        if !waits_on {
+            self.publish_ended(request);
+        }
         Ok(())
     }
 

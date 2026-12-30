@@ -70,6 +70,16 @@ pub struct CallsRefused {
     pub no_rule: Option<NonZeroU64>,
 }
 
+/// The fields of [`super::AuditEvent::LaunchCallLeft`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchCallLeft {
+    /// The ID of the app, which no later app with its name has.
+    pub app_id: Id,
+    /// The request that waits on.
+    pub request_id: Id,
+}
+
 /// The fields of [`super::AuditEvent::LaunchCommitSigned`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -18,6 +18,7 @@ use tokio::sync::OnceCell;
 use tokio::time::Instant;
 use warden_broker_proto::Id;
 
+use super::passes::mark_left;
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{RequestError, Requests, begin, over_by, parse};
@@ -345,7 +346,8 @@ impl Requests {
     }
 
     /// Cancel, as a caller timeout, the pending requests that somebody listened to
-    /// and nobody has for [`UNHEARD_AFTER`]. Returns how many. Call it every few seconds: each call first checks
+    /// and nobody has for [`UNHEARD_AFTER`]. Returns how many. The call of a trusted app is marked as
+    /// left instead, and waits on. Call it every few seconds: each call first checks
     /// that a client could be heard now. That time begins again for all
     /// - at the first call after a start;
     /// - when a client could not be heard, or when the last check that found it could is over
@@ -438,6 +440,7 @@ impl Requests {
         let cancelled = sqlx::query(
             "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2 \
              WHERE (id = $3 OR set_id = $3) AND status = 'pending' AND expires_at > $4 \
+               AND launcher_app IS NULL \
              RETURNING id",
         )
         .bind(by)
@@ -447,6 +450,11 @@ impl Requests {
         .fetch_all(&mut *tx)
         .await?;
         if cancelled.is_empty() {
+            // The call of a trusted app is in no set.
+            if let Some(left) = mark_left(&mut tx, id, now).await? {
+                let entries = commit_ending(&log, tx, vec![left], now).await?;
+                self.settle_entries(&entries).await;
+            }
             return Ok(0);
         }
         let ids = cancelled
