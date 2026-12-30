@@ -31,6 +31,8 @@ mod cut;
 mod limits;
 
 const TARGET: &str = "build-host";
+/// Another target of [`command_asker`], with the same users.
+pub(super) const OTHER_TARGET: &str = "other-host";
 
 /// How often somebody logged in, by the `log` of an sshd.
 fn logins(log: &str) -> usize {
@@ -199,9 +201,9 @@ async fn commander_as<'a>(
     (launcher, launch)
 }
 
-fn may_run(user: &str) -> Value {
+pub(super) fn may_run(user: &str) -> Value {
     json!({"project": PROJECT, "repository": REPOSITORY,
-           "permission": {"kind": "ssh", "target": TARGET, "user": user}})
+       "permission": {"kind": "ssh", "target": TARGET, "user": user}})
 }
 
 fn payload(command: &str, stdin: &str) -> Vec<u8> {
@@ -232,8 +234,11 @@ pub(super) fn a_command(launch: &TestLaunch) -> (CreateCall, Vec<u8>) {
 pub(super) async fn command_asker(broker: &TestBroker) -> (TestLauncher<'_>, TestLaunch) {
     let mut unreached = target(22, SshMode::Cert, &random_key());
     unreached.host = "build.example.com".to_owned();
-    unreached.users = vec!["deploy".parse().unwrap()];
+    unreached.users = vec!["deploy".parse().unwrap(), "admin".parse().unwrap()];
+    let mut other = unreached.clone();
+    other.name = OTHER_TARGET.parse().unwrap();
     broker.backend.set_target(unreached);
+    broker.backend.set_target(other);
     commander(broker, "deploy").await
 }
 

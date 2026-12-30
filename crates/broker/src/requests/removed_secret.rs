@@ -13,7 +13,7 @@ use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::launch::call::CallAction;
 use warden_broker_proto::{Access, CreateRequest, GrantAccess, GrantView, Id};
 
-use super::automatic::{RuleScope, RuleTarget, end_rule};
+use super::automatic::{CallPermission, RuleScope, RuleTarget, end_rule};
 use super::grants::{revoke_request_of, revoked_entry};
 use super::{RequestError, over_by, parse, stored_view};
 use crate::audit::AuditEvent;
@@ -54,6 +54,14 @@ fn named_by_rule(target: &RuleTarget) -> Option<&str> {
     match target {
         RuleTarget::Exact(exact) => named(&exact.access),
         RuleTarget::Operation(operation) => Some(operation.target.as_str()),
+        RuleTarget::Call(call) => match &call.permission {
+            CallPermission::Api { service, .. } => Some(service.as_str()),
+            CallPermission::Ssh { target, .. } => Some(target.as_str()),
+            CallPermission::Github { .. }
+            | CallPermission::Fetch {}
+            | CallPermission::Push { .. }
+            | CallPermission::Commit {} => None,
+        },
         RuleTarget::Installation { .. } | RuleTarget::Github(_) => None,
     }
 }
@@ -219,6 +227,8 @@ struct Found<T> {
 struct Damaged {
     id: String,
     agent: String,
+    /// It is of a trusted app, and `agent` names no agent.
+    is_of_app: bool,
 }
 
 impl Damaged {
@@ -226,6 +236,7 @@ impl Damaged {
         Ok(Self {
             id: row.try_get("id")?,
             agent: row.try_get("agent")?,
+            is_of_app: row.try_get("is_of_app")?,
         })
     }
 }
@@ -260,10 +271,13 @@ async fn rules(
     names: &BTreeSet<&str>,
 ) -> Result<Found<NamedRule>, RequestError> {
     let rows = sqlx::query(
-        "SELECT r.id, r.agent, r.state, v.scope, a.revoked_at IS NOT NULL AS agent_revoked
+        "SELECT r.id, r.agent, COALESCE(app.name, r.agent) AS whose, r.state, v.scope,
+                r.launcher_app IS NOT NULL AS is_of_app,
+                COALESCE(a.revoked_at, app.removed_at) IS NOT NULL AS agent_revoked
          FROM automatic_rules r
          LEFT JOIN automatic_rule_versions v ON (v.rule_id, v.revision) = (r.id, r.revision)
          LEFT JOIN agents a ON a.name = r.agent
+         LEFT JOIN trusted_apps app ON app.id = r.launcher_app
          WHERE r.state <> 'deleted' ORDER BY r.id",
     )
     .fetch_all(conn)
@@ -286,7 +300,7 @@ async fn rules(
         match parse(&row, "id") {
             Ok(id) => found.named.push(NamedRule {
                 id,
-                agent: row.try_get("agent")?,
+                agent: row.try_get("whose")?,
                 state: row.try_get("state")?,
                 name: name.to_owned(),
             }),
@@ -305,7 +319,7 @@ async fn grants(
     now: i64,
 ) -> Result<Found<NamedGrant>, RequestError> {
     let rows = sqlx::query(
-        "SELECT id, agent, not_after, view FROM grants
+        "SELECT id, agent, FALSE AS is_of_app, not_after, view FROM grants
          WHERE revoked_at IS NULL AND not_after > $1 ORDER BY id",
     )
     .bind(over_by(now))
@@ -357,12 +371,21 @@ pub(crate) async fn what_names(
     let mut held: Vec<_> = damaged_rules
         .map(|row| ("the saved rule", row))
         .chain(damaged_grants.map(|row| ("the grant", row)))
-        .map(|(what, Damaged { id, agent })| {
-            let agent = agent.escape_debug();
-            let way_out = format!(
-                "End it on the Access page while the broker runs, or run `warden-server agent \
-                 revoke {agent}`, which ends all else that {agent} has"
-            );
+        .map(|(what, damaged)| {
+            let Damaged {
+                id,
+                agent,
+                is_of_app,
+            } = damaged;
+            let way_out = if is_of_app {
+                "Remove the rule on the Automatic approvals page while the broker runs".to_owned()
+            } else {
+                let agent = agent.escape_debug();
+                format!(
+                    "End it on the Access page while the broker runs, or run `warden-server agent \
+                     revoke {agent}`, which ends all else that {agent} has"
+                )
+            };
             StillNamed::unreadable(what, id, &all, way_out)
         })
         .collect();

@@ -12,6 +12,7 @@ use warden_broker_proto::launch::call::{CallAccess, CallStatus};
 use warden_broker_proto::operation::{Operation, Principal};
 use warden_broker_proto::{Access, CreateRequest, Ended, Id};
 
+use super::call_by_rule::{rule_of, rule_of_call};
 use super::grants::access_field;
 use super::operation::{slot, status_unless_approved};
 use super::revocation::{commit_ending, end_access};
@@ -23,7 +24,9 @@ use crate::operation::{EndedBy, principal, status_of_request, stop_unsent_call};
 /// The request for the operation in slot `$3`, by the launch `$2` of the app `$1`. No call is older
 /// than its launch, which keeps the lookup short. `$4` allows for a clock set back.
 const CALL: &str = concat!(
-    "SELECT r.id, r.status, r.expires_at, o.live_until \
+    "SELECT r.id, r.status, r.expires_at, o.live_until, ",
+    rule_of_call!(),
+    " AS rule_id \
      FROM requests r LEFT JOIN proxy_operations o ON o.request_id = r.id \
      WHERE r.launcher_app = $1 AND r.dedupe_key = $3 \
        AND r.created_at > (SELECT started FROM proxy_launches \
@@ -54,6 +57,8 @@ struct Found {
     expires_at: i64,
     /// Until when it may be sent, if it was approved.
     live_until: Option<i64>,
+    /// The rule that approved it, if the owner did not.
+    rule: Option<Id>,
 }
 
 impl Requests {
@@ -79,6 +84,7 @@ impl Requests {
             status: row.try_get("status")?,
             expires_at: row.try_get("expires_at")?,
             live_until: row.try_get("live_until")?,
+            rule: rule_of(&row)?,
         })
     }
 
@@ -230,7 +236,7 @@ impl Requests {
         Ok(CallStatus {
             status,
             request: found.request,
-            rule: None,
+            rule: found.rule,
             ended,
             use_before: found
                 .live_until

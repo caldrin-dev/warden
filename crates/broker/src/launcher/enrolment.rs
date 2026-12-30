@@ -3,7 +3,7 @@
 //! asking the owner. An entry is a permission of the
 //! project, never of one session. Only the operator of the host replaces it. No route does.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -303,6 +303,23 @@ pub(crate) struct Enrolment {
 }
 
 impl Enrolment {
+    /// The prefixes of the branches that the project can push to in `repository`, each once and in
+    /// order.
+    pub(crate) fn push_prefixes(&self, repository: &RepoName) -> Vec<String> {
+        let of_it = self.entries.iter().filter(|e| e.repository == *repository);
+        let prefixes: BTreeSet<String> = of_it
+            .filter_map(|entry| match &entry.may_ask {
+                MayAsk::Push { prefix } => Some(prefix.as_str().to_owned()),
+                MayAsk::Github { .. }
+                | MayAsk::Fetch {}
+                | MayAsk::Api { .. }
+                | MayAsk::Ssh { .. }
+                | MayAsk::Commit {} => None,
+            })
+            .collect();
+        prefixes.into_iter().collect()
+    }
+
     /// Each permission, in the order in which they were stored.
     pub(crate) fn may_ask(&self) -> impl Iterator<Item = &MayAsk> {
         self.entries.iter().map(|entry| &entry.may_ask)
@@ -422,6 +439,17 @@ pub(crate) async fn read(
         project: project.clone(),
         entries,
     }))
+}
+
+/// The newest revision of all that the launcher `app` may ask for now, in any project. What is
+/// enrolled later gets a higher one. `None` when it may ask for nothing.
+///
+/// # Errors
+/// The database failed.
+pub(crate) async fn newest(conn: &mut PgConnection, app: &Id) -> Result<Option<i64>, RequestError> {
+    let newest = "SELECT max(revision) FROM proxy_launcher_policy WHERE launcher_app = $1";
+    let newest = sqlx::query_scalar(newest).bind(app.as_str());
+    Ok(newest.fetch_one(conn).await?)
 }
 
 /// Replace all that the launcher `app` may ask for with `input`, a JSON list, in one transaction

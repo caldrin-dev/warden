@@ -118,6 +118,15 @@ fn a_rule_for_deployments_says_that_it_can_set_their_health() {
     }
 }
 
+/// Pages name moments in UTC. The field takes the time of the owner's device, and says so.
+#[test]
+fn the_end_date_of_a_rule_is_asked_in_local_time() {
+    // The page with the cards, which has the form for a new rule.
+    let [.., listed] = pages(Action::DeployJob, Some("web"), false);
+    let label = "for=\"rule-end\">End date, in your local time (optional)</label>";
+    assert!(listed.contains(label), "{listed}");
+}
+
 /// A call is approved once, so a rule for calls has no longest approval.
 #[test]
 fn a_rule_for_calls_has_no_longest_approval() {

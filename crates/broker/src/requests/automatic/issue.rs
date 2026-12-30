@@ -623,7 +623,7 @@ pub(super) async fn live_beside(
             ExactDetails::Release { .. } => "release",
         },
         RuleTarget::Github(_) => "github_token",
-        RuleTarget::Installation { .. } | RuleTarget::Operation(_) => {
+        RuleTarget::Installation { .. } | RuleTarget::Operation(_) | RuleTarget::Call(_) => {
             return Err(RequestError::Corrupt(
                 "automatic rule has the wrong kind".to_owned(),
             ));

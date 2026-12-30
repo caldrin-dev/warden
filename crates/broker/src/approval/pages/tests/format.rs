@@ -1,7 +1,7 @@
 //! Tests for the format helpers: times, byte counts and durations as the pages
 //! show them.
 
-use super::super::format::{bytes, clock, idle_label, secs_label, utc_parts};
+use super::super::format::{bytes, clock, end_date, idle_label, secs_label, utc_parts};
 
 #[test]
 fn idle_time_reads_in_the_largest_fitting_units() {
@@ -33,6 +33,18 @@ fn formats_utc_timestamps() {
     assert_eq!(utc(1_709_208_000), "2024-02-29 12:00:00 UTC");
     assert_eq!(utc(4_102_444_799), "2099-12-31 23:59:59 UTC");
     assert_eq!(utc(-1), "1969-12-31 23:59:59 UTC");
+}
+
+#[test]
+fn an_end_reads_as_people_write_a_date() {
+    for (ts, shown) in [
+        (0, "1 Jan 1970, 00:00 UTC"),
+        (1_800_086_459, "16 Jan 2027, 08:00 UTC"),
+        (951_825_600, "29 Feb 2000, 12:00 UTC"),
+        (4_102_444_799, "31 Dec 2099, 23:59 UTC"),
+    ] {
+        assert_eq!(end_date(ts), shown);
+    }
 }
 
 #[test]

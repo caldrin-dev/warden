@@ -7,6 +7,7 @@ use super::{kept, modifies, notice, summary, told, waiting};
 use crate::approver::display::Lines;
 
 mod commit;
+mod rule;
 mod service;
 mod ssh;
 

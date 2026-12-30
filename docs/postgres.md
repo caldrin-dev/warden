@@ -527,9 +527,32 @@ It deletes nothing, writes no table again, and the service role needs no new pri
 columns of this table.
 
 Last, it changes `broker_identity.version` from 12, which 0020 sets, to 13, the only value that the table
-then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
+then takes until 0022. Fresh installations and offline SQLite imports apply it themselves. For an existing
 installation, apply it as 0014 is, after 0020 and before you start the new broker, as [Upgrading from
 0.39.0](upgrading.md#upgrading-from-0390) says. Without it, the new release refuses what it refuses [without
+0010](#migration-0010), and names this file.
+
+### Migration 0022
+
+[0022_launcher_rules.sql](../crates/broker/postgres/0022_launcher_rules.sql) lets an automatic rule be for the
+calls of a trusted app with the role `launcher`. It adds these columns to `automatic_rules`:
+
+- `launcher_app`: the ID of the app, or null for the rule of an agent. `agent` is then `launcher:` and that ID,
+  which is the name of no agent, and a constraint keeps the two together. An app that you remove and trust again
+  has another ID, so it gets none of the earlier rules.
+- `agent_ref`: `agent` for the rule of an agent, else null. The database writes it, and it takes over the
+  reference to `agents` that `agent` had.
+
+The index `automatic_rules_app` finds the rules of one app, and the view `current_automatic_rules` has
+`launcher_app` as its last column. Every rule that is there stays the rule of its agent, as it is.
+
+It deletes nothing, and the service role needs no new privilege. PostgreSQL writes `automatic_rules` again for
+`agent_ref`. That table has one row for each rule, so this takes no noticeable time.
+
+Last, it changes `broker_identity.version` from 13, which 0021 sets, to 14, the only value that the table
+then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
+installation, apply it as 0014 is, after 0021 and before you start the new broker, as [Upgrading from
+0.41.0](upgrading.md#upgrading-from-0410) says. Without it, the new release refuses what it refuses [without
 0010](#migration-0010), and names this file.
 
 ## Proxy operation records

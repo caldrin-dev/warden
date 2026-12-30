@@ -39,7 +39,7 @@ const UPGRADE_OF_0_39: &str = "GRANT SELECT, INSERT, UPDATE ON warden.trusted_ap
     warden.trusted_app_roles, warden.tailscale_children, warden.approver_devices TO run_warden;";
 
 /// The migrations from 0.38.0 on, in the order of the upgrade steps.
-const MIGRATIONS: [(&str, &str); 10] = [
+const MIGRATIONS: [(&str, &str); 11] = [
     (
         "0012_operation_not_sent.sql",
         include_str!("../../postgres/0012_operation_not_sent.sql"),
@@ -79,6 +79,10 @@ const MIGRATIONS: [(&str, &str); 10] = [
     (
         "0021_launch_call_uses.sql",
         include_str!("../../postgres/0021_launch_call_uses.sql"),
+    ),
+    (
+        "0022_launcher_rules.sql",
+        include_str!("../../postgres/0022_launcher_rules.sql"),
     ),
 ];
 
@@ -261,7 +265,7 @@ fn files_in(command: &str) -> Vec<&str> {
 }
 
 /// The steps from each earlier version apply the same migrations and give the same grants. Those
-/// from 0.38.0 are for 0.39.0, and go on with the ones from there.
+/// from 0.38.0 are for 0.39.0, and go on with the ones from there and then from 0.41.0.
 #[test]
 fn every_upgrade_gives_the_same_grants() {
     let upgrades = upgrades();
@@ -274,6 +278,7 @@ fn every_upgrade_gives_the_same_grants() {
         let mut files = files_in(command);
         if command == from_0_38 {
             files.extend(files_in(from_0_39));
+            files.extend(files_in(steps_from("0.41.0")));
         }
         assert!(files.ends_with(&expected), "{command}");
         assert_eq!(grants_in(command), grants_in(from_0_38), "{command}");

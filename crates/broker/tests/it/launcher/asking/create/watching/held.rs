@@ -5,9 +5,8 @@ use super::*;
 use crate::approver_decisions::refused_by_device;
 use crate::approver_display::{challenge, screen, show};
 
-/// Why no rule is offered for such a call.
-const NO_RULE: &str =
-    "Warden has no rules for the calls of launchers yet, so it asks you each time.";
+/// What the page of such a call offers beside approving it once: a rule, for its session at first.
+const RULES: &str = "data-reach=\"session\">Always approve…</button>";
 
 /// A new call of `launch`, and the token of the link to its page.
 async fn held(broker: &TestBroker, launch: &TestLaunch) -> (Id, RequestId, String) {
@@ -37,7 +36,7 @@ async fn nothing_but_a_decision_on_what_was_shown_approves_a_held_call() {
 
     let page = broker.get(&format!("/approve/{link}")).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    for shown in [NO_RULE, "/repos/example/service/issues", "a new one"] {
+    for shown in [RULES, "/repos/example/service/issues", "a new one"] {
         assert!(page.body.contains(shown), "{shown}: {}", page.body);
     }
     // What the owner signs for another request does not approve it.
@@ -65,7 +64,7 @@ async fn nothing_but_a_decision_on_what_was_shown_approves_a_held_call() {
     let rung = broker.capture.next().await;
     assert!(rung.title.contains("launch-app"), "{}", rung.title);
     refused_by_device(&broker, &screen, &request, "reads differently now").await;
-    // No rule can be made from it.
+    // No rule for an agent can be made from it.
     for path in ["automatic", "choose"] {
         let page = broker.get(&format!("/approve/{link}/{path}")).await;
         assert!(
@@ -81,7 +80,8 @@ async fn nothing_but_a_decision_on_what_was_shown_approves_a_held_call() {
     let begin = json!({"input": input, "digest": Digest::of(b"a rule")});
     let begin = broker.post_json("/automatic/begin", &begin).await;
     assert_eq!(begin.status, StatusCode::BAD_REQUEST, "{}", begin.body);
-    assert!(begin.body.contains(NO_RULE), "{}", begin.body);
+    let why = "policy changed; reload and review";
+    assert!(begin.body.contains(why), "{}", begin.body);
     assert_eq!(approved(&broker).await, 0);
     assert_eq!(
         told(&broker, &launch, &operation).await["status"],

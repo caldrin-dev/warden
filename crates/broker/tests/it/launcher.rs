@@ -17,6 +17,7 @@ mod launches;
 mod ledger;
 mod lookups;
 mod push;
+mod rules;
 mod services;
 mod signing;
 mod ssh;

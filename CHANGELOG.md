@@ -6,6 +6,28 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0022, then start the new
+version. Follow [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0410) in order. The new
+broker does not start without the migration, which takes the state version from 13 to 14, and 0.41.0 and 0.40.0
+refuse the database once it is applied. It lets an automatic rule be for the calls of a trusted app, and changes
+no rule that you have.
+
+### Added
+
+- You can [always approve a kind of
+  call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#always-approving-a-kind-of-call) of a launcher: a
+  rule, saved with your passkey when you approve such a call, for this session, this repository, this project or all sessions. A
+  rule for a push stays in its repository. Warden then approves the calls that the rule covers without asking you, and you do not see
+  them: a rule for SSH covers any command, and one for a service any query, headers and body. No rule can be saved with a call of which a
+  part is not shown to you. Access and Automatic approvals list each rule by what it lets the launcher do, with Pause and
+  Remove. To use a stopped one again, save it with the next call. A rule never goes beyond what the project is enrolled for, and approves as many calls a day as
+  `WARDEN_LAUNCH_MAX_CALLS_PER_DAY` says. After that you are asked.
+
+### Changed
+
+- The field for the end date of an automatic rule says that it takes your local time.
+
 ## [0.41.0] - 2026-12-29
 
 **Review launcher projects before upgrading.** Enrolled apps can now ask to call services, run SSH

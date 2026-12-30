@@ -1,5 +1,7 @@
 //! Owner-only review and passkey ceremony for automatic approval rules.
 
+use std::sync::Arc;
+
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -11,15 +13,16 @@ use warden_broker_proto::{Access, AgentName, Id, Window};
 use webauthn_rs::prelude::PublicKeyCredential;
 
 use super::decision::call_ended;
-use super::passkeys::PasskeyError;
+use super::passkeys::{Assertion, PasskeyError};
 use super::refusal::not_approved;
 use super::{
     CeremonyStarted, DESTINATION_CHANGED, check_policy, done, grant, internal_page, json_error,
     no_page, not_reviewable, pages, passkey_error, request_error,
 };
 use crate::AppState;
+use crate::api::launch::AppCall;
 use crate::requests::automatic::{
-    Eligibility, REVIEWED_RULE_CHANGED, RuleInput, RuleList, RulePlan,
+    Eligibility, REVIEWED_RULE_CHANGED, ReachKind, Rule, RuleInput, RuleList, RulePlan,
 };
 use crate::requests::{
     AuditOutcome, Destination, Extent, LinkHash, PendingView, RequestError, is_unusable, sha256_hex,
@@ -51,6 +54,7 @@ pub(super) struct RequestForm {
     window: Option<Window>,
     cap: Option<Window>,
     expires_at: Option<i64>,
+    reach: Option<ReachKind>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -159,6 +163,9 @@ pub(super) async fn page(State(state): State<AppState>, Query(form): Query<Setti
     if form.edit.is_some() && edit.is_none() {
         return rule_gone();
     }
+    if let Some(Err(e)) = edit.map(Rule::check_has_form) {
+        return request_error(&e);
+    }
     pages::automatic::page(&rules.readable, agents, edit, now, entries.as_deref()).into_response()
 }
 
@@ -236,6 +243,7 @@ fn parse_form(form: RuleForm) -> Result<ReviewInput, RequestError> {
             cap: form.cap,
             expires_at: form.expires_at,
             replace: form.replace,
+            reach: None,
         },
         approval: None,
     })
@@ -255,8 +263,29 @@ pub(super) async fn for_request(
         Err(e @ RequestError::NotFound) => return no_page(&state, &token, e).await,
         Err(e) => return request_error(&e),
     };
+    match state.requests.rule_eligibility(&view).await {
+        Ok(Eligibility::NotShown) => {
+            let page = pages::call_rule::not_possible(&token);
+            return (StatusCode::BAD_REQUEST, page).into_response();
+        }
+        Ok(
+            Eligibility::Offered
+            | Eligibility::Partial
+            | Eligibility::NoPasskey
+            | Eligibility::PasskeyOnly,
+        ) => {}
+        Err(e) => return request_error(&e),
+    }
+    let is_over = form.expires_at.is_some_and(|end| end <= state.clock.now());
+    if is_over && matches!(view.destination, Destination::Call(_)) {
+        let page = pages::call_rule::end_is_over(&token, form.reach);
+        return (StatusCode::BAD_REQUEST, page).into_response();
+    }
     let window = form.window.unwrap_or(view.request.window);
-    let rule = rule_from_request(&view, form.cap.unwrap_or(Window::M15), form.expires_at);
+    let rule = RuleInput {
+        reach: form.reach,
+        ..rule_from_request(&view, form.cap.unwrap_or(Window::M15), form.expires_at)
+    };
     render_review(
         &state,
         ReviewInput {
@@ -286,6 +315,7 @@ pub(super) fn rule_from_request(
         cap,
         expires_at,
         replace: None,
+        reach: None,
     }
 }
 
@@ -329,6 +359,12 @@ async fn render_review(state: &AppState, input: ReviewInput) -> Response {
         Ok(json) => json,
         Err(e) => return internal_page("automatic approval review", &e),
     };
+    if let Some((approval, view)) = input.approval.as_ref().zip(reviewed.pending.as_ref())
+        && let Some(of_call) = pages::call_rule::ForCall::of(&reviewed.plan, view)
+    {
+        let page = of_call.review(&approval.token, &reviewed.digest, &json);
+        return page.into_response();
+    }
     let approval = input
         .approval
         .as_ref()
@@ -408,7 +444,10 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
                 }
             }
         }
-        let expected = rule_from_request(&view, input.rule.cap, input.rule.expires_at);
+        let expected = RuleInput {
+            reach: input.rule.reach,
+            ..rule_from_request(&view, input.rule.cap, input.rule.expires_at)
+        };
         if view
             .provider_window()
             .is_some_and(|max| approval.window > max.min(input.rule.cap))
@@ -417,7 +456,8 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
                 "window exceeds provider approval".into(),
             ));
         }
-        if view.operation.is_some() && approval.window != view.request.window {
+        let is_call = view.operation.is_some() || matches!(view.destination, Destination::Call(_));
+        if is_call && approval.window != view.request.window {
             return Err(RequestError::Rejected(
                 "a call is approved once, not for a time".to_owned(),
             ));
@@ -430,10 +470,18 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
     } else {
         None
     };
-    let plan = state
-        .requests
-        .prepare_rule(&input.rule, pending.as_ref())
-        .await?;
+    let plan = match &pending {
+        Some(view)
+            if input.rule.reach.is_some() || matches!(view.destination, Destination::Call(_)) =>
+        {
+            let requests = &state.requests;
+            requests.prepare_call_rule(state, &input.rule, view).await?
+        }
+        _ => {
+            let requests = &state.requests;
+            requests.prepare_rule(&input.rule, pending.as_ref()).await?
+        }
+    };
     let mut plan_digest = plan.digest()?;
     if let Some(revision) = &input.catalogue_revision {
         plan_digest = sha256_hex(&serde_json::to_string(&(plan_digest, revision))?);
@@ -521,6 +569,9 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
                     .into_response(),
             };
         }
+        if let Destination::Call(held) = &view.destination {
+            return approve_app_call(&state, (&link, &view), held, reviewed.plan, assertion).await;
+        }
         if matches!(view.destination, Destination::Permission(_)) {
             let approved = state
                 .requests
@@ -573,6 +624,31 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
         // The owner's input was fine when reviewed: what it applies to changed since.
         Err(RequestError::Rejected(message)) => json_error(StatusCode::CONFLICT, message),
         Err(e) => request_error(&e),
+    }
+}
+
+/// Approve `held`, the call that a trusted app asks for with the request in `view` behind `link`, and
+/// save the rule of `plan` with that.
+async fn approve_app_call(
+    state: &AppState,
+    (link, view): (&LinkHash, &PendingView),
+    held: &Arc<AppCall>,
+    plan: RulePlan,
+    assertion: Assertion,
+) -> Response {
+    let Access::Call(access) = &view.request.access else {
+        return request_error(&RequestError::Internal("a request for another kind"));
+    };
+    let (of, held, rules) = ((link, &view.id), held.clone(), Some(plan));
+    let approved = state
+        .requests
+        .approve_call(state, of, held, access, assertion.into(), rules)
+        .await;
+    match approved {
+        Ok(()) => done("Approved, and the rule is saved."),
+        Err(e) => not_approved(state, link, view.expires_at, e)
+            .await
+            .into_response(),
     }
 }
 

@@ -40,7 +40,7 @@ const RECEIVE_MEDIA: &str = "application/x-git-receive-pack-result";
 
 /// What a project is enrolled for that may do what [`may_fetch`] says, and push to the branches that
 /// start with one of `prefixes`.
-fn may_push(prefixes: &[&str]) -> Value {
+pub(super) fn may_push(prefixes: &[&str]) -> Value {
     let mut entries = may_fetch();
     entries
         .as_array_mut()
@@ -188,7 +188,7 @@ async fn is_not_taken(
 }
 
 /// That the project of `launch` may not ask for `asked`, and nobody was asked.
-async fn is_not_enrolled(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) {
+pub(super) async fn is_not_enrolled(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) {
     let before = broker.capture.rung().len();
     let answer = launch
         .post(broker, "/v1/launch/create", &json!(asked))

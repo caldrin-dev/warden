@@ -175,6 +175,15 @@ fn told_of(access: &CallAccess, held: &AppCall, goal: &Goal) -> Told {
 /// All that is asked for with the call `held`, which its request stores as `access`. `goal` is that
 /// of the request.
 pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html {
+    parts(access, held, goal, &more_below(access))
+}
+
+/// As [`request`], in the details of the review of a rule: without a word on what is out of sight.
+pub(super) fn in_review(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html {
+    parts(access, held, goal, &html! {})
+}
+
+fn parts(access: &CallAccess, held: &AppCall, goal: &Goal, more_below: &Html) -> Html {
     let Told {
         // The badge says it.
         can: _,
@@ -197,7 +206,7 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
         @if let Some(said) = commit.as_ref().and_then(|commit| commit.not_signer.as_ref()) {
             p.warning.not-signer { (said) }
         }
-        (more_below(access))
+        (more_below)
         @if let Some(call) = &call { (sent(call)) }
         @if let Some(commit) = &commit { (commit_to_read(commit)) }
         @if let Some(warning) = &warning { (danger(warning)) }

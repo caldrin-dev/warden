@@ -717,10 +717,23 @@ pub(super) async fn is_left_sent(
     named: (&TestLaunch, &Id),
     cause: Cause,
 ) {
+    is_left(kind, broker, named, left_of(State::Sent, cause)).await;
+}
+
+/// As [`is_left_sent`], for a call that was approved and not sent.
+pub(super) async fn is_left_approved(
+    kind: Kind,
+    broker: &TestBroker,
+    named: (&TestLaunch, &Id),
+    cause: Cause,
+) {
+    is_left(kind, broker, named, left_of(State::Approved, cause)).await;
+}
+
+fn left_of(state: State, cause: Cause) -> Left {
     let (_, states) = MATRIX.iter().find(|(of, _)| *of == cause).unwrap();
     let mut states = states.iter();
-    let (_, left) = states.find(|(state, _)| *state == State::Sent).unwrap();
-    is_left(kind, broker, named, *left).await;
+    states.find(|(of, _)| *of == state).unwrap().1
 }
 
 /// How the database has the call `operation`.

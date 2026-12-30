@@ -75,12 +75,16 @@ pub(crate) use role_over;
 /// A removal also [ends](super::stop_without_approver) what was not sent, and the row then has that
 /// as its cause. This stops a call that is being sent, and refuses an approval that the removal left
 /// because its time was over by a clock that was set back since.
+///
+/// Neither approved the call of an app that a rule approves. What stops the rule ends that.
 macro_rules! approver_over {
     () => {
         "(starts_with(o.principal, 'launcher:')
           AND NOT EXISTS (SELECT 1 FROM approver_devices device
                           WHERE device.id = o.approver_device_id AND device.removed_at IS NULL)
-          AND NOT EXISTS (SELECT 1 FROM passkeys passkey WHERE passkey.id = o.passkey_id))"
+          AND NOT EXISTS (SELECT 1 FROM passkeys passkey WHERE passkey.id = o.passkey_id)
+          AND NOT EXISTS (SELECT 1 FROM requests asked WHERE asked.id = o.request_id
+                              AND starts_with(asked.approval_token_hash, 'automatic:')))"
     };
 }
 pub(crate) use approver_over;

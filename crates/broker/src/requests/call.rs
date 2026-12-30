@@ -2,13 +2,18 @@
 //! call by a nonce, so that asking again for the same one asks nobody twice.
 //!
 //! All that the request says of the launch, its project and its labels is what the broker stored
-//! when the app registered it. No rule approves such a call: only the owner does.
+//! when the app registered it. A rule that the owner saved for such calls can approve one in their
+//! place, and then nobody is asked.
 
 use sqlx::Row as _;
-use warden_broker_proto::launch::call::{CallAccess, CreateCall, Decided, RefusedCall};
+use warden_broker_proto::launch::call::{
+    Call as CallShown, CallAccess, CreateCall, Decided, RefusedCall,
+};
 use warden_broker_proto::operation::{Digest, Operation, Principal, Scope as CallScope};
 use warden_broker_proto::{Access, CreateRequest, Goal, Id, Window};
 
+use super::automatic::Rule;
+use super::call_by_rule::{Covered, rule_of, rule_of_call};
 use super::call_limits::{Admitted, CallLimit, Refused};
 use super::insert::{AskedBy, Attached, Call};
 use super::operation::slot;
@@ -19,7 +24,7 @@ use crate::api::launch::{AppCall, AppLaunch};
 use crate::audit::AuditError;
 use crate::launcher::call::Bound;
 use crate::launcher::call::destination::{NoDestination, destination_to_ask};
-use crate::launcher::enrolment::{self, Enrolled};
+use crate::launcher::enrolment::{self, Enrolled, Enrolment};
 use crate::launcher::words::summary;
 use crate::load::AppLookups;
 use crate::notify::doorbell;
@@ -60,12 +65,91 @@ pub(crate) enum NotAsked {
     Failed(#[from] RequestError),
 }
 
+impl From<NoDestination> for NotAsked {
+    fn from(why: NoDestination) -> Self {
+        match why {
+            NoDestination::NoApp => Self::NotConfigured,
+            NoDestination::NoService => Self::NoService,
+            NoDestination::NoTarget => Self::NoTarget,
+            NoDestination::NoKey => Self::NoKey,
+            NoDestination::Refused(why) => Self::NotTaken(why),
+            NoDestination::Failed(e) => RequestError::from(e).into(),
+        }
+    }
+}
+
+/// What lets a project ask for a call.
+#[derive(Clone, Copy)]
+struct LetBy<'a> {
+    enrolment: &'a Enrolment,
+    /// The row of it that the ledger names.
+    row: &'a Enrolled,
+}
+
+/// A call that its project may ask for by `row`, at `now`.
+#[derive(Clone, Copy)]
+struct Asking<'a> {
+    state: &'a AppState,
+    launch: &'a AppLaunch,
+    row: &'a Enrolled,
+    call: &'a CallShown,
+    access: &'a CallAccess,
+    named: &'a Named,
+    now: i64,
+}
+
+impl Asking<'_> {
+    /// The operation that an approval of the call is of. It goes to `destination`, and nothing can
+    /// be done by it after `ends`.
+    fn bind(self, destination: Digest, ends: i64) -> Result<Operation, RequestError> {
+        let access = self.access;
+        let bound = Bound::at(destination, self.row, &access.action);
+        let no_call = |_| RequestError::Internal("a call that no operation can be made of");
+        let scope = CallScope {
+            audience: self.state.audience.clone(),
+            principal: Principal::Launcher(access.app.clone()),
+            session: access.session.clone(),
+            generation: access.generation.clone(),
+            project: access.project.clone(),
+            repository: access.repository.clone(),
+            target: None,
+            provider: None,
+            call: Some(access.commitment(self.call).map_err(no_call)?),
+            destination: bound.destination,
+            authority: bound.authority,
+            deployment: None,
+            output: bound.output,
+            operation: Id::random(),
+            nonce: self.named.nonce.clone(),
+            issued: self.now,
+            dispatch_before: ends,
+            end_before: ends,
+        };
+        Operation::bind_bytes(&scope, &access.digest, self.now).map_err(no_call)
+    }
+
+    /// The request for the call.
+    fn request(self) -> Result<CreateRequest, RequestError> {
+        let goal: Goal = self.launch.session_label().as_str().parse().map_err(|_| {
+            RequestError::Corrupt("the session label of a launch is no reason".to_owned())
+        })?;
+        Ok(CreateRequest {
+            goal,
+            access: Access::Call(Box::new(self.access.clone())),
+            // Every request has a window. This one's has no meaning and is never shown.
+            window: Window::M15,
+            session: None,
+            link: None,
+        })
+    }
+}
+
 /// How an app names a call, and what it says of it.
 #[derive(Clone)]
-struct Named {
-    nonce: Id,
+pub(super) struct Named {
+    pub(super) nonce: Id,
     /// The SHA-256 of all of it, which tells whether a repeated nonce is for the same call.
-    description: Digest,
+    pub(super) description: Digest,
     /// How many bytes all of it has.
     size: usize,
 }
@@ -133,10 +217,11 @@ impl Requests {
         let enrolment = enrolment::read(&mut conn, &app.id, launch.project()).await?;
         drop(conn);
         let action = asked.call.action();
-        let row = enrolment
-            .as_ref()
-            .and_then(|enrolment| enrolment.covers(&asked.repository, &action).ok());
-        let Some(row) = row else {
+        let let_by = enrolment.as_ref().and_then(|enrolment| {
+            let row = enrolment.covers(&asked.repository, &action).ok()?;
+            Some(LetBy { enrolment, row })
+        });
+        let Some(let_by) = let_by else {
             self.record_refused_call(&app, Refused::NOT_ENROLLED).await;
             return Ok(Decided::Refused {
                 reason: RefusedCall::NotEnrolled,
@@ -144,7 +229,7 @@ impl Requests {
         };
         let again = named.clone();
         let failure = match self
-            .ask_for_call(state, launch, lookups, row, asked, named)
+            .ask_for_call(state, launch, lookups, let_by, asked, named)
             .await
         {
             Err(NotAsked::Failed(e)) => e,
@@ -166,9 +251,11 @@ impl Requests {
     /// The call of `app` with the nonce of `named`, if there is one.
     async fn asked_before(&self, app: &Id, named: &Named) -> Result<Option<Decided>, NotAsked> {
         let read = async || {
-            sqlx::query(
+            sqlx::query(concat!(
                 "SELECT r.id, r.dedupe_key, r.fingerprint, r.status, r.expires_at, \
-                        r.call_description, o.live_until, \
+                        r.call_description, o.live_until, ",
+                rule_of_call!(),
+                " AS rule_id, \
                         CASE r.status WHEN 'cancelled' THEN r.ended_by = 'nonce used' \
                             ELSE EXISTS (SELECT 1 FROM proxy_operations other \
                                          WHERE other.nonce = r.call_nonce \
@@ -176,7 +263,7 @@ impl Requests {
                             END AS is_overtaken \
                  FROM requests r LEFT JOIN proxy_operations o ON o.request_id = r.id \
                  WHERE r.launcher_app = $1 AND r.call_nonce = $2",
-            )
+            ))
             .bind(app.as_str())
             .bind(named.nonce.as_str())
             .fetch_optional(&self.pool)
@@ -236,7 +323,7 @@ impl Requests {
                     (Some(Status::Approved), Some(use_before)) => Ok(Some(Decided::Approved {
                         operation: operation()?,
                         request,
-                        rule: None,
+                        rule: rule_of(&row)?,
                         use_before,
                     })),
                     _ => Err(NotAsked::Over("cannot be sent any more".to_owned())),
@@ -246,20 +333,46 @@ impl Requests {
         }
     }
 
-    /// Ask the owner for `asked`, which the project may ask for by `row`. The limits come first,
-    /// then the backend is read.
+    /// Ask the owner for `asked`, which the project may ask for by `row` of `enrolment`. The limits
+    /// come first, then the backend is read.
     async fn ask_for_call(
         &self,
         state: &AppState,
         launch: &AppLaunch,
         lookups: &AppLookups,
-        row: &Enrolled,
+        LetBy { enrolment, row }: LetBy<'_>,
         asked: CreateCall,
         named: Named,
     ) -> Result<Decided, NotAsked> {
         let app = launch.app();
         let now = self.clock.usable_now();
         let now = now.ok_or(RequestError::Internal("no clock for a call"))?;
+        let access = CallAccess {
+            app: app.id.clone(),
+            project: launch.project().clone(),
+            project_label: launch.project_label().clone(),
+            repository: asked.repository,
+            repository_id: row.repository_id,
+            session: launch.session().clone(),
+            generation: launch.generation().clone(),
+            action: asked.call.action(),
+            digest: asked.digest,
+        };
+        let asking = Asking {
+            state,
+            launch,
+            row,
+            call: &asked.call,
+            access: &access,
+            named: &named,
+            now,
+        };
+        if let Some(rule) = self.rule_for_launch_call(&access, enrolment).await?
+            && self.take_call_of(&rule).await?
+            && let Some(approved) = self.by_rule(asking, lookups, rule).await?
+        {
+            return Ok(approved);
+        }
         let capacity = self.reviews.reserve_app(&app.id, now, named.size);
         let capacity = capacity.ok_or(RequestError::CallLimited(CallLimit::Held))?;
         let admitted = self
@@ -273,66 +386,15 @@ impl Requests {
                 return Err(RequestError::CallLimited(CallLimit::Lookups(full)).into());
             }
         };
-        let destination = destination_to_ask(state, &asked.repository, &asked.call).await;
+        let destination = destination_to_ask(state, &access.repository, &asked.call).await;
         drop(lookup);
-        let destination = destination.map_err(|why| match why {
-            NoDestination::NoApp => NotAsked::NotConfigured,
-            NoDestination::NoService => NotAsked::NoService,
-            NoDestination::NoTarget => NotAsked::NoTarget,
-            NoDestination::NoKey => NotAsked::NoKey,
-            NoDestination::Refused(why) => NotAsked::NotTaken(why),
-            NoDestination::Failed(e) => RequestError::from(e).into(),
-        })?;
-        let access = CallAccess {
-            app: app.id.clone(),
-            project: launch.project().clone(),
-            project_label: launch.project_label().clone(),
-            repository: asked.repository,
-            repository_id: row.repository_id,
-            session: launch.session().clone(),
-            generation: launch.generation().clone(),
-            action: asked.call.action(),
-            digest: asked.digest,
-        };
+        let destination = destination?;
         // Nobody waits for it once its launch is over.
         let waits_until = self.pending_until(now).min(launch.end_before());
         // Even one approved at the last moment has its whole time.
-        let ends = waits_until.saturating_add(LIVE_SECS);
-        let bound = Bound::at(destination.digest, row, &access.action);
-        let no_call = |_| RequestError::Internal("a call that no operation can be made of");
-        let scope = CallScope {
-            audience: state.audience.clone(),
-            principal: Principal::Launcher(app.id.clone()),
-            session: access.session.clone(),
-            generation: access.generation.clone(),
-            project: access.project.clone(),
-            repository: access.repository.clone(),
-            target: None,
-            provider: None,
-            call: Some(access.commitment(&asked.call).map_err(no_call)?),
-            destination: bound.destination,
-            authority: bound.authority,
-            deployment: None,
-            output: bound.output,
-            operation: Id::random(),
-            nonce: named.nonce.clone(),
-            issued: now,
-            dispatch_before: ends,
-            end_before: ends,
-        };
-        let op = Operation::bind_bytes(&scope, &access.digest, now).map_err(no_call)?;
-        let goal: Goal = launch.session_label().as_str().parse().map_err(|_| {
-            RequestError::Corrupt("the session label of a launch is no reason".to_owned())
-        })?;
+        let op = asking.bind(destination.digest, waits_until.saturating_add(LIVE_SECS))?;
         let new = NewCall {
-            request: CreateRequest {
-                goal,
-                access: Access::Call(Box::new(access.clone())),
-                // Every request has a window. This one's has no meaning and is never shown.
-                window: Window::M15,
-                session: None,
-                link: None,
-            },
+            request: asking.request()?,
             held: AppCall::new(
                 op,
                 asked.call,
@@ -349,6 +411,36 @@ impl Requests {
         let this = self.clone();
         // Insert and ring as one detached unit, as for any other request.
         Ok(detached(&self.background, async move { this.store_call(new).await }).await?)
+    }
+
+    /// Have `rule`, which covers the call, approve it if the call still goes where the rule says. If
+    /// not, the rule is stopped for review. `None` if the owner has to be asked.
+    async fn by_rule(
+        &self,
+        asking: Asking<'_>,
+        lookups: &AppLookups,
+        rule: Rule,
+    ) -> Result<Option<Decided>, NotAsked> {
+        let (state, access) = (asking.state, asking.access);
+        let lookup = lookups.begin(&access.app, asking.now);
+        let lookup = lookup.map_err(|full| RequestError::CallLimited(CallLimit::Lookups(full)))?;
+        let destination = destination_to_ask(state, &access.repository, asking.call).await;
+        drop(lookup);
+        let destination = destination?.digest;
+        let Some(rule) = self.rule_going_to(rule, &destination).await? else {
+            return Ok(None);
+        };
+        let ends = asking.now.saturating_add(LIVE_SECS);
+        let ends = ends.min(rule.scope.expires_at.unwrap_or(i64::MAX));
+        let covered = Covered {
+            op: asking.bind(destination, ends)?,
+            app: asking.launch.app(),
+            named: asking.named.clone(),
+            access: access.clone(),
+            request: asking.request()?,
+            rule,
+        };
+        Ok(self.approve_covered(state, covered).await?)
     }
 
     async fn store_call(&self, new: NewCall) -> Result<Decided, RequestError> {

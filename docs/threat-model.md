@@ -150,7 +150,8 @@ The broker can store one **call** of such an app among the requests: a method, p
 repository, for one launch. The owner sees it on Pending, Access and History
 under the app's name, and can [approve or deny it](launchers.md#deciding-a-call) once, with the passkey or, for a call
 that a device can show in full, an approver device. The app then has the broker [send that call
-once](launchers.md#using-a-call). It is no agent's: no agent can list, read or withdraw it, also not one with the app's name, and no rule approves one.
+once](launchers.md#using-a-call). It is no agent's: no agent can list, read or withdraw it, also not one with the app's name, and no rule for an agent covers one. A [rule for the app](#automatic-approvals) can approve
+it in the owner's place.
 
 Approving reads again, in the transaction that approves, the launch and the app's role, the enrolment and the GitHub
 App. The approval is one row of the ledger, bound to the operation whose digest the owner saw, and good for 5
@@ -311,7 +312,8 @@ that the app is not enrolled for. For a project that may sign commits it also ha
 public key of the commit signer, which every signed commit shows too. The answer never has a secret. The secret backend
 reads each item whole and gives warden's code for launches only these public parts: it derives the public key
 from the private one and wipes that before it answers. With a stolen key, someone can ask the owner for
-calls of such a launch. No saved rule answers one, and only the owner approves one. Whoever holds the credential and
+calls of such a launch. Only the owner approves one, or a rule that the owner saved for the app: a stolen key gets everything that [such a
+rule](#automatic-approvals) allows, without the owner being asked. Whoever holds the credential and
 the bytes of an approved call can send it in the launcher's place. The launcher and whatever holds a credential must
 keep it as a password.
 
@@ -359,7 +361,7 @@ list. That enrols nothing, and leaves out whatever the list cannot say exactly, 
 
 | Role | What the owner trusts it with | What it cannot do |
 |---|---|---|
-| `launcher` | Saying which session and project a call comes from | Approve, or make a rule |
+| `launcher` | Saying which session and project a call comes from | Approve, or make a rule. The owner can save [one for its calls](launchers.md#always-approving-a-kind-of-call) |
 | `approval_screen` | Reading every waiting request with its commands and data, denying, and carrying the answers of [approver devices](approver-devices.md) | Approve |
 
 An agent asks for it, so an agent can propose any app and any name. The name proves nothing: compare the
@@ -2568,6 +2570,27 @@ bound it:
 
 A call that finds its rule in need of review, or stopped meanwhile, asks the owner and counts
 as a request.
+
+**A [rule for the calls of a launcher](launchers.md#always-approving-a-kind-of-call) trusts whoever holds the launcher's
+key.** The owner sees the one call that the rule is saved with, and none after that:
+
+- **The session, the project and, except on GitHub, the repository are the app's word.** With a stolen key, someone can
+  register a launch for the session and project of any saved rule and use it. So a narrow reach keeps an honest
+  launcher's other sessions out, and not a thief of its key. What bounds a thief is what each rule allows, and the
+  enrolment. Removing the app ends all of its rules' effect.
+- A rule for SSH allows any command and input, one for a service any query, headers and body for one method and path,
+  one for signing any commit, one for pushing any content on branches with its prefixes, including the removal of commits
+  and what the workflows of the repository do with a push, and one for GitHub every call that needs its permissions.
+  The broker keeps a digest of what was sent, which does not say what it was.
+- No rule is saved with a call of which the launcher gave a part only by its size and SHA-256. The broker refuses that
+  also if the form is forged, and any reach that the review does not offer.
+- A rule for one session or one repository rests on the enrolment as it was when the owner saved it. A wider one also
+  covers what the operator enrols later, and a permission that is withdrawn and given again.
+- The end of the role suspends the rules of an app and does not end them. Removing a passkey ends no rule that it
+  saved, as for agents: after a compromise, the owner has to look through the rules.
+- Such calls ring nobody and count against the daily limit of the rule, and against the limit on lookups before it. One
+  session that calls in a loop can use up the 1,024 lookups of its app in 15 minutes, which stops the other
+  sessions of that app and nobody else.
 
 A grant cap bounds one grant. Reapplying can also refresh per-grant daily
 budgets. Request rate limits and rule end dates limit repeated issuance.

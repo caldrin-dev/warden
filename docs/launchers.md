@@ -2,9 +2,9 @@
 
 A launcher is a [trusted app](trusted-apps.md) with the role `launcher`: a program that starts agents, and
 says which session and project a call comes from. Warden will believe it about that, and about nothing else.
-It approves nothing and makes no rule.
+It approves nothing and makes no rule. You can save [a rule](#always-approving-a-kind-of-call) for its calls.
 
-**What a launcher can get is one call that you approved, sent once by warden.** It [asks you for the
+**What a launcher can get is one call that you, or a rule that you saved, approved, sent once by warden.** It [asks you for the
 call](#asking-for-a-call), can [watch and withdraw it](#watching-and-withdrawing-a-call), and after you [approve
 it](#deciding-a-call) [hands over its exact bytes](#using-a-call). It never gets the GitHub credential. Warden stores
 what each launcher may ask for, and a launcher can register a launch only for a project on that list. This page is
@@ -397,7 +397,7 @@ order. Everything else about the commit is under **Details**, which you open wit
 **Access**, `commit signature`, and the **Signing key**, by the fingerprint in warden's own configuration. [Signing a
 commit](#signing-a-commit) says more.
 
-**Approving allows this one call, this one command or this one signature, once.** There is no duration, and warden has no rule for the calls of launchers.
+**Approving allows this one call, this one command or this one signature, once.** There is no duration. To stop being asked about calls like it, save [a rule](#always-approving-a-kind-of-call).
 Approve with the passkey on this page, or, for a call that it can [show in
 full](approver-devices.md#the-text-an-approver-device-shows), on an approver device. A call with a body that is not
 shown needs the passkey, and so does a command with an input that is not shown, or a commit that is not shown. You can deny any call on this page or on Pending.
@@ -415,6 +415,84 @@ approved a call ends the approval**, also while warden prepares the call. That i
 approved for agents](approver-devices.md#listing-and-removing), which lasts until you end it. Removing the approval
 screen app through which a device approved, or its role, does not end the approval: the device stays enrolled. Remove the
 device too, or revoke the call on **Access**.
+
+### Always approving a kind of call
+
+**Always approve…** saves an automatic approval rule with the approval of a call: warden then approves the calls that
+the rule covers without asking you, each one once. The review asks whether you want that and says what you will not see.
+You choose there [how far the rule reaches](#how-far-a-rule-reaches), with **This session** chosen at first, and whether it
+has an end date. The passkey approves the call that is waiting too. That call, and what the rule does not cover, are under **Details**. Only your passkey
+saves such a rule. An approver device cannot.
+
+**Under a rule nobody sees the calls.** Warden rings nobody and shows no page. Of what was sent it keeps the digest, and
+the line that Access and History have for any call: never a query, a header, a body, a command or a commit. So save a
+rule only for what the launcher may do unseen:
+
+| Rule for | What it covers |
+|---|---|
+| GitHub | Every call that needs only the permissions of this one, each at exactly its level: a rule to write issues covers any change to them. |
+| `git fetch` | Every fetch, and the list of branches that a push begins with. It can read all code and history. |
+| `git push` | Every push to a branch with one of the prefixes that the review lists, which are those enrolled when you save the rule. A push can remove commits from the branch, and start the workflows of the repository. |
+| A service | One method and one exact path, with **any query, headers and body**. If the service lets a header, the query or the body say what is really done, such as an override of the method, the rule covers that too. |
+| A command over SSH | **Any command, with any input**, as one user on one target. It can do all that this user can do there. The review marks it in red. |
+| Signing commits | **Any commit**: any author, message and content. The signature is valid in any repository. |
+
+#### How far a rule reaches
+
+| Reach | Whose calls |
+|---|---|
+| This session | Those of this session of this project, for this repository. A [resume](#resumes-and-forks) is the same session. A fork is another one, and is not covered. |
+| This repository | Those of any session of this project, for this repository. |
+| This project | Those of any session of this project, for any repository. |
+| All sessions | Those of any session of any project. |
+
+- **A push has only the first two**, as a push changes the repository whose branches you see.
+- **For GitHub and git** a rule for a project or for all sessions stays in one GitHub account, and GitHub's ID tells the
+  repository of a narrower one from another that gets its name later.
+- **The session and the project are the launcher's word**, and so is the repository of a call to a service, of a
+  command and of a signature: warden cannot check them. Whoever holds the key of the launcher can use every rule that
+  you saved for it, by naming the session and the project that the rule is for.
+
+**A rule never goes beyond the enrolment.** What is [enrolled](#the-enrolment) is read for each call, also right before
+it is approved. A rule for a project or for all sessions also covers a repository or a project that is enrolled later,
+and a permission that was withdrawn and is given again. A rule for a session or a repository does not: once its
+permission was withdrawn and is given again, the next call stops the rule for review and asks you. While a permission is
+withdrawn, such a call is refused, with or without a rule.
+
+**No rule can be saved with a call that you cannot see in full.** If the launcher gave a body, an input or a commit only
+by its size and SHA-256, the page says so in the place of the button. You can still approve that one call.
+
+#### Pausing and removing a rule
+
+**Access** and **Automatic approvals** list the rule by what it lets the app do, where, and until when, with **Pause** and
+**Remove**. It has the name of the session or the project only while a launch of it goes on, as the launcher gives that
+name and the rule goes by the ID. A rule for a repository names its project too, as it holds in that project only. You
+cannot turn a stopped rule on again there: choose **Always approve…** on the next such call from the same session,
+project or repository, and choose the same reach. Another reach saves another rule, and the stopped one stays off.
+
+What stops a rule:
+
+- You pause or remove it on **Automatic approvals**, or it reaches its end date. What it approved and was not used ends
+  with it.
+- What the call goes to changes: the GitHub App, the address of the service, the SSH target or the commit signing key.
+  The rule then needs review.
+- You remove the app. An app that you trust later under the same name gets nothing from the rule.
+
+A rule that needs review approves nothing. To have it again, choose **Always approve…** on the next such call from the
+same session, project or repository, and choose the same reach: that replaces it. You cannot edit such a rule.
+
+What does **not** stop a rule:
+
+- **The end of the role `launcher` only suspends it.** If you approve the role again for the same key, the rule covers
+  calls again. Remove the rule, or the app, if you do not want that.
+- **Removing the passkey that saved it.** That ends the calls that you approved with this passkey, and no rule. After a
+  passkey or a phone was lost, look through **Automatic approvals** and remove what you did not save.
+
+A rule approves 100000 calls a UTC day (`WARDEN_LAUNCH_MAX_CALLS_PER_DAY`). When they are used up, you are asked about each
+further call until 00:00 UTC, and are told so once that day. The [other limits](#asking-for-a-call) hold too.
+The one on [lookups](#registering) comes first: 1,024 in 15 minutes for all sessions of an app together. So one session
+that calls in a loop under a rule can use them up, and then warden refuses the calls of every session of the app until
+lookups are older than 15 minutes.
 
 ### Using a call
 

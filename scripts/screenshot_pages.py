@@ -9,8 +9,13 @@ Usage: screenshot_pages.py <pages-dir> <base-url> <shots-dir> <WxH>...
   in light and dark, as <shots-dir>/<name>-<WxH>-<light|dark>.png at device
   scale 2 and viewport height (what is on screen without scrolling). Each
   screenshot's size is checked against the viewport.
+  Then takes each of STATES the same way, as <name>+<state>-<WxH>-<light|dark>.png:
+  what a page of a launcher's rule shows once the owner opened or pressed
+  something. One marked as whole is of all of the page, however long it is.
+  The answer to a removal is mocked.
 """
 
+import json
 import struct
 import sys
 from pathlib import Path
@@ -19,11 +24,77 @@ from playwright.sync_api import Error, sync_playwright
 
 SCALE = 2
 INSTALL_HINT = "scripts/playwright-run.sh install"
+DETAILS = "main.of-call > .disclosure > summary"
+END = "main.of-call > .duration > summary"
+# A date that the owner typed into the end field and has not reviewed yet.
+TYPED_END = ("#rule-end", "2027-03-01T09:00")
+# The button that reviews that date, brought into view as the browser does for one that gets the focus.
+SHOWN_REVIEW = ('main.of-call .rule-form button[type="submit"]', None)
+# A page, the name of its state, the steps to it, and whether all of the page is taken. A step is a
+# selector to click, or a pair of a selector and a text to type into it, or None to bring it into view.
+STATES = [
+    ("automatic-call-ssh", "edited", [END, TYPED_END, SHOWN_REVIEW], False),
+    ("automatic-call-ssh", "details", [DETAILS], True),
+    ("automatic-call-push", "details", [DETAILS], True),
+    ("automatic-call-ssh-renewed", "details", [DETAILS], True),
+    ("automatic-call-ssh", "end", [END], True),
+    ("automatic-call-ssh-renewed", "end", [END], True),
+    ("automatic-call-ssh-long", "whole", [], True),
+    ("automatic-call-push-long", "whole", [], True),
+    ("automatic-call-service-long", "whole", [], True),
+    ("automatic-call-list", "whole", [], True),
+    ("automatic-call-list-kinds", "whole", [], True),
+    ("automatic-call-list-long", "whole", [], True),
+    ("automatic-call-list-paused", "details", [".rule-card summary"], True),
+    ("automatic-call-list", "details", [".rule-card summary"], False),
+    ("automatic-call-list", "remove", ["[data-remove-rule]"], False),
+    ("automatic-call-list-long", "remove", ["[data-remove-rule]"], False),
+    ("automatic-call-list-paused", "removed", ["[data-remove-rule]", "dialog [data-stop-rule]"], True),
+]
+REMOVED = {"message": "Rule removed. This revokes the calls that it approved and that have not finished."}
 
 
 def png_size(path):
     header = path.read_bytes()[:24]
     return struct.unpack(">II", header[16:24])
+
+
+def take(context, address, final, viewport, clicks=(), whole=False):
+    """Screenshot the page at `address` as `final`, after the steps `clicks`, as STATES has them. Returns
+    what is wrong with it."""
+    width, height = (side * SCALE for side in viewport)
+    try:
+        page = context.new_page()
+        page.route("**/automatic/*/delete", lambda route: route.fulfill(
+            content_type="application/json", body=json.dumps(REMOVED)))
+        page.goto(address, wait_until="load")
+        page.evaluate("document.fonts.ready.then(() => true)")
+        for step in clicks:
+            if isinstance(step, tuple):
+                selector, typed = step
+                if typed is None:
+                    page.locator(selector).evaluate("node => node.scrollIntoView({ block: 'nearest' })")
+                else:
+                    page.locator(selector).fill(typed)
+            else:
+                page.locator(step).first.click()
+        if clicks and "data-stop-rule" in clicks[-1]:
+            page.locator(".rule-card").wait_for(state="detached")
+        if whole:
+            # A screen as high as the page, so that no pinned panel covers a part of it. The page grows
+            # once with it, as a high screen has more space between the lines than a small phone.
+            for _ in range(2):
+                high = page.evaluate("document.documentElement.scrollHeight")
+                page.set_viewport_size({"width": viewport[0], "height": high})
+            page.evaluate("window.scrollTo(0, 0)")
+        page.screenshot(path=str(final))
+        page.close()
+    except Error as e:
+        return f"failed: {e.message.splitlines()[0]}"
+    got = png_size(final)
+    if got[0] != width or (got[1] < height if whole else got[1] != height):
+        return f"{final.name} is {got[0]}x{got[1]}, expected {width}x{height}{' or higher' if whole else ''}"
+    return None
 
 
 def main():
@@ -36,6 +107,8 @@ def main():
     if not names:
         print(f"error: no pages in {pages_dir}", file=sys.stderr)
         return 1
+    stills = [(name, name, (), False) for name in names]
+    stills += [(name, f"{name}+{state}", clicks, whole) for name, state, clicks, whole in STATES]
 
     with sync_playwright() as p:
         # No channel and no executable path: only Playwright's own headless shell,
@@ -54,28 +127,17 @@ def main():
                         device_scale_factor=SCALE,
                         color_scheme=mode,
                     )
-                    for name in names:
-                        label = f"{name} at {width}x{height} ({mode})"
-                        final = shots / f"{name}-{width}x{height}-{mode}.png"
-                        try:
-                            page = context.new_page()
-                            page.goto(f"{base_url}/{name}.html", wait_until="load")
-                            page.evaluate("document.fonts.ready.then(() => true)")
-                            page.screenshot(path=str(final))
-                            page.close()
-                        except Error as e:
-                            print(f"error: screenshot of {label} failed: "
-                                  f"{e.message.splitlines()[0]}", file=sys.stderr)
-                            return 1
-                        got = png_size(final)
-                        if got != (width * SCALE, height * SCALE):
-                            print(f"error: {label}: {final.name} is {got[0]}x{got[1]}, "
-                                  f"expected {width * SCALE}x{height * SCALE}", file=sys.stderr)
+                    for name, still, clicks, whole in stills:
+                        final = shots / f"{still}-{width}x{height}-{mode}.png"
+                        wrong = take(context, f"{base_url}/{name}.html", final, (width, height), clicks, whole)
+                        if wrong:
+                            print(f"error: screenshot of {still} at {width}x{height} ({mode}): {wrong}",
+                                  file=sys.stderr)
                             return 1
                     context.close()
         finally:
             browser.close()
-    print(f"took {len(names) * len(sizes) * 2} screenshots")
+    print(f"took {len(stills) * len(sizes) * 2} screenshots")
     return 0
 
 

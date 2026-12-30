@@ -1244,6 +1244,9 @@ passkeys that you ended since the backup are live again, and spent uses can be s
 
 ### Upgrades
 
+The release after 0.41.0 needs migration 0022, applied while the broker is stopped: follow
+[Upgrading from 0.41.0](upgrading.md#upgrading-from-0410), which also has the way back.
+
 From 0.40.0, [review launcher permissions](upgrading.md#upgrading-from-0400)
 before starting 0.41.0. Both use state version 13.
 

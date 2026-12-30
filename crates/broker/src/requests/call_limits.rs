@@ -49,7 +49,9 @@ const TAKEN: &str = concat!(
     super::grants::access_field!("body", "generation"),
     " = $2) AS waiting, \
             (SELECT count(*) FROM requests \
-             WHERE launcher_app = $1 AND created_at > $4 AND created_at <= $3) AS recent"
+             WHERE launcher_app = $1 AND created_at > $4 AND created_at <= $3 AND ",
+    super::operation::is_call_of_rule!(),
+    " IS NOT TRUE) AS recent"
 );
 
 /// Why the owner is not asked about a call that its app may ask for.

@@ -6,7 +6,7 @@
 
 use maud::{Html, html};
 
-use super::{utc_parts, window_words};
+use super::{end_date, window_words};
 use crate::policy::{ManifestSpec, methods_label};
 use crate::requests::automatic::{
     CurrentSettings, ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleScope,
@@ -146,6 +146,17 @@ fn between(old_scope: &RuleScope, new_scope: &RuleScope) -> Changes {
     match (&old_scope.target, &new_scope.target) {
         (RuleTarget::Exact(old), RuleTarget::Exact(new)) => exact(&mut changes, old, new),
         (RuleTarget::Github(old), RuleTarget::Github(new)) => github(&mut changes, old, new),
+        (RuleTarget::Call(old), RuleTarget::Call(new)) => {
+            if old.destination != new.destination {
+                let elsewhere = "Where these calls go, or by which credential, changed.";
+                changes.notes.push(elsewhere.to_owned());
+            }
+            if old.enrolled_to != new.enrolled_to {
+                let enrolment = "What the launcher is enrolled for changed. Check that you or your \
+                                 operator did that.";
+                changes.notes.push(enrolment.to_owned());
+            }
+        }
         (RuleTarget::Operation(old), RuleTarget::Operation(new)) => {
             let before = changes.values.len();
             changes.compare("Address", &old.origin, &new.origin);
@@ -195,7 +206,11 @@ fn between(old_scope: &RuleScope, new_scope: &RuleScope) -> Changes {
         window_words(old_scope.cap),
         window_words(new_scope.cap),
     );
-    changes.compare("End", end(old_scope), end(new_scope));
+    // By the moment itself: what is shown of it has no seconds.
+    if old_scope.expires_at != new_scope.expires_at {
+        let (old, new) = (end(old_scope), end(new_scope));
+        changes.values.push(("End".to_owned(), old, new));
+    }
     changes
 }
 
@@ -356,11 +371,7 @@ const fn yes_no(value: bool) -> &'static str {
 }
 
 fn end(scope: &RuleScope) -> String {
-    scope.expires_at.map_or_else(
-        || "until paused or removed".to_owned(),
-        |end| {
-            let (date, time) = utc_parts(end);
-            format!("{date} {time}")
-        },
-    )
+    scope
+        .expires_at
+        .map_or_else(|| "until paused or removed".to_owned(), end_date)
 }

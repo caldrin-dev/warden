@@ -876,7 +876,8 @@ script and stylesheet other than `/static/warden.js` and `/static/warden.css`.
 set, serves the pages on `127.0.0.1` and captures each at 320x568, 390x844,
 466x678, 678x466, 626x890, 890x626 and 1280x800, light and dark, with
 Playwright's Chromium headless shell (via uv). Screenshots are captured at viewport height (what
-is on screen without scrolling) and land in `<out-dir>/warden-pages/shots`
+is on screen without scrolling), and those of a launcher's rule also after a press, such as with
+Details or a confirmation open (`<page>+<state>-…`). They land in `<out-dir>/warden-pages/shots`
 (the script deletes and recreates only that subdirectory); keep `<out-dir>`
 outside the repository, as screenshots are never committed.
 

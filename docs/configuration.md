@@ -67,7 +67,7 @@ proxy is not supported for these connections.
 | `WARDEN_COMMIT_SIGNING_MAX_PER_DAY` | `5000` | Signatures per commit signing grant per UTC day, 1 to 1000000. At the limit commits fail until the next day, and warden tries once to notify the owner. See [the threat model](threat-model.md#commit-signing). A [launcher](launchers.md#signing-a-commit) has as many in any 24 hours, over all its projects and launches, and gets `429` beyond them. |
 | `WARDEN_PROXY_MAX_CALLS_PER_DAY` | `10000` | Proxied calls per API grant per UTC day, 1 to 1000000. At the limit calls fail until the next day, and warden tries once to notify the owner. See [the threat model](threat-model.md#proxy-mode-residual-risks). |
 | `WARDEN_RELAY_MAX_SESSIONS_PER_DAY` | `1000` | Relay sessions per relay grant per UTC day, 1 to 1000000. At the limit new sessions are refused until the next day, and warden tries once to notify the owner. See [the threat model](threat-model.md#relay-mode-residual-risks). |
-| `WARDEN_LAUNCH_MAX_CALLS_PER_DAY` | `100000` | Calls of `warden launch` that one automatic approval rule approves per UTC day, 1 to 1000000. At the limit such calls fail until the next day, and warden tries once to notify the owner. See [Calls that a rule approves](#calls-that-a-rule-approves). |
+| `WARDEN_LAUNCH_MAX_CALLS_PER_DAY` | `100000` | Calls of `warden launch` that one automatic approval rule approves per UTC day, 1 to 1000000. At the limit such calls fail until the next day, and warden tries once to notify the owner. The same number holds for each rule for the calls of a launcher, which ask the owner at the limit. See [Calls that a rule approves](#calls-that-a-rule-approves). |
 | `WARDEN_GITHUB_UNUSED_DAYS` | `14` | Days after which a GitHub token grant that its agent leaves unused ends, 1 to 365, or `0` to turn this off. A grant with a sensitive permission has 3 days, or this number if it is less. Only time in which the server runs counts. See [Grants that nobody uses](github-app.md#grants-that-nobody-uses). |
 | `WARDEN_REQUEST_LINK_HOSTS` | unset (no links) | The hosts a request may link to, separated by commas. See [Links in requests](#links-in-requests). |
 | `WARDEN_RELAY_PUBLIC_ADDR` | unset | Where agents reach the SSH relay, `host:port`. Unset turns the relay off: requests for relay targets are refused. |
@@ -201,6 +201,9 @@ each rule is more than one call a second all day long. `nomad job run` asks for 
 deployment about every 2 seconds, so 300 times for one that takes 10 minutes: the default is enough
 for over 300 such runs a day in one repository. A deployment that `warden launch` runs as one counts
 once, with all of its steps.
+
+The limit holds for a [rule for the calls of a launcher](launchers.md#always-approving-a-kind-of-call) too. When that one
+is used up, its calls do not fail: warden asks you about each.
 
 Each call that is sent and answered adds about 12 KB to the database, audit log included, and
 nothing deletes that. One rule that reaches the default every day adds about 1.2 GB a day. Lower the
@@ -487,7 +490,7 @@ the relay's host key in `/data/relay_host_ed25519`. Reuse that key: a new one en
 that are pinned to the old one.
 
 A deployment that an earlier version initialized and never started has no audience in its
-database, and does not start. If it has an audience file, apply migrations 0009 to 0021, then, as the
+database, and does not start. If it has an audience file, apply migrations 0009 to 0022, then, as the
 owner of the schema, set `audience` to the file's content where it is null:
 `UPDATE broker_identity SET audience = '<content>' WHERE audience IS NULL`. Otherwise run
 `init-database` again and use the new deployment.

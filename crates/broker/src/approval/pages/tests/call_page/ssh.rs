@@ -11,7 +11,7 @@ pub(super) const ADDRESS: &str = "build.example.com:22";
 
 const COMMAND: &str = "systemctl restart app && printf '%s\\n' \"done\"";
 
-fn ssh(command: &str, stdin: Shown) -> Call {
+pub(super) fn ssh(command: &str, stdin: Shown) -> Call {
     Call::Ssh {
         target: "build-host".parse().unwrap(),
         user: "deploy".parse().unwrap(),
@@ -37,7 +37,7 @@ fn restart(stdin: Shown) -> Call {
 }
 
 /// A command of 32 KiB, for the longest names of a target and of a user.
-fn longest() -> Call {
+pub(super) fn longest() -> Call {
     let mut command = "systemctl restart app && ".repeat(1_400);
     command.truncate(32 * 1024);
     Call::Ssh {
@@ -71,6 +71,16 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             waiting(view(restart(unshown()))),
         ),
     ]
+}
+
+/// The target is a name in the title, like the app and the repository: the stylesheet keeps each
+/// whole and marks it.
+#[test]
+fn the_title_of_a_command_marks_its_target_as_a_name() {
+    let page = page_of(&view(restart(Shown::of(b"")))).into_string();
+    let title = "to run one command on <em><bdi>build-host</bdi></em> for \
+                 <em><bdi>example/service</bdi></em>";
+    assert!(page.contains(title), "{page}");
 }
 
 #[test]

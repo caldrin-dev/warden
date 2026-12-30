@@ -41,9 +41,18 @@ macro_rules! rules_where {
         concat!(
             "SELECT c.*,
                     EXISTS(SELECT 1 FROM agents a
-                           WHERE a.name = c.agent AND a.revoked_at IS NOT NULL) AS agent_revoked,
-                    (SELECT i.rule_identity FROM agent_identities i
-                     WHERE i.name = c.agent AND i.revoked_at IS NULL) AS enrolled_key,
+                           WHERE a.name = c.agent AND a.revoked_at IS NOT NULL)
+                        OR EXISTS(SELECT 1 FROM trusted_apps app
+                                  WHERE app.id = c.launcher_app AND app.removed_at IS NOT NULL)
+                        AS agent_revoked,
+                    (SELECT app.name FROM trusted_apps app WHERE app.id = c.launcher_app)
+                        AS app_name,
+                    CASE WHEN c.launcher_app IS NULL
+                         THEN (SELECT i.rule_identity FROM agent_identities i
+                               WHERE i.name = c.agent AND i.revoked_at IS NULL)
+                         ELSE (SELECT app.key_fingerprint FROM trusted_apps app
+                               WHERE app.id = c.launcher_app AND app.removed_at IS NULL)
+                         END AS enrolled_key,
                     EXISTS(SELECT 1 FROM automatic_decisions d
                            JOIN requests r ON r.id = d.request_id
                            WHERE d.rule_id = c.id
@@ -58,12 +67,14 @@ macro_rules! rules_where {
 }
 
 mod by_device;
+mod call;
 mod current;
 mod eligible;
 mod file;
 mod issue;
 pub(crate) use by_device::REMOVING_LEAVES;
 pub use by_device::{DeviceRule, rules_saved_by_device};
+pub(crate) use call::{CallPermission, CallReach, CallScope, ReachKind, offered};
 pub(crate) use current::CurrentSettings;
 pub(super) use eligible::PASSKEY_ONLY;
 pub(crate) use eligible::{ENROLL_COMMAND, Eligibility};
@@ -118,6 +129,9 @@ pub(crate) struct RuleInput {
     pub cap: Window,
     pub expires_at: Option<i64>,
     pub replace: Option<Id>,
+    /// How far the rule for the call of a trusted app reaches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<ReachKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -144,7 +158,11 @@ impl RuleScope {
             RuleTarget::Github(github) if github.scheduled.is_some() => {
                 self.cap.min(scheduled::LONGEST_READ)
             }
-            _ => self.cap,
+            RuleTarget::Installation { .. }
+            | RuleTarget::Github(_)
+            | RuleTarget::Exact(_)
+            | RuleTarget::Operation(_)
+            | RuleTarget::Call(_) => self.cap,
         }
     }
 
@@ -169,8 +187,12 @@ impl RuleScope {
         }
         let is_over = match &self.target {
             // It gives no grant, so there is no shortest one that has to fit.
-            RuleTarget::Operation(_) => self.expires_at.is_some_and(|end| end <= now),
-            _ => self.window_at(self.cap, now).is_none(),
+            RuleTarget::Operation(_) | RuleTarget::Call(_) => {
+                self.expires_at.is_some_and(|end| end <= now)
+            }
+            RuleTarget::Installation { .. } | RuleTarget::Github(_) | RuleTarget::Exact(_) => {
+                self.window_at(self.cap, now).is_none()
+            }
         };
         if is_over {
             return Err(refused("choose an end date in the future"));
@@ -218,6 +240,7 @@ pub(crate) fn page_fixture() -> (Rule, RulePlan) {
         state: "enabled".to_owned(),
         key: BoundKey::Live,
         asked_ahead: false,
+        label: None,
         generation: 1,
     };
     (rule, plan)
@@ -282,6 +305,9 @@ pub(crate) struct Rule {
     pub key: BoundKey,
     /// Whether an agent asked for a version of it before any call needed it.
     pub asked_ahead: bool,
+    /// What the launcher calls the session or the project that the rule is for, while a launch of
+    /// that goes on. No rule stores it.
+    pub label: Option<String>,
     generation: i64,
 }
 
@@ -328,6 +354,7 @@ impl Rule {
             scope,
             state: row.try_get("state")?,
             asked_ahead: row.try_get("asked_ahead")?,
+            label: None,
             generation: row.try_get("generation")?,
         })
     }
@@ -438,7 +465,7 @@ impl Requests {
         .ok_or(RequestError::NotFound)?;
         let scope: String = row.try_get("scope")?;
         let scope = RuleScope::decode(&scope)?;
-        let enrolled = enrolled_key(&mut *self.pool.acquire().await?, &scope.agent).await?;
+        let enrolled = scope.current_key(&mut *self.pool.acquire().await?).await?;
         Ok(RuleVersion {
             key: BoundKey::of(&scope.key_fingerprint, enrolled.as_deref()),
             scope,

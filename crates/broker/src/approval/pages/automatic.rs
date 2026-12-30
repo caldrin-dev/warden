@@ -4,15 +4,25 @@ use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, Id, Window};
 
 use super::{
-    Nav, icon, layout, operation_details, operation_rule, rule_changes, utc_parts, warning_icon,
-    window_words,
+    Nav, call_rule, icon, layout, operation_details, operation_rule, rule_changes, utc_parts,
+    warning_icon, window_words,
 };
 use crate::agents::AgentInfo;
+use crate::launcher::words::{
+    APP_REMOVED, NEW_KEY_GETS_NOTHING, REMOVED_APP_GETS_NOTHING, rule_lets,
+};
 use crate::requests::automatic::{
-    BoundKey, ExactDetails, InstallationPermissions, NEW_REQUEST_NEEDED, Rule, RulePlan, RuleScope,
+    BoundKey, CallPermission, ExactDetails, InstallationPermissions, Rule, RulePlan, RuleScope,
     RuleTarget, RuleVersion, UnreadableRule,
 };
-use crate::requests::{Destination, LinkedRule, PendingView, is_unusable, over_by};
+use crate::requests::{Destination, LinkedRule, PendingView, over_by};
+
+mod call_card;
+mod cards;
+use cards::cards;
+#[cfg(test)]
+pub(in crate::approval) use cards::saved;
+pub(in crate::approval) use cards::{saved_rules, with_device_reads};
 
 /// The link to the version of the rule behind a decision.
 pub(super) fn version_link(linked: &LinkedRule) -> Html {
@@ -158,15 +168,28 @@ fn in_force(enabled: bool, scope: &RuleScope, now: i64) -> bool {
 /// warning of a plain token while that key gets the access, and else that it gives nothing.
 /// Of a rule that is not `in_force`, whoever shows it says why.
 fn key_note(scope: &RuleScope, key: BoundKey, in_force: bool) -> Html {
+    let (_, revoked, replaced) = without_its_key(&scope.target);
     match key {
         BoundKey::Live if in_force => token_warning(scope),
         BoundKey::Live => html! {},
-        BoundKey::Replaced => html! {
-            p.detail { "The agent's key changed, so this gives nothing to the new key." }
-        },
-        BoundKey::Revoked => html! {
-            p.detail { "This agent is revoked, so the rule gives nothing." }
-        },
+        BoundKey::Replaced => html! { p.detail { (replaced) } },
+        BoundKey::Revoked => html! { p.detail { (revoked) } },
+    }
+}
+
+/// What is said of a rule for `target` whose agent or app is gone, in short and in a sentence, and
+/// of one whose agent or app has a new key.
+const fn without_its_key(target: &RuleTarget) -> (&'static str, &'static str, &'static str) {
+    match target {
+        RuleTarget::Installation { .. }
+        | RuleTarget::Github(_)
+        | RuleTarget::Exact(_)
+        | RuleTarget::Operation(_) => (
+            "Agent revoked",
+            "This agent is revoked, so the rule gives nothing.",
+            "The agent's key changed, so this gives nothing to the new key.",
+        ),
+        RuleTarget::Call(_) => (APP_REMOVED, REMOVED_APP_GETS_NOTHING, NEW_KEY_GETS_NOTHING),
     }
 }
 
@@ -242,121 +265,6 @@ fn picker(installation: bool) -> Html {
     }
 }
 
-/// [`saved_rules`] of rules that can all be read, for page fixtures.
-#[cfg(test)]
-pub(in crate::approval) fn saved(rules: &[Rule], now: i64) -> Html {
-    saved_rules(rules, &[], now)
-}
-
-/// The saved rules as the Access page lists them.
-pub(in crate::approval) fn saved_rules(
-    rules: &[Rule],
-    unreadable: &[UnreadableRule],
-    now: i64,
-) -> Html {
-    // As on the page that would change them.
-    let changeable = !is_unusable(now) && unreadable.is_empty();
-    html! {
-        @if rules.is_empty() && unreadable.is_empty() {
-            p.detail { "No saved rules." }
-        } @else {
-            (cards(rules, changeable, now))
-            @for rule in unreadable { (super::unreadable::rule(rule)) }
-            p.detail { "Revoking a grant leaves its rule in place." }
-        }
-        a.btn.ghost href="/automatic" { "Manage automatic approvals" }
-    }
-}
-
-pub(in crate::approval) fn with_device_reads(
-    saved: &Html,
-    reads: &[(String, Option<(String, String)>)],
-) -> Html {
-    html! {
-        (saved)
-        @if !reads.is_empty() {
-            h2 { "Operator-approved GETs" }
-            p.detail { "These exact URLs are set on the broker. Removing a saved rule leaves them in place." }
-            @for (agent, read) in reads {
-                section.card {
-                    @if let Some((secret, url)) = read {
-                        strong { bdi { (agent) } " · " bdi { (secret) } }
-                        p { "GET " code { bdi { (url) } } }
-                    } @else {
-                        span.chip { "Unreadable" }
-                        strong { bdi { (agent) } }
-                        p.detail { "This entry cannot be read, so it allows nothing." }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The rules, each with a way to end it and, if `changeable`, to change or enable it.
-fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
-    html! {
-        @for rule in rules {
-            // Over only by a usable clock: until then the rule can still be paused.
-            @let enabled = in_force(rule.state == "enabled", &rule.scope, now);
-            section.card.rule-card {
-                @if rule.key == BoundKey::Revoked {
-                    span.chip { "Agent revoked" }
-                } @else if !enabled {
-                    span.chip {
-                        @match rule.state.as_str() {
-                            "paused" => "Paused",
-                            "enabled" => "Expired",
-                            _ => "Needs review",
-                        }
-                    }
-                }
-                @if rule.asked_ahead { span.chip { "Asked ahead" } }
-                @let earlier = rule.scope.target.has_earlier_reach() && rule.key != BoundKey::Revoked;
-                (permission(&rule.scope))
-                (duration(&rule.scope))
-                @if earlier { p.detail { "Saved before rules could cover every permission of the GitHub App. Other requests wait for you until you review this rule and save it again." } }
-                (key_note(&rule.scope, rule.key, enabled))
-                @if enabled && matches!(rule.scope.target, RuleTarget::Installation { .. }) {
-                    button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/pause", rule.id)) { "Turn off and revoke" }
-                }
-                @if rule.needs_new_request() { p.detail { (NEW_REQUEST_NEEDED) } }
-                div.btns {
-                    @if changeable && rule.key != BoundKey::Revoked && !rule.needs_new_request() && !matches!(rule.scope.target, RuleTarget::Installation {file_owner: Some(_), ..}) {
-                        a.btn.ghost href=(format!("/automatic?edit={}", rule.id)) {
-                            @if !enabled { "Review and enable" } @else if earlier { "Review wider access" } @else { "Edit rule" }
-                        }
-                    } @else if changeable && earlier {
-                        // The entry of the configuration file, first on that page, leads to its review.
-                        a.btn.ghost href="/automatic" { "Review wider access" }
-                    }
-                    button.btn.deny type="button" data-remove-rule=(rule.id) { "Remove rule" }
-                }
-                details {
-                    summary { "Rule details" }
-                    (identity(&rule.scope))
-                    a.btn.ghost href=(format!("/history?rule={}", rule.id)) { "View history" }
-                    @if enabled && !matches!(rule.scope.target, RuleTarget::Installation { .. }) {
-                        button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/pause", rule.id)) {
-                            "Pause rule and revoke"
-                        }
-                    }
-                }
-                dialog.rule-confirm data-rule=(rule.id) aria-labelledby=(format!("remove-{}", rule.id)) {
-                    h2 id=(format!("remove-{}", rule.id)) { "Remove this rule?" }
-                    (permission(&rule.scope))
-                    p { (super::rule_ending::before(Some(&rule.scope.target), &rule.scope.key_fingerprint)) }
-                    button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/delete", rule.id)) {
-                        "Remove rule and revoke access"
-                    }
-                    form method="dialog" { button.btn.ghost { "Cancel" } }
-                    p.result role="status" {}
-                }
-            }
-        }
-    }
-}
-
 pub(in crate::approval) fn review(
     plan: &RulePlan,
     digest: &str,
@@ -382,11 +290,7 @@ pub(in crate::approval) fn review(
                 }
             }
             @if let Some(replaced) = plan.replaced() {
-                @match approval.map(|(_, view, _)| &view.destination) {
-                    Some(Destination::Permission(terms)) => (operation_rule::replaced(terms.replaces.as_ref())),
-                    Some(_) => p { "This replaces the saved rule that needs review." },
-                    None => {}
-                }
+                @if let Some((_, view, _)) = approval { (replacing(&view.destination, &replaced.target)) }
                 @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current())) }
             }
             @if plan.scopes.iter().any(|scope| scope.longest_grant() > Window::H1) {
@@ -431,7 +335,7 @@ pub(in crate::approval) fn review(
                 }
             }
             p.detail {
-                @if plan.scopes.iter().any(|scope| matches!(scope.target, RuleTarget::Operation(_))) {
+                @if plan.scopes.iter().any(|scope| scope.target.is_for_calls()) {
                     "Matching calls are approved without asking you, whatever else they say."
                 } @else {
                     "Matching requests are approved even if the reason changes or the agent revokes a grant."
@@ -466,7 +370,7 @@ pub(super) fn in_set(plan: &RulePlan, window: Window) -> Html {
     html! {
         @for scope in &plan.scopes {
             (token_warning(scope))
-            @if matches!(scope.target, RuleTarget::Operation(_)) {
+            @if scope.target.is_for_calls() {
                 p.detail { "Matching calls are approved without asking you, until you pause or remove the rule. The duration above does not apply." }
             } @else {
                 p.detail {
@@ -486,18 +390,52 @@ pub(super) fn in_set(plan: &RulePlan, window: Window) -> Html {
         }
         @if let Some(replaced) = plan.replaced() {
             (wider_reach(replaced, &plan.scopes))
-            // What a permission replaces is said above the choices, as each of them does it.
-            @if !matches!(replaced.target, RuleTarget::Operation(_)) {
-                p { "This replaces the saved rule that needs review." }
+            @match &replaced.target {
+                // What a permission replaces is said above the choices, as each of them does it.
+                RuleTarget::Operation(_) => {},
+                RuleTarget::Installation { .. }
+                | RuleTarget::Github(_)
+                | RuleTarget::Exact(_)
+                | RuleTarget::Call(_) => p { (replaces(&replaced.target)) },
             }
             @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current())) }
         }
     }
 }
 
+/// What approving the request for `destination` with a rule does to the one for `replaced`.
+fn replacing(destination: &Destination, replaced: &RuleTarget) -> Html {
+    match destination {
+        Destination::Permission(terms) => operation_rule::replaced(terms.replaces.as_ref()),
+        Destination::Ssh(_)
+        | Destination::Api(_)
+        | Destination::CommitSigning(_)
+        | Destination::GithubToken(_)
+        | Destination::Release(_)
+        | Destination::Operation(_)
+        | Destination::Call(_)
+        | Destination::TrustedApp(_) => html! { p { (replaces(replaced)) } },
+    }
+}
+
+/// What saving a rule with the approval of a request does to the one for `replaced`. That of an agent
+/// is replaced so only while it needs review, and that of an app whatever its state is.
+pub(super) const fn replaces(replaced: &RuleTarget) -> &'static str {
+    match replaced {
+        RuleTarget::Installation { .. }
+        | RuleTarget::Github(_)
+        | RuleTarget::Exact(_)
+        | RuleTarget::Operation(_) => "This replaces the saved rule that needs review.",
+        RuleTarget::Call(_) => {
+            "This replaces the rule that you saved for the same calls before, and ends what that \
+             rule approved."
+        }
+    }
+}
+
 /// Every GitHub permission that `scopes` name. A rule that allows all names none: its
 /// first sentence says that it includes administration.
-fn named_permissions(scopes: &[RuleScope]) -> PermissionSet {
+pub(super) fn named_permissions(scopes: &[RuleScope]) -> PermissionSet {
     scopes
         .iter()
         .filter_map(|scope| match &scope.target {
@@ -506,6 +444,14 @@ fn named_permissions(scopes: &[RuleScope]) -> PermissionSet {
                 permissions: InstallationPermissions::Selected(set),
                 ..
             } => Some(set),
+            RuleTarget::Call(call) => match &call.permission {
+                CallPermission::Github { rights } => Some(rights),
+                CallPermission::Fetch {}
+                | CallPermission::Push { .. }
+                | CallPermission::Api { .. }
+                | CallPermission::Ssh { .. }
+                | CallPermission::Commit {} => None,
+            },
             RuleTarget::Installation { .. } | RuleTarget::Exact(_) | RuleTarget::Operation(_) => {
                 None
             }
@@ -540,11 +486,11 @@ fn wider_reach(replaced: &RuleScope, scopes: &[RuleScope]) -> Html {
 }
 
 /// The fields for the limits of a new rule, or of the one with `scope`.
-fn limits(scope: Option<&RuleScope>) -> Html {
+pub(super) fn limits(scope: Option<&RuleScope>) -> Html {
     let cap = scope.map_or(Window::M15, |scope| scope.cap);
     let expires_at = scope.and_then(|scope| scope.expires_at);
     html! {
-        @if scope.is_some_and(|scope| matches!(scope.target, RuleTarget::Operation(_))) {
+        @if scope.is_some_and(|scope| scope.target.is_for_calls()) {
             // A call is approved once, so there is no time to choose.
             input type="hidden" name="cap" value=(cap);
         } @else {
@@ -564,16 +510,16 @@ fn limits(scope: Option<&RuleScope>) -> Html {
                 autocapitalize="off" autocomplete="off" aria-describedby="rule-cap-range";
             p.detail #rule-cap-range { "Use 1m to 365d, e.g. 2h30m." }
         }
-        label.label for="rule-end" { "End date (optional)" }
+        label.label for="rule-end" { "End date, in your local time (optional)" }
         input #rule-end type="datetime-local" data-end=[expires_at];
         input type="hidden" name="expires_at" disabled;
     }
 }
 
-fn duration(scope: &RuleScope) -> Html {
+pub(super) fn duration(scope: &RuleScope) -> Html {
     html! {
         p.detail {
-            @if !matches!(scope.target, RuleTarget::Operation(_)) {
+            @if !scope.target.is_for_calls() {
                 "Up to " (window_words(scope.longest_grant())) " each time · "
             }
             @if let Some(expires) = scope.expires_at {
@@ -584,7 +530,7 @@ fn duration(scope: &RuleScope) -> Html {
     }
 }
 
-fn identity(scope: &RuleScope) -> Html {
+pub(super) fn identity(scope: &RuleScope) -> Html {
     html! {
         @if let RuleTarget::Exact(exact) = &scope.target
             && let ExactDetails::Ssh { host, port, .. } = &exact.details {
@@ -595,6 +541,7 @@ fn identity(scope: &RuleScope) -> Html {
             @for repo in &github.repositories { p.detail { (repo.name) " · ID " (repo.id) } }
         }
         @if let RuleTarget::Operation(call) = &scope.target { (operation_rule::identity(call)) }
+        @if let RuleTarget::Call(call) = &scope.target { (call_rule::identity(&call.reach)) }
     }
 }
 
@@ -622,12 +569,13 @@ fn managed_heading(scope: &RuleScope) -> &'static str {
 fn permission(scope: &RuleScope) -> Html {
     html! {
         // Its sentence names the agent.
-        @if !matches!(scope.target, RuleTarget::Operation(_)) { h2 { bdi { (scope.agent) } } }
+        @if !scope.target.is_for_calls() { h2 { bdi { (scope.agent) } } }
         @if scope.key_fingerprint.starts_with("device:") {
             p.detail { "Any process on this enrolled device can request this access." }
         }
         @match &scope.target {
             RuleTarget::Operation(call) => (operation_rule::permission(&scope.agent, call)),
+            RuleTarget::Call(call) => p { (rule_lets(&scope.agent, call)) "." },
             RuleTarget::Installation { file_owner, installation_id, permissions, .. } => {
                 @if let Some(owner) = file_owner {
                     p.label { "GitHub · " (owner) " · Broker configuration" }

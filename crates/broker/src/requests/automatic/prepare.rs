@@ -8,9 +8,10 @@ use warden_broker_proto::{Access, Window};
 use super::prepared::check_plan;
 use super::{
     CurrentSettings, ExactScope, GithubScope, NEW_REQUEST_NEEDED, Replacement, Rule, RuleInput,
-    RulePlan, RuleScope, RuleTarget, enrolled_key, refused, require_installation,
+    RulePlan, RuleScope, RuleTarget, refused, require_installation,
 };
 use crate::github_app;
+use crate::launcher::words::SAVED_WITH_A_CALL;
 use crate::policy::GithubTokenPolicy;
 use crate::requests::github_permissions::{check_extras, full_set, not_allowed_text};
 use crate::requests::github_scope::{self, Resolution, resolution_of};
@@ -21,7 +22,7 @@ impl RulePlan {
     /// call gets no grant, so a rule for calls keeps the one it has.
     pub(crate) fn with_cap(mut self, cap: Window) -> Self {
         for scope in &mut self.scopes {
-            if !matches!(scope.target, RuleTarget::Operation(_)) {
+            if !scope.target.is_for_calls() {
                 scope.cap = cap;
             }
         }
@@ -44,13 +45,13 @@ impl Requests {
             if pending.is_some() || input.repositories.len() > 1 {
                 return Err(refused("edit one rule at a time"));
             }
-            Some(self.automatic_rule(id).await?)
+            let rule = self.automatic_rule(id).await?;
+            rule.check_has_form()?;
+            Some(rule)
         } else {
             None
         };
-        let key_fingerprint = enrolled_key(&mut *self.pool.acquire().await?, &input.agent)
-            .await?
-            .ok_or_else(|| refused("choose an agent that is not revoked"))?;
+        let key_fingerprint = self.key_for(input).await?;
         if pending.is_some_and(|view| view.agent != input.agent) {
             return Err(refused("the requesting agent changed"));
         }
@@ -122,7 +123,7 @@ impl Requests {
                     agent: input.agent.clone(),
                     key_fingerprint: key_fingerprint.clone(),
                     // A call gets no grant, so nothing of its rule depends on this.
-                    cap: if matches!(target, RuleTarget::Operation(_)) {
+                    cap: if target.is_for_calls() {
                         Window::M15
                     } else {
                         input.cap
@@ -223,6 +224,7 @@ impl Requests {
             RuleTarget::Installation { .. } => {
                 (target.clone().reviewed(), Some(CurrentSettings::NotRead))
             }
+            RuleTarget::Call(_) => return Err(refused(SAVED_WITH_A_CALL)),
         })
     }
 
