@@ -50,7 +50,9 @@ if [[ $OSTYPE == darwin* && ${1:-} == cargo && ${2:-} == nextest && " $* " == *"
 fi
 if [[ $workspace == true ]] && /usr/sbin/diskutil image create blank --help >/dev/null 2>&1; then
     mkdir "$root/volume"
-    if /usr/sbin/diskutil image create blank --size 8G --volumeName WardenTests "$root/tests.asif" >/dev/null &&
+    # About 5,100 tests use 11 GiB across their schemas and WAL. The sparse
+    # image grows with actual use, so leave room for the full run and cleanup.
+    if /usr/sbin/diskutil image create blank --size 16G --volumeName WardenTests "$root/tests.asif" >/dev/null &&
         /usr/sbin/diskutil image attach --nobrowse --mountPoint "$root/volume" "$root/tests.asif" >/dev/null; then
         data="$root/volume/data"
     else
