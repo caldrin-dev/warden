@@ -43,6 +43,7 @@ curl = "/usr/bin/curl"
 
 ```sh
 warden launch --target cloud --goal 'List storage buckets' -- wrangler r2 bucket list
+warden launch --target cloud --goal 'Deploy the bundled Worker' --input worker.js -- wrangler deploy worker.js --name example --compatibility-date 2025-01-01
 warden launch --target cloud --goal 'Inspect records' -- cf dns records list --zone 22222222222222222222222222222222
 warden launch --target cloud --goal 'Inspect records' -- curl -fsS https://api.cloudflare.com/client/v4/zones/22222222222222222222222222222222/dns_records
 warden check cloudflare GET /client/v4/zones/22222222222222222222222222222222/dns_records --account 11111111111111111111111111111111 --group 'DNS Read' --target cloud
@@ -63,6 +64,9 @@ goes to the client. Review the actual target, payload and scope before approving
   No fallback to a user key or a more powerful token occurs on denial.
 * Tools receive placeholders and trust the launch-specific TLS listener. The Node entry point runs
   directly. Wrangler also needs the platform esbuild binary under `node_modules/@esbuild`.
+  Bundle multi-file projects before launch. Use `--input` to stage the single entry file.
+  Run offline builds outside Warden. Even if an offline dry run builds successfully,
+  the launcher reports failure when the tool never calls the broker.
   The runtime can read its modules and the selected input, not the rest of the checkout.
   The launch protocol caps a request body at 1 MiB. This rules out large deployments.
 * For [R2 S3](https://developers.cloudflare.com/r2/api/tokens/), the launcher supplies

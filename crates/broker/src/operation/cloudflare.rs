@@ -12,6 +12,8 @@ use warden_broker_proto::{
 mod cleanup;
 pub(crate) mod r2;
 mod send;
+#[cfg(test)]
+mod tests;
 pub(crate) use cleanup::sweep;
 pub(crate) use send::execute;
 
@@ -101,6 +103,7 @@ pub(crate) fn classify(request: Request<'_>, target: &Target) -> Result<Classifi
                     | "cf-r2-jurisdiction"
                     | "idempotency-key"
                     | "cf-workers-compatibility-date"
+                    | "cloudflare-workers-script-api-date"
                     | "range"
             )
         })
