@@ -337,9 +337,10 @@ fn destination_access(
             (operation_rule::permission(agent, &terms.scope))
             (operation_rule::replaced(terms.replaces.as_ref()))
         },
-        Destination::ReleasePermission(terms) => {
-            release_rule::permission(agent, &terms.scope, None)
-        }
+        Destination::ReleasePermission(terms) => html! {
+            (release_rule::request(agent, &terms.scope))
+            (release_rule::replaced(terms.replaces.as_ref()))
+        },
         Destination::TrustedApp(terms) => trusted_app::access(terms, now),
         Destination::Operation(_) => html! {
             @if let Access::Operation(call) = &request.access {

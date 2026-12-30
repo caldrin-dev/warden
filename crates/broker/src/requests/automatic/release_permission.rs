@@ -25,7 +25,7 @@ pub struct ReleasePermissionTerms {
 }
 
 impl ReleasePermissionTerms {
-    fn new(
+    pub(crate) fn new(
         scope: ReleasesScope,
         settings: ReleaseSettings,
         replaces: Option<Rule>,

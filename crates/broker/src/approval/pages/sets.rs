@@ -31,6 +31,16 @@ fn choice(at: usize, value: &str, label: &str, means: &str) -> Html {
     }
 }
 
+/// What Approve does for `view`.
+const fn approve_means(view: &PendingView) -> &'static str {
+    match view.destination {
+        Destination::ReleasePermission(_) => {
+            "Saves the rule, which ends this long after you approve."
+        }
+        _ => "For the duration above.",
+    }
+}
+
 /// What Always approve does for `view`. A permission is asked for ahead of its calls: there is
 /// none now.
 const fn always_means(view: &PendingView) -> &'static str {
@@ -80,7 +90,7 @@ fn entry(
             @if let Some(view) = approvable {
                 (window_picker(view, offered_window(view), &format!("-{at}")))
                 fieldset.choices aria-labelledby=(title) {
-                    (choice(at, "approve", "Approve", "For the duration above."))
+                    (choice(at, "approve", "Approve", approve_means(view)))
                     @if rule.is_some() {
                         (choice(at, "always", "Always approve", always_means(view)))
                     }
