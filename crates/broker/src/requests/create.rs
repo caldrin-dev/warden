@@ -7,7 +7,7 @@ use warden_broker_proto::{
     Access, AgentName, CreateRequest, CreatedResponse, GithubTokenAccess, Id,
 };
 
-use super::automatic::permission_slot;
+use super::automatic::{permission_slot, release_permission_slot};
 use super::github_permissions::{self, StoredPermissions};
 use super::insert::{Attached, check_key_unbound, existing_request};
 use super::limits::Place;
@@ -87,6 +87,10 @@ fn known_slot(agent: &AgentName, access: &Access) -> Option<String> {
         Access::Release {
             repository, tag, ..
         } => Some(release::slot(agent, repository, tag)),
+        // Whatever their number: there is one rule for them.
+        Access::ReleasePermission { repository, .. } => {
+            Some(release_permission_slot(agent, repository))
+        }
         Access::TrustedApp(asked) => Some(trusted_app::slot(agent, asked)),
     }
 }
@@ -100,6 +104,7 @@ pub(super) fn check_form(access: &Access) -> Result<(), RequestError> {
         Access::Api { .. }
         | Access::CommitSigning {}
         | Access::Release { .. }
+        | Access::ReleasePermission { .. }
         | Access::TrustedApp(_) => Ok(()),
         Access::Permission(wanted) => Permission::asked(wanted)
             .map(drop)
@@ -391,9 +396,9 @@ impl Requests {
         key: Option<&str>,
         checked: &mut Checked,
     ) -> Result<Option<CreatedResponse>, RequestError> {
-        // Its check found that no rule allows it for long enough, and a rule approves calls,
-        // never another rule. Only the passkey makes an app trusted.
-        if matches!(req.access, Access::Permission(_) | Access::TrustedApp(_)) {
+        // Its check found that no rule allows it for long enough, and a rule approves calls or
+        // releases, never another rule. Only the passkey makes an app trusted.
+        if req.access.asks_ahead() || matches!(req.access, Access::TrustedApp(_)) {
             return Ok(None);
         }
         // An operator-enrolled GET always keeps its exact URL and request
@@ -574,6 +579,11 @@ impl Requests {
                 let candidate = self.release_candidate(&req.access).await?;
                 release = Some(self.check_release(&candidate).await?);
                 format!("release {repository} {tag}")
+            }
+            Access::ReleasePermission { repository, count } => {
+                self.check_release_permission(agent, repository, *count, req.window)
+                    .await?;
+                count.next_of(repository)
             }
             Access::Permission(wanted) => {
                 self.check_permission(agent, wanted, req.window).await?;

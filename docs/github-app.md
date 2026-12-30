@@ -95,12 +95,14 @@ request the access. Use **Approve once** when the reason matters each time.
 | API | Secret name, methods, path prefix and destination policy. A [Nomad health operation](agent-usage.md#nomad-workload-counts) binds the target and policy name and limits grants to 15 minutes. |
 | Commit signing | The signing key. The agent can sign arbitrary commits under a grant. |
 | GitHub | The complete repository selection, names and IDs, App installation and exact permissions. After you change `default_permissions`, the rule stops until you review it. The item's `extra_permissions` still limits extras. |
-| Release | Repository, tag, commit, release policy and facts, including the remaining steps. A different version or commit requires a separate approval. |
+| Release | Repository, tag, commit, release policy and facts, including the remaining steps. A different version or commit requires a separate approval, or the rule in the next row. |
+| Next releases of a repository | Repository and release policy, for any tag that is not in place yet and any commit on the default branch: up to the number that you approve, from 1 to 20, and until an end date. An agent [asks for it ahead](agent-protocol.md#post-v1requests), and only your passkey approves it. You do not see a release before it is made, and [are told](notifications.md) of each one. The [threat model](threat-model.md#automatic-approvals) says what that allows. |
 | Call of `warden launch` | The [type of call](proxy-operation.md#always-approve-a-type-of-call): target, project, repository, region, namespace, action and the job, node or variable it names. Any query values, headers and body. |
 
 An agent with a [bearer key](agent-usage.md#with-a-bearer-key) can have rules too. Its key is a
-plain token: whoever copies it gets what the rule allows, without asking you. The review and
-the rule say so in red, and [what to do after a copy](#if-a-plain-token-was-copied) is below.
+plain token: whoever copies it gets what the rule allows, without asking you. The review, the
+rule and a request for the next releases say so in red, and
+[what to do after a copy](#if-a-plain-token-was-copied) is below.
 warden ties the rule to a fingerprint
 of that key, which cannot be used as a key. When an agent of either kind gets another key, its
 rules stop for review and their grants end. Revoking the agent ends its grants, and its rules
@@ -129,7 +131,8 @@ current grant. **Manage automatic approvals** also lets you add GitHub
 rules ahead of time, one per selected repository. Saving a multi-repository
 request instead remembers that exact group together.
 
-A rule can stay on until paused or removed, or have an end date. Each
+A rule can stay on until paused or removed, or have an end date. One for the next releases
+always has an end date, and no cap of its own. Each
 fresh automatic grant is limited by the request, the rule's cap and the rule's
 remaining time. The cap is 15 minutes by default and can be any duration that an
 ordinary approval offers. Above one hour, the review page warns. A limit that the
@@ -148,19 +151,22 @@ to compare:
 - API: the header format with `{{secret}}` in place of the secret, the methods and path that
   the secret allows, and the SHA-256 fingerprint of each pinned CA certificate, or that none
   is pinned.
-- Release, on a new request: the signing key's fingerprint, the tagger name and email, the
-  manifest file pattern and namespace, and the release App's ID.
+- Release, on a new request for one release or on the page of a rule for the next releases: the
+  signing key's fingerprint, the tagger name and email, the manifest file pattern and namespace,
+  and the release App's ID.
 - GitHub access: the App ID and the installation ID.
 - Nomad: only which settings it can be about. Check the item before you enable the rule. For a
   call of `warden launch`, also the old and new address and version of the launcher policy.
 
 You can also choose **Always approve…** on a new request: it replaces the rule that needs
-review for the same access. A release rule needs such a new request, because it is for the
-facts of one release. The exception is a new agent key: you can then enable the rule again,
-and the page shows both keys and says that the release was not read again. The page says the
-same of the App of an [installation rule](#installation-rules). If the App was replaced, that
-rule approves nothing: remove it and add it again. Editing the limits of a rule that does not
-need review keeps its destination.
+review for the same access. A rule for one release needs such a new request, because it is for the
+facts of that release. A rule for the next releases does not: **Review and enable** accepts the
+change, and you set how many releases are left from then on. For a rule for one release, the
+exception is a new agent key: you can then enable the rule again, and the page shows both keys
+and says that the release was not read again. The page says the same of the App of an
+[installation rule](#installation-rules). If the App was replaced, that rule approves nothing: remove it and add it again. Editing the limits of a rule that does not
+need review keeps its destination. Editing a rule for the next releases also ends the release
+grants that it gave: a release in progress stops, and its remaining steps need your approval.
 
 A scheduled read lasts at most an hour, also under a longer cap.
 

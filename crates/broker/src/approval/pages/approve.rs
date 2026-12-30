@@ -9,7 +9,7 @@ use warden_broker_proto::{Access, AgentName, CreateRequest, Window};
 use super::words;
 use super::{
     call, choose, destination_access, github_token, icon, layout, operation_details, release,
-    stated_fields, trusted_app, window_words,
+    release_rule, stated_fields, trusted_app, window_words,
 };
 use crate::api::launch::{AppCall, Review};
 use crate::launcher::words::{carries_over, hides_body, left_asks_again};
@@ -215,6 +215,10 @@ pub(in crate::approval) fn for_identity(
                     (technical_details(view))
                 } @else {
                     (access_asked(view, now))
+                    // Here alone: a set shows the number that was asked for.
+                    @if let Destination::ReleasePermission(terms) = &view.destination {
+                        (release_rule::count_field(terms.scope.count))
+                    }
                     (choose::on_approval(view, token))
                     (reason)
                 }
@@ -246,9 +250,9 @@ pub(in crate::approval) fn for_identity(
                     div.btns {
                         button.btn.deny #deny type="button" { "Deny" }
                         @if not_approvable.is_none() && !nothing_once {
-                            // A permission is for any number of calls in the time above, and an
+                            // What saves a rule is for more than once in the time above, and an
                             // app keeps its role for that time.
-                            @let how = if is_app || matches!(view.destination, Destination::Permission(_)) { "Approve" } else { "Approve once" };
+                            @let how = if is_app || view.destination.saves_rule() { "Approve" } else { "Approve once" };
                             button.btn.approve #approve type="button" aria-label={ (how) " with passkey" } {
                                 (how)
                             }
@@ -290,7 +294,7 @@ pub(super) fn window_picker(view: &PendingView, start: Window, suffix: &str) -> 
                     path d="M12 7v5l3 2" {}
                 }))
                 @match view.destination {
-                    Destination::Permission(_) => "Without asking you for ",
+                    Destination::Permission(_) | Destination::ReleasePermission(_) => "Without asking you for ",
                     Destination::TrustedApp(_) => "Trusted for ",
                     _ => "Access for ",
                 }
@@ -298,6 +302,9 @@ pub(super) fn window_picker(view: &PendingView, start: Window, suffix: &str) -> 
             }
             fieldset {
                 legend.label { "Asked for " (window_words(view.request.window)) "." }
+                @if matches!(view.destination, Destination::ReleasePermission(_)) {
+                    p.detail { "The rule ends this long after you approve." }
+                }
                 div.seg {
                     @for preset in [Window::M15, Window::D1, Window::D30] {
                         button type="button" data-window=(preset.to_string())

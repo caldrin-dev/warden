@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use warden_broker_proto::approver::{DecisionScope, UnixSeconds};
 use warden_broker_proto::launch::call::CallAccess;
+use warden_broker_proto::release::ReleaseCount;
 use warden_broker_proto::{Access, Fingerprint, Id, Window};
 
 use super::decision::{call_ended, check_policy};
@@ -41,6 +42,9 @@ pub struct ApprovalBinding {
     /// What the owner chose on an approver device that the approval is for. The approval page has
     /// [`DecisionScope::Once`]: the review of a rule there has a ceremony of its own.
     pub scope: DecisionScope,
+    /// The number of releases that the owner chose; `None` for the number asked for, and for any
+    /// other kind.
+    pub releases: Option<ReleaseCount>,
     /// When the request expires, Unix seconds.
     pub request_expires_at: i64,
 }
@@ -151,7 +155,8 @@ pub(crate) async fn check(state: &AppState, binding: ApprovalBinding) -> Result<
     if let Some(refusal) = call_ended(state, &view).await {
         return Err(refusal);
     }
-    let rule = match permission::plan(&state.requests, now, &view, binding.window).await {
+    let (requests, window) = (&state.requests, binding.window);
+    let rule = match permission::plan(requests, now, &view, window, binding.releases).await {
         Ok(rule) => rule,
         Err(e) => {
             return Err(not_approved(state, &binding.link, binding.request_expires_at, e).await);

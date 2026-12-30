@@ -525,7 +525,8 @@ async fn create_request(
 /// notifies nobody and counts against no limit. The calls through `warden launch` are among
 /// them only for a client that says it knows that kind, with `operations=true`, and the
 /// permissions for such calls only with `permissions=true`, and the requests to trust an app only
-/// with `trusted_apps=true`.
+/// with `trusted_apps=true`. The permissions for the next releases of a repository need
+/// `release_permissions=true` beside `permissions=true`.
 async fn list_requests(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
@@ -536,6 +537,7 @@ async fn list_requests(
         operations: says("operations"),
         permissions: says("permissions"),
         trusted_apps: says("trusted_apps"),
+        release_permissions: says("release_permissions"),
     };
     let pending = state.requests.pending_for_agent(&agent, known).await?;
     Ok(Json(pending))

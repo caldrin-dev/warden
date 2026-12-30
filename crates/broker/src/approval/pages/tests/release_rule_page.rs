@@ -1,14 +1,21 @@
 //! What the pages say of a rule for the next releases of a repository.
 
 use maud::Html;
-use warden_broker_proto::Window;
+use warden_broker_proto::{Access, CreateRequest, Window};
 
-use super::super::{access, automatic, rule_changes};
-use super::{LinkHosts, NOW};
+use super::super::{access, automatic, rule_changes, sets};
+use super::automatic_fixtures::linked;
+use super::release_fixtures::{KEY, release_policy};
+use super::{LinkHosts, NOW, agent, approve, fingerprint, goal, history, id};
+use crate::approval::pages::format::utc_parts;
 use crate::approver::display::rule_in_words;
-use crate::requests::ReleaseSettings;
 use crate::requests::automatic::{
-    CurrentSettings, ReleasesScope, Rule, RuleScope, RuleTarget, page_fixture, releases_example,
+    CurrentSettings, Eligibility, ReleasePermissionTerms, ReleasesScope, Rule, RuleScope,
+    RuleTarget, page_fixture, releases_example,
+};
+use crate::requests::history::Details;
+use crate::requests::{
+    Destination, HistoryEntry, PendingEntry, PendingView, ReleaseSettings, SetEntry, SetReview,
 };
 
 /// A saved rule for 3 releases that gave one of them.
@@ -30,7 +37,146 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ),
         ("automatic-release-edit", edit_form(&saved_rule())),
         ("automatic-release-review", edit_review(1, 3)),
+        ("approve-release-ahead", ahead(None)),
+        ("approve-release-ahead-replaces", ahead(Some(saved_rule()))),
+        ("approve-release-ahead-plain-token", ahead_plain_token()),
+        ("approve-release-ahead-set", ahead_in_set()),
+        ("pending-release-ahead", ahead_pending()),
+        ("history-release-ahead", ahead_history()),
     ]
+}
+
+const AGENT_REASON: &str = "Ship the fixes of this week as they are merged";
+
+fn ahead_request() -> CreateRequest {
+    CreateRequest {
+        goal: goal(AGENT_REASON),
+        access: Access::ReleasePermission {
+            repository: releases_example(2).repository,
+            count: releases_example(2).count,
+        },
+        window: Window::D1,
+        session: None,
+        link: None,
+    }
+}
+
+/// What approving the next 2 releases saves for the agent with `key`, in the place of `replaces`.
+fn ahead_for_key(key: String, replaces: Option<Rule>) -> Destination {
+    let (scope, settings) = (releases_example(2), release_policy().settings);
+    let terms = ReleasePermissionTerms::new(key, scope, settings, replaces).unwrap();
+    Destination::ReleasePermission(Box::new(terms))
+}
+
+/// [`ahead_for_key`] of an agent with a signing key.
+fn ahead_destination(replaces: Option<Rule>) -> Destination {
+    ahead_for_key(saved_rule().scope.key_fingerprint, replaces)
+}
+
+fn ahead_view(replaces: Option<Rule>) -> PendingView {
+    PendingView {
+        id: id(1),
+        agent: agent("build-agent"),
+        fingerprint: fingerprint(1),
+        request: ahead_request(),
+        destination: ahead_destination(replaces),
+        expires_at: NOW + 240,
+        release: None,
+        github: None,
+        api: None,
+        operation: None,
+        is_left: false,
+    }
+}
+
+fn ahead(replaces: Option<Rule>) -> Html {
+    approve(&ahead_view(replaces), &LinkHosts::default(), NOW)
+}
+
+/// The page for an agent with a bearer key, whose request also replaces a rule: the most that there
+/// is to warn of.
+fn ahead_plain_token() -> Html {
+    let mut view = ahead_view(None);
+    let key = format!("token:{}", "Ef5".repeat(14) + "z");
+    view.destination = ahead_for_key(key, Some(saved_rule()));
+    approve(&view, &LinkHosts::default(), NOW)
+}
+
+/// The page of a set with this permission, for which there is no Always approve.
+fn ahead_in_set() -> Html {
+    let view = ahead_view(Some(saved_rule()));
+    let set = SetReview {
+        id: id(99),
+        agent: view.agent.clone(),
+        expires_at: NOW + 240,
+        entries: vec![SetEntry {
+            id: view.id.clone(),
+            fingerprint: Some(view.fingerprint.clone()),
+            request: Some(view.request.clone()),
+            view: Ok(view),
+        }],
+    };
+    let offers = [Err(Eligibility::SavesItsRule.reason_in_set().unwrap())];
+    sets::page(&set, &[None], &offers, &LinkHosts::default(), NOW)
+}
+
+fn ahead_pending() -> Html {
+    let entry = PendingEntry {
+        id: id(11),
+        agent: agent("build-agent"),
+        fingerprint: fingerprint(11),
+        request: ahead_request(),
+        destination: Some(ahead_destination(None)),
+        expires_at: NOW + 240,
+        is_left: false,
+    };
+    super::super::pending(&[entry], &LinkHosts::default(), NOW)
+}
+
+/// Requests for 2 releases: one that the owner approved for `approved` of them, if that can be read,
+/// and one that they denied.
+fn history_of(approved: Option<u8>) -> Html {
+    let entry = |n, status: &str, details| HistoryEntry {
+        id: id(n),
+        agent: agent("build-agent"),
+        fingerprint: fingerprint(n),
+        request: ahead_request(),
+        status: status.to_owned(),
+        created_at: NOW - 600,
+        granted_secs: None,
+        details,
+    };
+    let saved = Details {
+        saved_rule: Some(linked(saved_rule().id)),
+        saved_releases: approved.map(|count| count.try_into().unwrap()),
+        ..Details::default()
+    };
+    let entries = [
+        entry(11, "approved", saved),
+        entry(12, "denied", Details::default()),
+    ];
+    history(&entries, &LinkHosts::default())
+}
+
+fn ahead_history() -> Html {
+    history_of(Some(1))
+}
+
+#[test]
+fn history_says_how_many_releases_the_owner_approved() {
+    let asked = "<code>the next 2 releases of example-owner/example-repo</code>";
+    for (approved, said) in [
+        (
+            Some(1),
+            "<code>the next release of example-owner/example-repo</code>",
+        ),
+        (None, "<code>releases of example-owner/example-repo</code>"),
+    ] {
+        let page = history_of(approved).into_string();
+        assert!(page.contains(said), "{said}: {page}");
+        // That of the denied one.
+        assert_eq!(page.matches(asked).count(), 1, "{page}");
+    }
 }
 
 /// The form to edit `rule`.
@@ -255,4 +401,119 @@ fn a_new_version_lists_what_changed() {
         !listed.contains(ELSE) && listed.contains(COMPARE),
         "{listed}"
     );
+}
+
+#[test]
+fn the_page_says_what_is_approved_unseen() {
+    let page = ahead(None).into_string();
+    for said in [
+        "The next 2 releases</span> of ",
+        "example-owner/example-repo",
+        KEY,
+        "You will not see a release before it is made",
+        "Only commits on the default branch",
+        "id=\"release-count\"",
+        // A browser must not fill in another number than the page says.
+        "type=\"number\" min=\"1\" max=\"20\" required value=\"2\" autocomplete=\"off\" \
+         aria-describedby=\"release-range\">",
+        "<p class=\"detail\" id=\"release-range\">From 1 to 20.</p>",
+        "Without asking you for",
+        "The rule ends this long after you approve.",
+        "aria-label=\"Approve with passkey\"",
+    ] {
+        assert!(page.contains(said), "{said}: {page}");
+    }
+    for unsaid in [
+        "Approve once",
+        "Always approve…",
+        "replaces your rule",
+        "Without asking you, whatever else",
+    ] {
+        assert!(!page.contains(unsaid), "{unsaid}: {page}");
+    }
+    let order = [
+        "</h1>",
+        "The next 2 releases</span>",
+        "You will not see a release before it is made",
+        "Only commits on the default branch",
+        "id=\"release-count\"",
+        AGENT_REASON,
+    ]
+    .map(|part| page.find(part).unwrap_or_else(|| panic!("{part}: {page}")));
+    assert!(order.is_sorted(), "{order:?}: {page}");
+}
+
+#[test]
+fn the_page_warns_of_a_plain_token_beside_the_other_warning() {
+    let page = ahead_plain_token().into_string();
+    let order = [
+        "You will not see a release before it is made",
+        "<p class=\"danger-note\">",
+        "This agent uses a plain token.",
+        "Only commits on the default branch",
+    ]
+    .map(|part| page.find(part).unwrap_or_else(|| panic!("{part}: {page}")));
+    assert!(order.is_sorted(), "{order:?}: {page}");
+    let page = ahead(None).into_string();
+    assert!(!page.contains("plain token"), "{page}");
+}
+
+#[test]
+fn the_page_says_what_it_replaces() {
+    const START: &str = "Approving this replaces your rule for this repository, which ";
+    const CARRIES: &str = "Nothing carries over. Release grants that it gave end: a release in \
+                           progress stops, and its remaining steps need your approval.";
+    let mut enabled = saved_rule();
+    enabled.releases_given = 2;
+    let (mut paused, mut review) = (enabled.clone(), enabled.clone());
+    paused.state = "paused".to_owned();
+    review.state = "needs_review".to_owned();
+    // What it had left is of no use, whatever its state.
+    let (mut ended, mut ended_paused) = (enabled.clone(), paused.clone());
+    ended.scope.expires_at = Some(NOW);
+    ended_paused.scope.expires_at = Some(NOW);
+    let (date, time) = utc_parts(NOW + 7 * 86_400);
+    let (ended_on, ended_at) = utc_parts(NOW);
+    let has_ended = format!("ended {ended_on} {ended_at}.");
+    for (rule, which) in [
+        (
+            enabled,
+            format!("has 1 of 3 releases left and ends {date} {time}."),
+        ),
+        (paused, "is paused and has 1 of 3 releases left.".to_owned()),
+        (
+            review,
+            "needs your review and has 1 of 3 releases left.".to_owned(),
+        ),
+        (ended, has_ended.clone()),
+        (ended_paused, has_ended),
+    ] {
+        let page = ahead(Some(rule)).into_string();
+        let said = format!("{START}{which} {CARRIES}");
+        assert!(page.contains(&said), "{said}: {page}");
+        let replaced = page.find(START).unwrap();
+        let count = page.find("id=\"release-count\"").unwrap();
+        assert!(replaced < count, "{page}");
+    }
+}
+
+/// A set has no field for the number, and its Approve saves the rule.
+#[test]
+fn a_set_shows_the_number_as_text() {
+    let page = ahead_in_set().into_string();
+    for said in [
+        "The next 2 releases</span>",
+        "Saves the rule, which ends this long after you approve.",
+        "You will not see a release before it is made",
+        "Approving this replaces your rule for this repository",
+    ] {
+        assert!(page.contains(said), "{said}: {page}");
+    }
+    for unsaid in [
+        "id=\"release-count\"",
+        "each for up to",
+        "For the duration above.",
+    ] {
+        assert!(!page.contains(unsaid), "{unsaid}: {page}");
+    }
 }

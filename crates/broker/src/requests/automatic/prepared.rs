@@ -188,7 +188,8 @@ fn prepare_writes(plan: &RulePlan) -> Result<Vec<RuleWrite>, RequestError> {
 }
 
 /// Every version of a rule is stored here, and enables the rule. One that was stopped is enabled
-/// again only by a passkey, whatever was checked before.
+/// again only by a passkey, and one for releases is stored only by a passkey, whatever was checked
+/// before.
 async fn store_versions(
     conn: &mut PgConnection,
     plan: &RulePlan,
@@ -198,6 +199,9 @@ async fn store_versions(
 ) -> Result<(), RequestError> {
     let is_by_passkey = enrolled.approver().passkey_id().is_some();
     for (scope, write) in plan.scopes.iter().zip(prepared) {
+        if scope.target.keeps_passkey() && !is_by_passkey {
+            return Err(RequestError::PasskeyOnly);
+        }
         let (slot, extras) = scope.target.slot()?;
         let enabled = sqlx::query(
             "INSERT INTO automatic_rules (id, agent, repository, extras, revision, generation, state, file_limit, launcher_app)
@@ -236,4 +240,69 @@ async fn store_versions(
         .await?;
     }
     Ok(())
+}
+
+#[cfg(all(test, feature = "testkit"))]
+mod tests {
+    use warden_broker_proto::Window;
+
+    use super::*;
+    use crate::approval::passkeys::Assertion;
+    use crate::approver::{DeviceProof, Proof};
+    use crate::requests::Clock as _;
+    use crate::requests::automatic::{page_fixture, releases_example};
+    use crate::testkit::TestBroker;
+
+    /// Whoever calls it, and whatever they checked: a new rule and an edit of one.
+    #[tokio::test]
+    async fn an_approver_device_stores_no_rule_for_releases() {
+        let broker = TestBroker::new().await;
+        broker.add_agent("build-agent").await;
+        let request = TestBroker::pi_request("Check disks", Window::M15);
+        let (created, _) = broker.create_request("build-agent", request).await;
+        let (requests, pool) = (&broker.state().requests, &broker.state().pool);
+        let now = broker.clock.now();
+        // Never committed.
+        let by_device = async |plan: &RulePlan| {
+            let device = DeviceProof::by_test_device(pool, &Id::random(), &created.id).await;
+            let (mut tx, enrolled, mut events) = Proof::from(device)
+                .begin_recorded((&requests.audit, pool), &*requests.clock, |_| Vec::new())
+                .await
+                .unwrap();
+            let prepared = PreparedRules::new(plan).unwrap();
+            let replaced = prepared.replace(&mut tx, &enrolled, now, &mut events);
+            replaced.await.map(drop)
+        };
+
+        let mut scope = page_fixture().0.scope;
+        scope.key_fingerprint = sqlx::query_scalar("SELECT rule_identity FROM agent_identities")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let mut plan = RulePlan {
+            scopes: vec![scope],
+            replacement: None,
+            current: None,
+        };
+        // It can store another kind of rule, so what refuses below is the target.
+        by_device(&plan).await.unwrap();
+
+        plan.scopes[0].target = RuleTarget::Releases(releases_example(2));
+        plan.scopes[0].expires_at = Some(now + 86_400);
+        let refused = by_device(&plan).await.unwrap_err();
+        assert!(matches!(refused, RequestError::PasskeyOnly), "{refused}");
+
+        let passkey = Assertion::by_test_passkey(pool, "passkey").await;
+        let saved = requests.enable_automatic_rules(plan.clone(), passkey);
+        saved.await.unwrap();
+        let id: String = sqlx::query_scalar("SELECT id FROM automatic_rules")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let rule = requests.automatic_rule(&id.parse().unwrap()).await;
+        plan.replacement = Some(rule.unwrap().into());
+        plan.scopes[0].target = RuleTarget::Releases(releases_example(3));
+        let refused = by_device(&plan).await.unwrap_err();
+        assert!(matches!(refused, RequestError::PasskeyOnly), "{refused}");
+    }
 }

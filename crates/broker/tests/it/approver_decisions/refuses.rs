@@ -334,6 +334,39 @@ async fn a_device_cannot_approve_what_keeps_the_passkey() {
     }
 }
 
+/// An approver device gets no text and no challenge for the next releases of a repository, and what
+/// it signs under a challenge that it should not have saves no rule.
+#[tokio::test]
+async fn a_device_cannot_approve_releases_ahead() {
+    let (broker, _key, _upstream) = release::ready().await;
+    let app = screen(&broker, SETUP).await;
+    let phone = Phone::enrol(&broker, &app).await;
+    let request = release::asked_for_two("Release this week");
+    let (created, _) = broker.create_request(SETUP, request).await;
+    for answer in [
+        show(&broker, &app, &created.id).await,
+        challenge_after(&broker, &app, &created.id).await,
+    ] {
+        assert_refused(&answer, StatusCode::CONFLICT, "needs_passkey");
+        let why = "releases are approved ahead only with the passkey";
+        assert!(answer.body.contains(why), "{}", answer.body);
+    }
+    // The last one enrolled a phone of its own.
+    let before = (given(&broker).await, entries(&broker).await);
+    let request = (&created.id, Window::D7);
+    let (begun, answer) = forced(&broker, &app, &phone, request, || ()).await;
+    assert_refused_with(&phone, &begun, &answer, ONLY_PASSKEY);
+    assert_eq!((given(&broker).await, entries(&broker).await), before);
+    let (requests, agent) = (&broker.state().requests, SETUP.parse().unwrap());
+    let left = requests.status(&agent, &created.id, Duration::ZERO).await;
+    assert_eq!(left.unwrap(), RequestStatus::Pending);
+    let rules: i64 = sqlx::query_scalar("SELECT count(*) FROM automatic_rules")
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(rules, 0);
+}
+
 /// The owner paused the rule, or warden stopped it for a review. Approving a permission for the
 /// same calls would enable it again.
 #[tokio::test]

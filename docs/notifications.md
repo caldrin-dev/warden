@@ -66,6 +66,15 @@ If the database did not confirm that the rule was saved, the title is `warden: a
 warden cannot tell then, so look under **Saved rules** on **Access**. If the rule is there and you did not
 approve it, pause it, remove the phone, then look at **Access** again.
 
+warden tells you each time your [rule for the next releases](github-app.md#automatic-approvals) of a
+repository approves one: `warden: build-agent can release v1.2.3`, with the repository, the tag, the first 7
+characters of the commit and how many releases are left on the rule. It also says when the tag has characters
+that can look like others. It links to the request in History. **The agent does not wait for you to read
+it:** the release can be public by then. To stop the rest, pause or remove the rule on **Access**, which also
+ends the grant of a release in progress. An agent that is handed its live grant again sends you nothing. If no
+channel takes the notification, it is not sent again and the release goes on: the audit log has
+`notify_failed`, and the request is in History.
+
 warden also tells you if its audit log was cut, replaced or changed by something else, which
 may mean that someone tampered with it. Whatever must be recorded first has then stopped. You
 get one notification when it begins, also if the server does not start because of it, and one a

@@ -344,6 +344,17 @@ WCAG AA contrast in both modes.
   required. It has no longest approval to choose. The form and its review say in a `.warning` that saving ends the release
   grants that the rule gave. The review compares what is left on the saved rule with the new number, as "Releases left",
   and not with the number once approved.
+- **The request for the next releases**. Under the question: "The next 2 releases of" the repository, the same
+  `.sensitive-note`, the plain token note if the agent has a bearer key, what each release does with the key, and, if
+  there is a rule for the repository, a muted line that says which rule it replaces, what that one had left or when it
+  ended, and that the release grants it gave end. Then the number, a field "Releases" with "From 1 to 20." under it
+  that looks like the field for a duration, and the reason. The first line says the number in the field while that is from 1 to 20. Once
+  nothing is left to decide the field is gone, and the first line has the number approved, or else the one asked for.
+  The duration row reads "Without asking you for", and opened says "The rule ends this long after
+  you approve." The button is **Approve** and there is no "Always approve…". The number counts as a warning: if it
+  would be out of sight beside the buttons, they follow the page. On the page of a set the number is text, and the
+  Approve choice says "Saves the rule, which ends this long after you approve." History names the number approved, or
+  only "releases of" the repository if the saved rule cannot be read.
 - **Without JavaScript**. A page that needs the script to decide or change anything says so in a
   line on `--soft` under the header. Everything that would then do nothing is hidden, not disabled:
   buttons, choices, durations, and the forms and links to add or edit a rule. What is asked, granted

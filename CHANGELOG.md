@@ -24,6 +24,9 @@ steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgradi
   through one time within 10 minutes. **Access** shows such an approval and ends it, and **History** links it with
   the call that used it. A launcher says that its command left with `POST /v1/launch/abandon`. A page or an approver
   device that showed the request before the command left cannot approve it: load it again.
+### Added
+
+- You can approve the next releases of a repository ahead, before there is a tag or a commit: up to 20, until an end date, and only with your passkey. warden notifies you of each release that the rule approves.
 
 ## [0.43.0] - 2026-12-30
 

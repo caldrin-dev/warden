@@ -64,6 +64,10 @@ impl CurrentSettings {
                 signing_key: policy.key_fingerprint.clone(),
                 settings: policy.settings.clone(),
             }),
+            Destination::ReleasePermission(terms) => Some(Self::Release {
+                signing_key: terms.scope.key_fingerprint.clone(),
+                settings: terms.settings.clone(),
+            }),
             Destination::GithubToken(policy) => Some(Self::github_app(policy)),
             Destination::Api(_)
             | Destination::CommitSigning(_)

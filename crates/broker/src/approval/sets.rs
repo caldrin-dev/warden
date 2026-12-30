@@ -172,7 +172,7 @@ pub(super) fn offered_window(view: &PendingView) -> Window {
 
 /// The rule that Always approve saves for `view`, for grants of the asked duration.
 async fn plan_for(requests: &Requests, view: &PendingView) -> Result<RulePlan, RequestError> {
-    if let Some(reason) = requests.rule_eligibility(view).await?.reason() {
+    if let Some(reason) = requests.rule_eligibility(view).await?.reason_in_set() {
         return Err(RequestError::Rejected(reason));
     }
     let input = rule_from_request(view, offered_window(view), None);
@@ -361,7 +361,7 @@ async fn approve(
         }
         plan = Some(current.with_cap(window));
     } else {
-        plan = permission::plan(requests, now, &view, window).await?;
+        plan = permission::plan(requests, now, &view, window, None).await?;
     }
     Ok(Approved {
         window,
@@ -494,7 +494,7 @@ pub(super) async fn finish(
     let (count, denied) = (decision.approved.len(), decision.left_out.len());
     let mut chosen = Vec::with_capacity(count);
     for Approved { window, view, rule } in decision.approved {
-        if matches!(view.destination, Destination::Permission(_)) {
+        if view.destination.saves_rule() {
             let Some(rule) = rule else {
                 return request_error(&RequestError::Internal("a permission without its rule"));
             };

@@ -34,6 +34,10 @@ was sent, also when the launcher only stopped asking for two minutes. Every othe
 nothing and approves nothing: the launcher only does not learn that this call is over. 0.43.0 refuses `abandon` of a
 launcher with `403`; ignore that until the broker is updated.
 
+An agent can now ask for [the next releases of a repository](agent-protocol.md#post-v1requests) ahead.
+Nothing is allowed until you approve such a request with your passkey. A CLI of 0.43.0 or earlier is not
+shown these requests among its pending ones. Your rule approves its ordinary release requests all the same.
+
 Let running `warden launch` commands and the calls of your trusted apps end first: an operation in progress is
 cut off, and may have been carried out.
 

@@ -56,7 +56,7 @@ async fn sign_edit(h: &Harness, rule: &Id, releases: i64) -> (TestResponse, Valu
 }
 
 /// Save `rule` for `releases` more until [`UNTIL`]. Returns the page that the owner reviewed.
-async fn save_edit(h: &Harness, rule: &Id, releases: i64) -> String {
+pub(super) async fn save_edit(h: &Harness, rule: &Id, releases: i64) -> String {
     let (review, finish) = sign_edit(h, rule, releases).await;
     let saved = h.broker.post_json("/automatic/finish", &finish).await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);

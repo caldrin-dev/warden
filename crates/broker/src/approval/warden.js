@@ -130,9 +130,10 @@
   /** What an approval page warns of. The sensitive line of a GitHub token stands for the note
    *  with the details, which follows its list. The key of an app and what warden knows of the app
    *  are what the owner has to check, so they must be in view like a warning. So must the line that
-   *  says that a part of the call of an app is out of sight. */
+   *  says that a part of the call of an app is out of sight. So must the number of releases that the
+   *  owner approves unseen, which comes after all that the page says of them. */
   const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
-    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning, .caller-left';
+    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning, .caller-left, #release-count';
 
   /** The height of a line of a call with the space around it. */
   const A_LINE = 30;
@@ -244,7 +245,20 @@
     const duration = document.getElementById('grant-window');
     const presets = approval.querySelectorAll('button[data-window]');
     const setupRule = document.getElementById('set-up-rule');
-    const controls = [approve, deny, duration, setupRule, ...presets];
+    // Only the page of a permission for the next releases has a number of them.
+    const releases = document.getElementById('release-count');
+    const controls = [approve, deny, duration, setupRule, releases, ...presets];
+    /** Has the first line of the request say the number in the field, unless that is no number of
+     *  releases. */
+    const sayReleases = () => {
+      if (!releases?.checkValidity()) return;
+      const count = releases.valueAsNumber;
+      approval.querySelector('.release-words').textContent =
+        count === 1 ? 'The next release' : `The next ${count} releases`;
+    };
+    releases?.addEventListener('input', sayReleases);
+    // A browser may have filled in what the field held before, which is no input.
+    sayReleases();
     if (duration) {
       wirePresets(presets, duration);
       duration.addEventListener('input', () => {
@@ -284,6 +298,12 @@
       approval.querySelector('.receipt-row')?.remove();
       approval.querySelector('.app-standing')?.remove();
       approval.querySelector('.call-length')?.remove();
+      // The first line keeps the number: the one approved, or else the one asked for.
+      if (releases && !approved) {
+        releases.value = releases.defaultValue;
+        sayReleases();
+      }
+      releases?.closest('.release-number').remove();
       return status;
     };
 
@@ -379,6 +399,12 @@
     });
 
     approve?.addEventListener('click', async () => {
+      // Looked at before the controls are off: a browser does not check a disabled field.
+      if (releases && !releases.checkValidity()) {
+        show('Enter a number of releases from 1 to 20.', false);
+        releases.focus();
+        return;
+      }
       busy(controls, true);
       try {
         const chosen = duration.value.trim();
@@ -388,6 +414,7 @@
         // to approve if the policy of the target or secret changed since.
         const begun = await post(`${base}/begin`, {
           window: chosen,
+          releases: releases ? releases.valueAsNumber : undefined,
           target: approval.dataset.target,
           // What this page shows of the request; left out when that is all of it.
           keep: approval.dataset.keep && JSON.parse(approval.dataset.keep),

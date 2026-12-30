@@ -39,6 +39,8 @@ pub(crate) fn check_policy(
         (Access::Operation(_), Destination::Operation(_))
         // Its destination was made from the launcher policy as it is now.
         | (Access::Permission(_), Destination::Permission(_))
+        // Its destination was made from the repository's key and the App as they are now.
+        | (Access::ReleasePermission { .. }, Destination::ReleasePermission(_))
         | (Access::CommitSigning {}, Destination::CommitSigning(_))
         // The transaction that approves it checks its name, its key and its proof.
         | (Access::TrustedApp(_), Destination::TrustedApp(_))
@@ -71,6 +73,7 @@ pub(crate) fn api_scope(
         | Access::Operation(_)
         | Access::Call(_)
         | Access::Permission(_)
+        | Access::ReleasePermission { .. }
         | Access::TrustedApp(_)
         | Access::Release { .. } => Err("the request does not match its policy kind".to_owned()),
     }
@@ -126,6 +129,13 @@ pub(super) async fn approve_begin(
     if is_call && window != view.request.window {
         return json_error(StatusCode::BAD_REQUEST, "a call has no window");
     }
+    let is_for_releases = matches!(view.destination, Destination::ReleasePermission(_));
+    if body.releases.is_some() && !is_for_releases {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "only a permission for releases has a number of releases",
+        );
+    }
     if let Err(message) = check_policy(&view, state.requests.relay()) {
         return json_error(StatusCode::BAD_REQUEST, message);
     }
@@ -140,6 +150,7 @@ pub(super) async fn approve_begin(
         destination_digest,
         choice: body.keep,
         scope: DecisionScope::Once,
+        releases: body.releases,
         request_expires_at: view.expires_at,
     };
     match state.passkeys.begin_approval(binding).await {

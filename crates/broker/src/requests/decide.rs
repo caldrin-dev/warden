@@ -107,7 +107,9 @@ impl Requests {
         match approved_without_grant(&row)? {
             Some(Access::Operation(_)) => self.approved_call(id, &TOLD_AGENT).await,
             Some(Access::Call(_)) => self.approved_call(id, &TOLD_APP).await,
-            Some(Access::Permission(_)) => self.approved_permission(id).await,
+            Some(Access::Permission(_) | Access::ReleasePermission { .. }) => {
+                self.approved_permission(id).await
+            }
             Some(Access::TrustedApp(_)) => self.approved_app_role(id).await,
             _ => to_status(&row),
         }
@@ -218,6 +220,7 @@ impl Requests {
             | Access::Operation(_)
             | Access::Call(_)
             | Access::Permission(_)
+            | Access::ReleasePermission { .. }
             | Access::TrustedApp(_)
                 if choice.is_some() =>
             {
