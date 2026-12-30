@@ -4,6 +4,7 @@ use crate::github_permissions::GrantedPermissions;
 use crate::github_token::GithubTokenResponse;
 use crate::github_token::GrantScope;
 use crate::release::{ReleaseCount, RepoName};
+use crate::request_set::Requested;
 use crate::{
     Access, AgentName, ApiGrant, CreateRequest, CreatedResponse, Fingerprint, Goal, GrantAccess,
     GrantView, Id, InfoResponse, ListedGrant, RelayGrant, RequestStatus, SecretName, SessionLabel,
@@ -643,6 +644,27 @@ fn created_flag_is_optional_on_the_wire() {
         format!(r#"{{"id":"{id}","fingerprint":"42d5-403c-c2f0","created":false}}"#)
     );
     assert_eq!(serde_json::from_str::<CreatedResponse>(&json).unwrap(), new);
+}
+
+#[test]
+fn the_rule_note_of_a_waiting_request_is_optional_on_the_wire() {
+    let bare = format!(
+        r#"{{"result":"waiting","id":"{}","fingerprint":"42d5-403c-c2f0","created":true}}"#,
+        "0".repeat(32)
+    );
+    let mut waiting: Requested = serde_json::from_str(&bare).unwrap();
+    assert_eq!(serde_json::to_string(&waiting).unwrap(), bare);
+    let Requested::Waiting { rule_note, .. } = &mut waiting else {
+        panic!("{waiting:?}")
+    };
+    assert_eq!(*rule_note, None);
+    *rule_note = Some("no release is left on it".to_owned());
+    let noted = serde_json::to_string(&waiting).unwrap();
+    assert!(
+        noted.ends_with(r#","rule_note":"no release is left on it"}"#),
+        "{noted}"
+    );
+    assert_eq!(serde_json::from_str::<Requested>(&noted).unwrap(), waiting);
 }
 
 #[test]
