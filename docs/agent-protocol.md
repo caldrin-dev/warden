@@ -1090,6 +1090,39 @@ target's policy decides which, and the agent does not need to know):
   GitHub has no such commit or the App is not installed on the repository, GitHub cannot be asked, or
   releases are not configured (`releases are not configured on this broker`).
 
+`access` for the next releases of a repository, asked for before there is a tag or a commit:
+
+```json
+{"kind":"release_permission","repository":"example-owner/example-repo","count":2}
+```
+
+- `repository`: as for a release.
+- `count`: how many releases, a whole number from 1 to 20.
+- `window`: how long the owner's rule is to last, from the approval.
+
+Approving it gives no grant. It saves a rule for the next `count` releases of this repository by this
+agent, which ends after the approved time. It replaces the agent's earlier rule for the repository, and
+nothing of that one carries over. The owner can change the number and the time first, and approves with the
+passkey only. A `400` before the owner is asked if releases are not configured for the repository, the
+release App is not installed on it, or a rule allows at least as many releases already for the whole
+`window`. A `503` if GitHub cannot be asked. While such a request for the repository is pending, another
+one joins it, also with another `count`: compare the `fingerprint`.
+
+Then ask for each release as above, with its tag and commit. The rule approves it at once if
+
+- the commit is on the default branch,
+- the tag is not in place yet,
+- this agent never had a grant for this tag and commit, from the owner or from any rule,
+- no other release grant of the agent for this tag is live,
+- the signing key, the tagger, the manifest, whether the broker publishes, and the release App are still as
+  the owner saw them, and
+- a release is left on the rule.
+
+Otherwise the request waits for the owner, with a `rule_note`. What is refused for any release still is. So
+the rule gives one grant for a release and never a second: when a step failed, the owner decides about the
+next grant. The same tag at another commit is another release. A grant that the rule gives ends no later than
+the rule, and ends at once when the owner pauses, removes, edits or replaces the rule, or it stops for review.
+
 `access` for calls of `warden launch`, asked for before any of them is made:
 
 ```json
@@ -1276,7 +1309,8 @@ link. `created_at` and
   `POST /v1/requests` refuses the kind with `400`.
 - Requests of the kind `permission` are left out for the same reason.
   `GET /v1/requests?permissions=true` lists them too. Those of the kind `trusted_app` need
-  `trusted_apps=true`.
+  `trusted_apps=true`. Those of the kind `release_permission` need both `permissions=true` and
+  `release_permissions=true`: neither lists them alone.
 - Another agent's requests are never listed, as they are `404` by ID.
 - The approval link is never included: it goes to the owner, and the broker keeps
   only a hash of its token.
@@ -1351,12 +1385,13 @@ between: a request that you waited for ends
 - `approved`: the grant is inline (`grant_id`, `not_before`, `not_after`,
   `access` and, if the owner left something out, `withheld`, described in section 7). `not_after` reflects the window the
   owner approved, which may differ from the one asked for.
-- `allowed`: only for the kinds `permission` and `trusted_app`. The owner approved it, and there is no
-  grant. For `permission`, the calls go through without asking until `until`, which is absent if there
-  is no end. Once the rule has ended the answer is `expired`, and `revoked` if the owner paused or removed
-  it or it needs their review. For `trusted_app`, the app has the role until `until`. Then the answer is
-  `expired`, and it is `revoked` once a later approval of the same role replaced this one or the app or
-  its role was removed.
+- `allowed`: only for the kinds `permission`, `release_permission` and `trusted_app`. The owner approved
+  it, and there is no grant. For `permission`, the calls go through without asking until `until`, which is
+  absent if there is no end. Once the rule has ended the answer is `expired`, and `revoked` if the owner
+  paused or removed it or it needs their review. The same goes for `release_permission`, which always has an
+  end. It does not say how many releases are left: the answer stays `allowed` when none is. For
+  `trusted_app`, the app has the role until `until`. Then the answer is `expired`, and it is `revoked` once a
+  later approval of the same role replaced this one or the app or its role was removed.
 - `denied`: do not retry the same request; ask the owner what to change.
 - `expired`: the request went unanswered until its `expires_at`, or the grant
   reused by an automatic decision reached its expiry. Retry later if needed.
@@ -1472,6 +1507,12 @@ ignores it: the answer would be about something else. `secs` is whole minutes, f
 - `pending`: a request like it waits for the owner.
 - `needs_approval`: ask with `POST /v1/requests`.
 - `impossible`: a request now would not give it, for the `reason` stated.
+
+For a `release_permission`, `allowed` means that a rule has at least `count` releases left and lasts long
+enough. For a `release` it can mean that such a rule would approve it. The check reads only the database, so
+it cannot tell whether the commit is on the default branch, the tag is in place, or the signing key or the App
+changed. It also looks at each need alone: with one release left, two releases are both `allowed`. The
+real request decides, and asks the owner if the rule does not cover it.
 
 A grant or rule covers a need if it lasts until
 `now + secs - min(secs / 10, 300)`. The answer is a snapshot: see [the limits of

@@ -15,6 +15,26 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading from 0.43.0
+
+There is no migration: the state version stays 15. Let active operations finish. Back up the database and
+configuration, replace the broker, run `warden-server doctor` and `warden-server audit verify`, then upgrade
+the CLIs.
+
+An agent can now ask for [the next releases of a repository](agent-protocol.md#post-v1requests) ahead.
+Nothing is allowed until you approve such a request with your passkey. A CLI of 0.43.0 or earlier is not
+shown these requests among its pending ones. Your rule approves its ordinary release requests all the same.
+
+### Going back to 0.43.0
+
+As long as no agent has asked for releases ahead, start 0.43.0 again. **It cannot read such a request, nor
+the rule that approving one saves**, and a rule that it cannot read keeps the server from starting. Removing
+the rule first is not enough, because History keeps the request. So once you approved one, the way back is a
+backup made before the first such approval, in a **new database**: follow [Going back to
+0.36.0](#going-back-to-0360) with it, and read 0.43.0 for 0.36.0 there. In its step 2, the restored database
+prints `15`. **You lose what happened since the backup**, as that section says. Keep the backup of this
+upgrade, or make one just before the first approval.
+
 ## Upgrading from 0.42.0
 
 Start with state version 14. Follow the [upgrade from 0.41.0](#upgrading-from-0410)

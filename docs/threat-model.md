@@ -84,9 +84,11 @@ agent or to notification services. Grants are bounded in time and scope and
 are audited. The owner's passkey authorizes individual approvals and
 automatic approval rules. An [approver device](#approval-binding), which only the
 passkey enrols, can approve ordinary requests too. Every version of a rule is authorized by the passkey,
-or by an approver device: one that approves a permission asked ahead, or that saves [a rule for a
-launcher's calls](#automatic-approvals) with the approval of one of them. A device never turns on again a
-rule that is paused or needs review. Separately, the broker operator
+or by an approver device: one that approves a permission asked ahead for calls of `warden launch`, or that
+saves [a rule for a launcher's calls](#automatic-approvals) with the approval of one of them. A device never
+turns on again a rule that is paused or needs review, and never saves [a rule for the next releases of a
+repository](#automatic-approvals). With such a rule the owner approves releases before anyone can see
+them: up to 20 of one repository, until an end date. Separately, the broker operator
 can allow an exact device GET at enrolment. This is standing access.
 
 warden does **not** protect against:
@@ -737,17 +739,19 @@ could show one thing and have the passkey sign another, and needs no signature t
         and a screen can wrap it just before them. So it also takes an approver device that
         [shows each line as its own block](approver-devices.md#what-an-approver-device-must-do), with the label
         set apart. warden cannot check that it does. A text that would be too long is refused, never shortened.
-    - A release, trusting an app and a sensitive GitHub permission have no such text: they keep the passkey.
+    - A release, releases asked for ahead, trusting an app and a sensitive GitHub permission have no such text:
+        they keep the passkey.
     - The broker does not log the text, and reading it changes nothing and leaves no audit entry.
 - **A [challenge](approver-devices.md#getting-a-challenge) binds a decision to what was shown.** Once the
   owner chose on an approver device, the broker describes the request again, and gives a challenge only if
   the text is still the one that was shown and the window and the scope were offered. It keeps all of that
   with the challenge, so nothing about it is taken from the app later. A challenge is 256 random bits,
   serves once and ends after 120 seconds. It approves nothing.
-    - What keeps the passkey gets no challenge: a release, trusting an app, a sensitive GitHub
-        permission, and a request that is too long to show. No approver device enrols another, decides several
-        requests at once, or saves a rule with an approval but for a permission that was asked for ahead and for a
-        launcher's call.
+    - What keeps the passkey gets no challenge: a release, releases asked for ahead, trusting an app, a
+        sensitive GitHub permission, and a request that is too long to show. No approver device enrols another,
+        decides several requests at once, or saves a rule with an approval but for calls of `warden launch` that were
+        asked for ahead and for a launcher's call. A rule for the next releases is refused again where it would be
+        stored, whatever the device was shown.
     - Only the app that enrolled the approver device can ask for one, and only that app can use it.
         Another app that has its ID can neither use it nor spend it, and gets the answer for an unknown one.
     - An approver device has at most four. A fifth, or any new one while every place is taken, ends its
@@ -2521,10 +2525,51 @@ lifetime and remove it to stop future issuance.
 A rule can cover any kind of request. SSH rules bind the target, account
 and destination policy but allow a fresh ephemeral public key. API rules
 bind the requested methods and path and the effective destination. Commit
-signing rules can repeatedly authorize signing arbitrary commits. Release
-rules bind the exact repository, tag, commit, policy and release facts.
-No rule allows changing the release version or commit. Revocation cannot
+signing rules can repeatedly authorize signing arbitrary commits. There are
+two rules for releases. One for a single release binds the exact repository,
+tag, commit, policy and release facts. One for the next releases of a
+repository binds the repository, the release policy, a number and an end date,
+and leaves the tag and the commit to the agent. Revocation cannot
 recall signed objects, issued SSH certificates or issued GitHub tokens.
+
+**A rule for the next releases of a repository approves releases that the owner has not seen.** An agent
+asks for it before there is a tag or a commit, and the owner approves it with the passkey. Without it, the
+passkey approval of a release is the moment when a person reads the commit and the changelog. For the
+releases of the rule, that moment is gone. The approval page and the rule's card say so in red.
+
+- **What a compromised agent can do with it**, or whoever holds the key of that agent: release what is on the
+  default branch, at any of its commits, also an old one, under any tag that is free and [that git
+  accepts](#phone-approved-releases), signed with the repository's release key, up to the number of the rule and
+  until its end. If it can also push or merge to that branch, it chooses the content too. The broker does not
+  look at whether CI passed or who reviewed the commit: only the branch's own rules and the repository's release
+  workflow do.
+- **What bounds it:** one agent and its key, one repository, 1 to 20 releases and an end date, which the owner
+  can change before approving, and commits on the default branch as GitHub says it when the agent asks. The
+  signing key, the tagger, the manifest's name, whether the broker publishes, and the release App are bound as
+  well: once a request finds that one changed, the rule stops for review.
+- **One grant for each release, never a second.** The rule gives none for a tag and commit of a repository for
+  which the agent ever had a release grant, whether the owner, another rule or an earlier version of this one
+  gave it, and none for a tag that is in place. So a counted release has at most one tag, one signed manifest
+  and one publication without the owner, and after a step that failed the owner is asked. The same tag at
+  another commit counts as another release, and asks the owner while the first grant is live. The releases left
+  are counted again in the transaction that gives the grant, so two requests cannot both take the last one.
+- **What the rule does not cover asks the owner**, with the passkey, as if there were no rule. If the
+  rule, the count or an earlier request cannot be read, or GitHub cannot say where the commit is, the request
+  is refused.
+- **The owner learns of a release from a notification, which can fail.** It names the repository, the tag and the
+  commit when the grant is given, not the changelog, and nobody waits for it: the agent can publish before the
+  owner reads it. If no channel takes it, it is not sent again. The audit log then has `notify_failed`, and
+  History has the request either way.
+- **Stopping the rule stops what is not done yet.** Pausing, removing, editing or replacing it, or a stop for review,
+  ends the release grants that it gave. A tag, a signed manifest or a published release stays, and anyone who
+  has a signed object can keep it.
+- **Only the passkey saves, edits or enables it.** An approver device cannot, also not by replacing one. An approval
+  and an edit both set the number left from then on: nothing carries over, and a release that had its grant gets no
+  other.
+- **A changed key can be accepted without a new request.** The rule names no release, so after a change of the
+  signing key, the App or the agent's key the owner can enable it again on its own page. Somebody who can edit
+  the signing item can therefore bring the owner to accept a key of theirs for all the releases left. The page
+  shows the old and the new fingerprint of the signing key, and the owner has to compare the new one.
 
 **A rule for calls of `warden launch` covers a type of call, not one call.** It matches the action,
 the place and the job, node or variable, and never the query values, headers or body. This is
@@ -2674,7 +2719,7 @@ manifest file pattern and namespace and release App ID, and for GitHub access th
 App ID and installation ID. The owner has to compare them with the real server, API,
 item or App before accepting: someone who can edit the item chooses what the page
 shows. For a Nomad secret the page only names the settings that can have changed.
-A release rule that stopped with the agent's key can be enabled for the new key
+A rule for one release that stopped with the agent's key can be enabled for the new key
 without reading GitHub again, and an installation rule without reading its App
 again. The page says so. Issuance still compares the exact release facts or the
 App, so a rule that no longer matches gives no grant.
@@ -2690,6 +2735,9 @@ still apply. See [the owner controls](github-app.md#automatic-approvals).
 An agent can ask the owner to approve one release: a tag at a commit of a repository. The
 broker holds the repository's signing key and a GitHub App, so the agent never holds either.
 This section covers the request, the approval and the tag, manifest and publish steps.
+The owner can also approve the next releases of a repository ahead. A [rule](#automatic-approvals) then
+takes the place of the owner's look at each one: the broker still asks GitHub for the facts below, and
+nobody reads them before the grant is given. The grant and its steps are the same.
 
 - **The owner approves what GitHub says, not what the agent says.** The broker asks GitHub for
   the commit, its place on the default branch, the tag and the changelog before the owner is
