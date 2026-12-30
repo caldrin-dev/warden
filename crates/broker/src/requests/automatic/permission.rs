@@ -309,7 +309,9 @@ impl Requests {
             if found != id {
                 return Err(RequestError::Internal("a token changed its request"));
             }
-            proof.check_device(&id, || false)?;
+            proof.check_device(&id, || {
+                plan.scopes.iter().any(|scope| scope.target.keeps_passkey())
+            })?;
             let prepared = PreparedPermission::new(id, hash, &plan)?;
             let rule = prepared.rules.rule()?;
             let (mut tx, enrolled, mut events) = proof

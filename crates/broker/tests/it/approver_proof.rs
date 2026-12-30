@@ -13,6 +13,7 @@ use warden_broker_proto::release::{ReleaseGrant, ReleaseSteps};
 use warden_broker_proto::{CreateRequest, GrantAccess, GrantView, Id, Window};
 
 use crate::approver_display::{github_waiting, resolve_github};
+use crate::release;
 
 const AGENT: &str = "build-agent";
 
@@ -199,6 +200,29 @@ async fn a_release_is_not_stored_for_a_device() {
     }))
     .await;
     assert!(matches!(refused, RequestError::PasskeyOnly), "{refused}");
+}
+
+/// Nor the rule for the next releases, by what approves a permission.
+#[tokio::test]
+async fn a_release_rule_is_not_stored_for_a_device() {
+    let (broker, _key, _upstream) = release::ready().await;
+    let pool = &broker.state().pool;
+    let request = release::asked_for_two("Release this week");
+    let (created, token) = broker.create_request(AGENT, request).await;
+    // Written in the background, so not after `before` below.
+    broker.wait_for_audit_kind("notified", 1).await;
+    let proof = DeviceProof::by_test_device(pool, &Id::random(), &created.id).await;
+    let before = broker.audit_types().await;
+    let saved = broker.save_rule_by_device(&token, Window::D7, proof).await;
+    let refused = saved.unwrap_err();
+    assert!(matches!(refused, RequestError::PasskeyOnly), "{refused}");
+    assert_eq!(broker.audit_types().await, before);
+    let rules: i64 = sqlx::query_scalar("SELECT count(*) FROM automatic_rules")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(rules, 0);
+    assert_nothing_approved(&broker, &created.id).await;
 }
 
 /// As a release. A name that this broker does not know is refused too.
