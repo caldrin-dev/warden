@@ -30,6 +30,9 @@ const NOTHING_LEFT: &str = "nothing left to do: the tag exists and this reposito
 /// What the broker says when GitHub has no such repository installation or commit.
 const NOT_ON_GITHUB: &str =
     "GitHub has no such commit, or the release App is not installed on this repository";
+/// The same for a request that names no commit.
+pub(super) const NOT_INSTALLED: &str =
+    "the release App is not installed on this repository, or GitHub cannot say";
 /// What the broker says when GitHub cannot be asked, for a reason that may pass.
 pub(super) const GITHUB_UNAVAILABLE: &str =
     "GitHub could not be asked about this release; try again";
@@ -179,9 +182,14 @@ fn not_configured(e: PolicyError) -> RequestError {
 
 /// A refusal for a call to GitHub that failed. The reason is logged by kind only.
 fn github_failed(e: &GithubError) -> RequestError {
+    github_failed_or(e, NOT_ON_GITHUB)
+}
+
+/// As [`github_failed`], with `not_found` for what GitHub does not have.
+fn github_failed_or(e: &GithubError, not_found: &str) -> RequestError {
     tracing::warn!(error = %e, "release request: GitHub could not be asked");
     match e {
-        GithubError::NotFound => RequestError::Rejected(NOT_ON_GITHUB.to_owned()),
+        GithubError::NotFound => RequestError::Rejected(not_found.to_owned()),
         GithubError::TooLarge => RequestError::Rejected(ANSWER_TOO_LARGE.to_owned()),
         _ => RequestError::ReleaseUnavailable,
     }
@@ -257,6 +265,7 @@ impl Requests {
     }
 
     /// A connection to GitHub as `app` on `repository`, which finds its installation there.
+    /// `not_found` says that there is none.
     ///
     /// # Errors
     /// As [`Self::check_release`].
@@ -264,10 +273,11 @@ impl Requests {
         &self,
         app: &ReleaseAppKey,
         repository: &RepoName,
+        not_found: &str,
     ) -> Result<ReleaseClient<'_>, RequestError> {
         ReleaseClient::connect(&self.github, app, repository, self.clock.now())
             .await
-            .map_err(|e| github_failed(&e))
+            .map_err(|e| github_failed_or(&e, not_found))
     }
 
     /// Check a release request against GitHub: the commit, the tag and the
@@ -287,7 +297,7 @@ impl Requests {
             key,
             app,
         } = candidate;
-        let client = self.release_client(app, repository).await?;
+        let client = self.release_client(app, repository, NOT_ON_GITHUB).await?;
         let facts = read_facts(&client, key, tag, commit).await?;
         let policy = ReleasePolicy::new(key, app, tag);
         if facts.tag_in_place && policy.manifest.is_none() && !policy.publish {

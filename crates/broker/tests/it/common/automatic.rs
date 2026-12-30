@@ -146,10 +146,8 @@ pub(crate) async fn enable(
     let (id, finish) = sign_approval_with_rule(broker, key, request).await;
     let finished = broker.post_json("/automatic/finish", &finish).await;
     assert_eq!(finished.status, StatusCode::OK, "{}", finished.body);
-    let rule = serde_json::from_value(
-        broker.audit_events("automatic_rule_enabled").await[0]["rule_id"].clone(),
-    )
-    .unwrap();
+    let enabled = broker.audit_events("automatic_rule_enabled").await;
+    let rule = serde_json::from_value(enabled.last().unwrap()["rule_id"].clone()).unwrap();
     (id, rule)
 }
 

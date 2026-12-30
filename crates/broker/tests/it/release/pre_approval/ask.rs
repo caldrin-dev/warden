@@ -11,16 +11,11 @@ use warden_broker_proto::release::NOT_CONFIGURED;
 use warden_broker_proto::{CreateRequest, PendingRequest};
 
 use super::super::{HEAD, Harness, MANIFEST, NOW, REPO, TAG, asked_ahead};
-use super::{DAY, count, granted, pre_approve, ready};
+use super::{DAY, ahead, count, granted, pre_approve, ready};
 use crate::common::ahead::{PATH, answer, need, put_rules_in};
 use crate::common::automatic::{AGENT, Credential, create, submit};
 
 const REQUESTS: &str = "SELECT count(*) FROM requests";
-
-/// The request for the next `count` releases of [`REPO`] for `days` days.
-fn ahead(count: u8, days: i64) -> CreateRequest {
-    asked_ahead("Release this week", REPO, count, days)
-}
 
 /// What a check answers for the access and the time of `request`.
 async fn check(h: &Harness, key: &PrivateKey, request: &CreateRequest) -> Answer {
@@ -85,7 +80,7 @@ async fn a_repository_that_cannot_be_released_is_refused_before_the_owner_is_ask
         (
             Without::Installation,
             StatusCode::BAD_REQUEST,
-            "the release App is not installed on this repository",
+            "\"the release App is not installed on this repository, or GitHub cannot say\"",
         ),
         (
             Without::Answer,
@@ -124,14 +119,15 @@ async fn what_a_rule_allows_already_is_not_asked_again() {
     let (h, key) = ready().await;
     let until = NOW + 7 * DAY;
     pre_approve(&h, 2, until).await;
+    let before = (count(&h, REQUESTS).await, h.broker.capture.rung().len());
     let allowed = Answer::Allowed { until: Some(until) };
     assert_eq!(check(&h, &key, &ahead(2, 7)).await, allowed);
     let refused = submit(&h.broker, &key, &ahead(2, 7)).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
     let why = "a rule of the owner allows this already";
     assert!(refused.body.contains(why), "{}", refused.body);
-    assert_eq!(count(&h, REQUESTS).await, 0);
-    assert_eq!(h.broker.capture.rung().len(), 0);
+    let after = (count(&h, REQUESTS).await, h.broker.capture.rung().len());
+    assert_eq!(after, before);
 
     for more in [ahead(3, 7), ahead(2, 8)] {
         assert_eq!(check(&h, &key, &more).await, Answer::NeedsApproval);

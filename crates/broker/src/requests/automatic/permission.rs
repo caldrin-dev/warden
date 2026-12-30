@@ -134,8 +134,14 @@ impl<'a> PreparedPermission<'a> {
         let [scope] = plan.scopes.as_slice() else {
             return Err(RequestError::Internal("a permission needs one rule"));
         };
-        if !matches!(scope.target, RuleTarget::Operation(_)) {
-            return Err(RequestError::Internal("a rule for another kind of access"));
+        match scope.target {
+            RuleTarget::Operation(_) | RuleTarget::Releases(_) => {}
+            RuleTarget::Exact(_)
+            | RuleTarget::Github(_)
+            | RuleTarget::Installation { .. }
+            | RuleTarget::Call(_) => {
+                return Err(RequestError::Internal("a rule for another kind of access"));
+            }
         }
         Ok(Self {
             id,

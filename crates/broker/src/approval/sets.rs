@@ -361,7 +361,7 @@ async fn approve(
         }
         plan = Some(current.with_cap(window));
     } else {
-        plan = permission::plan(requests, now, &view, window).await?;
+        plan = permission::plan(requests, now, &view, window, None).await?;
     }
     Ok(Approved {
         window,

@@ -9,6 +9,7 @@ use super::permission::ALREADY_ALLOWED;
 use super::releases::slot_of;
 use super::{ENABLED, NEEDS_REVIEW, PAUSED, ReleasesScope, Rule, enrolled_key, refused};
 use crate::requests::ahead::must_last_until;
+use crate::requests::release::NOT_INSTALLED;
 use crate::requests::{ReleaseSettings, RequestError, Requests, sha256_hex};
 
 /// What approving a permission for the next releases of a repository saves.
@@ -92,7 +93,8 @@ impl Requests {
             return Err(refused(ALREADY_ALLOWED));
         }
         let (_, app) = self.release_keys(repository).await?;
-        self.release_client(&app, repository).await.map(drop)
+        let client = self.release_client(&app, repository, NOT_INSTALLED);
+        client.await.map(drop)
     }
 
     /// What approving the next `count` releases of `repository` for `agent` saves now.

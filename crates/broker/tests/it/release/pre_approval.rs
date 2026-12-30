@@ -5,19 +5,21 @@ use axum::http::StatusCode;
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
-use warden_broker::policy::{ReleaseAppKey, ReleaseSigningKey};
-use warden_broker::requests::ReleasePolicy;
-use warden_broker::testkit::github_app::RSA2048_PKCS8;
+use warden_broker::policy::ReleaseSigningKey;
+use warden_broker::requests::Clock as _;
 use warden_broker::testkit::{CapturingNotifier, TestBroker};
 use warden_broker_proto::permissions::Answer;
 use warden_broker_proto::{
     AutomaticApproval, CreateRequest, CreatedResponse, GrantAccess, GrantView, Id, Window,
 };
 
-use super::{HEAD, Harness, MANIFEST, NOW, PARENT, REPO, SIDE, Shape, TAG, harness, repo};
+use super::{
+    HEAD, Harness, MANIFEST, NOW, PARENT, REPO, SIDE, Shape, TAG, asked_ahead, harness, repo,
+};
 use crate::common::ahead::{PATH, answer, need, put_rules_in, stored};
 use crate::common::automatic::{AGENT, Credential, change_agent_key, create, revoke, submit};
 
+mod approve;
 mod ask;
 mod edit;
 mod fail_closed;
@@ -31,49 +33,34 @@ const NONE_LEFT: &str = "no release is left on it";
 const IN_REVIEW: &str = "it waits for the owner's review";
 const ANOTHER_LIVE: &str = "another grant for this tag is live, and only the owner replaces it";
 
-/// A rule for the next `count` releases of [`REPO`] by [`AGENT`] until `until`, stored as an
-/// approval stores it.
+/// The request for the next `count` releases of [`REPO`] for `days` days.
+fn ahead(count: u8, days: i64) -> CreateRequest {
+    asked_ahead("Release this week", REPO, count, days)
+}
+
+/// Let [`AGENT`] ask for the next `count` releases of [`REPO`], and approve that with the passkey
+/// until `until`. Returns the rule that this saved.
 pub(super) async fn pre_approve(h: &Harness, count: u8, until: i64) -> Id {
-    let pool = &h.broker.state().pool;
-    let identity: String =
-        sqlx::query_scalar("SELECT rule_identity FROM agent_identities WHERE name = $1")
-            .bind(AGENT)
-            .fetch_one(pool)
+    let requests = &h.broker.state().requests;
+    let agent = AGENT.parse().unwrap();
+    let created = requests.create(&agent, ahead(count, 7)).await.unwrap();
+    assert_eq!(created.automatic, None);
+    let token = next_token(h).await;
+    let window = Window::from_secs(until - h.broker.clock.now()).unwrap();
+    let approved = h.broker.approve(&token, window).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    rule_of(h, &created.id).await
+}
+
+/// The rule that approving the request `asked` saved.
+async fn rule_of(h: &Harness, asked: &Id) -> Id {
+    let rule: String =
+        sqlx::query_scalar("SELECT rule_id FROM automatic_decisions WHERE request_id = $1")
+            .bind(asked.as_str())
+            .fetch_one(&h.broker.state().pool)
             .await
             .unwrap();
-    let key = ReleaseSigningKey::for_tests(REPO, h.key.clone(), Some(MANIFEST), true);
-    let app = ReleaseAppKey::new(
-        "987654".to_owned(),
-        std::str::from_utf8(RSA2048_PKCS8).unwrap(),
-    )
-    .unwrap();
-    let policy = ReleasePolicy::new(&key, &app, &TAG.to_owned().try_into().unwrap());
-    let scope = json!({
-        "agent": AGENT,
-        "key_fingerprint": identity,
-        "target": {"releases": {
-            "repository": REPO,
-            "count": count,
-            "destination_digest": policy.digest(),
-            "key_fingerprint": key.fingerprint(),
-            "manifest": MANIFEST.0,
-            "publish": true,
-        }},
-        "cap": Window::MAX,
-        "expires_at": until,
-    });
-    let id = Id::random();
-    sqlx::query(
-        "INSERT INTO automatic_rules (id, agent, repository, extras, revision, state, generation)
-         VALUES ($1, $2, 'releases:example-owner/example-repo', 'none', 1, 'enabled', 1)",
-    )
-    .bind(id.as_str())
-    .bind(AGENT)
-    .execute(pool)
-    .await
-    .unwrap();
-    add_version(h, &id, 1, &scope.to_string()).await;
-    id
+    rule.parse().unwrap()
 }
 
 async fn add_version(h: &Harness, rule: &Id, revision: i64, scope: &str) {
@@ -156,14 +143,19 @@ async fn assert_waits(h: &Harness, created: &CreatedResponse, why: &str) {
     assert_eq!(status, "pending", "{why}");
 }
 
-/// Deny the next request that the owner was asked about. The notices of releases that the
+/// The token of the next request that the owner was asked about. The notices of releases that the
 /// rule approved are passed over.
-async fn deny_next(h: &Harness) {
+async fn next_token(h: &Harness) -> String {
     let mut bell = h.broker.capture.next().await;
     while bell.url.path() == "/history" {
         bell = h.broker.capture.next().await;
     }
-    let token = CapturingNotifier::token(&bell);
+    CapturingNotifier::token(&bell)
+}
+
+/// Deny the request of [`next_token`].
+async fn deny_next(h: &Harness) {
+    let token = next_token(h).await;
     assert_eq!(h.broker.deny(&token).await.status, StatusCode::OK);
 }
 
@@ -297,6 +289,8 @@ async fn what_the_rule_does_not_cover_asks_the_owner() {
         let (h, mut key) = ready().await;
         let until = NOW + 1800;
         let rule = pre_approve(&h, 2, until).await;
+        let decided = "SELECT count(*) FROM automatic_decisions";
+        let before = count(&h, decided).await;
         let mut commit = HEAD;
         match outside {
             Outside::OffTheDefaultBranch => commit = SIDE,
@@ -319,8 +313,7 @@ async fn what_the_rule_does_not_cover_asks_the_owner() {
             ),
             "{outside:?}"
         );
-        let decisions = count(&h, "SELECT count(*) FROM automatic_decisions").await;
-        assert_eq!(decisions, 0, "{outside:?}");
+        assert_eq!(count(&h, decided).await, before, "{outside:?}");
     }
 }
 
@@ -413,30 +406,9 @@ async fn a_new_version_counts_from_none_but_repeats_no_release() {
 #[tokio::test]
 async fn the_request_for_the_rule_takes_none_of_the_count() {
     let (h, key) = ready().await;
-    let rule = pre_approve(&h, 2, NOW + 7 * DAY).await;
-    let pool = &h.broker.state().pool;
-    let asked = Id::random();
-    sqlx::query(
-        "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
-             status, created_at, expires_at, decided_at)
-         VALUES ($1, $2, 'f', $2 || '|permission|releases', '{}', 'asked-ahead',
-             'approved', $3, $3, $3)",
-    )
-    .bind(asked.as_str())
-    .bind(AGENT)
-    .bind(NOW)
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO automatic_decisions (request_id, rule_id, revision, grant_id, reused)
-         VALUES ($1, $2, 1, NULL, 0)",
-    )
-    .bind(asked.as_str())
-    .bind(rule.as_str())
-    .execute(pool)
-    .await
-    .unwrap();
+    pre_approve(&h, 2, NOW + 7 * DAY).await;
+    let asked = "SELECT count(*) FROM automatic_decisions WHERE grant_id IS NULL AND reused = 0";
+    assert_eq!(count(&h, asked).await, 1);
     for (tag, left) in [(TAG, 1), ("v1.2.4", 0)] {
         granted(&h, &key, tag, HEAD).await;
         let page = h.broker.get("/automatic").await;
@@ -444,6 +416,10 @@ async fn the_request_for_the_rule_takes_none_of_the_count() {
         assert!(page.body.contains(&left), "{left}: {}", page.body);
     }
 }
+
+const SET_BODY: &str = "UPDATE requests SET body = $1 WHERE id IN
+     (SELECT request_id FROM automatic_decisions WHERE grant_id IS NOT NULL)";
+const SET_GRANT: &str = "UPDATE automatic_decisions SET grant_id = $1 WHERE grant_id IS NOT NULL";
 
 /// Change what is stored of the only release there is with `sql`.
 async fn damage(h: &Harness, sql: &'static str, value: Option<&str>) {
@@ -461,19 +437,22 @@ async fn a_damaged_count_approves_nothing() {
     pre_approve(&h, 3, NOW + 7 * DAY).await;
     let first = granted(&h, &key, TAG, HEAD).await;
     revoke(&h.broker, &key, &first.grant_id).await;
-    let body: String = sqlx::query_scalar("SELECT body FROM requests")
-        .fetch_one(&h.broker.state().pool)
-        .await
-        .unwrap();
-    damage(&h, "UPDATE requests SET body = $1", Some("{}")).await;
+    let body: String = sqlx::query_scalar(
+        "SELECT r.body FROM requests r JOIN automatic_decisions d ON d.request_id = r.id
+         WHERE d.grant_id IS NOT NULL",
+    )
+    .fetch_one(&h.broker.state().pool)
+    .await
+    .unwrap();
+    damage(&h, SET_BODY, Some("{}")).await;
     let refused = submit(&h.broker, &key, &ask(TAG, HEAD)).await;
     assert!(refused.status.is_server_error(), "{}", refused.body);
     assert_eq!(count(&h, GRANTS).await, 1);
     let errors = h.broker.wait_for_audit_kind("error", 1).await;
     assert_eq!(errors[0]["context"], "automatic approval");
 
-    damage(&h, "UPDATE requests SET body = $1", Some(&body)).await;
-    damage(&h, "UPDATE automatic_decisions SET grant_id = $1", None).await;
+    damage(&h, SET_BODY, Some(&body)).await;
+    damage(&h, SET_GRANT, None).await;
     granted(&h, &key, "v1.2.4", HEAD).await;
     granted(&h, &key, "v1.2.5", HEAD).await;
     // The one that lost its grant counts all the same.
@@ -499,6 +478,7 @@ async fn a_set_of_releases_takes_only_what_is_left() {
 async fn the_owner_is_told_once_of_each_release() {
     let (h, key) = ready().await;
     pre_approve(&h, 2, NOW + 7 * DAY).await;
+    let before = h.broker.capture.rung().len();
     let first = create(&h.broker, &key, &ask(TAG, HEAD)).await;
     let bell = h.broker.capture.next().await;
     assert_eq!(
@@ -530,7 +510,7 @@ async fn the_owner_is_told_once_of_each_release() {
         "{}",
         bell.message
     );
-    assert_eq!(h.broker.capture.rung().len(), 2);
+    assert_eq!(h.broker.capture.rung().len(), before + 2);
 }
 
 #[tokio::test]
@@ -567,6 +547,7 @@ fn allowed_until(until: i64) -> Answer {
 async fn check_agrees_with_the_rule() {
     let (h, key) = ready().await;
     pre_approve(&h, 1, NOW + 7 * DAY).await;
+    let rung = h.broker.capture.rung().len();
     let before = stored(&h.broker).await;
     assert_eq!(
         check(&h, &key, TAG, HEAD, DAY).await,
@@ -577,7 +558,7 @@ async fn check_agrees_with_the_rule() {
         Answer::NeedsApproval
     );
     assert_eq!(stored(&h.broker).await, before);
-    assert_eq!(h.broker.capture.rung().len(), 0);
+    assert_eq!(h.broker.capture.rung().len(), rung);
 
     let grant = granted(&h, &key, TAG, HEAD).await;
     assert_eq!(

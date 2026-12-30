@@ -73,6 +73,8 @@ async fn an_unreadable_rule_refuses_the_release() {
     for state in ["enabled", "paused"] {
         let (h, key) = ready().await;
         pre_approve(&h, 2, UNTIL).await;
+        let requests = "SELECT count(*) FROM requests";
+        let before = count(&h, requests).await;
         put_rules_in(&h.broker, state).await;
         sqlx::query("UPDATE automatic_rule_versions SET scope = '{}'")
             .execute(&h.broker.state().pool)
@@ -87,8 +89,7 @@ async fn an_unreadable_rule_refuses_the_release() {
         let errors = h.broker.wait_for_audit_kind("error", 1).await;
         assert_eq!(errors[0]["context"], "automatic approval", "{state}");
         assert_eq!(count(&h, GRANTS).await, 0, "{state}");
-        let pending = "SELECT count(*) FROM requests";
-        assert_eq!(count(&h, pending).await, 0, "{state}");
+        assert_eq!(count(&h, requests).await, before, "{state}");
     }
 }
 

@@ -130,6 +130,13 @@ pub(super) async fn approve_begin(
     if is_call && window != view.request.window {
         return json_error(StatusCode::BAD_REQUEST, "a call has no window");
     }
+    let is_for_releases = matches!(view.destination, Destination::ReleasePermission(_));
+    if body.releases.is_some() && !is_for_releases {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "only a permission for releases has a number of releases",
+        );
+    }
     if let Err(message) = check_policy(&view, state.requests.relay()) {
         return json_error(StatusCode::BAD_REQUEST, message);
     }
@@ -144,6 +151,7 @@ pub(super) async fn approve_begin(
         destination_digest,
         choice: body.keep,
         scope: DecisionScope::Once,
+        releases: body.releases,
         request_expires_at: view.expires_at,
     };
     match state.passkeys.begin_approval(binding).await {

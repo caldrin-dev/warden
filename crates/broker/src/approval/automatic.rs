@@ -578,7 +578,7 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
         if let Destination::Call(held) = &view.destination {
             return approve_app_call(&state, (&link, &view), held, reviewed.plan, assertion).await;
         }
-        if matches!(view.destination, Destination::Permission(_)) {
+        if view.destination.saves_rule() {
             let approved = state
                 .requests
                 .approve_permission(&link, &view.id, reviewed.plan, assertion)
