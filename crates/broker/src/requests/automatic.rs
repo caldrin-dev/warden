@@ -81,6 +81,7 @@ mod call;
 mod current;
 mod eligible;
 mod file;
+mod fit;
 mod issue;
 pub(crate) use by_device::REMOVING_LEAVES;
 pub use by_device::{DeviceRule, rules_saved_by_device};
@@ -114,6 +115,7 @@ pub(super) use prepared::PreparedRules;
 pub(crate) use listed::{RuleList, UnreadableRule};
 pub(crate) use on_offer::OnOffer;
 pub(crate) use releases::ReleasesScope;
+use releases::left_of;
 pub(crate) use scope::{
     ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleTarget,
 };
@@ -388,11 +390,7 @@ impl Rule {
     /// The releases that this version of the rule can still approve; `None` for another kind.
     pub(crate) fn releases_left(&self) -> Option<u8> {
         match &self.scope.target {
-            RuleTarget::Releases(scope) => {
-                let left = i64::from(scope.count.get()).saturating_sub(self.releases_given);
-                // Below zero there is none left either.
-                Some(u8::try_from(left).unwrap_or(0))
-            }
+            RuleTarget::Releases(scope) => Some(left_of(scope.count, self.releases_given)),
             RuleTarget::Installation { .. }
             | RuleTarget::Github(_)
             | RuleTarget::Exact(_)

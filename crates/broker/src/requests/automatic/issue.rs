@@ -8,9 +8,10 @@ use warden_broker_proto::{
     GrantAccess, GrantView, Id, Window, fingerprint,
 };
 
+use super::fit::{Fit, fit};
+use super::releases::{Taken, left_after};
 use super::{
-    ExactDetails, ExactScope, GithubScope, Rule, RuleScope, RuleTarget, enrolled_key,
-    require_installation,
+    ExactDetails, GithubScope, Rule, RuleScope, RuleTarget, enrolled_key, require_installation,
 };
 use crate::approval::grant::checked_grant;
 use crate::audit::AuditEvent;
@@ -34,6 +35,8 @@ struct Candidate {
     rule: Rule,
     grant: GrantView,
     resolution: Option<Resolution>,
+    /// What a new grant takes from a rule for several releases.
+    taken: Option<Taken>,
 }
 
 struct Decision {
@@ -48,6 +51,10 @@ impl Decision {
     }
 }
 
+pub(super) fn wrong_kind() -> RequestError {
+    RequestError::Corrupt("automatic rule has the wrong kind".to_owned())
+}
+
 /// What a rule finds beside the grant that it would give.
 #[derive(PartialEq, Eq)]
 pub(super) enum Live {
@@ -55,7 +62,8 @@ pub(super) enum Live {
     Vacant,
     /// The same grant, which the rule hands out again.
     Equivalent(Box<GrantView>),
-    /// Another grant for the same thing, which only the owner replaces.
+    /// Another grant for the same thing, which only the owner replaces, or a release that its rule
+    /// cannot give.
     NeedsReview,
 }
 
@@ -125,7 +133,20 @@ impl Requests {
     ) -> Result<Option<CreatedResponse>, RequestError> {
         // One that has ended does not stand in the way of a rule for the installation.
         let exact = self.usable_rule(agent, key, &request.access).await?;
-        let rule = if let Some(rule) = exact {
+        let rule = if matches!(request.access, Access::Release { .. }) {
+            // Nor does one for exactly this release that no longer fits it.
+            if let Some(rule) = exact
+                && let Some(created) = self
+                    .issue_for_rule(agent, key, request, checked, rule)
+                    .await?
+            {
+                return Ok(Some(created));
+            }
+            let Some(rule) = self.releases_rule(agent, key, &request.access).await? else {
+                return Ok(None);
+            };
+            rule
+        } else if let Some(rule) = exact {
             rule
         } else if let (Access::GithubToken(access), Some(permissions)) =
             (&request.access, &checked.permissions)
@@ -181,6 +202,19 @@ impl Requests {
             }
         );
         let id = Id::random();
+        let view = |destination| PendingView {
+            id: id.clone(),
+            agent: agent.clone(),
+            request: request.clone(),
+            fingerprint: fingerprint(agent, request),
+            destination,
+            release: checked.release.clone(),
+            github: None,
+            api: None,
+            operation: None,
+            expires_at: self.pending_until(now),
+        };
+        let mut taken = None;
         let (grant, resolution) = match (&snapshot.target, &request.access, &checked.permissions) {
             (
                 target @ (RuleTarget::Github(_) | RuleTarget::Installation { .. }),
@@ -199,44 +233,24 @@ impl Requests {
                 rule.scope.target = RuleTarget::Github(concrete);
                 (grant, Some(resolution))
             }
-            (RuleTarget::Exact(scope), _, None) => {
-                let destination = self.destination(agent, &request.access).await?;
-                if ExactScope::new(&request.access, &destination, checked.release.as_ref())?
-                    != *scope
-                {
-                    self.mark_rule_for_review(rule).await?;
-                    return Ok(None);
-                }
-                let view = PendingView {
-                    id: id.clone(),
-                    agent: agent.clone(),
-                    request: request.clone(),
-                    fingerprint: fingerprint(agent, request),
-                    destination,
-                    release: checked.release.clone(),
-                    github: None,
-                    api: None,
-                    operation: None,
-                    expires_at: self.pending_until(now),
+            (target @ (RuleTarget::Exact(_) | RuleTarget::Releases(_)), access, None) => {
+                let destination = self.destination(agent, access).await?;
+                let exact = match fit(target, access, &destination, &checked)? {
+                    Fit::Covered(exact, release) => {
+                        taken = release;
+                        exact
+                    }
+                    Fit::Changed => {
+                        self.mark_rule_for_review(rule).await?;
+                        return Ok(None);
+                    }
+                    Fit::Outside => return Ok(None),
                 };
-                if view.release.is_some() {
-                    self.recheck_release(&view).await?;
-                }
-                let ca = if matches!(&view.destination, Destination::Ssh(target) if target.mode != SshMode::Relay)
-                {
-                    Some(self.backend.ssh_ca().await?)
-                } else {
-                    None
-                };
-                let grant = checked_grant(&view, self.relay(), ca.as_ref(), window, now)
-                    .map_err(|(context, _)| RequestError::Internal(context))?;
+                let grant = self.exact_grant(&view(destination), window, now).await?;
+                rule.scope.target = RuleTarget::Exact(*exact);
                 (grant, None)
             }
-            _ => {
-                return Err(RequestError::Corrupt(
-                    "automatic rule has the wrong kind".to_owned(),
-                ));
-            }
+            _ => return Err(wrong_kind()),
         };
         let candidate = Candidate {
             file_managed,
@@ -246,6 +260,7 @@ impl Requests {
             rule,
             grant,
             resolution,
+            taken,
         };
         let (this, request) = (self.clone(), request.clone());
         detached(&self.background, async move {
@@ -253,6 +268,26 @@ impl Requests {
                 .await
         })
         .await
+    }
+
+    /// The grant for exactly what `view` asks for. A release is checked against GitHub again.
+    async fn exact_grant(
+        &self,
+        view: &PendingView,
+        window: Window,
+        now: i64,
+    ) -> Result<GrantView, RequestError> {
+        if view.release.is_some() {
+            self.recheck_release(view).await?;
+        }
+        let ca = if matches!(&view.destination, Destination::Ssh(target) if target.mode != SshMode::Relay)
+        {
+            Some(self.backend.ssh_ca().await?)
+        } else {
+            None
+        };
+        checked_grant(view, self.relay(), ca.as_ref(), window, now)
+            .map_err(|(context, _)| RequestError::Internal(context))
     }
 
     async fn verified_github_grant(
@@ -600,7 +635,16 @@ impl Candidate {
     }
 
     async fn live(&self, conn: &mut PgConnection, now: i64) -> Result<Live, RequestError> {
-        live_beside(conn, &self.rule.scope, self.narrow, now).await
+        let live = live_beside(conn, &self.rule.scope, self.narrow, now).await?;
+        if live == Live::Vacant
+            && let Some(taken) = &self.taken
+            && left_after(conn, &self.rule.id, self.rule.revision, taken)
+                .await?
+                .is_none()
+        {
+            return Ok(Live::NeedsReview);
+        }
+        Ok(live)
     }
 }
 
@@ -627,11 +671,7 @@ pub(super) async fn live_beside(
         RuleTarget::Installation { .. }
         | RuleTarget::Operation(_)
         | RuleTarget::Call(_)
-        | RuleTarget::Releases(_) => {
-            return Err(RequestError::Corrupt(
-                "automatic rule has the wrong kind".to_owned(),
-            ));
-        }
+        | RuleTarget::Releases(_) => return Err(wrong_kind()),
     };
     refuse_unreadable(conn, agent, now).await?;
     let rows = sqlx::query(concat!(github_permissions::snapshot!(),

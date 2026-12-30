@@ -39,6 +39,8 @@ pub(super) struct Checked {
     pub(super) permissions: Option<StoredPermissions>,
     /// The place it holds in the agent's window until it is stored, once it has one.
     pub(super) place: Option<Place>,
+    /// Why the owner's rule for releases of the repository did not approve it, for the agent.
+    pub(super) rule_note: Option<String>,
 }
 
 /// What is known of a request before the backend is read for it.
@@ -124,6 +126,7 @@ impl Requests {
             subject: format!("GitHub token for {}", github.slot()),
             release: None,
             place: None,
+            rule_note: None,
             permissions: Some(StoredPermissions {
                 full: wanted.clone(),
                 beyond_default: wanted.iter().filter(|p| p.name() != "metadata").collect(),
@@ -143,6 +146,7 @@ impl Requests {
             subject: format!("Scheduled GitHub read for {}", github.slot()),
             release: None,
             place: None,
+            rule_note: None,
             permissions: Some(StoredPermissions {
                 full: permissions,
                 beyond_default: Vec::new(),
@@ -202,6 +206,7 @@ impl Requests {
             subject,
             release,
             permissions,
+            rule_note,
             ..
         } = checked;
         for _ in 0..INSERT_ATTEMPTS {
@@ -269,7 +274,12 @@ impl Requests {
                 .await
             };
             match inserted {
-                Ok(created) => return Ok(created),
+                Ok(created) => {
+                    return Ok(CreatedResponse {
+                        rule_note,
+                        ..created
+                    });
+                }
                 Err(RequestError::Db(sqlx::Error::Database(e))) if e.is_unique_violation() => {
                     if let Some(existing) = self.pending_in_slot(&dedupe_key).await? {
                         return Ok(existing);
@@ -397,7 +407,13 @@ impl Requests {
         let Some(key) = key else { return Ok(None) };
         self.expire_due(Scope::Dedupe(checked.dedupe_key.clone()))
             .await?;
-        let decision = Box::pin(self.automatic_request(agent, key, req, checked)).await;
+        let mut decision = Box::pin(self.automatic_request(agent, key, req, checked)).await;
+        if let (Ok(None), Some(facts)) = (&decision, &checked.release) {
+            match self.release_rule_note(agent, key, &req.access, facts).await {
+                Ok(note) => checked.rule_note = note,
+                Err(error) => decision = Err(error),
+            }
+        }
         if let Err(error) = &decision {
             self.record_rule_failure(agent, req, checked.place, error)
                 .await;
@@ -578,6 +594,7 @@ impl Requests {
             release,
             permissions,
             place: Some(place),
+            rule_note: None,
         })
     }
 

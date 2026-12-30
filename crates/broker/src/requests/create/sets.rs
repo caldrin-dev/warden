@@ -36,7 +36,7 @@ fn answer(created: CreatedResponse) -> Requested {
         fingerprint: created.fingerprint,
         created: created.created == Some(true),
         expires_at: created.expires_at,
-        rule_note: None,
+        rule_note: created.rule_note,
     }
 }
 
@@ -397,13 +397,14 @@ impl Requests {
         commit_recorded(&self.audit, tx, events).await?;
         Ok(rows
             .into_iter()
-            .map(|(id, fingerprint)| CreatedResponse {
+            .zip(members)
+            .map(|((id, fingerprint), member)| CreatedResponse {
                 id,
                 fingerprint,
                 created: Some(true),
                 automatic: None,
                 expires_at: Some(expires_at),
-                rule_note: None,
+                rule_note: member.checked.rule_note.clone(),
             })
             .collect())
     }

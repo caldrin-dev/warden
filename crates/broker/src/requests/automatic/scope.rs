@@ -439,7 +439,7 @@ impl Requests {
             .await
     }
 
-    async fn rule_in_state(
+    pub(super) async fn rule_in_state(
         &self,
         agent: &AgentName,
         index: (String, String),

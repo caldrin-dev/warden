@@ -2,11 +2,15 @@
 //! many of them it has given.
 
 use serde::{Deserialize, Serialize};
-use warden_broker_proto::release::{ReleaseCount, RepoName};
+use sqlx::PgConnection;
+use warden_broker_proto::release::{CommitId, ReleaseCount, RepoName};
+use warden_broker_proto::{Access, AgentName, CreateRequest, Id, Window};
 
+use super::{ENABLED, NEEDS_REVIEW, PAUSED, Rule};
 use crate::policy::{ManifestSpec, ReleaseAppKey, ReleaseSigningKey};
 use crate::requests::github_permissions::extras_slot;
-use crate::requests::release::policy_digest;
+use crate::requests::release::{self, policy_digest};
+use crate::requests::{ReleaseFacts, RequestError, Requests};
 
 /// SQL for how many grants the revision `$revision` of the rule `$rule` gave. A decision that lost
 /// its grant counts; the request that asked for the rule does not.
@@ -63,6 +67,160 @@ impl ReleasesScope {
 pub(super) fn slot_of(repository: &RepoName) -> (String, String) {
     let repository = repository.as_str().to_ascii_lowercase();
     (format!("releases:{repository}"), extras_slot(None))
+}
+
+/// How many of `count` releases are left after `given`, which is never less than none.
+pub(super) fn left_of(count: ReleaseCount, given: i64) -> u8 {
+    let left = i64::from(count.get()).saturating_sub(given);
+    u8::try_from(left).unwrap_or(0)
+}
+
+/// The release that a request takes from a rule for several.
+pub(super) struct Taken {
+    /// The [`release::slot`] of the request: its agent, repository and tag.
+    slot: String,
+    commit: CommitId,
+    /// How many releases the version of the rule approves.
+    count: ReleaseCount,
+}
+
+impl Taken {
+    pub(super) fn new(slot: String, commit: CommitId, count: ReleaseCount) -> Self {
+        Self {
+            slot,
+            commit,
+            count,
+        }
+    }
+}
+
+/// How many releases would be left after this one, or `None` if the rule with `id` and `revision`
+/// cannot give it: none is left, or a version of the rule gave a grant for the same tag and commit.
+/// Counted from what is stored, in the caller's transaction.
+///
+/// # Errors
+/// Storage failures, and [`RequestError::Corrupt`] for a decision or request that cannot be read.
+pub(super) async fn left_after(
+    conn: &mut PgConnection,
+    id: &Id,
+    revision: i64,
+    taken: &Taken,
+) -> Result<Option<u8>, RequestError> {
+    if had_grant(conn, id, &taken.slot, &taken.commit).await? {
+        return Ok(None);
+    }
+    let given: i64 = sqlx::query_scalar(concat!("SELECT ", releases_given!("$1", "$2")))
+        .bind(id.as_str())
+        .bind(revision)
+        .fetch_one(conn)
+        .await?;
+    Ok(left_of(taken.count, given).checked_sub(1))
+}
+
+/// Whether a version of the rule `id` gave a grant for the release of `commit` in `slot`, which
+/// [`release::slot`] made.
+async fn had_grant(
+    conn: &mut PgConnection,
+    id: &Id,
+    slot: &str,
+    commit: &CommitId,
+) -> Result<bool, RequestError> {
+    let bodies: Vec<String> = sqlx::query_scalar(
+        "SELECT r.body FROM automatic_decisions d JOIN requests r ON r.id = d.request_id
+         WHERE d.rule_id = $1 AND d.reused = 0 AND r.dedupe_key = $2",
+    )
+    .bind(id.as_str())
+    .bind(slot)
+    .fetch_all(conn)
+    .await?;
+    let mut had = false;
+    for body in bodies {
+        let Ok(CreateRequest {
+            access: Access::Release { commit: given, .. },
+            ..
+        }) = serde_json::from_str(&body)
+        else {
+            return Err(RequestError::Corrupt(
+                "a release that a rule approved cannot be read".to_owned(),
+            ));
+        };
+        had |= given == *commit;
+    }
+    Ok(had)
+}
+
+impl Requests {
+    /// The enabled rule of `agent` with `key` for releases of the repository of `access`.
+    ///
+    /// # Errors
+    /// Storage failures, and a rule that cannot be read.
+    pub(super) async fn releases_rule(
+        &self,
+        agent: &AgentName,
+        key: &str,
+        access: &Access,
+    ) -> Result<Option<Rule>, RequestError> {
+        let Access::Release { repository, .. } = access else {
+            return Ok(None);
+        };
+        let rule = self.rule_in_slot(agent, slot_of(repository)).await?;
+        Ok(rule.filter(|rule| rule.scope.is_usable(key, self.clock.now())))
+    }
+
+    /// Why the rule for releases of this repository, if there is one in any state but removed, did
+    /// not approve `access`.
+    ///
+    /// # Errors
+    /// Storage failures, and a rule, a decision or a request that cannot be read.
+    pub(in crate::requests) async fn release_rule_note(
+        &self,
+        agent: &AgentName,
+        key: &str,
+        access: &Access,
+        facts: &ReleaseFacts,
+    ) -> Result<Option<String>, RequestError> {
+        let Access::Release {
+            repository,
+            tag,
+            commit,
+        } = access
+        else {
+            return Ok(None);
+        };
+        let states = [ENABLED, NEEDS_REVIEW, PAUSED];
+        let Some(rule) = self
+            .rule_in_state(agent, slot_of(repository), &states)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let why = if rule.needs_review() || rule.scope.key_fingerprint != key {
+            "it waits for the owner's review"
+        } else if !rule.is_enabled() {
+            "the owner paused it"
+        } else if rule
+            .scope
+            .window_at(Window::M15, self.clock.now())
+            .is_none()
+        {
+            "it has ended"
+        } else if !facts.on_default_branch {
+            "the commit is not on the default branch"
+        } else {
+            let slot = release::slot(agent, repository, tag);
+            let mut conn = self.pool.acquire().await?;
+            if had_grant(&mut conn, &rule.id, &slot, commit).await? {
+                "it gives one grant for each release, and this one had it"
+            } else if rule.releases_left() == Some(0) {
+                "no release is left on it"
+            } else {
+                "another grant for this tag is live, and only the owner replaces it"
+            }
+        };
+        Ok(Some(format!(
+            "the owner's rule for releases of this repository does not cover this: {why}"
+        )))
+    }
 }
 
 #[cfg(test)]
