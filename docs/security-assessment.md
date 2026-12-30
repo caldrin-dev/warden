@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-29, release 0.42.0.** Since 0.41.0, the owner can save rules that approve the calls of a launcher, and a
+launcher can ask beforehand what they cover. The two assessments below cover both, and the third covers the standby
+that a scheduler can stage before it replaces a broker, which the stopped upgrade does not use. No rule exists for
+an app until the owner saves one, so the upgrade itself gives no access. It needs migration 0022 with the broker
+stopped. That takes the state version from 13 to 14, so 0.41.0 refuses the database, and going back means restoring
+the backup. See [Upgrading from 0.41.0](upgrading.md#upgrading-from-0410). No rating changes.
+
 **2026-12-29, a launcher can check ahead what a rule covers.** `POST /v1/launch/check` says of up to 20 calls whether a rule
 of this app would approve them now, and `without_rule` on `POST /v1/launch/create` has a call refused when none does. Both
 decide with the code that decides on a call, so a check says no more than asking would: the ID of a rule of the same app,
@@ -24,17 +31,17 @@ its app; a wide rule also covers what is enrolled later; the end of the role onl
 ends none that it saved; and one looping session can use up the lookups of its app for 15 minutes. The daily limit is
 counted for each rule. No rating changes.
 
-**2026-12-29, release 0.41.0.** Since 0.40.0, the launcher can ask for three
-more kinds of access. The assessments below cover service calls, SSH commands
-and commit signatures. Review existing project entries before upgrading.
-The diagnostic connection limit changes resource use only. The broker's
-pool, lease and database privileges are unchanged. No rating changes.
-
 **2026-12-29, scheduler promotion.** A staged broker puts credentials in a second allocation.
 Restrict that allocation and its scheduler templates like the serving one. A stale or forged
 active role could start the wrong image when the lock becomes available. PostgreSQL still
 excludes a second serving broker on the same primary. Staging runs no recovery or grant
 processing. Readiness can go stale, so promotion repeats startup checks under the lock.
+
+**2026-12-29, release 0.41.0.** Since 0.40.0, the launcher can ask for three
+more kinds of access. The assessments below cover service calls, SSH commands
+and commit signatures. Review existing project entries before upgrading.
+The diagnostic connection limit changes resource use only. The broker's
+pool, lease and database privileges are unchanged. No rating changes.
 
 **2026-12-29, a launcher can have a commit signed.** `POST /v1/launch/create` takes one commit object, for the commit
 signing key of the broker. **This is the first time that a launcher can use a key that signs.** These bound it: the project
