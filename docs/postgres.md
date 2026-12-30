@@ -555,9 +555,16 @@ installation, apply it as 0014 is, after 0021 and before you start the new broke
 0.41.0](upgrading.md#upgrading-from-0410) says. Without it, the new release refuses what it refuses [without
 0010](#migration-0010), and names this file.
 
-### Migration 0023
+### Migrations 0023 and 0024
 
-[0023_left_calls.sql](../crates/broker/postgres/0023_left_calls.sql) lets the owner still answer the call of a
+0023 changes state version 14 to 15. The revocation queue stores target, account, operation,
+token ID and deadlines. The service role needs SELECT, INSERT, UPDATE and DELETE on that table.
+0024 allows the Cloudflare tag in the Connect catalog if one exists. Apply both after 0022
+as described in [Upgrading](upgrading.md#upgrading-from-0410).
+
+### Migration 0025
+
+[0025_left_calls.sql](../crates/broker/postgres/0025_left_calls.sql) lets the owner still answer the call of a
 trusted app after the command behind it stopped waiting. It adds the column `left_at` to `requests`: when that
 was, or null. It also adds `pass_kind`: the digest of what such a call does, set when the owner approves it for
 one time and was shown all of it, or null. It is what the approval becomes a pass for if the command leaves
@@ -582,10 +589,10 @@ It deletes nothing. The service role needs these privileges on the new table, an
 GRANT SELECT, INSERT, UPDATE ON warden.launch_passes TO run_warden;
 ```
 
-Last, it changes `broker_identity.version` from 14, which 0022 sets, to 15, the only value that the table
+Last, it changes `broker_identity.version` from 15, which 0023 sets, to 16, the only value that the table
 then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
-installation, apply it as 0014 is, after 0022 and before you start the new broker, as [Upgrading from
-0.42.0](upgrading.md#upgrading-from-0420) says. Without it, the new release refuses what it refuses [without
+installation, apply it as 0014 is, after 0024 and before you start the new broker, as [Upgrading from
+0.43.0](upgrading.md#upgrading-from-0430) says. Without it, the new release refuses what it refuses [without
 0010](#migration-0010), and names this file.
 
 ## Proxy operation records
@@ -640,7 +647,7 @@ without a trailing slash. For example, a repository can be `example/service`
 and its origin `https://cluster.example:4646`. The origin of a [Tailscale
 target](1password-items.md#tailscale-target) is `https://api.tailscale.com`. Use the same project ID
 and repository in the host launcher's checkout policy. A checkout that launches to several
-targets needs a row for each.
+targets needs a row for each. Use `https://api.cloudflare.com` for a [Cloudflare account](cloudflare.md).
 
 Policies start empty. To change a binding close the old launch, remove
 the old policy row and insert a fresh row. Never edit the revision,

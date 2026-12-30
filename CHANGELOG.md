@@ -6,10 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0023, then start the new
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0025, then start the new
 version. Follow [the upgrade
-steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0420) in order. The migration
-takes the state version from 14 to 15, and 0.42.0 refuses the database once it is applied. **The backup made before is
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0430) in order. The migration
+takes the state version from 15 to 16, and 0.43.0 refuses the database once it is applied. **The backup made before is
 the only way back.**
 
 ### Added
@@ -20,11 +20,22 @@ the only way back.**
   through one time within 10 minutes. **Access** shows such an approval and ends it, and **History** links it with
   the call that used it. A launcher says that its command left with `POST /v1/launch/abandon`. A page or an approver
   device that showed the request before the command left cannot approve it: load it again.
+
+## [0.43.0] - 2026-12-30
+
+**Schedule a stopped upgrade.** [Upgrading from 0.42.0](https://github.com/caldrin-dev/warden/blob/v0.43.0/docs/upgrading.md#upgrading-from-0420)
+requires a backup and migrations 0023 and 0024. The new broker needs state version 15.
+Earlier releases refuse that database. Rolling back requires restoring the backup.
+
+### Added
+
+- [Cloudflare](https://github.com/caldrin-dev/warden/blob/v0.43.0/docs/cloudflare.md) support for standalone launches, including account and zone
+  permissions, short-lived child tokens, recovery of outstanding revocations and R2 object signing.
 - An approver device can [save a rule for a launcher's calls with its
-  approval](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#saving-a-rule-with-an-approval) of one
+  approval](https://github.com/caldrin-dev/warden/blob/v0.43.0/docs/approver-devices.md#saving-a-rule-with-an-approval) of one
   of them, for this session, this repository or this project, and never for all sessions. The rule has no end
   until you remove it, you are notified, and removing the device does not end it. While a rule of the app is paused or needs
-  review, a device saves none that could approve [the same calls](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#rules-that-share-a-call). A statement about such a call now lists
+  review, a device saves none that could approve [the same calls](https://github.com/caldrin-dev/warden/blob/v0.43.0/docs/approver-devices.md#rules-that-share-a-call). A statement about such a call now lists
   `once,session,repository,project` or fewer. A device app that knows only `once` refuses a statement that lists more, so
   until it is updated it can only deny such a call, and you approve it on the passkey page.
 

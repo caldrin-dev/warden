@@ -201,6 +201,10 @@ async fn migration_0019_keeps_launches_and_their_agents() {
         .await
         .unwrap();
     sqlx::raw_sql(LAUNCHER_RULES).execute(&pool).await.unwrap();
+    sqlx::raw_sql(super::CLOUDFLARE_TOKENS)
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(LEFT_CALLS).execute(&pool).await.unwrap();
     assert_eq!(launches(&pool).await, before);
     let names: (String, String, Option<String>) =

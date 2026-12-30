@@ -278,8 +278,14 @@ mod tests {
             (
                 "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
                  UPDATE broker_identity SET version = 14",
-                "0023_left_calls.sql",
-                "Upgrading from 0.42.0",
+                "0023_cloudflare_tokens.sql",
+                "Upgrading from 0.41.0",
+            ),
+            (
+                "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+                 UPDATE broker_identity SET version = 15",
+                "0025_left_calls.sql",
+                "Upgrading from 0.43.0",
             ),
         ] {
             let files = three_entries().await;

@@ -41,8 +41,9 @@ const APP_LAUNCHES: &str = include_str!("../../postgres/0019_app_launches.sql");
 const LAUNCH_CALLS: &str = include_str!("../../postgres/0020_launch_calls.sql");
 const LAUNCH_CALL_USES: &str = include_str!("../../postgres/0021_launch_call_uses.sql");
 const LAUNCHER_RULES: &str = include_str!("../../postgres/0022_launcher_rules.sql");
-const LEFT_CALLS: &str = include_str!("../../postgres/0023_left_calls.sql");
-/// What 0023 changed but for the version. Its index goes with its table.
+const CLOUDFLARE_TOKENS: &str = include_str!("../../postgres/0023_cloudflare_tokens.sql");
+const LEFT_CALLS: &str = include_str!("../../postgres/0025_left_calls.sql");
+/// What 0025 changed but for the version. Its index goes with its table.
 macro_rules! undo_left_calls {
     () => {
         "DROP TABLE launch_passes; \
@@ -50,13 +51,13 @@ macro_rules! undo_left_calls {
     };
 }
 use undo_left_calls;
-/// What 0022 changed but for the version, and 0023. Its other constraints and its index go with
-/// their columns.
+/// What 0022 changed but for the version, and what came after. Its other constraints and its index
+/// go with their columns.
 macro_rules! undo_launcher_rules {
     () => {
         concat!(
             undo_left_calls!(),
-            "DROP VIEW current_automatic_rules; \
+            "DROP TABLE cloudflare_tokens; DROP VIEW current_automatic_rules; \
              ALTER TABLE automatic_rules DROP COLUMN agent_ref, DROP COLUMN launcher_app, \
                  ADD CONSTRAINT automatic_rules_agent_fkey FOREIGN KEY (agent) \
                      REFERENCES agents(name); \
@@ -318,6 +319,13 @@ impl Server {
     fn change(&self, sql: &'static str) {
         with_database(&self.db(), async |pool| {
             sqlx::raw_sql(sql).execute(pool).await.unwrap();
+            // The tests of an upgrade from an earlier schema go on with 0025, which needs it.
+            if sql == LAUNCHER_RULES {
+                sqlx::raw_sql(CLOUDFLARE_TOKENS)
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
         });
     }
 
@@ -363,8 +371,8 @@ impl Server {
             "\"Upgrading from 0.39.0\" in docs/upgrading.md"
         } else if file.starts_with("0022") {
             "\"Upgrading from 0.41.0\" in docs/upgrading.md"
-        } else if file.starts_with("0023") {
-            "\"Upgrading from 0.42.0\" in docs/upgrading.md"
+        } else if file.starts_with("0025") {
+            "\"Upgrading from 0.43.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
         };
@@ -396,7 +404,8 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
-            LEFT_CALLS => "0023",
+            LEFT_CALLS => "0025",
+            CLOUDFLARE_TOKENS => "0023",
             LAUNCHER_RULES => "0022",
             LAUNCH_CALL_USES => "0021",
             LAUNCH_CALLS => "0020",

@@ -196,6 +196,10 @@ impl Environment for Fake {
         self.passkeys.clone()
     }
 
+    async fn cloudflare_tokens(&self, _db: &Deployment) -> Result<i64, String> {
+        Ok(0)
+    }
+
     async fn waiting_entries(&self, _db: &Deployment) -> Result<i64, String> {
         self.waiting.clone()
     }

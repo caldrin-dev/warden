@@ -275,7 +275,9 @@ impl Requests {
     ) -> Result<OperationScope, RequestError> {
         let place = (&scope.project, &scope.repository, &scope.target);
         let tailnet = scope.place.tailnet.as_deref();
-        let launches = self.launches_to(&saved.agent, place, tailnet).await?;
+        let launches = self
+            .launches_to(&saved.agent, place, tailnet, &scope.permission)
+            .await?;
         let (policy_revision, origin, destination) =
             launches.ok_or_else(|| refused(NOT_ALLOWED))?;
         Ok(OperationScope {
@@ -298,6 +300,7 @@ impl Requests {
         agent: &AgentName,
         place: (&Id, &RepoName, &TargetName),
         tailnet: Option<&str>,
+        permission: &Permission,
     ) -> Result<Option<(i64, String, Digest)>, RequestError> {
         let mut conn = self.pool.acquire().await?;
         let Some(key) = enrolled_key(&mut conn, agent).await? else {
@@ -307,7 +310,18 @@ impl Requests {
             return Ok(None);
         };
         drop(conn);
-        let (is_enrolled, destination) = if let Some(tailnet) = tailnet {
+        let (is_enrolled, destination) = if origin == crate::policy::cloudflare::ORIGIN {
+            let account = self.backend.cloudflare(place.2).await?;
+            (
+                crate::operation::cloudflare::covers(&account, &permission.action),
+                account.destination.parse(),
+            )
+        } else if matches!(
+            permission.action,
+            crate::operation::permission::Action::Cloudflare { .. }
+        ) {
+            return Ok(None);
+        } else if let Some(tailnet) = tailnet {
             let target = match self.backend.tailscale(place.2).await {
                 Ok(target) => target,
                 // It can be a cluster, or gone.

@@ -400,9 +400,15 @@ class Catalog(unittest.TestCase):
                 pg.execute("SELECT version FROM broker_identity").fetchall(), [(14,)]
             )
             self.assertEqual(invoke("--verify", revision).returncode, 0)
-            pg.execute((steps / "0023_left_calls.sql").read_text())
+            pg.execute((steps / "0023_cloudflare_tokens.sql").read_text())
             self.assertEqual(
                 pg.execute("SELECT version FROM broker_identity").fetchall(), [(15,)]
+            )
+            self.assertEqual(invoke("--verify", revision).returncode, 0)
+            pg.execute((steps / "0024_cloudflare_catalog.sql").read_text())
+            pg.execute((steps / "0025_left_calls.sql").read_text())
+            self.assertEqual(
+                pg.execute("SELECT version FROM broker_identity").fetchall(), [(16,)]
             )
             self.assertEqual(invoke("--verify", revision).returncode, 0)
             revision = self.extend(server, pg, env, invoke, revision, file, proposal)

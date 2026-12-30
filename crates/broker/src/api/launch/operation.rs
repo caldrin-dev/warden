@@ -701,9 +701,13 @@ async fn consume<'a>(
         .map_err(|_| denied())?;
     let mut scope = review.live(state).await.ok_or_else(denied)?;
     // As it was just read, which the adapter checks again.
-    let (target, _) = scope.on_target().ok_or_else(denied)?;
-    let tailnet = state.ceilings.target(target);
-    let policy = Policy::of(request, tailnet.as_ref())?;
+    let (target, provider) = scope.on_target().ok_or_else(denied)?;
+    let policy = if matches!(provider, Provider::Cloudflare { .. }) {
+        Policy::cloudflare(state, target, request).await?
+    } else {
+        let tailnet = state.ceilings.target(target);
+        Policy::of(request, tailnet.as_ref())?
+    };
     scope.provider = Some(policy.provider);
     scope.authority = policy.authority;
     scope.output = policy.output;

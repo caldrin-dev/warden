@@ -490,7 +490,7 @@ pub(crate) async fn end_passes(
     by: EndedBy,
     now: i64,
 ) -> Result<Vec<AuditEvent>, sqlx::Error> {
-    // An app, a device or a passkey can be removed before migration 0023 is applied.
+    // An app, a device or a passkey can be removed before migration 0025 is applied.
     let has_passes: bool = sqlx::query_scalar(
         "SELECT to_regclass(quote_ident(current_schema()) || '.launch_passes') IS NOT NULL",
     )

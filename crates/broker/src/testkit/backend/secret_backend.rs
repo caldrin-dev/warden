@@ -15,6 +15,17 @@ use crate::policy::{
 
 #[async_trait]
 impl SecretBackend for FakeBackend {
+    async fn cloudflare(
+        &self,
+        name: &TargetName,
+    ) -> Result<crate::policy::cloudflare::Target, PolicyError> {
+        self.cloudflare
+            .lock()
+            .unwrap()
+            .get(name.as_str())
+            .cloned()
+            .ok_or_else(|| PolicyError::NotFound(name.to_string()))
+    }
     async fn issuer(&self) -> Result<crate::issuer::Issuer, PolicyError> {
         if self.has_issuer.load(std::sync::atomic::Ordering::SeqCst) {
             Ok(crate::testkit::tailscale::issuer())

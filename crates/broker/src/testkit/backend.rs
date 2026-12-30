@@ -25,6 +25,7 @@ mod secret_backend;
 /// secrets can be changed at any time, the CA key is generated per backend,
 /// and target or CA lookups can be made to fail as if the backend were down.
 pub struct FakeBackend {
+    cloudflare: Mutex<HashMap<String, crate::policy::cloudflare::Target>>,
     nomad: Mutex<HashMap<String, Zeroizing<String>>>,
     has_issuer: std::sync::atomic::AtomicBool,
     tailscale: Mutex<std::collections::BTreeMap<String, TailscaleTarget>>,
@@ -87,6 +88,31 @@ pub enum CaState {
 }
 
 impl FakeBackend {
+    /// Register an isolated HTTPS upstream instead of the public Cloudflare endpoint.
+    ///
+    /// # Panics
+    /// If the fixture has an invalid account, zone or issuer format, or TLS setup fails.
+    pub fn set_cloudflare(
+        &self,
+        name: &str,
+        upstream: &super::upstream::HttpsUpstream,
+        account: &str,
+        zones: &str,
+        issuer: &str,
+    ) {
+        let mut target = crate::policy::cloudflare::Target::new(
+            name,
+            "item",
+            account,
+            zones,
+            "",
+            Zeroizing::new(issuer.to_owned()),
+        )
+        .unwrap();
+        target.origin = upstream.origin();
+        target.client = crate::github_http::client(Some(upstream.ca_pem().as_bytes())).unwrap();
+        self.cloudflare.lock().unwrap().insert(name.into(), target);
+    }
     pub(super) fn set_nomad(&self, fields: HashMap<String, Zeroizing<String>>) {
         *self.nomad.lock().unwrap() = fields;
     }
@@ -124,6 +150,7 @@ impl FakeBackend {
             nomad: Mutex::default(),
             has_issuer: std::sync::atomic::AtomicBool::new(false),
             tailscale: Mutex::default(),
+            cloudflare: Mutex::default(),
             tailscale_origin: Mutex::default(),
             targets: Mutex::new(HashMap::from([(pi.name.as_str().to_owned(), (pi, None))])),
             api_secrets: Mutex::new(HashMap::new()),

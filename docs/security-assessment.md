@@ -9,6 +9,8 @@ told that the command had left; and that a revocation, the launcher's cancel, th
 restart end it. New point: whoever controls the session within those minutes chooses when the approved call happens. No
 rating changes.
 
+**2026-12-30, release 0.43.0.** The Cloudflare issuer can grant lasting account access. Each dispatched request uses a scoped child. Deletion can take time to propagate and an unknown token ID leaves expiry as the fallback. The upgrade requires a stopped backup, state version 15 and the catalog change in migration 0024. See [Cloudflare](cloudflare.md).
+
 **2026-12-29, an approver device can save a rule for a launcher's calls.** The signed decision that approves a launcher's
 call can save a rule too, for its session, its repository or its project. Until now only the passkey saved one. Reviewed:
 that the statement lists only scopes whose line is in the text, that the signature covers the text and the scope, that
@@ -35,6 +37,8 @@ stores nothing of the calls. Its reads of the secret backend count among the loo
 checks under way at once. New point: a check rings nobody and is in the server's log only, not in the audit log, so a
 stolen launcher key can look for what the rules of its app allow and only that log shows it. A call that a rule approves
 rings nobody either, but it is in the audit log. No rating changes.
+
+**2026-12-29.** Cloudflare adds an administrative issuer, a persistent queue of token IDs and a trusted Node runtime. Unknown issuance outcomes rely on the requested expiry. Automatic permissions include every query and body on a matching path. See [Cloudflare](cloudflare.md).
 
 **2026-12-29, a rule can approve the calls of a launcher.** The owner can save an automatic approval rule with the
 approval of a launcher's call. **This is the first time that a launcher gets access without the owner being asked.** A rule

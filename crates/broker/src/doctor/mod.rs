@@ -132,6 +132,8 @@ pub trait Environment: Send + Sync {
     /// How many audit entries are waiting in the database for the log, or why
     /// that could not be read.
     async fn waiting_entries(&self, db: &Deployment) -> Result<i64, String>;
+    /// Outstanding per-call Cloudflare credentials, if any.
+    async fn cloudflare_tokens(&self, db: &Deployment) -> Result<i64, String>;
     /// Verify the audit log in the database `db`, changing nothing.
     async fn audit_log(&self, db: &Deployment) -> AuditLogProbe;
     /// What the server's role may do to the audit log in `db`, and the log's size. `None`
@@ -378,14 +380,7 @@ pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Re
     for did in [tailscale_effects, github_effects].into_iter().flatten() {
         effects = format!("{effects} {did}");
     }
-    checks.push(passkey_check(env.passkeys(&config.deployment).await));
-    checks.push(waiting_entries_check(
-        env.waiting_entries(&config.deployment).await,
-    ));
-    checks.push(audit_log::check(env.audit_log(&config.deployment).await));
-    checks.extend(audit_table::checks(
-        env.audit_table(&config.deployment).await,
-    ));
+    database_checks(config, env, &mut checks).await;
     listener_checks(config, env, &mut checks).await;
     checks.extend(relay_key::check(config, env).await);
     checks.push(receipt_key::check(config, env).await);
@@ -395,6 +390,30 @@ pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Re
         checks,
         effects,
     })
+}
+
+async fn database_checks(config: &Config, env: &dyn Environment, checks: &mut Vec<Check>) {
+    checks.push(passkey_check(env.passkeys(&config.deployment).await));
+    checks.push(waiting_entries_check(
+        env.waiting_entries(&config.deployment).await,
+    ));
+    checks.push(audit_log::check(env.audit_log(&config.deployment).await));
+    match env.cloudflare_tokens(&config.deployment).await {
+        Ok(0) => {}
+        Ok(n) => checks.push(Check::fail(
+            "cloudflare.tokens",
+            format!("{n} Cloudflare tokens have unconfirmed cleanup."),
+            "Check the account token inventory and the broker's access to the enrolled issuer.",
+        )),
+        Err(why) => checks.push(Check::could_not_check(
+            "cloudflare.tokens",
+            why,
+            "Check the broker database and apply outstanding migrations.",
+        )),
+    }
+    checks.extend(audit_table::checks(
+        env.audit_table(&config.deployment).await,
+    ));
 }
 
 /// Which service URLs send their tokens and secrets without TLS. warden can

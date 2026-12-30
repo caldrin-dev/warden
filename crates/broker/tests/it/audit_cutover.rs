@@ -51,7 +51,7 @@ async fn versions(pool: &PgPool) -> Vec<i64> {
 async fn an_old_release_finds_no_deployment_after_it() {
     let broker = TestBroker::new().await;
     let pool = &broker.state().pool;
-    assert_eq!(versions(pool).await, [15], "a new database");
+    assert_eq!(versions(pool).await, [16], "a new database");
     assert_eq!(found_by_an_old_release(pool).await, None);
 
     before_the_cutover(pool).await;
@@ -82,8 +82,9 @@ async fn the_database_holds_one_deployment() {
         (12, "broker_identity_version_check"),
         (13, "broker_identity_version_check"),
         (14, "broker_identity_version_check"),
-        (15, "broker_identity_pkey"),
-        (16, "broker_identity_version_check"),
+        (15, "broker_identity_version_check"),
+        (16, "broker_identity_pkey"),
+        (17, "broker_identity_version_check"),
     ] {
         let error = sqlx::query(
             "INSERT INTO broker_identity (version, deployment) VALUES ($1, repeat('0', 32))",

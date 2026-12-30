@@ -83,7 +83,7 @@ fn client(grant: &DelegateUse<'_>, key: &AwsKey) -> Result<Client, Failure> {
     builder.build().map_err(unavailable)
 }
 
-fn signed(
+pub(crate) fn signed(
     mut req: Request,
     region: &str,
     service: &str,
@@ -94,12 +94,21 @@ fn signed(
     let time = UNIX_EPOCH
         .checked_add(Duration::from_secs(now.try_into().map_err(unavailable)?))
         .ok_or(Failure::Unavailable)?;
+    let mut settings = SigningSettings::default();
+    if service == "s3" {
+        use aws_sigv4::http_request::{
+            PayloadChecksumKind, PercentEncodingMode, UriPathNormalizationMode,
+        };
+        settings.payload_checksum_kind = PayloadChecksumKind::XAmzSha256;
+        settings.percent_encoding_mode = PercentEncodingMode::Single;
+        settings.uri_path_normalization_mode = UriPathNormalizationMode::Disabled;
+    }
     let params = v4::SigningParams::builder()
         .identity(&identity)
         .region(region)
         .name(service)
         .time(time)
-        .settings(SigningSettings::default())
+        .settings(settings)
         .build()
         .map_err(unavailable)?
         .into();

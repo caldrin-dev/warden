@@ -14,6 +14,7 @@ use warden_broker_proto::{
 mod agent;
 mod asked_ahead;
 mod caller;
+mod cloudflare;
 mod controller;
 mod deploy;
 mod rehearsal;

@@ -1,4 +1,4 @@
-//! A database without 0023, which has the calls that their command stopped waiting for.
+//! A database without 0025, which has the calls that their command stopped waiting for.
 
 use serde_json::json;
 use sqlx::postgres::PgDatabaseError;
@@ -13,16 +13,16 @@ use super::{
 const UNDO_LEFT_CALLS: &str = concat!(
     undo_left_calls!(),
     "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-     UPDATE broker_identity SET version = 14; \
+     UPDATE broker_identity SET version = 15; \
      ALTER TABLE broker_identity \
-         ADD CONSTRAINT broker_identity_version_check CHECK (version = 14)"
+         ADD CONSTRAINT broker_identity_version_check CHECK (version = 15)"
 );
 
 #[test]
-fn without_0023_a_change_that_gives_access_names_it_and_the_others_work() {
+fn without_0025_a_change_that_gives_access_names_it_and_the_others_work() {
     let server = Server::new(&[UNDO_LEFT_CALLS]);
     for args in GIVING {
-        server.names(args, "0023_left_calls.sql");
+        server.names(args, "0025_left_calls.sql");
     }
     server.succeeds(&["audit", "verify"]);
     server.succeeds(&["app", "list"]);
@@ -34,12 +34,12 @@ fn without_0023_a_change_that_gives_access_names_it_and_the_others_work() {
 }
 
 #[test]
-fn the_database_refuses_0023_where_it_does_not_belong() {
+fn the_database_refuses_0025_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
     Server::new(&[]).refuses(LEFT_CALLS, "already applied");
     for (undo, left) in [(UNDO_DEVICES, 7), (UNDO_CHILDREN, 6)] {
         let earlier = Server::new(&[undo]);
-        earlier.refuses(LEFT_CALLS, "lacks migration 0022");
+        earlier.refuses(LEFT_CALLS, "lacks migration 0023");
         assert_eq!(earlier.count(version), left);
     }
 
@@ -53,7 +53,7 @@ fn the_database_refuses_0023_where_it_does_not_belong() {
     for path in NOT_FIRST {
         server.refuses_after(path, LEFT_CALLS, "put the state schema");
     }
-    assert_eq!(server.count(version), 14);
+    assert_eq!(server.count(version), 15);
     let added = "SELECT count(*) FROM pg_class c
                  LEFT JOIN pg_attribute a ON a.attrelid = c.oid
                      AND a.attname IN ('left_at', 'pass_kind')
@@ -63,9 +63,9 @@ fn the_database_refuses_0023_where_it_does_not_belong() {
     assert_eq!(server.count(added), 0);
 }
 
-/// A database made by 0001 to 0022 and one made with 0023 have the same.
+/// A database that 0025 is applied to and one made with it have the same.
 #[test]
-fn applying_0023_leaves_what_a_new_database_has() {
+fn applying_0025_leaves_what_a_new_database_has() {
     let new = Server::new(&[]).schema();
     let earlier = Server::new(&[UNDO_LEFT_CALLS]);
     assert_ne!(earlier.schema(), new);
@@ -85,7 +85,7 @@ fn applying_0023_leaves_what_a_new_database_has() {
 
 /// The calls of apps that wait and those that were approved read as before, and none of them was left.
 #[tokio::test]
-async fn migration_0023_keeps_the_calls_of_apps() {
+async fn migration_0025_keeps_the_calls_of_apps() {
     let broker = TestBroker::new().await;
     let entries = json!([{"project": Id::random(), "repository": "example/service",
                           "permission": {"kind": "commit"}}]);

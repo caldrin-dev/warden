@@ -1,5 +1,7 @@
 # Configuration reference
 
+The `warden:cloudflare` catalog entry binds one issuer per account. Doctor reports overdue child cleanup under `cloudflare.tokens`. See [Cloudflare](cloudflare.md).
+
 For a scheduler-managed standby, see [`warden-server serve --activation-file`](deployment.md#staging-a-replacement).
 Without that option a broker still refuses to start if another holds the database lock.
 
@@ -493,7 +495,7 @@ the relay's host key in `/data/relay_host_ed25519`. Reuse that key: a new one en
 that are pinned to the old one.
 
 A deployment that an earlier version initialized and never started has no audience in its
-database, and does not start. If it has an audience file, apply migrations 0009 to 0023, then, as the
+database, and does not start. If it has an audience file, apply migrations 0009 to 0025, then, as the
 owner of the schema, set `audience` to the file's content where it is null:
 `UPDATE broker_identity SET audience = '<content>' WHERE audience IS NULL`. Otherwise run
 `init-database` again and use the new deployment.
@@ -527,7 +529,7 @@ and those after v0.9.0 `.deb` and `.rpm` packages:
 verify one. On another platform, build the CLI from source with Rust 1.100 or later:
 
 ```sh
-cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.42.0 warden-broker-cli
+cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.43.0 warden-broker-cli
 ```
 
 For an older release without binaries, substitute that release's tag.

@@ -215,6 +215,18 @@ async fn register_agents(
     // again if it runs already.
     let tailnet = operation::tailnet_name(&state, signer.agent(), &request.target, &origin).await?;
     Ok(Json(Registered {
+        cloudflare_account: if origin == crate::policy::cloudflare::ORIGIN {
+            Some(
+                state
+                    .backend
+                    .cloudflare(&request.target)
+                    .await
+                    .map_err(|_| unavailable())?
+                    .account,
+            )
+        } else {
+            None
+        },
         origin,
         end_before,
         tailnet,
