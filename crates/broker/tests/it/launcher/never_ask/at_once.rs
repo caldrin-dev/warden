@@ -1,26 +1,54 @@
 //! One nonce that is sent twice at once, as by an app that gives up waiting and tries again.
 
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
 use tokio::sync::Notify;
 
 use super::*;
 
-/// Return once somebody waits for what the transaction of `lock` has locked.
-async fn until_blocking(lock: &mut PgConnection) {
-    // warden-2g3u: a transaction's activity snapshot can predate the second
-    // connection. Read live waiters and still require this holder to block one.
+/// Whether somebody waits now for what the transaction of `lock` has locked.
+async fn is_blocking(lock: &mut PgConnection) -> bool {
+    // Not `pg_stat_activity`: a transaction keeps the list of sessions of its first look there.
     let blocked = "SELECT EXISTS (SELECT 1 FROM pg_locks
                        WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+    sqlx::query_scalar(blocked).fetch_one(lock).await.unwrap()
+}
+
+/// Return once somebody waits for what the transaction of `lock` has locked.
+async fn until_blocking(lock: &mut PgConnection) {
     within_hang("a call waiting for the rule", async {
-        while !sqlx::query_scalar::<_, bool>(blocked)
-            .fetch_one(&mut *lock)
-            .await
-            .unwrap()
-        {
+        while !is_blocking(lock).await {
             tokio::task::yield_now().await;
         }
     })
     .await;
+}
+
+/// The pool may open a connection for the call that waits only after the first look.
+#[tokio::test]
+async fn a_session_that_connects_after_the_first_look_is_seen() {
+    let broker = TestBroker::new().await;
+    let mut lock = broker.operator().begin().await.unwrap();
+    // The holder's process id as the key: no other session takes this one.
+    let key: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM pg_advisory_xact_lock(pg_backend_pid())")
+            .fetch_one(&mut *lock)
+            .await
+            .unwrap();
+    assert!(!is_blocking(&mut lock).await);
+    let waiter = async {
+        let options = broker.operator().connect_options();
+        let mut late = PgConnection::connect_with(&options).await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(i64::from(key))
+            .execute(&mut late)
+            .await
+            .unwrap();
+    };
+    let holder = async {
+        until_blocking(&mut lock).await;
+        lock.rollback().await.unwrap();
+    };
+    tokio::join!(waiter, holder);
 }
 
 /// The second one finds the rule used up, by the first one. It is the same call all the same.
