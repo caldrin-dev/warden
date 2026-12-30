@@ -7,8 +7,10 @@ use super::*;
 
 /// Return once somebody waits for what the transaction of `lock` has locked.
 async fn until_blocking(lock: &mut PgConnection) {
-    let blocked = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-                       WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+    // warden-2g3u: a transaction's activity snapshot can predate the second
+    // connection. Read live waiters and still require this holder to block one.
+    let blocked = "SELECT EXISTS (SELECT 1 FROM pg_locks
+                       WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
     within_hang("a call waiting for the rule", async {
         while !sqlx::query_scalar::<_, bool>(blocked)
             .fetch_one(&mut *lock)
