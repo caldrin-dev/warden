@@ -692,7 +692,11 @@ fn approved_outcome(request: &Id, grant: &GrantView, more: Option<String>) -> Ou
 
 /// What became of `access`, for people.
 fn line(access: &Access, outcome: &Outcome) -> String {
-    let what = sanitize(&describe(access));
+    let what = sanitize(&if matches!(outcome, Outcome::Approved { .. }) {
+        permission::approved_what(access)
+    } else {
+        describe(access)
+    });
     match outcome {
         Outcome::Allowed { until: None } => format!("{what}: allowed already"),
         Outcome::Allowed { until: Some(until) } => {

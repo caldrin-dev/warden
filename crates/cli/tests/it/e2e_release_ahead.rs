@@ -83,7 +83,7 @@ async fn releases_approved_ahead_need_no_more_approval() {
     assert!(approved.status.is_success(), "{}", approved.body);
     let stderr = first.stderr();
     let (stdout, _) = exited(&first.output(stderr).await, 0);
-    let prefix = format!("approved: the next release of {RELEASE_REPO}, until ");
+    let prefix = format!("approved: releases of {RELEASE_REPO} ahead, until ");
     assert!(stdout.starts_with(&prefix), "{stdout}");
     assert!(stdout.contains(APPROVED_AHEAD), "{stdout}");
     assert!(!stdout.contains("warden launch"), "{stdout}");
@@ -147,12 +147,101 @@ async fn a_file_can_ask_for_releases_ahead() {
     assert!(approved.status.is_success(), "{}", approved.body);
     let stderr = listed.stderr();
     let (stdout, _) = exited(&listed.output(stderr).await, 0);
-    let prefix = format!("the next 2 releases of {RELEASE_REPO}: approved until ");
+    let prefix = format!("releases of {RELEASE_REPO} ahead: approved until ");
     assert!(stdout.starts_with(&prefix), "{stdout}");
     assert!(stdout.contains(APPROVED_AHEAD), "{stdout}");
     assert!(!stdout.contains("warden launch"), "{stdout}");
 
     exited(&cli.run(&["check", "--file", file]), 0);
+}
+
+/// The broker does not say how many releases the owner approved, so neither does the command.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_approved_line_does_not_name_the_number_asked() {
+    let (broker, _upstream, cli) = releasing().await;
+    let mut asked = asking(
+        &cli,
+        &[
+            "request",
+            "release",
+            RELEASE_REPO,
+            "--next",
+            "5",
+            "--for",
+            "7d",
+        ],
+    );
+    let token = CapturingNotifier::token(&broker.capture.next().await);
+    let mut passkey = broker.enroll_soft_passkey().await;
+    let target = broker.page_target_digest(&token).await;
+    let lower = json!({"window": "7d", "target": target, "releases": 2});
+    let begun = broker
+        .post_json(&format!("/approve/{token}/begin"), &lower)
+        .await;
+    let (ceremony, credential) = TestBroker::sign(&mut passkey, &begun);
+    let approved = broker.finish_approval(&token, &ceremony, &credential).await;
+    assert!(approved.status.is_success(), "{}", approved.body);
+    let stderr = asked.stderr();
+    let (stdout, _) = exited(&asked.output(stderr).await, 0);
+    let prefix = format!("approved: releases of {RELEASE_REPO} ahead, until ");
+    assert!(stdout.starts_with(&prefix), "{stdout}");
+    assert!(stdout.contains(APPROVED_AHEAD), "{stdout}");
+    assert!(!stdout.contains("next 5"), "{stdout}");
+}
+
+/// The page of a set has no number to change, so there the owner can only give less time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_says_that_less_time_than_asked_was_approved() {
+    let (broker, _upstream, cli) = releasing().await;
+    let file = cli.root.path().join("needs.json");
+    let needs = json!([{"access": {"kind": "release_permission", "repository": RELEASE_REPO,
+        "count": 2}, "secs": 604_800}]);
+    std::fs::write(&file, needs.to_string()).unwrap();
+
+    let mut listed = asking(&cli, &["request", "--file", file.to_str().unwrap()]);
+    let token = CapturingNotifier::token(&broker.capture.next().await);
+    let mut passkey = broker.enroll_soft_passkey().await;
+    let day = [json!({"approve": {"window": "1d"}})];
+    let approved = broker.decide_set(&mut passkey, &token, &day).await;
+    assert!(approved.status.is_success(), "{}", approved.body);
+    let stderr = listed.stderr();
+    let (stdout, _) = exited(&listed.output(stderr).await, 5);
+    let prefix = format!("releases of {RELEASE_REPO} ahead: approved until ");
+    assert!(stdout.starts_with(&prefix), "{stdout}");
+    assert!(
+        stdout.contains("This is less than you asked for."),
+        "{stdout}"
+    );
+}
+
+/// Only one request for the next releases of a repository is pending, and this command waits on
+/// it only if it asks for the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_number_than_the_pending_request_asks_is_not_waited_on() {
+    let (_broker, _upstream, cli) = releasing().await;
+    let ahead = |next| {
+        [
+            "request",
+            "release",
+            RELEASE_REPO,
+            "--next",
+            next,
+            "--for",
+            "7d",
+        ]
+    };
+    let mut first = asking(&cli, &ahead("2"));
+    let said = said_until_waiting(&mut first).await;
+    let (_, id) = said.split_once("request ").unwrap();
+    let (id, _) = id.split_once(',').unwrap();
+
+    let mut second = asking(&cli, &ahead("3"));
+    let stderr = second.stderr();
+    let (stdout, stderr) = exited(&second.output(stderr).await, 1);
+    assert_eq!(stdout, "");
+    let pending = format!("a request for releases ahead is pending (id {id}, ");
+    assert!(stderr.contains(&pending), "{stderr}");
+    assert!(stderr.contains("not waiting on it"), "{stderr}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

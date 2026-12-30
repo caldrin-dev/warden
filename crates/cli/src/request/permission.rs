@@ -43,7 +43,8 @@ pub(crate) async fn request_permission(
     };
     match decision(&config, &client, &req, &subject, Pending::Same).await? {
         Approval::Allowed { until } => tell(&format!(
-            "approved: {what}, {}",
+            "approved: {}, {}",
+            approved_what(&req.access),
             approved(&req.access, until)
         )),
         Approval::Grant(..) => bail!("the broker returned a grant for a permission"),
@@ -67,8 +68,17 @@ fn time(until: Option<i64>) -> String {
     )
 }
 
-/// How long what the owner approved of `access` lasts, and what it is good for. The broker does
-/// not say how many releases the owner approved, which may be fewer than were asked.
+/// What the owner approved, in a few words, not yet safe to print. The broker does not say how
+/// many releases that was, which may be fewer than were asked, so no number is named.
+pub(super) fn approved_what(access: &Access) -> String {
+    if let Access::ReleasePermission { repository, .. } = access {
+        format!("releases of {repository} ahead")
+    } else {
+        describe(access)
+    }
+}
+
+/// How long what the owner approved of `access` lasts, and what it is good for.
 pub(super) fn approved(access: &Access, until: Option<i64>) -> String {
     let good_for = match access {
         Access::ReleasePermission { .. } => {

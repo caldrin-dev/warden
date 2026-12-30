@@ -351,6 +351,7 @@ mod tests {
             &["o/r", "--commit", COMMIT, "--next", "2", "--for", "7d"],
             &["o/r", "--next", "0", "--for", "7d"],
             &["o/r", "--next", "21", "--for", "7d"],
+            &["o/r", "--next", "abc", "--for", "7d"],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }
