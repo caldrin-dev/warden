@@ -30,6 +30,9 @@ BEGIN
     -- When the command behind the call of a trusted app stopped waiting, if the owner had not
     -- answered by then.
     ALTER TABLE requests ADD COLUMN left_at BIGINT;
+    -- Set when the owner approves such a call for one time, having been shown all of it: what the
+    -- approval becomes a pass for if the command leaves before it sends the call.
+    ALTER TABLE requests ADD COLUMN pass_kind TEXT CHECK (pass_kind ~ '^[0-9a-f]{64}$');
     -- What the owner's approval of such a request, for one time, is worth: one more call of the same
     -- kind.
     CREATE TABLE launch_passes (

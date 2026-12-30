@@ -253,25 +253,33 @@ impl Requests {
     ) -> Result<bool, RequestError> {
         let (this, state, id) = (self.clone(), state.clone(), id.clone());
         detached(&self.background, async move {
-            // The approval of a call whose command had left: what can still do something is its pass.
+            let revoked = this.revoke_in_ledger(&state, &id).await;
+            // The approval of a call whose command left has become a pass, which is what can still do
+            // something. After the ledger, as the command may leave while this ends the call.
             if end_access(&this.audit, |log| this.end_pass_once(log, &id)).await? {
                 return Ok(true);
             }
-            let envelope: Vec<u8> =
-                sqlx::query_scalar("SELECT envelope FROM proxy_operations WHERE request_id = $1")
-                    .bind(id.as_str())
-                    .fetch_optional(&this.pool)
-                    .await?
-                    .ok_or(RequestError::NotFound)?;
-            let op = Operation::decode(&envelope)
-                .map_err(|_| RequestError::Corrupt("a call's record is damaged".to_owned()))?;
-            match Ledger::new(&state).revoke(&op).await {
-                Ok(()) => Ok(true),
-                Err(Error::Refused) => Ok(false),
-                Err(Error::Unconfirmed) => Err(AuditError::CommitUnknown.into()),
-                Err(e) => Err(e.into()),
-            }
+            revoked
         })
         .await
+    }
+
+    /// End in the ledger the call that was approved under `id`. Returns whether there was something
+    /// to end.
+    async fn revoke_in_ledger(&self, state: &AppState, id: &Id) -> Result<bool, RequestError> {
+        let envelope: Vec<u8> =
+            sqlx::query_scalar("SELECT envelope FROM proxy_operations WHERE request_id = $1")
+                .bind(id.as_str())
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or(RequestError::NotFound)?;
+        let op = Operation::decode(&envelope)
+            .map_err(|_| RequestError::Corrupt("a call's record is damaged".to_owned()))?;
+        match Ledger::new(state).revoke(&op).await {
+            Ok(()) => Ok(true),
+            Err(Error::Refused) => Ok(false),
+            Err(Error::Unconfirmed) => Err(AuditError::CommitUnknown.into()),
+            Err(e) => Err(e.into()),
+        }
     }
 }

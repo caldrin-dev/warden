@@ -15,7 +15,7 @@ use warden_broker_proto::{Access, CreateRequest, Ended, Id};
 use super::call_by_rule::{rule_of, rule_of_call};
 use super::grants::access_field;
 use super::operation::{slot, status_unless_approved};
-use super::passes::mark_left;
+use super::passes::{mark_left, stop_left_approval};
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{
@@ -183,6 +183,11 @@ impl Requests {
             }
             found = self.find_call(call).await?;
         }
+        if found.status == "approved" {
+            // It is there, and has not sent the call yet.
+            self.heard_again(&found.request).await;
+            found = self.find_call(call).await?;
+        }
         if found.status == "pending" && found.expires_at <= self.clock.now() {
             let request = Scope::Request(found.request);
             self.expire_due(request).await?;
@@ -205,8 +210,9 @@ impl Requests {
     }
 
     /// Mark `call`, which `app` names, as one whose command stopped waiting, if it waits for the owner,
-    /// who can still answer it. End its approval if it has one and was not sent. Does nothing to one
-    /// that was left before, denied, sent or ended.
+    /// who can still answer it. End its approval if it has one and was not sent: one that the owner gave
+    /// for one time [becomes a pass](stop_left_approval). Does nothing to one that was left before,
+    /// denied, sent or ended.
     ///
     /// # Errors
     /// Those of [`Self::request_of_call`].
@@ -246,27 +252,28 @@ impl Requests {
     ) -> Result<(), RequestError> {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
-        let (waited, by) = match how {
-            GivenUp::Withdrawn => {
-                let cancelled = cancel_waiting(&mut tx, app, request, now).await?;
-                (cancelled, EndedBy::Agent)
-            }
-            GivenUp::Left => (
-                mark_left(&mut tx, request, now).await?,
-                EndedBy::CallerTimeout,
-            ),
+        let waited = match how {
+            GivenUp::Withdrawn => cancel_waiting(&mut tx, app, request, now).await?,
+            GivenUp::Left => mark_left(&mut tx, request, now).await?,
         };
         let waits_on = how == GivenUp::Left && waited.is_some();
-        let event = if let Some(event) = waited {
-            event
-        } else {
-            let of = (&Principal::Launcher(app.id.clone()), launch);
-            let Some(stopped) = stop_unsent_call(&mut tx, request, of, by, now).await? else {
-                return Ok(());
-            };
-            stopped
+        let events = match (waited, how) {
+            (Some(event), _) => vec![event],
+            (None, GivenUp::Withdrawn) => {
+                let who = Principal::Launcher(app.id.clone());
+                let of = (&who, launch);
+                let by = EndedBy::Agent;
+                let stopped = stop_unsent_call(&mut tx, request, of, by, now).await?;
+                stopped.into_iter().collect()
+            }
+            (None, GivenUp::Left) => {
+                stop_left_approval(&mut tx, request, (&app.id, launch), now).await?
+            }
         };
-        let entries = commit_ending(&log, tx, vec![event], now).await?;
+        if events.is_empty() {
+            return Ok(());
+        }
+        let entries = commit_ending(&log, tx, events, now).await?;
         self.settle_entries(&entries).await;
         if !waits_on {
             self.publish_ended(request);

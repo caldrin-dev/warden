@@ -559,7 +559,9 @@ installation, apply it as 0014 is, after 0021 and before you start the new broke
 
 [0023_left_calls.sql](../crates/broker/postgres/0023_left_calls.sql) lets the owner still answer the call of a
 trusted app after the command behind it stopped waiting. It adds the column `left_at` to `requests`: when that
-was, or null. Every request that is there keeps null.
+was, or null. It also adds `pass_kind`: the digest of what such a call does, set when the owner approves it for
+one time and was shown all of it, or null. It is what the approval becomes a pass for if the command leaves
+before it sends the call. Every request that is there keeps null in both.
 
 The new table `launch_passes` has one row for each such request that was approved for one time:
 

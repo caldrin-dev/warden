@@ -18,7 +18,7 @@ use tokio::sync::OnceCell;
 use tokio::time::Instant;
 use warden_broker_proto::Id;
 
-use super::passes::mark_left;
+use super::passes::{mark_left, stop_unheard_approval};
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{RequestError, Requests, begin, over_by, parse};
@@ -338,6 +338,15 @@ impl Requests {
         }))
     }
 
+    /// Begin the time again for the request `id`, which does not wait for the owner any more, if
+    /// somebody listened to it. It takes its turn with the sweep, which may be ending it.
+    pub(super) async fn heard_again(&self, id: &Id) {
+        if self.listening.known(id).is_some() {
+            let _decision = self.listening.deciding(id).lock_owned().await;
+            self.listening.touch(id);
+        }
+    }
+
     /// A client asked to wait for the request `id` and was refused, as its agent has too many
     /// waits: it is there all the same. This reads nothing, so it does not check whose request
     /// it is. Whoever knows the ID can only have the request wait, until its deadline at most.
@@ -348,7 +357,8 @@ impl Requests {
     /// Cancel, as a caller timeout, the pending requests that somebody listened to
     /// and nobody has for [`UNHEARD_AFTER`]. Returns how many. The call of a trusted app is marked as
     /// left instead, and waits on. Call it every few seconds: each call first checks
-    /// that a client could be heard now. That time begins again for all
+    /// that a client could be heard now. An approval of such a call that was not sent, and that the
+    /// owner gave for one time, becomes a pass instead. That time begins again for all
     /// - at the first call after a start;
     /// - when a client could not be heard, or when the last check that found it could is over
     ///   45 seconds ago: the sweep was stuck, or the process was suspended.
@@ -450,10 +460,18 @@ impl Requests {
         .fetch_all(&mut *tx)
         .await?;
         if cancelled.is_empty() {
-            // The call of a trusted app is in no set.
+            // The call of a trusted app is in no set. It waits on, or what the owner approved of it
+            // is kept for the next same one.
             if let Some(left) = mark_left(&mut tx, id, now).await? {
                 let entries = commit_ending(&log, tx, vec![left], now).await?;
                 self.settle_entries(&entries).await;
+            } else {
+                let events = stop_unheard_approval(&mut tx, id, now).await?;
+                if !events.is_empty() {
+                    let entries = commit_ending(&log, tx, events, now).await?;
+                    self.settle_entries(&entries).await;
+                    self.publish_ended(id);
+                }
             }
             return Ok(0);
         }

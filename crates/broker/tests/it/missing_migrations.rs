@@ -45,7 +45,8 @@ const LEFT_CALLS: &str = include_str!("../../postgres/0023_left_calls.sql");
 /// What 0023 changed but for the version. Its index goes with its table.
 macro_rules! undo_left_calls {
     () => {
-        "DROP TABLE launch_passes; ALTER TABLE requests DROP COLUMN left_at; "
+        "DROP TABLE launch_passes; \
+         ALTER TABLE requests DROP COLUMN left_at, DROP COLUMN pass_kind; "
     };
 }
 use undo_left_calls;

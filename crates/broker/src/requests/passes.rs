@@ -9,8 +9,8 @@ use serde_json::json;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::launch::call::{Call, CallAccess, Decided};
-use warden_broker_proto::operation::{Digest, Operation};
-use warden_broker_proto::{CreateRequest, Id, fingerprint};
+use warden_broker_proto::operation::{Digest, Operation, Principal};
+use warden_broker_proto::{Access, CreateRequest, Id, fingerprint};
 
 use super::call::Named;
 use super::call_approval::{end_overtaken, standing};
@@ -142,30 +142,68 @@ pub(crate) fn pass_kind(access: &CallAccess, call: &Call) -> Option<Digest> {
     Some(Digest::of(all.to_string().as_bytes()))
 }
 
-/// End in `tx`, at `now`, the approval of the left call `held`, which `approver` just gave `request`: no
-/// command waits for it. Unless it `saved_rule`, which covers the next call, or the owner was not shown
-/// all of the call, it becomes a pass. Returns the audit entries.
+/// Keep with `request`, which the owner just approved for one time and saved no rule with, what the
+/// approval becomes a pass for if its command leaves before it sends the call. Nothing is kept of a
+/// call that the owner was not shown whole.
+///
+/// # Errors
+/// Storage failures.
+pub(super) async fn keep_pass_kind(
+    conn: &mut PgConnection,
+    request: &Id,
+    (held, access): (&AppCall, &CallAccess),
+) -> Result<(), RequestError> {
+    let kind = pass_kind(access, held.call());
+    sqlx::query("UPDATE requests SET pass_kind = $1 WHERE id = $2")
+        .bind(kind.as_ref().map(Digest::as_str))
+        .bind(request.as_str())
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// End in `tx`, at `now`, the approval of `request` if it was not sent: the command of the launch
+/// `of`, which was to send it, left. If [a kind was kept](keep_pass_kind) of it, it becomes a pass
+/// for that, which ends [`PASS_SECS`] after the owner answered. Returns the audit entries, none if
+/// there was no approval to end.
 ///
 /// # Errors
 /// Storage failures. The caller must not commit `tx` then.
-pub(super) async fn turn_into_pass(
+pub(super) async fn stop_left_approval(
     tx: &mut WriteTx,
-    (held, access): (&AppCall, &CallAccess),
-    (request, approver): (&Id, &Approver),
-    saved_rule: bool,
+    request: &Id,
+    (app, generation): (&Id, &Id),
     now: i64,
 ) -> Result<Vec<AuditEvent>, RequestError> {
-    let scope = held.op.scope();
-    let of = (&scope.principal, &scope.generation);
-    let stopped = stop_unsent_call(tx, request, of, EndedBy::CallerTimeout, now).await?;
-    let stopped = stopped.ok_or(RequestError::Internal(
-        "the approval of a left call goes on",
-    ))?;
-    let kind = pass_kind(access, held.call()).filter(|_| !saved_rule);
-    let Some(kind) = kind else {
+    let who = Principal::Launcher(app.clone());
+    let by = EndedBy::CallerTimeout;
+    let Some(stopped) = stop_unsent_call(tx, request, (&who, generation), by, now).await? else {
+        return Ok(Vec::new());
+    };
+    let answered = sqlx::query(
+        "SELECT r.pass_kind, r.decided_at, r.body, o.passkey_id, o.approver_device_id
+         FROM requests r JOIN proxy_operations o ON o.request_id = r.id
+         WHERE r.id = $1 AND r.pass_kind IS NOT NULL",
+    )
+    .bind(request.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = answered else {
         return Ok(vec![stopped]);
     };
-    let ends_at = now.saturating_add(PASS_SECS);
+    // One whose record is damaged becomes none.
+    let Ok(CreateRequest {
+        access: Access::Call(access),
+        ..
+    }) = serde_json::from_str(row.try_get("body")?)
+    else {
+        return Ok(vec![stopped]);
+    };
+    let approver = Approver::stored(&row)?;
+    let kind: String = row.try_get("pass_kind")?;
+    let ends_at = row
+        .try_get::<i64, _>("decided_at")?
+        .saturating_add(PASS_SECS);
     sqlx::query(
         "INSERT INTO launch_passes (request_id, launcher_app, generation, session_id, kind, \
                                     passkey_id, approver_device_id, ends_at) \
@@ -175,7 +213,7 @@ pub(super) async fn turn_into_pass(
     .bind(access.app.as_str())
     .bind(access.generation.as_str())
     .bind(access.session.as_str())
-    .bind(kind.as_str())
+    .bind(&kind)
     .bind(approver.passkey_id())
     .bind(approver.device_id().map(Id::as_str))
     .bind(ends_at)
@@ -190,6 +228,30 @@ pub(super) async fn turn_into_pass(
         by: None,
     });
     Ok(vec![stopped, given])
+}
+
+/// As [`stop_left_approval`], for `request` whose caller has not been heard of for too long. Only an
+/// approval that becomes a pass ends for that: any other is over soon by itself.
+///
+/// # Errors
+/// Storage failures. The caller must not commit `tx` then.
+pub(super) async fn stop_unheard_approval(
+    tx: &mut WriteTx,
+    request: &Id,
+    now: i64,
+) -> Result<Vec<AuditEvent>, RequestError> {
+    let found: Option<(String, String)> = sqlx::query_as(
+        "SELECT r.launcher_app, o.generation
+         FROM requests r JOIN proxy_operations o ON o.request_id = r.id
+         WHERE r.id = $1 AND r.pass_kind IS NOT NULL",
+    )
+    .bind(request.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((app, generation)) = found else {
+        return Ok(Vec::new());
+    };
+    stop_left_approval(tx, request, (&id_of(app)?, &id_of(generation)?), now).await
 }
 
 /// A call that a pass can cover, and that goes where the broker found that it goes now.

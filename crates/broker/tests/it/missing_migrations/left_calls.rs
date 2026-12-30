@@ -55,7 +55,8 @@ fn the_database_refuses_0023_where_it_does_not_belong() {
     }
     assert_eq!(server.count(version), 14);
     let added = "SELECT count(*) FROM pg_class c
-                 LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'left_at'
+                 LEFT JOIN pg_attribute a ON a.attrelid = c.oid
+                     AND a.attname IN ('left_at', 'pass_kind')
                      AND NOT a.attisdropped
                  WHERE c.relnamespace = current_schema()::regnamespace
                      AND (c.relname = 'launch_passes' OR a.attname IS NOT NULL)";
@@ -72,6 +73,7 @@ fn applying_0023_leaves_what_a_new_database_has() {
     assert_eq!(earlier.schema(), new);
     for line in [
         "requests left_at bigint YES",
+        "requests pass_kind text YES",
         "launch_passes used_by text YES",
         "launch_passes ends_at bigint NO",
         "launch_passes_approver CHECK",
@@ -95,7 +97,8 @@ async fn migration_0023_keeps_the_calls_of_apps() {
     let pool = broker.operator();
     sqlx::raw_sql(UNDO_LEFT_CALLS).execute(pool).await.unwrap();
     let rows = async || -> Vec<String> {
-        let rows = "SELECT (to_jsonb(r) - 'left_at')::text FROM requests r ORDER BY id";
+        let rows =
+            "SELECT (to_jsonb(r) - 'left_at' - 'pass_kind')::text FROM requests r ORDER BY id";
         sqlx::query_scalar(rows).fetch_all(pool).await.unwrap()
     };
     let before = rows().await;

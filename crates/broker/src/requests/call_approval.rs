@@ -15,7 +15,7 @@ use super::automatic::{PreparedRules, REVIEWED_RULE_CHANGED, RulePlan, StoppedRu
 use super::call::is_used;
 use super::launches::Cancelled;
 use super::operation::slot;
-use super::passes::turn_into_pass;
+use super::passes::{keep_pass_kind, stop_left_approval};
 use super::transition::detached;
 use super::{LinkHash, RequestError, Requests, WriteTx, commit_recorded};
 use crate::AppState;
@@ -227,8 +227,8 @@ impl Requests {
     /// The same commit cancels the calls of other apps that wait by the nonce of this one.
     ///
     /// If the command behind the call stopped waiting, which the owner was shown if it `was_left`, no
-    /// command can use the approval: the same commit [ends it](turn_into_pass), and it covers the next
-    /// same call instead.
+    /// command can use the approval: the same commit [ends it](stop_left_approval), and it covers the
+    /// next same call instead.
     ///
     /// The broker does not hold the call after that: whoever sends it hands over its bytes, and the
     /// ledger has what they must be.
@@ -294,9 +294,19 @@ impl Requests {
                 let operation = &held.op.scope().operation;
                 prepared.link_operation(&mut tx, &id, operation).await?;
             }
+            // A rule covers the next call, so only an approval for one time becomes a pass.
+            if rules.is_none() {
+                keep_pass_kind(&mut tx, &id, (&held, &access)).await?;
+            }
             if is_left {
-                let (of, by) = ((&*held, &access), (&id, enrolled.approver()));
-                events.extend(turn_into_pass(&mut tx, of, by, rules.is_some(), now).await?);
+                let of = (&access.app, &access.generation);
+                let stopped = stop_left_approval(&mut tx, &id, of, now).await?;
+                if stopped.is_empty() {
+                    return Err(RequestError::Internal(
+                        "the approval of a left call goes on",
+                    ));
+                }
+                events.extend(stopped);
             }
             let overtaken = end_overtaken(&mut tx, &held.op.scope().nonce, now).await?;
             events.extend(overtaken.events);

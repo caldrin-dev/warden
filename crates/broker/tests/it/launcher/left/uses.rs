@@ -162,7 +162,9 @@ async fn a_give_up_and_an_approval_in_either_order_leave_one_use() {
         // So that the passkey is enrolled before.
         let earlier = waits(&broker, &launch, &again(&launch, &asked)).await;
         approve(&broker, &earlier.link).await;
-        abandon(&broker, &launch, &earlier.operation).await;
+        let path = format!("/requests/{}/revoke", earlier.request);
+        let revoked = broker.post_json(&path, &json!({})).await;
+        assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
 
         let call = waits(&broker, &launch, &asked).await;
         // The entry for each ring is written after the answer, and would wait in line as well.
@@ -176,14 +178,13 @@ async fn a_give_up_and_an_approval_in_either_order_leave_one_use() {
         } else {
             in_line(&broker, approving, leaving).await;
         }
-        // Never a call that can be sent and a pass. An answer to a caller that was there is for that
-        // call, so once the caller leaves, the next call asks again.
+        // Never a call that can be sent and a pass: the answer is carried by the pass, whichever
+        // came first.
         assert_eq!(approved_operations(&broker).await, 0, "{leaves_first}");
-        let given = passes_of(&broker).await.len();
-        assert_eq!(given, usize::from(leaves_first));
+        assert_eq!(passes_of(&broker).await.len(), 1, "{leaves_first}");
         let retry = again(&launch, &asked);
         let retried = by_pass(&broker, &launch, &retry).await;
-        assert_eq!(retried.is_some(), leaves_first);
+        assert!(retried.is_some(), "{leaves_first}");
     }
 }
 

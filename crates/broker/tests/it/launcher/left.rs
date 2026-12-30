@@ -19,6 +19,7 @@ use super::{AGENT, StatusCode};
 use crate::common::saved_rule::save;
 use crate::common::still::StillClock;
 
+mod after;
 mod device;
 mod ends;
 mod uses;
@@ -257,7 +258,7 @@ async fn a_pass_ends_by_itself() {
     );
 }
 
-/// Only an approval for one time, of a call that was left before it, gives a pass.
+/// A denial of a left call gives none.
 #[tokio::test]
 async fn nothing_else_gives_a_pass() {
     let upstream = HttpsUpstream::start().await;
@@ -268,16 +269,6 @@ async fn nothing_else_gives_a_pass() {
     let answer = broker.deny(&denied.link).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     assert_eq!(row(&broker, &denied.request).await.0, "denied");
-
-    let heard = waits(&broker, &launch, &again(&launch, &asked)).await;
-    approve(&broker, &heard.link).await;
-    let status = told(&broker, &launch, &heard.operation).await;
-    assert_eq!(status["status"], "approved", "{status}");
-    // Its command leaves after the answer, and before it was sent.
-    let status = abandon(&broker, &launch, &heard.operation).await;
-    assert_eq!(status["status"], "revoked", "{status}");
-    assert_eq!(status["ended"]["by"], "caller timeout", "{status}");
-
     assert_eq!(passes_of(&broker).await, []);
     assert_eq!(
         by_pass(&broker, &launch, &again(&launch, &asked)).await,
