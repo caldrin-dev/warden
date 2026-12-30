@@ -35,6 +35,11 @@ All notable changes to this project are recorded here. The format follows
 
 - The project page moved to [warden.caldrin.dev](https://warden.caldrin.dev/). The old address redirects to it.
 
+### Fixed
+
+- `warden-server doctor` can check the database with one free PostgreSQL
+  connection when the broker's pool is full.
+
 ## [0.40.0] - 2026-12-29
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0021, with the

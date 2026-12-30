@@ -27,6 +27,15 @@ statement logging, parameter capture and error statement logging for this
 database. Protect its backups like the database itself: a copy holds the
 broker's authority and its audit log.
 
+Budget for eight broker connections plus a separate session that holds the
+broker lease. Allow one more for `warden-server doctor`, even when all eight
+are busy. Leave additional room for `stage-catalog` and other commands.
+Catalog staging can hold a state pool (up to eight) and a separate catalog
+connection. Count those against the login that stages the catalog, not
+necessarily the service role. Include both logins and maintenance sessions
+in database and server limits. A pool timeout can mean PostgreSQL refused an
+extra session. Check the server log and `pg_stat_activity` before changing limits.
+
 Use the certificate DNS name as `PGHOST` and mount a PEM bundle at the
 absolute path in `PGSSLROOTCERT`. TCP connections require verified TLS
 even when the environment permits plaintext. SQLx trusts the supplied
