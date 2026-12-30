@@ -74,7 +74,6 @@ mod file;
 mod issue;
 pub(crate) use by_device::REMOVING_LEAVES;
 pub use by_device::{DeviceRule, rules_saved_by_device};
-pub(in crate::requests) use call::stopped_rule_covers;
 pub(crate) use call::{
     AskedCall, CallPermission, CallReach, CallScope, Purpose, ReachKind, offered,
 };
@@ -86,6 +85,7 @@ mod end;
 mod listed;
 mod on_offer;
 mod operation;
+mod overlap;
 mod permission;
 mod prepare;
 mod prepared;
@@ -96,6 +96,7 @@ mod standing;
 pub(super) use end::end_rule;
 pub(super) use operation::store_decision;
 pub(crate) use operation::{CallType, OperationScope, launcher_policy};
+pub(super) use overlap::StoppedRules;
 pub use permission::PermissionTerms;
 pub(super) use permission::{NO_RULE, PreparedPermission, check_neither, permission_slot};
 pub(super) use prepared::PreparedRules;

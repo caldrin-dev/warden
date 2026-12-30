@@ -50,24 +50,8 @@ impl Ruled<'_> {
 
     /// The waiting call is offered with no rule, and takes none that is forced on it.
     async fn offers_once_only(&self, broker: &TestBroker) {
-        let app = &self.app.app;
-        let (display, scopes) = on_offer(broker, app, &self.request).await;
-        assert_eq!(scopes, "once");
-        assert!(!display.contains("allow for "), "{display}");
-        let hash = hash_of(broker, app, &self.request).await;
-        for (word, scope) in [
-            ("session", DecisionScope::Session),
-            ("repository", DecisionScope::Repository),
-            ("project", DecisionScope::Project),
-        ] {
-            let asked = json!({"device": self.phone.id, "request": self.request, "window": "none",
-                               "scope": word, "display": hex::encode(hash)});
-            let answer = challenge(broker, app, &asked).await;
-            refused(&answer, StatusCode::BAD_REQUEST, "unsupported_scope");
-            let forced = (&self.request, (DecidedWindow::None, scope), hash);
-            let (begun, answer) = forced_for(broker, app, &self.phone, forced, || ()).await;
-            assert_refused_with(&self.phone, &begun, &answer, "does not offer");
-        }
+        let by = (&self.app.app, &self.phone);
+        offers(broker, by, &self.request, "once").await;
     }
 }
 
@@ -98,18 +82,6 @@ async fn a_stopped_rule_that_would_cover_the_call_leaves_only_once() {
         let (_, scopes) = on_offer(&broker, &ruled.app.app, &ruled.request).await;
         assert_eq!(scopes, "once,session,repository,project", "{reach} {state}");
     }
-}
-
-/// A stopped rule for calls of another session covers no call of this one, so it is in no way.
-#[tokio::test]
-async fn a_stopped_rule_that_would_not_cover_the_call_is_in_no_way() {
-    let broker = TestBroker::new().await;
-    let ruled = ruled(&broker, "session").await;
-    stop(&broker, &ruled.rule, "pause").await;
-    let other = ruled.app.register(&Id::random()).await;
-    let (request, _) = waiting(&broker, &other, &a_commit(&other).0).await;
-    let (_, scopes) = on_offer(&broker, &ruled.app.app, &request).await;
-    assert_eq!(scopes, "once,session,repository,project");
 }
 
 /// One that has ended besides covers no call. Its slot stays taken: saving there would enable it.

@@ -1,11 +1,11 @@
 //! The rules that the owner can save on an approver device with the approval of a call: fewer than on
 //! the approval page. A device never saves one for all sessions, and never enables one again that was
-//! stopped. It saves none for a call that a stopped rule would cover.
+//! stopped. It saves none that has a call in common with a stopped rule.
 
 use warden_broker_proto::Access;
 use warden_broker_proto::approver::DecisionScope;
 
-use super::{CallScope, Eligibility, ReachKind, RulePlan, offered, stopped_rule_covers};
+use super::{CallScope, Eligibility, ReachKind, RulePlan, StoppedRules, offered};
 use crate::requests::{Destination, PendingView, RequestError, Requests};
 
 /// What each scope of a decision about one request saves beside its approval, as the broker makes it
@@ -71,12 +71,10 @@ impl Requests {
         let (enrolment, newest) = self
             .enrolled_for((&held.op, access), destination, now)
             .await?;
-        {
+        let stopped = {
             let mut conn = self.pool.acquire().await?;
-            if stopped_rule_covers(&mut conn, access, now).await? {
-                return Ok(OnOffer::default());
-            }
-        }
+            StoppedRules::of(&mut conn, &access.app, now).await?
+        };
         let mut plans = Vec::new();
         for (reach, scope) in offered(access)
             .iter()
@@ -88,7 +86,7 @@ impl Requests {
             };
             let name = view.agent.clone();
             match self.plan_for_app(covered, name, None, now).await {
-                Ok(plan) if plan.enables_again() => {}
+                Ok(plan) if plan.enables_again() || stopped.overlap(&plan) => {}
                 Ok(plan) => plans.push((scope, plan)),
                 // It has to be removed before another one can be saved in its place.
                 Err(RequestError::Corrupt(_) | RequestError::Encoding(_)) => {

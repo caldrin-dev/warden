@@ -15,7 +15,8 @@ use super::StatusCode;
 use super::git::cut::ends_in_error;
 use super::git::{ADVERTISE, Held, START, answers, fetch, fetcher, fetching, started};
 use super::github::{
-    ISSUES, REPOSITORY, approve, at_github, hand_over, issue, launcher, may, mints, told, use_call,
+    ISSUES, REPOSITORY, approve, at_github, comment, hand_over, issue, launcher, may, mints, told,
+    use_call,
 };
 use super::launches::{OTHER_PROJECT, PROJECT, refused};
 use super::push::{is_not_enrolled, listing, may_push, pack, pusher, pushing};

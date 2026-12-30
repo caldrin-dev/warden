@@ -76,6 +76,15 @@ pub(super) fn issue(title: &str) -> Value {
     github_payload("POST", ISSUES, "", &body)
 }
 
+/// Comments by GraphQL, which needs two rights.
+pub(super) fn comment() -> Value {
+    let body = json!({
+        "query": "mutation($input:AddCommentInput!){addComment(input:$input){commentEdge{node{url}}}}",
+        "variables": {"input": {"subjectId": "I_one", "body": "done"}},
+    });
+    github_payload("POST", "/graphql", "", &body.to_string())
+}
+
 /// Ask for `asked`, which then waits. Returns its operation and the owner's link.
 pub(super) async fn wait_for_owner(
     broker: &TestBroker,

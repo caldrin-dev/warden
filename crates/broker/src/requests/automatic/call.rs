@@ -386,42 +386,6 @@ impl CallScope {
     }
 }
 
-/// Whether a rule of the app that was stopped, and not removed, would cover `call` at `now` if it
-/// were on. While there is one, an approver device saves no rule for such a call, however far that
-/// would reach: it would approve again what was stopped. Where the call goes is not compared, as a
-/// rule that was stopped for a change of that holds the earlier one. A stopped rule that cannot be
-/// read may cover it.
-///
-/// # Errors
-/// Storage failures.
-pub(in crate::requests) async fn stopped_rule_covers(
-    conn: &mut PgConnection,
-    call: &CallAccess,
-    now: i64,
-) -> Result<bool, RequestError> {
-    let stopped = rules_where!("launcher_app = $1 AND state NOT IN ('enabled', 'deleted')");
-    let rows = sqlx::query(stopped)
-        .bind(call.app.as_str())
-        .fetch_all(conn)
-        .await?;
-    let may_cover = |row| {
-        let Ok(rule) = Rule::from_row(row) else {
-            tracing::warn!("a stopped rule of an app cannot be read, so a device saves no rule");
-            return true;
-        };
-        match &rule.scope.target {
-            RuleTarget::Call(scope) => {
-                scope.app != call.app || (scope.covers(call.into()) && !rule.ended(now))
-            }
-            RuleTarget::Installation { .. }
-            | RuleTarget::Github(_)
-            | RuleTarget::Exact(_)
-            | RuleTarget::Operation(_) => true,
-        }
-    };
-    Ok(rows.iter().any(may_cover))
-}
-
 impl Rule {
     /// Refuse to change the rule, or to enable it again, by a form. Those are for the rules of
     /// agents. One for the calls of an app is saved only with the approval of such a call, which

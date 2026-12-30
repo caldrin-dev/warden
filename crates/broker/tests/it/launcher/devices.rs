@@ -26,6 +26,7 @@ use crate::approver_decisions::{
 use crate::approver_display::{challenge, display_line, line, show, shown, text};
 
 mod changed;
+mod overlap;
 mod removed;
 mod undone;
 mod unshown;
@@ -50,6 +51,45 @@ async fn on_offer(broker: &TestBroker, app: &TrustedAppKey, request: &Id) -> (St
     let answer = shown(&show(broker, app, request).await);
     let scopes = line(text(&answer, "statement"), "scopes").to_owned();
     (text(&answer, "display").to_owned(), scopes)
+}
+
+/// `request` waits and is offered with exactly `scopes`. It takes no other one that is forced on it.
+async fn offers(
+    broker: &TestBroker,
+    (app, phone): (&TrustedAppKey, &Phone),
+    request: &Id,
+    scopes: &str,
+) {
+    let (display, offered) = on_offer(broker, app, request).await;
+    assert_eq!(offered, scopes);
+    let hash = hash_of(broker, app, request).await;
+    let before = saved(broker).await;
+    for (word, scope) in [
+        ("session", DecisionScope::Session),
+        ("repository", DecisionScope::Repository),
+        ("project", DecisionScope::Project),
+    ] {
+        let is_offered = scopes.split(',').any(|offered| offered == word);
+        let is_said = display.contains(&format!("allow for this {word}: "));
+        assert_eq!(is_said, is_offered, "{display}");
+        if is_offered {
+            continue;
+        }
+        let asked = json!({"device": phone.id, "request": request, "window": "none",
+                           "scope": word, "display": hex::encode(hash)});
+        let answer = challenge(broker, app, &asked).await;
+        refused(&answer, StatusCode::BAD_REQUEST, "unsupported_scope");
+        let forced = (request, (DecidedWindow::None, scope), hash);
+        let (begun, answer) = forced_for(broker, app, phone, forced, || ()).await;
+        assert_refused_with(phone, &begun, &answer, "does not offer");
+    }
+    assert_eq!(saved(broker).await, before);
+    let status: String = sqlx::query_scalar("SELECT status FROM requests WHERE id = $1")
+        .bind(request.as_str())
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "pending");
 }
 
 /// Approve `request` with `phone` for `scope`, through `app`. Returns the outcome.

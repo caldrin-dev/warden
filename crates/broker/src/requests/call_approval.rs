@@ -11,7 +11,7 @@ use warden_broker_proto::launch::call::{CallAccess, CallAction};
 use warden_broker_proto::operation::{Digest, Operation};
 use warden_broker_proto::{Access, CreateRequest, Id};
 
-use super::automatic::{PreparedRules, REVIEWED_RULE_CHANGED, RulePlan, stopped_rule_covers};
+use super::automatic::{PreparedRules, REVIEWED_RULE_CHANGED, RulePlan, StoppedRules};
 use super::call::is_used;
 use super::launches::Cancelled;
 use super::operation::slot;
@@ -265,11 +265,14 @@ impl Requests {
                 .approve_call_in(&mut tx, &held.op, origin, enrolled.approver())
                 .await?;
             let mut ended_grants = Vec::new();
-            if let Some(prepared) = &prepared {
-                // For a device, one of another reach may have been stopped since the plan was made.
-                // The passkey can bring a stopped rule back.
-                if device.is_some() && stopped_rule_covers(&mut tx, &access, now).await? {
-                    return Err(RequestError::Rejected(REVIEWED_RULE_CHANGED.to_owned()));
+            if let (Some(prepared), Some(plan)) = (&prepared, &rules) {
+                // A rule may have been stopped since a device was shown this one. The passkey can
+                // bring a stopped rule back.
+                if device.is_some() {
+                    let stopped = StoppedRules::of(&mut tx, &access.app, now).await?;
+                    if stopped.overlap(plan) {
+                        return Err(RequestError::Rejected(REVIEWED_RULE_CHANGED.to_owned()));
+                    }
                 }
                 ended_grants = prepared
                     .replace(&mut tx, &enrolled, now, &mut events)
