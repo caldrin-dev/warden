@@ -22,6 +22,7 @@ use crate::common::still::StillClock;
 mod after;
 mod device;
 mod ends;
+mod kinds;
 mod uses;
 
 const ABANDON: &str = "/v1/launch/abandon";
