@@ -299,7 +299,7 @@ fn the_review_of_a_rule_for_a_left_call_approves_no_call() {
 
 /// Each thing that the review of a rule says of a call that waits, as of that one call, and what it
 /// says in its place once the command left.
-const OF_ONE_AND_OF_LATER: [(&str, &str); 13] = [
+const OF_ONE_AND_OF_LATER: [(&str, &str); 14] = [
     (
         "Warden connects once",
         "Warden connects only to this address",
@@ -308,7 +308,14 @@ const OF_ONE_AND_OF_LATER: [(&str, &str); 13] = [
         "Warden sends the call once",
         "Warden sends a call only to this address",
     ),
-    ("Warden sends the push once", "Warden sends a push only if"),
+    (
+        "Warden sends the push once, and only if the branch is still",
+        "Warden sends a push only if",
+    ),
+    (
+        "Warden sends the push once, and only if the branch does not",
+        "Warden sends a push that creates a branch only if",
+    ),
     ("signs it once", "Warden checks that each is one commit"),
     (
         "Warden signs this commit",
@@ -345,7 +352,10 @@ fn the_review_of_a_rule_for_a_left_call_does_not_say_that_it_is_sent_once() {
         "issues:write",
         Shown::of(MUTATION.as_bytes()),
     );
-    for (name, call) in rule::calls().into_iter().chain([("graphql", mutation)]) {
+    // A commit ID of zeros is how git names no commit: the push creates its branch.
+    let creates = push("topic/b", &"0".repeat(40));
+    let others = [("graphql", mutation), ("push-new-branch", creates)];
+    for (name, call) in rule::calls().into_iter().chain(others) {
         let review =
             |view: PendingView| rule::review_of(&view, &rule::plan(&view, "session")).into_string();
         let waits = review(view(call.clone()));
