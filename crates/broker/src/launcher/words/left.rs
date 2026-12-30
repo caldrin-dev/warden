@@ -3,7 +3,7 @@
 
 use warden_broker_proto::launch::call::{Call, CallAccess, CallAction};
 
-use super::{Told, commit, git, hides_body, service, ssh};
+use super::{NODE_UNCHECKED, NODE_UNCHECKED_EACH, Told, commit, git, hides_body, service, ssh};
 
 /// What happened, before what each answer does.
 pub(crate) const STOPPED: &str = "The command that asked stopped waiting.";
@@ -106,22 +106,42 @@ pub(crate) fn left_answer(access: &CallAccess, held: &Call) -> String {
 /// What warden does with a call once it is approved, and what its signature then says.
 const ONCE_APPROVED: [&str; 4] = [service::SENT, ssh::SENT, commit::MEANING, commit::ONCE];
 
-/// Each sentence that says what warden does once, and what it says of the calls that a rule covers.
-const UNDER_A_RULE: [(&str, &str); 5] = [
+/// Each sentence that speaks of the one call, and what it says of the calls that a rule covers.
+const UNDER_A_RULE: [(&str, &str); 12] = [
     (service::SENT, service::SENT_EACH),
     (ssh::SENT, ssh::SENT_EACH),
     (git::PUSH_MOVES, git::PUSH_MOVES_EACH),
     (git::PUSH_CREATES, git::PUSH_CREATES_EACH),
+    (git::PUSH_CHECKED, git::PUSH_CHECKED_EACH),
+    (git::PUSH_REFS_TOKEN, git::PUSH_REFS_TOKEN_EACH),
+    (git::FETCH_UNSEEN, git::FETCH_UNSEEN_EACH),
+    (git::FETCH_ASKS, git::FETCH_ASKS_EACH),
     (commit::ONCE, commit::EACH),
+    (commit::MEANING, commit::MEANING_EACH),
+    (commit::SIGNS, commit::UNSIGNED),
+    (NODE_UNCHECKED, NODE_UNCHECKED_EACH),
 ];
+
+/// What `said` says of the calls that a rule covers, if it speaks of one call.
+fn under_a_rule(said: &str) -> Option<&'static str> {
+    let mut all = UNDER_A_RULE.iter();
+    all.find_map(|(once, later)| (*once == said).then_some(*later))
+}
 
 impl Told {
     /// What is told of a left call in the review of a rule. No answer there has this call sent: what
-    /// warden does is said of the calls that the rule covers.
+    /// warden does is said of the calls that the rule covers, and nothing says that this one runs.
     pub(crate) fn of_later_calls(mut self) -> Self {
         for said in &mut self.details {
-            if let Some((_, later)) = UNDER_A_RULE.iter().find(|(once, _)| once == said) {
+            if let Some(later) = under_a_rule(said) {
                 *said = later;
+            }
+        }
+        if let Some(unseen) = &mut self.unseen {
+            if let Some(later) = under_a_rule(unseen) {
+                later.clone_into(unseen);
+            } else if let Some(target) = unseen.strip_prefix(ssh::RUNS_ON) {
+                *unseen = format!("{}{target}", ssh::ASKED_ON);
             }
         }
         self

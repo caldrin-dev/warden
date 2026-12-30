@@ -6,8 +6,8 @@ use warden_broker_proto::{Access, Id};
 
 use super::super::operation_fixtures;
 use super::{
-    LinkHosts, NOW, OLD, PendingView, commit, github, id, issue, longest, page_of, push, rule,
-    service, ssh, view, waiting,
+    LinkHosts, MUTATION, NOW, OLD, PendingView, commit, github, id, issue, longest, page_of, push,
+    rule, service, ssh, view, waiting,
 };
 use crate::approval::pages::history;
 use crate::requests::history::{ApprovedBy, Details};
@@ -297,28 +297,60 @@ fn the_review_of_a_rule_for_a_left_call_approves_no_call() {
     assert!(!gone.contains("Approves<"), "{gone}");
 }
 
-/// Its details say what warden does with the calls that the rule covers, not what it does once.
+/// Each thing that the review of a rule says of a call that waits, as of that one call, and what it
+/// says in its place once the command left.
+const OF_ONE_AND_OF_LATER: [(&str, &str); 13] = [
+    (
+        "Warden connects once",
+        "Warden connects only to this address",
+    ),
+    (
+        "Warden sends the call once",
+        "Warden sends a call only to this address",
+    ),
+    ("Warden sends the push once", "Warden sends a push only if"),
+    ("signs it once", "Warden checks that each is one commit"),
+    (
+        "Warden signs this commit",
+        "Warden does not check what a commit changes, and a signature is valid in any repository.",
+    ),
+    (
+        "this commit was signed",
+        "A signature says that its commit was signed",
+    ),
+    (
+        "Before it is sent, Warden checks",
+        "Before Warden sends a push, it checks",
+    ),
+    (
+        "Warden checks that it only reads",
+        "Warden checks that each only reads",
+    ),
+    ("before it is sent", "Before Warden sends such a request"),
+    ("for this request alone", "for one request alone"),
+    ("before the call is sent", "before it sends such a call"),
+    ("This runs a command", "This asked to run a command"),
+    ("What this request asks git", "What such a request asks git"),
+];
+
+/// It says what warden does with the calls that the rule covers, and nothing of this one, which is
+/// not sent, its details included.
 #[test]
 fn the_review_of_a_rule_for_a_left_call_does_not_say_that_it_is_sent_once() {
-    let once = [
-        "Warden connects once",
-        "Warden sends the call once",
-        "Warden sends the push once",
-        "signs it once",
-    ];
-    let later = [
-        "Warden connects only to this address",
-        "Warden sends a call only to this address",
-        "Warden sends a push only if",
-        "Warden checks that each is one commit",
-    ];
-    let mut said = [false; 4];
-    for (name, call) in rule::calls() {
+    let mut said = [false; OF_ONE_AND_OF_LATER.len()];
+    let mutation = github(
+        "POST",
+        "/graphql",
+        "",
+        "issues:write",
+        Shown::of(MUTATION.as_bytes()),
+    );
+    for (name, call) in rule::calls().into_iter().chain([("graphql", mutation)]) {
         let review =
             |view: PendingView| rule::review_of(&view, &rule::plan(&view, "session")).into_string();
         let waits = review(view(call.clone()));
         let gone = review(left(view(call)));
-        for ((once, later), said) in once.into_iter().zip(later).zip(&mut said) {
+        for ((once, later), said) in OF_ONE_AND_OF_LATER.into_iter().zip(&mut said) {
             let has_once = waits.contains(once);
             *said |= has_once;
             assert!(!gone.contains(once), "{name}: {once}: {gone}");
@@ -326,7 +358,11 @@ fn the_review_of_a_rule_for_a_left_call_does_not_say_that_it_is_sent_once() {
             assert_eq!(gone.contains(later), has_once, "{name}: {later}: {gone}");
         }
     }
-    assert_eq!(said, [true; 4], "a review for a call that waits says each");
+    assert_eq!(
+        said,
+        [true; OF_ONE_AND_OF_LATER.len()],
+        "a review for a call that waits says each"
+    );
 }
 
 /// What only the launcher says stays said to be unchecked, on a page that can only deny.

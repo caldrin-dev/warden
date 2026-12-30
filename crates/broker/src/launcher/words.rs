@@ -448,6 +448,11 @@ const NODE_UNCHECKED: &str = "The body names what the call changes by an ID. War
                               checked yet that this is in the repository above. It does so before \
                               the call is sent.";
 
+/// As [`NODE_UNCHECKED`], of the calls that a rule covers.
+const NODE_UNCHECKED_EACH: &str = "The body names what the call changes by an ID. Warden has not \
+                                   checked yet that this is in the repository above. It does so \
+                                   before it sends such a call.";
+
 /// The body of a call that is not empty.
 pub(crate) enum Body {
     /// The JSON that warden wrote when it read a call of GitHub, or the text for a service.

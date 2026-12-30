@@ -33,7 +33,7 @@ const COMMIT: &str = "commit";
 const KEY: &str = "signing key";
 
 /// In short: what is not checked, and that the repository in the title limits nothing.
-const SIGNS: &str = "Warden signs this commit. It does not check what the commit changes, and the \
+pub(super) const SIGNS: &str = "Warden signs this commit. It does not check what the commit changes, and the \
                      signature is valid in any repository.";
 
 /// As [`SIGNS`], of a commit that no answer has signed.
@@ -43,6 +43,11 @@ pub(super) const UNSIGNED: &str = "Warden does not check what a commit changes, 
 pub(super) const MEANING: &str = "The signature says that this commit was signed with Warden’s key, not that \
                        anybody reviewed it. The commit names its files only by a hash, so they are \
                        not shown.";
+
+/// As [`MEANING`], of the commits that a rule covers.
+pub(super) const MEANING_EACH: &str = "A signature says that its commit was signed with Warden’s \
+                                       key, not that anybody reviewed it. The commit names its \
+                                       files only by a hash, so they are not shown.";
 
 const CLAIMS: &str = "The author, the committer and the message are what the launcher wrote. The \
                       commit does not say which repository it is for, so nothing ties the signature \

@@ -32,6 +32,12 @@ pub(super) const SENT_EACH: &str = "Warden connects only to this address, and on
                                     key that Warden’s own configuration has for it. Warden logs in \
                                     for one command at a time. The launcher never gets the login.";
 
+/// The start of what is said, in short, of what a command does, before where it runs.
+pub(super) const RUNS_ON: &str = "This runs a command on ";
+
+/// As [`RUNS_ON`], of a command that only was asked for.
+pub(super) const ASKED_ON: &str = "This asked to run a command on ";
+
 const RUNS: &str = "The command can do all that this user may do there. It can go on running on the \
                     target after its connection is closed, and what it starts can go on after it \
                     ends.";
@@ -97,9 +103,7 @@ pub(super) fn told(
         commit: None,
         can: modify(SSH_MODIFIES),
         warning: is_hidden(stdin).then_some(Warning::of_body(INPUT_CLAIMED, INPUT_CHECKED)),
-        unseen: Some(format!(
-            "This runs a command on {target} as the user {user}."
-        )),
+        unseen: Some(format!("{RUNS_ON}{target} as the user {user}.")),
         permissions: permissions(access, None),
         address: address.map(|address| Line::said(ADDRESS, address)),
         details,
