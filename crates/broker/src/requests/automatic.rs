@@ -74,7 +74,9 @@ mod file;
 mod issue;
 pub(crate) use by_device::REMOVING_LEAVES;
 pub use by_device::{DeviceRule, rules_saved_by_device};
-pub(crate) use call::{CallPermission, CallReach, CallScope, ReachKind, offered};
+pub(crate) use call::{
+    AskedCall, CallPermission, CallReach, CallScope, Purpose, ReachKind, offered,
+};
 pub(crate) use current::CurrentSettings;
 pub(super) use eligible::PASSKEY_ONLY;
 pub(crate) use eligible::{ENROLL_COMMAND, Eligibility};

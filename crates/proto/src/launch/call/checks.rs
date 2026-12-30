@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Deserializer, de};
 
-use super::{Shown, invalid};
+use super::{CallAction, Shown, invalid};
 use crate::{ParseError, free_text::shows_exactly, github_permissions::Permission};
 
 /// Longest path of a call, in bytes.
@@ -23,6 +23,8 @@ const RIGHTS_MAX: usize = 1024;
 const BRANCH_MAX: usize = 240;
 /// Longest that an answer about a call is held back, in seconds.
 const WAIT_MAX: u8 = 30;
+/// Most calls that are checked at once.
+const CHECKED_MAX: usize = 20;
 /// Longest name of the branch of a push that an app describes, in bytes: with a longer one an
 /// approval page has no room beside its buttons to say that the commits are not shown.
 const PUSHED_MAX: usize = 120;
@@ -287,6 +289,15 @@ pub(super) fn object<'de, D: Deserializer<'de>>(input: D) -> Result<Shown, D::Er
     let object = Shown::deserialize(input)?;
     check_object(&object).map_err(de::Error::custom)?;
     Ok(object)
+}
+
+pub(super) fn checked<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<CallAction>, D::Error> {
+    let calls = Vec::deserialize(input)?;
+    if (1..=CHECKED_MAX).contains(&calls.len()) {
+        Ok(calls)
+    } else {
+        Err(de::Error::custom(invalid("a check is of 1 to 20 calls")))
+    }
 }
 
 pub(super) fn wait<'de, D: Deserializer<'de>>(input: D) -> Result<u8, D::Error> {
