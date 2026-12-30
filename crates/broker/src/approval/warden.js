@@ -132,7 +132,7 @@
    *  are what the owner has to check, so they must be in view like a warning. So must the line that
    *  says that a part of the call of an app is out of sight. */
   const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
-    + '.app-key, .app-standing, .call-length, .not-signer';
+    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning';
 
   /** The height of a line of a call with the space around it. */
   const A_LINE = 30;
@@ -170,23 +170,30 @@
     }
     const at = (node, edge) => node.getBoundingClientRect()[edge] + window.scrollY;
     const uncut = () => { for (const part of parts) part.style.marginTop = ''; };
+    // The review of a rule says in the row of the chosen reach what that covers, which is read with
+    // the warnings.
+    const chosen = approval.querySelector('.reach [aria-current]');
+    const warnings = () => [...approval.querySelectorAll(WARNINGS)].filter((warning) =>
+      !warning.hidden && !warning.closest('details:not([open])'));
     let width = null;
+    let fold = 0;
     const look = () => {
       // A phone also changes its height, while it scrolls: the page must not move then.
-      if (window.innerWidth === width || !document.getElementById('approve')) return;
+      if (window.innerWidth === width || !document.querySelector('#approve, #enable-rule')) return;
       width = window.innerWidth;
       approval.classList.remove('unpinned');
       uncut();
       const pinnedBelow = window.getComputedStyle(panel).bottom === '0px';
-      const fold = window.innerHeight - (pinnedBelow ? panel.getBoundingClientRect().height : 0);
+      fold = window.innerHeight - (pinnedBelow ? panel.getBoundingClientRect().height : 0);
       if (notice) {
         notice.hidden = true;
         notice.hidden = at(parts.at(-1), 'bottom') <= fold;
       }
-      const hidden = [...approval.querySelectorAll(WARNINGS)].some((warning) =>
-        !warning.hidden && at(warning, 'bottom') > fold)
+      const hidden = Boolean(warnings().some((warning) => at(warning, 'bottom') > fold)
         // Nor is there anything to decide on before the first line of the call.
-        || (notice && at(parts[0].lastElementChild, 'top') + A_LINE > fold);
+        || (notice && at(parts[0].lastElementChild, 'top') + A_LINE > fold)
+        // Nor before the whole of what the rule covers, and the start of the row after it.
+        || (chosen && at(chosen, 'bottom') + A_LINE - at(warnings()[0] ?? chosen, 'top') > fold));
       approval.classList.toggle('unpinned', hidden);
       if (!notice) return;
       notice.querySelector('.at-end').hidden = !hidden;
@@ -199,7 +206,22 @@
         cut.style.marginTop = `${parseFloat(window.getComputedStyle(cut).marginTop) + seen + 1}px`;
       }
     };
+    /** Opens the review of a rule no further down than it takes to have all of the chosen row above the
+     *  panel, below the warnings, with the start of the row after it. An unpinned one has nothing over
+     *  the chosen row, so it goes down only for the start of the next row that is below the screen.
+     *  Neither goes past the first warning. */
+    const openAtChosen = () => {
+      const isUnpinned = approval.classList.contains('unpinned');
+      const shown = isUnpinned ? window.innerHeight : fold;
+      let top = isUnpinned ? 0 : Math.max(0, at(chosen, 'bottom') - fold);
+      const rows = [...approval.querySelectorAll('.reach .choice, .duration')];
+      const next = rows.find((row) => at(row, 'bottom') > top + shown);
+      if (next) top = Math.max(top, at(next, 'top') + A_LINE - shown);
+      window.scrollTo(0, Math.min(top, at(warnings()[0] ?? chosen, 'top')));
+    };
     look();
+    // The browser goes to the anchor in the address by then.
+    if (chosen) window.addEventListener('load', openAtChosen, { once: true });
     window.addEventListener('resize', look);
     return () => {
       approval.classList.remove('unpinned');
@@ -347,6 +369,8 @@
 
     setupRule?.addEventListener('click', () => {
       const params = new URLSearchParams({ window: duration.value.trim() });
+      // The review of a rule for a launcher's calls is of one reach, and leads to the others.
+      if (setupRule.dataset.reach) params.set('reach', setupRule.dataset.reach);
       window.location.assign(`${base}/automatic?${params}`);
     });
 
@@ -458,6 +482,9 @@
       }
     }
     const enable = document.getElementById('enable-rule');
+    // The review of a rule for a launcher's calls has pinned buttons, as the page of a request.
+    const ofCall = document.querySelector('main.of-call');
+    if (ofCall) keepWarningsInView(ofCall);
     const inputs = document.querySelectorAll('.rule-form input, .rule-form button');
     for (const form of document.querySelectorAll('.rule-form')) {
       // The passkey signs the last server-rendered review. Never let an

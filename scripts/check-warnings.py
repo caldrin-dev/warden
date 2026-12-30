@@ -40,6 +40,20 @@ page opens: a labelled part of the call that shows at all shows the whole first 
 of its value. The run fails if it found no such page to check. Agents' pinned pages are not held to
 this yet: theirs have no line that says there is more below, so moving a part under the panel would
 hide it with nothing to say so, and how they should look is still to be designed.
+
+The review of a rule for a launcher's calls is not wider than the screen, has one reach chosen, and has its
+identifiers and the call that it approves only in its details, which are closed. That of a rule for any
+command shows its red warning without scrolling. In large text the warning may be further down, if the
+buttons are too, after it. The run fails if it found no such page of each kind in RULE_KINDS.
+
+It opens with all that the chosen reach says above the panel with the buttons, in large text too: by itself,
+from the link of a reach, and from there without JavaScript. Where another reach is out of sight on a page that
+can approve, which takes JavaScript, something of the next one shows. Where it opens pinned, its first warning
+does not start above the screen. The run fails if no review of a rule opens pinned at PINS_AT in text of the
+usual size.
+
+Once an end date is typed, the button that approves is off, the message that says why is in view, and the field and
+the button that reviews the date can be brought above the panel.
 """
 
 import re
@@ -56,7 +70,7 @@ LARGE = 1.5
 # The names of the warnings that are out of sight although a button that approves is not.
 UNSEEN = """() => {
   const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
-    + '.app-key, .app-standing, .call-length, .not-signer';
+    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning';
   const seen = (node, points) => {
     const box = node.getBoundingClientRect();
     return points.every(([x, y]) => {
@@ -310,6 +324,128 @@ COMMIT_KINDS = ("shown", "with a list", "of a merge", "with a merged tag", "by a
                 "not for the signer", "without a message", "not shown")
 
 
+# Whether the review of a rule for a launcher's calls is of one for any command, and what is wrong with
+# what it shows as it opens, or null on any other page. An identifier is a hash, warden's own IDs, a number
+# as long as those of GitHub, or anything set as code but the words of the fingerprint, which the owner compares.
+RULE = """(large) => {
+  const review = document.querySelector('main.review.of-call');
+  const button = document.getElementById('enable-rule');
+  if (!review || !button) return null;
+  const kind = review.querySelector('h1').innerText.includes('run any command') ? 'for any command' : 'for other calls';
+  const wrong = [];
+  const details = review.querySelector(':scope > .disclosure');
+  if (!details || details.open || details.querySelector('summary').textContent.trim() !== 'Details') wrong.push('no closed details');
+  if (!details?.querySelector('.request-bytes')) wrong.push('the details do not have the call');
+  if (review.querySelectorAll('.reach .choice[aria-current="true"]').length !== 1) wrong.push('not one reach is chosen');
+  const seen = [];
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    if (texts.currentNode.parentElement.checkVisibility()) seen.push(texts.currentNode.data);
+  }
+  const found = seen.join(' ').match(/\\b[0-9a-f]{32,}\\b|SHA256:\\S+|\\b\\d{6,}\\b/gi) ?? [];
+  found.push(...[...review.querySelectorAll('code, .request-bytes')].filter((node) => node.checkVisibility() && !node.closest('.fp')).map((node) => node.innerText));
+  if (found.length) wrong.push(['an identifier or raw text is in view', found]);
+  if (kind === 'for any command') {
+    const warning = review.querySelector(':scope > .danger-note');
+    const box = warning?.getBoundingClientRect();
+    const inView = warning && [0, 0.5, 1].every((y) => {
+      const at = document.elementFromPoint(box.left + box.width * 0.1, box.top + 1 + (box.height - 2) * y);
+      return at !== null && warning.contains(at);
+    });
+    const top = button.getBoundingClientRect().top;
+    const passed = large && warning && top > innerHeight && top > box.bottom;
+    if (!inView && !passed) wrong.push('the warning of a rule for any command is out of sight');
+  }
+  return { kind, wrong };
+}"""
+
+# What `RULE` has to find at least one page of.
+RULE_KINDS = ("for any command", "for other calls")
+
+# What is wrong with where the review of a rule opens, or null on any other page. All that the chosen reach says
+# is above the panel with the fingerprint and the buttons. While that is pinned, a reach that is under it
+# is not all out of sight: something of the next one shows.
+OPENS = """() => {
+  const review = document.querySelector('main.review.of-call');
+  const row = review?.querySelector('.reach .choice[aria-current="true"]');
+  if (!row) return null;
+  const wrong = [];
+  const range = document.createRange();
+  range.selectNodeContents(row);
+  const lines = [...range.getClientRects()].filter((rect) => rect.width && rect.height);
+  const panel = review.lastElementChild;
+  const fold = panel.getBoundingClientRect().top;
+  const end = Math.max(...lines.map((rect) => rect.bottom));
+  if (end > fold + 0.5) wrong.push(`what the chosen reach says ends ${Math.round(end - fold)} px under the panel`);
+  const isPinned = getComputedStyle(panel).position === 'sticky';
+  if (isPinned && Math.min(...lines.map((rect) => rect.top)) < 0) wrong.push('what the chosen reach says starts above the screen');
+  const warning = [...review.querySelectorAll('.danger-note, .sensitive-line, .replaces, .rule-warning')]
+    .find((each) => each.checkVisibility());
+  if (isPinned && warning && warning.getBoundingClientRect().top < -0.5) wrong.push('the first warning starts above the screen');
+  const shown = Math.min(fold, innerHeight);
+  const next = [...review.querySelectorAll('.reach .choice')].find((each) => each.getBoundingClientRect().bottom > shown);
+  const decides = document.getElementById('enable-rule').checkVisibility();
+  if (decides && next && next.getBoundingClientRect().top + 16 > shown) wrong.push('nothing shows that there is another reach');
+  return { isPinned, wrong };
+}"""
+
+# The size of screen at which some review of a rule is pinned: were none, what is asked of a pinned one
+# would be asked of nothing.
+PINS_AT = (390, 844)
+
+
+# What is wrong once the owner typed an end date that is not reviewed yet: the message says why the button
+# is off, and the browser can bring the field and the button that reviews the date to above the panel.
+TYPED = """() => {
+  const review = document.querySelector('main.review.of-call');
+  const panel = review.lastElementChild;
+  const wrong = [];
+  const above = (node, what) => {
+    node.scrollIntoView({ block: 'nearest' });
+    const pinned = getComputedStyle(panel).position === 'sticky';
+    const fold = pinned ? Math.min(panel.getBoundingClientRect().top, innerHeight) : innerHeight;
+    const box = node.getBoundingClientRect();
+    if (box.top < -0.5 || box.bottom > fold + 0.5) wrong.push(`${what} cannot be brought into view`);
+  };
+  if (!document.getElementById('enable-rule').disabled) wrong.push('the rule can be saved with an end that is not reviewed');
+  const message = document.getElementById('result');
+  // In a pinned panel it is in view wherever the page is. Otherwise it is under the button that it is about.
+  if (getComputedStyle(panel).position !== 'sticky') message.scrollIntoView({ block: 'nearest' });
+  const box = message.getBoundingClientRect();
+  if (!message.textContent || box.top < 0 || box.bottom > innerHeight + 0.5) wrong.push('why it cannot be saved is out of sight');
+  above(document.getElementById('rule-end'), 'the end date field');
+  above(review.querySelector('.rule-form button[type="submit"]'), 'the button that reviews the end date');
+  return wrong;
+}"""
+
+
+def typed_wrong(page):
+    """What is wrong on the review of a rule once an end date is typed into it."""
+    page.locator("main.of-call > .duration > summary").click()
+    page.locator("#rule-end").fill("2027-03-01T09:00")
+    return page.evaluate(TYPED)
+
+
+def opens_wrong(browser, address, options, styles):
+    """Whether the review of a rule at `address` opens pinned, and what is wrong with where it opens: by
+    itself, from the link of a reach, and from there without JavaScript, when there is no button that
+    approves."""
+    pinned, wrong = False, []
+    for script, anchor in ((True, ""), (True, "#chosen"), (False, "#chosen")):
+        context = browser.new_context(java_script_enabled=script, **options)
+        if styles:
+            context.route("**/*.css", styles)
+        page = context.new_page()
+        page.goto(address + anchor)
+        found = page.evaluate(OPENS)
+        if found:
+            pinned = pinned or (not anchor and found["isPinned"])
+        if found and found["wrong"]:
+            wrong.append([f"opened {anchor or 'by itself'} {'with' if script else 'without'} JavaScript", *found["wrong"]])
+        context.close()
+    return pinned, wrong
+
+
 # The parts of the call of which the pinned panel hides a first line although something of them shows
 # above it, or null on a page without a pinned panel. A part is its label and then its value.
 CUT = """() => {
@@ -362,11 +498,12 @@ def main():
                    if re.search(r'id="(approve|enable-rule)"', page.read_text()))
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=pages))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    failed, checked, launcher_calls, pinned = 0, 0, 0, 0
+    failed, checked, launcher_calls, pinned, pinned_rules = 0, 0, 0, 0, 0
     of_git = dict.fromkeys(GIT_KINDS, 0)
     of_service = dict.fromkeys(SERVICE_KINDS, 0)
     of_command = dict.fromkeys(COMMAND_KINDS, 0)
     of_commit = dict.fromkeys(COMMIT_KINDS, 0)
+    of_rule = dict.fromkeys(RULE_KINDS, 0)
     with sync_playwright() as p:
         # Only Playwright's own headless shell, never an installed Chrome.
         browser = p.chromium.launch()
@@ -374,12 +511,15 @@ def main():
             for width, height in SIZES:
                 for mode in ("light", "dark"):
                     for text in ("usual", "large"):
-                        context = browser.new_context(viewport={"width": width, "height": height},
-                                                      color_scheme=mode)
+                        options = {"viewport": {"width": width, "height": height}, "color_scheme": mode}
+                        styles = None
                         if text == "large":
-                            context.route("**/*.css", lambda route: route.fulfill(
-                                content_type="text/css",
-                                body=larger((pages / route.request.url.split("/", 3)[3]).read_text())))
+                            def styles(route):
+                                route.fulfill(content_type="text/css", body=larger(
+                                    (pages / route.request.url.split("/", 3)[3]).read_text()))
+                        context = browser.new_context(**options)
+                        if styles:
+                            context.route("**/*.css", styles)
                         page = context.new_page()
                         for name in names:
                             page.goto(f"http://127.0.0.1:{server.server_port}/{name}.html")
@@ -404,6 +544,15 @@ def main():
                             if commit is not None:
                                 of_commit[commit["kind"]] += 1
                                 unseen += commit["wrong"]
+                            rule = page.evaluate(RULE, text == "large")
+                            if rule is not None:
+                                of_rule[rule["kind"]] += 1
+                                unseen += rule["wrong"] + page.evaluate(TOO_WIDE)
+                                pins, wrong = opens_wrong(browser, page.url, options, styles)
+                                unseen += wrong
+                                pinned_rules += pins and text == "usual" and (width, height) == PINS_AT
+                                # Last: it changes the page.
+                                unseen += typed_wrong(page)
                             # Only a launcher's call: see above why agents' pages are not held to this yet.
                             cut = page.evaluate(CUT) if unsaid is not None else None
                             pinned += cut is not None
@@ -430,15 +579,22 @@ def main():
     for kind, found in of_commit.items():
         if not found:
             print(f"FAILED: found no page of a signature on a commit {kind} to check")
+    for kind, found in of_rule.items():
+        if not found:
+            print(f"FAILED: found no review of a rule {kind} of a launcher to check")
     if not pinned:
         print("FAILED: found no page of a launcher's call with a pinned panel to check")
+    if not pinned_rules:
+        print(f"FAILED: found no pinned review of a rule at {PINS_AT[0]}x{PINS_AT[1]} to check")
     print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call ({pinned} of those "
           f"with a pinned panel), of git: " + ", ".join(f"{found} {kind}" for kind, found in of_git.items())
           + ", of a service: " + ", ".join(f"{found} {kind}" for kind, found in of_service.items())
           + ", of a command: " + ", ".join(f"{found} {kind}" for kind, found in of_command.items())
-          + ", of a commit: " + ", ".join(f"{found} {kind}" for kind, found in of_commit.items()))
-    kinds = [*of_git.values(), *of_service.values(), *of_command.values(), *of_commit.values()]
-    all_found = checked and launcher_calls and pinned and all(kinds)
+          + ", of a commit: " + ", ".join(f"{found} {kind}" for kind, found in of_commit.items())
+          + ", of a rule: " + ", ".join(f"{found} {kind}" for kind, found in of_rule.items())
+          + f" ({pinned_rules} of them pinned at {PINS_AT[0]}x{PINS_AT[1]})")
+    kinds = [*of_git.values(), *of_service.values(), *of_command.values(), *of_commit.values(), *of_rule.values()]
+    all_found = checked and launcher_calls and pinned and pinned_rules and all(kinds)
     return 1 if failed or not all_found else 0
 
 

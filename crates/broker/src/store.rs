@@ -88,7 +88,10 @@ const HAS_IDENTITY: &str = "SELECT EXISTS (SELECT FROM pg_catalog.pg_class c
 async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool> {
     let options = connection_options().await?;
     let expected = deployment.clone();
-    let pool = PgPoolOptions::new().max_connections(8)
+    // SQLx returns a connection asynchronously. Even sequential reads can
+    // otherwise start a second connection while the first is being returned.
+    let sessions = if used == For::Reading { 1 } else { 8 };
+    let pool = PgPoolOptions::new().max_connections(sessions)
         .after_connect(move |conn,_|{
             let expected = expected.clone();
             Box::pin(async move {
@@ -476,7 +479,7 @@ impl MissingMigration {
             | Self::AppLaunches
             | Self::LaunchCalls => "Upgrading from 0.38.0",
             Self::LaunchCallUses => "Upgrading from 0.39.0",
-            Self::LauncherRules => "Upgrading from 0.40.0",
+            Self::LauncherRules => "Upgrading from 0.41.0",
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Whether a pending request can be always approved, and if not, why. Every page and
 //! route that offers or makes a rule of a request asks here.
 
-use crate::launcher::words::{NO_RULE_UNSHOWN, RULE_OR_ASKED, hides_body};
+use crate::launcher::words::{NO_RULE_UNSHOWN, hides_body};
 use crate::requests::{Destination, PendingView, RequestError, Requests};
 
 /// Why no rule can be made of a request to trust an app.
@@ -21,9 +21,6 @@ pub(crate) enum Eligibility {
     NoPasskey,
     /// Only the passkey gives it, each time.
     PasskeyOnly,
-    /// A trusted app asks for it. A rule needs the owner's choice of how far it reaches, which the
-    /// offer for agents does not have.
-    AppCall,
     /// A trusted app asks for it, and gave only the size and the hash of a part of it. A rule saved
     /// with it would come with the approval of something that the owner did not see.
     NotShown,
@@ -41,7 +38,6 @@ impl Eligibility {
                 "No passkey is enrolled. Run {ENROLL_COMMAND} on the server."
             )),
             Self::PasskeyOnly => Some(PASSKEY_ONLY.to_owned()),
-            Self::AppCall => Some(RULE_OR_ASKED.to_owned()),
             Self::NotShown => Some(NO_RULE_UNSHOWN.to_owned()),
         }
     }
@@ -52,8 +48,8 @@ impl Eligibility {
         match &view.destination {
             Destination::TrustedApp(_) => return Self::PasskeyOnly,
             Destination::Call(held) if hides_body(held.call()) => return Self::NotShown,
-            Destination::Call(_) => return Self::AppCall,
-            Destination::Ssh(_)
+            Destination::Call(_)
+            | Destination::Ssh(_)
             | Destination::Api(_)
             | Destination::CommitSigning(_)
             | Destination::GithubToken(_)

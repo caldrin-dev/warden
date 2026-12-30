@@ -5,8 +5,8 @@ use super::*;
 use crate::approver_decisions::refused_by_device;
 use crate::approver_display::{challenge, screen, show};
 
-/// What the page of such a call says of rules.
-const RULES: &str = "Warden asks you each time, unless a saved rule covers the call.";
+/// What the page of such a call offers beside approving it once: a rule, for its session at first.
+const RULES: &str = "data-reach=\"session\">Always approve…</button>";
 
 /// A new call of `launch`, and the token of the link to its page.
 async fn held(broker: &TestBroker, launch: &TestLaunch) -> (Id, RequestId, String) {

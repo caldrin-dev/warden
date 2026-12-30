@@ -55,6 +55,7 @@ use self::end_states::{Chip, empty_icon, end_state_parts};
 pub(super) use self::end_states::{ended, not_held};
 pub use self::end_states::{internal_error, not_found, not_pending, unavailable, unreadable_grant};
 pub use self::enroll::enroll;
+use self::format::end_date;
 use self::format::{clock, ends};
 pub(crate) use self::format::{utc_parts, window_words};
 pub(super) use self::grants::access_page;

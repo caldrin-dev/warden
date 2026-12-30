@@ -27,6 +27,15 @@ statement logging, parameter capture and error statement logging for this
 database. Protect its backups like the database itself: a copy holds the
 broker's authority and its audit log.
 
+Budget for eight broker connections plus a separate session that holds the
+broker lease. Allow one more for `warden-server doctor`, even when all eight
+are busy. Leave additional room for `stage-catalog` and other commands.
+Catalog staging can hold a state pool (up to eight) and a separate catalog
+connection. Count those against the login that stages the catalog, not
+necessarily the service role. Include both logins and maintenance sessions
+in database and server limits. A pool timeout can mean PostgreSQL refused an
+extra session. Check the server log and `pg_stat_activity` before changing limits.
+
 Use the certificate DNS name as `PGHOST` and mount a PEM bundle at the
 absolute path in `PGSSLROOTCERT`. TCP connections require verified TLS
 even when the environment permits plaintext. SQLx trusts the supplied
@@ -543,7 +552,7 @@ It deletes nothing, and the service role needs no new privilege. PostgreSQL writ
 Last, it changes `broker_identity.version` from 13, which 0021 sets, to 14, the only value that the table
 then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
 installation, apply it as 0014 is, after 0021 and before you start the new broker, as [Upgrading from
-0.40.0](upgrading.md#upgrading-from-0400) says. Without it, the new release refuses what it refuses [without
+0.41.0](upgrading.md#upgrading-from-0410) says. Without it, the new release refuses what it refuses [without
 0010](#migration-0010), and names this file.
 
 ## Proxy operation records

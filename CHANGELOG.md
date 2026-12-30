@@ -8,10 +8,10 @@ All notable changes to this project are recorded here. The format follows
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0022, then start the new
 version. Follow [the upgrade
-steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0400) in order. The new
-broker does not start without the migration, which takes the state version from 13 to 14, and 0.40.0 refuses the
-database once it is applied. It lets an automatic rule be for the calls of a trusted app, and changes no rule that
-you have.
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0410) in order. The new
+broker does not start without the migration, which takes the state version from 13 to 14, and 0.41.0 and 0.40.0
+refuse the database once it is applied. It lets an automatic rule be for the calls of a trusted app, and changes
+no rule that you have.
 
 ### Added
 
@@ -25,23 +25,38 @@ you have.
   rule, saved with your passkey when you approve such a call, for this session, this repository, this project or all sessions. A
   rule for a push stays in its repository. Warden then approves the calls that the rule covers without asking you, and you do not see
   them: a rule for SSH covers any command, and one for a service any query, headers and body. No rule can be saved with a call of which a
-  part is not shown to you. A rule never goes beyond what the project is enrolled for, and approves as many calls a day as
+  part is not shown to you. Access and Automatic approvals list each rule by what it lets the launcher do, with Pause and
+  Remove. To use a stopped one again, save it with the next call. A rule never goes beyond what the project is enrolled for, and approves as many calls a day as
   `WARDEN_LAUNCH_MAX_CALLS_PER_DAY` says. After that you are asked.
+
+### Changed
+
+- The field for the end date of an automatic rule says that it takes your local time.
+
+## [0.41.0] - 2026-12-29
+
+**Review launcher projects before upgrading.** Enrolled apps can now ask to call services, run SSH
+commands and sign commits where their project permits it. Each operation needs your approval.
+[Upgrading from 0.40.0](https://github.com/caldrin-dev/warden/blob/v0.41.0/docs/upgrading.md#upgrading-from-0400)
+requires no database migration.
+
+### Added
+
 - A launcher can [call a
-  service](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#calling-a-service) by the name of its API
+  service](https://github.com/caldrin-dev/warden/blob/v0.41.0/docs/launchers.md#calling-a-service) by the name of its API
   secret, if its project has an entry of the kind `api` for the method and the path. You approve each call once, with its
   query, headers and body, and see the address that the broker sends it to. The broker adds the credential and takes it
   out of the answer. If the service cannot be connected to, the launcher is told that nothing was sent. A body that the launcher does not show needs the passkey.
   `stage-catalog --remove` refuses to remove an API secret while such a call with it waits, or is approved and was not sent.
 - A launcher can have the broker [run one command over
-  SSH](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#running-a-command-over-ssh), if its project has an entry of the kind `ssh` for the target
+  SSH](https://github.com/caldrin-dev/warden/blob/v0.41.0/docs/launchers.md#running-a-command-over-ssh), if its project has an entry of the kind `ssh` for the target
   and the user. You approve each command once, with all of it, its input and the address that the broker connects to. The
   broker logs in for this command alone, and the launcher gets its output and its exit status. An input that the launcher
   does not show, or a command that is too long for an approver device, needs the passkey. History has the target, the
   user and the exit code, never the command. An app has 2 commands running at once, and all apps 4. Revoking one that runs
   only closes its connection: it can go on running on the target. The audit entry `proxy_operation` has the new field `exit_status`.
 - A launcher can have the broker [sign one
-  commit](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#signing-a-commit) with the commit signing key
+  commit](https://github.com/caldrin-dev/warden/blob/v0.41.0/docs/launchers.md#signing-a-commit) with the commit signing key
   that agents use too, if its project has an entry of the kind `commit`. You approve each signature once. The page shows
   the message of the commit, set as paragraphs and lists, and its author, and says if it is a merge or if its committer is not the one
   for whom the key signs. The hashes, the dates, the fingerprint of the key and the whole commit are under **Details**. The broker checks that it is one commit, and not what it changes. A signature is
@@ -49,6 +64,15 @@ you have.
   that is not shown needs the passkey, and one in another encoding than UTF-8 is refused. An app has as many
   signatures in 24 hours as `WARDEN_COMMIT_SIGNING_MAX_PER_DAY` says. The new audit entry `launch_commit_signed` has the
   SHA-256 of the commit and the fingerprint of the key, and is written before the launcher gets the signature.
+
+### Changed
+
+- The project page moved to [warden.caldrin.dev](https://warden.caldrin.dev/). The old address redirects to it.
+
+### Fixed
+
+- `warden-server doctor` can check the database with one free PostgreSQL
+  connection when the broker's pool is full.
 
 ## [0.40.0] - 2026-12-29
 

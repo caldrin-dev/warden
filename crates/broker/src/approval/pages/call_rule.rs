@@ -1,6 +1,6 @@
 //! The review of a rule that is saved with the approval of a call of a trusted app: what will go on
-//! without asking, and the call that the same passkey approves, as its own page shows it. The words
-//! are those of [`crate::launcher::words`].
+//! without asking, how far, and until when. The call that the same passkey approves is in the
+//! details, as the owner comes from its own page. The words are those of [`crate::launcher::words`].
 
 use maud::{Html, html};
 use warden_broker_proto::Access;
@@ -11,8 +11,8 @@ use super::{
 };
 use crate::api::launch::AppCall;
 use crate::launcher::words::{
-    NO_RULE_UNSHOWN, RuleNote, approves_now, reach_name, rule_does, rule_lets, rule_limits,
-    rule_note,
+    ALSO_APPROVES, CHOOSE_LATER, END_IS_OVER, FROM_LAUNCHER, NO_RULE_UNSHOWN, RuleNote,
+    UNTIL_REMOVED, approves_now, reach_name, rule_does, rule_lets, rule_limits, rule_note, whose,
 };
 use crate::requests::automatic::{
     CallReach, CallScope, ReachKind, RulePlan, RuleScope, RuleTarget, offered,
@@ -20,6 +20,9 @@ use crate::requests::automatic::{
 use crate::requests::{Destination, PendingView};
 
 const TITLE: &str = "Review automatic approval";
+
+/// Opens a review at the end of what its chosen reach says.
+const CHOSEN: &str = "#chosen";
 
 /// A call that waits, and the rule that its approval would save.
 pub(in crate::approval) struct ForCall<'a> {
@@ -64,53 +67,34 @@ impl<'a> ForCall<'a> {
     /// reach and this end, so another one has a page of its own.
     pub(in crate::approval) fn review(&self, token: &str, digest: &str, input: &str) -> Html {
         let Self { view, rule, .. } = self;
-        let (goal, reach) = (&view.request.goal, self.covers.reach.kind());
+        let permission = &self.covers.permission;
+        let (does, name) = rule_does(permission);
         let content = html! {
-            main.review {
+            main.review.of-call {
                 h1 {
-                    span.prompt { "Let " } em { bdi { (view.agent) } } " "
-                    bdi { (rule_does(&self.covers.permission)) }
+                    span.prompt { "Let " } em { bdi { (view.agent) } } " " bdi { (does) }
+                    @if let Some(name) = name { " " em { bdi { (name) } } }
                     span.prompt { " without asking you?" }
                 }
                 (github_token::sensitive_line(&automatic::named_permissions(std::slice::from_ref(rule))))
-                (note(&rule_note(&self.covers.permission)))
-                section.card.rule-review {
-                    p { (rule_lets(&view.agent, self.covers)) "." }
-                    (call::whose(self.access, goal, reach))
-                    (automatic::duration(rule))
-                    (self.reaches(reach))
-                    details {
-                        summary { "Details" }
-                        @for limit in rule_limits(self.covers) { p.detail { (limit) } }
-                        (automatic::identity(rule))
-                    }
-                }
+                (note(&rule_note(permission)))
                 @if let Some(replaced) = self.replaced {
-                    p { (automatic::replaces(&replaced.target)) }
-                    @if replaced != *rule { (rule_changes::section(replaced, rule, None)) }
+                    p.detail { (automatic::replaces(&replaced.target)) }
                 }
-                section.card.rule-review {
-                    h2 { (approves_now(self.access)) }
-                    (call::in_review(self.access, self.held, goal, reach))
-                    (approve::details_under("Details", view))
-                }
-                details.card.rule-config {
-                    summary { "End date" }
-                    form.rule-form action="" method="get" {
-                        input type="hidden" name="reach" value=(reach.as_str());
-                        (automatic::limits(Some(rule)))
-                        button.btn.ghost type="submit" { "Review new end date" }
-                    }
-                }
-                section.fp {
-                    span.label { "Fingerprint · match with the app" }
-                    code.fingerprint { (view.fingerprint.words()) }
-                }
+                (self.reaches())
+                (self.end())
+                (self.details())
                 div.actions {
-                    button.btn.approve #enable-rule type="button" data-input=(input) data-digest=(digest) {
-                        "Approve and save rule"
+                    section.fp {
+                        span { "Fingerprint · match with the app" }
+                        code.fingerprint { (view.fingerprint.words()) }
                     }
-                    a.btn.ghost href=(format!("/approve/{token}")) { "Back" }
+                    p.detail { (ALSO_APPROVES) }
+                    div.btns {
+                        a.btn.ghost href=(format!("/approve/{token}")) { "Back" }
+                        button.btn.approve #enable-rule type="button" data-input=(input) data-digest=(digest)
+                            aria-label="Approve and save rule with passkey" { "Approve and save rule" }
+                    }
                     p.result #result role="status" {}
                 }
             }
@@ -118,23 +102,84 @@ impl<'a> ForCall<'a> {
         layout(TITLE, Some(Nav::Automatic), true, &content)
     }
 
-    /// How far a rule for this call can reach. Each but the `chosen` one is a link to its own review.
-    fn reaches(&self, chosen: ReachKind) -> Html {
+    /// How far a rule for this call can reach, the narrowest first. Each but the chosen one is a link
+    /// to its own review, and that one says what it covers.
+    fn reaches(&self) -> Html {
+        let chosen = self.covers.reach.kind();
         let until = self.rule.expires_at;
         let until = until.map_or_else(String::new, |end| format!("&expires_at={end}"));
         html! {
-            ul {
+            div.reach role="group" aria-label="Where the rule applies" {
                 @for reach in offered(self.access) {
-                    li {
-                        @if *reach == chosen {
-                            strong aria-current="true" { (reach_name(*reach)) }
-                        } @else {
-                            a.text-link href=(format!("?reach={}{until}", reach.as_str())) {
-                                (reach_name(*reach))
+                    @if *reach == chosen {
+                        div.choice aria-current="true" {
+                            span.radio {}
+                            div {
+                                strong { (reach_name(*reach)) }
+                                p { (rule_lets(&self.view.agent, self.covers)) "." }
+                                (self.named(*reach))
                             }
                         }
+                    } @else {
+                        a.choice href=(format!("?reach={}{until}{CHOSEN}", reach.as_str())) {
+                            span.radio {}
+                            (reach_name(*reach))
+                        }
+                    }
+                    // Where the page opens, so that nothing above it is under the pinned buttons.
+                    @if *reach == chosen { span #chosen {} }
+                }
+            }
+        }
+    }
+
+    /// What the launcher calls the session or the project that the rule is for.
+    fn named(&self, reach: ReachKind) -> Html {
+        html! {
+            @if let Some((what, name)) = whose(self.access, &self.view.request.goal, reach) {
+                p.detail { (what) ": " bdi.said { (name) } " " (FROM_LAUNCHER) }
+            }
+        }
+    }
+
+    /// When the rule ends, and the form for another end. That is a review of its own too.
+    fn end(&self) -> Html {
+        let reach = self.covers.reach.kind().as_str();
+        html! {
+            details.duration {
+                summary {
+                    "Ends "
+                    strong {
+                        @if let Some(end) = self.rule.expires_at { (super::end_date(end)) }
+                        @else { (UNTIL_REMOVED) }
                     }
                 }
+                form.rule-form action=(CHOSEN) method="get" {
+                    input type="hidden" name="reach" value=(reach);
+                    (automatic::limits(Some(self.rule)))
+                    button.btn.ghost type="submit" { "Review new end date" }
+                }
+                @if self.rule.expires_at.is_some() {
+                    a.text-link href=(format!("?reach={reach}{CHOSEN}")) { "No end date" }
+                }
+            }
+        }
+    }
+
+    /// What nobody has to read to decide: what the rule does not cover, what tells it apart, and the
+    /// call that is approved with it.
+    fn details(&self) -> Html {
+        html! {
+            details.disclosure {
+                summary { "Details" }
+                ul { @for limit in rule_limits(self.covers) { li { (limit) } } }
+                (automatic::identity(self.rule))
+                @if let Some(replaced) = self.replaced.filter(|replaced| *replaced != self.rule) {
+                    (rule_changes::section(replaced, self.rule, None))
+                }
+                h2 { (approves_now(self.access)) }
+                (call::in_review(self.access, self.held, &self.view.request.goal))
+                (approve::in_details(self.view))
             }
         }
     }
@@ -181,23 +226,44 @@ fn note(note: &RuleNote) -> Html {
     html! {
         @match note {
             RuleNote::Calm(said) => p.detail { (said) },
-            RuleNote::Warning(said) => p.warning { (said) },
-            RuleNote::Danger(said) => p.danger-note {
-                strong { (icon(14, "2.4", &warning_icon())) span { (said) } }
-            },
+            RuleNote::Warning(what, more) => p.warning.rule-warning { strong { (what) } " " (more) },
+            RuleNote::Danger(what, more) => (danger(what, more)),
+        }
+    }
+}
+
+/// A warning in red: that `what` is so, and what `more` there is to say of it.
+pub(super) fn danger(what: &str, more: &str) -> Html {
+    html! {
+        p.danger-note {
+            strong { (icon(14, "2.4", &warning_icon())) span { (what) } }
+            " " (more)
         }
     }
 }
 
 /// In place of the review, for the call behind `token` of which a part is not shown.
 pub(in crate::approval) fn not_possible(token: &str) -> Html {
+    let back = format!("/approve/{token}");
+    instead("No rule for this call", NO_RULE_UNSHOWN, &back)
+}
+
+/// In place of the review of a rule for the call behind `token` that would have ended already. Back
+/// leads to the review without an end date, of the same `reach`.
+pub(in crate::approval) fn end_is_over(token: &str, reach: Option<ReachKind>) -> Html {
+    let call = format!("/approve/{token}");
+    let review = |reach: ReachKind| format!("{call}/automatic?reach={}{CHOSEN}", reach.as_str());
+    let back = reach.map_or_else(|| call.clone(), review);
+    instead(END_IS_OVER, CHOOSE_LATER, &back)
+}
+
+/// A page that says why there is no review here, with the way `back`.
+fn instead(title: &str, why: &str, back: &str) -> Html {
     let content = html! {
-        main.review {
-            h1 { "No rule for this call" }
-            p { (NO_RULE_UNSHOWN) }
-            div.actions {
-                a.btn.ghost href=(format!("/approve/{token}")) { "Back" }
-            }
+        main.review.of-call {
+            h1 { (title) }
+            p { (why) }
+            div.actions { div.btns { a.btn.ghost href=(back) { "Back" } } }
         }
     };
     layout(TITLE, Some(Nav::Automatic), false, &content)

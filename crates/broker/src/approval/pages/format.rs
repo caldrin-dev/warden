@@ -74,6 +74,18 @@ pub(super) fn ends(not_after: i64, now: i64) -> Html {
     html! { span { "Ends " (date) " " (time) " (in " (far) ")" } }
 }
 
+/// When a rule for a launcher's calls ends, as people write it: `16 Jan 2027, 08:00 UTC` for Unix
+/// seconds `ts`.
+pub(crate) fn end_date(ts: i64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let [year, month, day, hour, minute, _] = utc_fields(ts);
+    let month = usize::try_from(month - 1).ok();
+    let month = month.and_then(|month| MONTHS.get(month)).unwrap_or(&"");
+    format!("{day} {month} {year}, {hour:02}:{minute:02} UTC")
+}
+
 /// `YYYY-MM-DD` and `HH:MM:SS UTC` for Unix seconds `ts`, so a narrow
 /// column can break between them and nowhere else.
 pub(crate) fn utc_parts(ts: i64) -> (String, String) {

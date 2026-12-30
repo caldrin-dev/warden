@@ -14,7 +14,7 @@ machine holds no reusable target SSH key, API token or target password.
 It authenticates with an agent key or an explicitly enrolled
 [trusted device](docs/trusted-devices.md). The exception is a [GitHub token](#github-tokens), which the agent holds for an hour.
 
-The [project page](https://caldrin-dev.github.io/warden/) shows the flow, the
+The [project page](https://warden.caldrin.dev/) shows the flow, the
 use cases and how to start.
 
 <img src="docs/design/mockups/approve-iphone-light.png" alt="The approve page on a phone: the agent, the access with a read-only badge, the goal, the fingerprint, the grant window and the Approve and Deny buttons" width="320">
@@ -57,7 +57,7 @@ approve** reviews the exact permission for that agent and lets you limit each
 future grant and set an end date. In **Access**, revoke a grant to stop it now,
 or remove the rule to stop future approvals too.
 
-**Status: early.** The current release is **0.40.0**. warden has a single
+**Status: early.** The current release is **0.41.0**. warden has a single
 maintainer and has not had an independent security review. Before 1.0,
 expect this to change:
 
@@ -238,7 +238,7 @@ it; follow it for a real setup.
    before deployment.
 
    ```sh
-   gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.40.0 --owner caldrin-dev
+   gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.41.0 --owner caldrin-dev
    ```
 
    [The Compose file](docs/deployment.md#5-run-warden),

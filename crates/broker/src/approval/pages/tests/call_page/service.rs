@@ -135,7 +135,8 @@ fn the_page_of_a_service_call_says_where_it_goes_and_what_is_sent() {
     ] {
         let page = page_of(&view(call)).into_string();
         for said in said.into_iter().chain([
-            "to send one call to status-api for <em><bdi>example/service</bdi></em>",
+            "to send one call to <em><bdi>status-api</bdi></em> for \
+             <em><bdi>example/service</bdi></em>",
             "<strong>Credential</strong><code><bdi>status-api</bdi></code>\
              <strong>Address</strong><code><bdi>https://api.example.com</bdi></code>",
             "<span>Header (from the launcher)</span>",

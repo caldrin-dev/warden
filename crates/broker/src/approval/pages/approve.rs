@@ -12,7 +12,7 @@ use super::{
     stated_fields, trusted_app, window_words,
 };
 use crate::api::launch::{AppCall, Review};
-use crate::requests::automatic::{ENROLL_COMMAND, Eligibility};
+use crate::requests::automatic::{ENROLL_COMMAND, Eligibility, offered};
 use crate::requests::{Destination, LinkHosts, PendingView};
 
 /// Whether this is a release of a commit that is not on the default branch.
@@ -27,7 +27,14 @@ fn is_unmerged(view: &PendingView) -> bool {
 pub(super) fn asks(request: &CreateRequest, view: Option<&PendingView>) -> Html {
     let asks = words::asks(&request.access, view.is_some_and(is_unmerged));
     html! {
-        @for words in asks.before { (words) }
+        (asks.before)
+        @if let Some((to, word)) = asks.to {
+            @match to {
+                words::To::Provider(to) => { (to) }
+                words::To::Named(to) => { em { bdi { (to) } } }
+            }
+            (word)
+        }
         @if let Some(name) = asks.name { em { bdi { (name) } } }
         @for words in asks.after { (words) }
     }
@@ -88,20 +95,16 @@ pub(super) fn technical_details(view: &PendingView) -> Html {
     let heading = of_app.map_or("Technical details", |(access, _)| {
         call::details_heading(access)
     });
-    details_under(heading, view)
+    html! { details.disclosure { summary { (heading) } (in_details(view)) } }
 }
 
-/// [`technical_details`] with another `heading`.
-pub(super) fn details_under(heading: &str, view: &PendingView) -> Html {
-    let of_app = app_call_in(view);
+/// What the details of a request have.
+pub(super) fn in_details(view: &PendingView) -> Html {
     html! {
-        details.disclosure {
-            summary { (heading) }
-            (super::connection_details(&view.request, &view.destination))
-            @if let Some((_, review)) = call_in(view) { (operation_details::details(review)) }
-            @if let Some((access, held)) = of_app { (call::details(access, held, &view.request.goal)) }
-            span.fp-hex { "In hex " code { (view.fingerprint) } }
-        }
+        (super::connection_details(&view.request, &view.destination))
+        @if let Some((_, review)) = call_in(view) { (operation_details::details(review)) }
+        @if let Some((access, held)) = app_call_in(view) { (call::details(access, held, &view.request.goal)) }
+        span.fp-hex { "In hex " code { (view.fingerprint) } }
     }
 }
 
@@ -166,7 +169,7 @@ pub(in crate::approval) fn for_identity(
     // For the call of an app, the script looks whether its names leave room above the panel.
     let unpins = call.is_some_and(|(access, review)| operation_details::unpins(access, review));
     let content = html! {
-        main.split.unpinned[unpins]
+        main.split.unpinned[unpins].whole-names[of_app.is_some()]
             #approval data-target=(view.destination_digest()) data-keep=[choose::keep(view)]
             data-request=(view.id) data-single=[is_single.then_some("yes")] {
             div.col {
@@ -229,7 +232,10 @@ pub(in crate::approval) fn for_identity(
                                 } @else { (reason) }
                             }
                         } @else {
-                            button.btn.ghost #set-up-rule type="button" { "Always approve…" }
+                            // A rule for the calls of an app reaches as far as the owner says, and at
+                            // first no further than it has to.
+                            @let reach = of_app.and_then(|(access, _)| offered(access).first());
+                            button.btn.ghost #set-up-rule type="button" data-reach=[reach.map(|reach| reach.as_str())] { "Always approve…" }
                         }
                     }
                     p.result #result role="status" {}

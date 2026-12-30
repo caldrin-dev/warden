@@ -12,10 +12,17 @@ use crate::launcher::words::{
     APP_REMOVED, NEW_KEY_GETS_NOTHING, REMOVED_APP_GETS_NOTHING, rule_lets,
 };
 use crate::requests::automatic::{
-    BoundKey, CallPermission, ExactDetails, InstallationPermissions, NEW_REQUEST_NEEDED, Rule,
-    RulePlan, RuleScope, RuleTarget, RuleVersion, UnreadableRule,
+    BoundKey, CallPermission, ExactDetails, InstallationPermissions, Rule, RulePlan, RuleScope,
+    RuleTarget, RuleVersion, UnreadableRule,
 };
-use crate::requests::{Destination, LinkedRule, PendingView, is_unusable, over_by};
+use crate::requests::{Destination, LinkedRule, PendingView, over_by};
+
+mod call_card;
+mod cards;
+use cards::cards;
+#[cfg(test)]
+pub(in crate::approval) use cards::saved;
+pub(in crate::approval) use cards::{saved_rules, with_device_reads};
 
 /// The link to the version of the rule behind a decision.
 pub(super) fn version_link(linked: &LinkedRule) -> Html {
@@ -252,121 +259,6 @@ fn picker(installation: bool) -> Html {
                 div.picker-line.picker-foot {
                     strong.picker-count aria-live="polite" { "0 selected" }
                     button.btn.approve.picker-review type="submit" disabled { "Review rule" }
-                }
-            }
-        }
-    }
-}
-
-/// [`saved_rules`] of rules that can all be read, for page fixtures.
-#[cfg(test)]
-pub(in crate::approval) fn saved(rules: &[Rule], now: i64) -> Html {
-    saved_rules(rules, &[], now)
-}
-
-/// The saved rules as the Access page lists them.
-pub(in crate::approval) fn saved_rules(
-    rules: &[Rule],
-    unreadable: &[UnreadableRule],
-    now: i64,
-) -> Html {
-    // As on the page that would change them.
-    let changeable = !is_unusable(now) && unreadable.is_empty();
-    html! {
-        @if rules.is_empty() && unreadable.is_empty() {
-            p.detail { "No saved rules." }
-        } @else {
-            (cards(rules, changeable, now))
-            @for rule in unreadable { (super::unreadable::rule(rule)) }
-            p.detail { "Revoking a grant leaves its rule in place." }
-        }
-        a.btn.ghost href="/automatic" { "Manage automatic approvals" }
-    }
-}
-
-pub(in crate::approval) fn with_device_reads(
-    saved: &Html,
-    reads: &[(String, Option<(String, String)>)],
-) -> Html {
-    html! {
-        (saved)
-        @if !reads.is_empty() {
-            h2 { "Operator-approved GETs" }
-            p.detail { "These exact URLs are set on the broker. Removing a saved rule leaves them in place." }
-            @for (agent, read) in reads {
-                section.card {
-                    @if let Some((secret, url)) = read {
-                        strong { bdi { (agent) } " · " bdi { (secret) } }
-                        p { "GET " code { bdi { (url) } } }
-                    } @else {
-                        span.chip { "Unreadable" }
-                        strong { bdi { (agent) } }
-                        p.detail { "This entry cannot be read, so it allows nothing." }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The rules, each with a way to end it and, if `changeable`, to change or enable it.
-fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
-    html! {
-        @for rule in rules {
-            // Over only by a usable clock: until then the rule can still be paused.
-            @let enabled = in_force(rule.state == "enabled", &rule.scope, now);
-            section.card.rule-card {
-                @if rule.key == BoundKey::Revoked {
-                    span.chip { (without_its_key(&rule.scope.target).0) }
-                } @else if !enabled {
-                    span.chip {
-                        @match rule.state.as_str() {
-                            "paused" => "Paused",
-                            "enabled" => "Expired",
-                            _ => "Needs review",
-                        }
-                    }
-                }
-                @if rule.asked_ahead { span.chip { "Asked ahead" } }
-                @let earlier = rule.scope.target.has_earlier_reach() && rule.key != BoundKey::Revoked;
-                (permission(&rule.scope))
-                (duration(&rule.scope))
-                @if earlier { p.detail { "Saved before rules could cover every permission of the GitHub App. Other requests wait for you until you review this rule and save it again." } }
-                (key_note(&rule.scope, rule.key, enabled))
-                @if enabled && matches!(rule.scope.target, RuleTarget::Installation { .. }) {
-                    button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/pause", rule.id)) { "Turn off and revoke" }
-                }
-                @if rule.needs_new_request() { p.detail { (NEW_REQUEST_NEEDED) } }
-                div.btns {
-                    @if changeable && rule.key != BoundKey::Revoked && !rule.needs_new_request() && !matches!(rule.scope.target, RuleTarget::Installation {file_owner: Some(_), ..}) {
-                        a.btn.ghost href=(format!("/automatic?edit={}", rule.id)) {
-                            @if !enabled { "Review and enable" } @else if earlier { "Review wider access" } @else { "Edit rule" }
-                        }
-                    } @else if changeable && earlier {
-                        // The entry of the configuration file, first on that page, leads to its review.
-                        a.btn.ghost href="/automatic" { "Review wider access" }
-                    }
-                    button.btn.deny type="button" data-remove-rule=(rule.id) { "Remove rule" }
-                }
-                details {
-                    summary { "Rule details" }
-                    (identity(&rule.scope))
-                    a.btn.ghost href=(format!("/history?rule={}", rule.id)) { "View history" }
-                    @if enabled && !matches!(rule.scope.target, RuleTarget::Installation { .. }) {
-                        button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/pause", rule.id)) {
-                            "Pause rule and revoke"
-                        }
-                    }
-                }
-                dialog.rule-confirm data-rule=(rule.id) aria-labelledby=(format!("remove-{}", rule.id)) {
-                    h2 id=(format!("remove-{}", rule.id)) { "Remove this rule?" }
-                    (permission(&rule.scope))
-                    p { (super::rule_ending::before(Some(&rule.scope.target), &rule.scope.key_fingerprint)) }
-                    button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/delete", rule.id)) {
-                        "Remove rule and revoke access"
-                    }
-                    form method="dialog" { button.btn.ghost { "Cancel" } }
-                    p.result role="status" {}
                 }
             }
         }
@@ -618,7 +510,7 @@ pub(super) fn limits(scope: Option<&RuleScope>) -> Html {
                 autocapitalize="off" autocomplete="off" aria-describedby="rule-cap-range";
             p.detail #rule-cap-range { "Use 1m to 365d, e.g. 2h30m." }
         }
-        label.label for="rule-end" { "End date (optional)" }
+        label.label for="rule-end" { "End date, in your local time (optional)" }
         input #rule-end type="datetime-local" data-end=[expires_at];
         input type="hidden" name="expires_at" disabled;
     }

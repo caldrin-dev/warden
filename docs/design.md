@@ -1,7 +1,7 @@
 # warden — design
 
 This document records the intent and design of warden. It describes the full
-v1 design. The current release (0.40.0) implements the SSH certificate mode
+v1 design. The current release (0.41.0) implements the SSH certificate mode
 (§8.1), the SSH relay mode (§8.2) and the HTTP proxy mode (§8.3), and also signs
 commits through the broker, which the
 [threat model](threat-model.md#commit-signing) describes. It also mints
@@ -876,7 +876,8 @@ script and stylesheet other than `/static/warden.js` and `/static/warden.css`.
 set, serves the pages on `127.0.0.1` and captures each at 320x568, 390x844,
 466x678, 678x466, 626x890, 890x626 and 1280x800, light and dark, with
 Playwright's Chromium headless shell (via uv). Screenshots are captured at viewport height (what
-is on screen without scrolling) and land in `<out-dir>/warden-pages/shots`
+is on screen without scrolling), and those of a launcher's rule also after a press, such as with
+Details or a confirmation open (`<page>+<state>-…`). They land in `<out-dir>/warden-pages/shots`
 (the script deletes and recreates only that subdirectory); keep `<out-dir>`
 outside the repository, as screenshots are never committed.
 

@@ -233,7 +233,8 @@ fn unusable_client_report(error: &anyhow::Error) -> Report {
         "connect",
         // With its causes: a `reqwest::Error` alone says only "builder error".
         format!("The client for 1Password Connect cannot be built: {error:#}."),
-        "Fix the TLS configuration of this host and run doctor again.",
+        "Check the client TLS configuration and catalog revision. For a catalog database \
+         failure, check PostgreSQL access and the role, database and server connection limits.",
     );
     nothing_else_checked(
         failed,

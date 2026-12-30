@@ -422,8 +422,10 @@ device too, or revoke the call on **Access**.
 ### Always approving a kind of call
 
 **Always approve…** saves an automatic approval rule with the approval of a call: warden then approves the calls that
-the rule covers without asking you, each one once. The review asks whether you want that, says what you will not see, and
-shows the call that you approve with it. Only your passkey saves such a rule. An approver device cannot.
+the rule covers without asking you, each one once. The review asks whether you want that and says what you will not see.
+You choose there [how far the rule reaches](#how-far-a-rule-reaches), with **This session** chosen at first, and whether it
+has an end date. The passkey approves the call that is waiting too. That call, and what the rule does not cover, are under **Details**. Only your passkey
+saves such a rule. An approver device cannot.
 
 **Under a rule nobody sees the calls.** Warden rings nobody and shows no page. Of what was sent it keeps the digest, and
 the line that Access and History have for any call: never a query, a header, a body, a command or a commit. So save a
@@ -438,7 +440,7 @@ rule only for what the launcher may do unseen:
 | A command over SSH | **Any command, with any input**, as one user on one target. It can do all that this user can do there. The review marks it in red. |
 | Signing commits | **Any commit**: any author, message and content. The signature is valid in any repository. |
 
-You choose how far the rule reaches:
+#### How far a rule reaches
 
 | Reach | Whose calls |
 |---|---|
@@ -463,6 +465,14 @@ withdrawn, such a call is refused, with or without a rule.
 **No rule can be saved with a call that you cannot see in full.** If the launcher gave a body, an input or a commit only
 by its size and SHA-256, the page says so in the place of the button. You can still approve that one call.
 
+#### Pausing and removing a rule
+
+**Access** and **Automatic approvals** list the rule by what it lets the app do, where, and until when, with **Pause** and
+**Remove**. It has the name of the session or the project only while a launch of it goes on, as the launcher gives that
+name and the rule goes by the ID. A rule for a repository names its project too, as it holds in that project only. You
+cannot turn a stopped rule on again there: choose **Always approve…** on the next such call from the same session,
+project or repository, and choose the same reach. Another reach saves another rule, and the stopped one stays off.
+
 What stops a rule:
 
 - You pause or remove it on **Automatic approvals**, or it reaches its end date. What it approved and was not used ends
@@ -471,8 +481,8 @@ What stops a rule:
   The rule then needs review.
 - You remove the app. An app that you trust later under the same name gets nothing from the rule.
 
-A rule that needs review approves nothing. To have it again, choose **Always approve…** on the next call that
-warden asks you about: that replaces it. You cannot edit such a rule.
+A rule that needs review approves nothing. To have it again, choose **Always approve…** on the next such call from the
+same session, project or repository, and choose the same reach: that replaces it. You cannot edit such a rule.
 
 What does **not** stop a rule:
 
