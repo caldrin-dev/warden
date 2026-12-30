@@ -378,7 +378,10 @@ fn the_page_says_what_is_approved_unseen() {
         "You will not see a release before it is made",
         "Only commits on the default branch",
         "id=\"release-count\"",
-        "type=\"number\" min=\"1\" max=\"20\" required value=\"2\"",
+        // A browser must not fill in another number than the page says.
+        "type=\"number\" min=\"1\" max=\"20\" required value=\"2\" autocomplete=\"off\" \
+         aria-describedby=\"release-range\">",
+        "<p class=\"detail\" id=\"release-range\">From 1 to 20.</p>",
         "Without asking you for",
         "The rule ends this long after you approve.",
         "aria-label=\"Approve with passkey\"",

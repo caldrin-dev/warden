@@ -244,12 +244,17 @@
     // Only the page of a permission for the next releases has a number of them.
     const releases = document.getElementById('release-count');
     const controls = [approve, deny, duration, setupRule, releases, ...presets];
-    releases?.addEventListener('input', () => {
-      if (!releases.checkValidity()) return;
+    /** Has the first line of the request say the number in the field, unless that is no number of
+     *  releases. */
+    const sayReleases = () => {
+      if (!releases?.checkValidity()) return;
       const count = releases.valueAsNumber;
       approval.querySelector('.release-words').textContent =
         count === 1 ? 'The next release' : `The next ${count} releases`;
-    });
+    };
+    releases?.addEventListener('input', sayReleases);
+    // A browser may have filled in what the field held before, which is no input.
+    sayReleases();
     if (duration) {
       wirePresets(presets, duration);
       duration.addEventListener('input', () => {
@@ -289,6 +294,12 @@
       approval.querySelector('.receipt-row')?.remove();
       approval.querySelector('.app-standing')?.remove();
       approval.querySelector('.call-length')?.remove();
+      // The first line keeps the number: the one approved, or else the one asked for.
+      if (releases && !approved) {
+        releases.value = releases.defaultValue;
+        sayReleases();
+      }
+      releases?.closest('.release-number').remove();
       return status;
     };
 

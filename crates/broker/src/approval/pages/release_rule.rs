@@ -97,13 +97,18 @@ pub(super) fn replaced(rule: Option<&Rule>) -> Html {
     }
 }
 
-/// The number of releases, which the owner can change.
+/// The number of releases, which the owner can change. The script takes this away once nothing is
+/// left to decide.
 pub(super) fn count_field(asked: ReleaseCount) -> Html {
     let (min, max) = (ReleaseCount::MIN.get(), ReleaseCount::MAX.get());
     html! {
-        div.window-field {
-            label.label for="release-count" { "Releases" }
-            input #release-count type="number" min=(min) max=(max) required value=(asked.get());
+        div.release-number {
+            div.window-field {
+                label.label for="release-count" { "Releases" }
+                input #release-count type="number" min=(min) max=(max) required value=(asked.get())
+                    autocomplete="off" aria-describedby="release-range";
+            }
+            p.detail #release-range { "From " (min) " to " (max) "." }
         }
     }
 }
