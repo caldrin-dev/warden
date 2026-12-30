@@ -183,7 +183,7 @@ fn a_review_lists_an_end_that_differs_by_seconds() {
             scope.expires_at = Some(at);
             scope
         };
-        let changed = rule_changes::section(&ending(was), &ending(is), None).into_string();
+        let changed = rule_changes::section(&ending(was), &ending(is), None, None).into_string();
         changed.contains("<bdi>End</bdi>")
     };
     assert!(listed(1_800_000_000, 1_800_000_030));

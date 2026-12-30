@@ -29,7 +29,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             access(&[], &[], &LinkHosts::default(), NOW, 0, &saved),
         ),
         ("automatic-release-edit", edit_form(&saved_rule())),
-        ("automatic-release-review", edit_review(3)),
+        ("automatic-release-review", edit_review(1, 3)),
     ]
 }
 
@@ -38,9 +38,11 @@ fn edit_form(rule: &Rule) -> Html {
     automatic::page(&[], &[], Some(rule), NOW, None)
 }
 
-/// The review of an edit of [`saved_rule`] that approves `count` more releases.
-fn edit_review(count: u8) -> Html {
-    let rule = saved_rule();
+/// The review of an edit of [`saved_rule`], which gave `given` of its releases, that approves
+/// `count` more.
+fn edit_review(given: i64, count: u8) -> Html {
+    let mut rule = saved_rule();
+    rule.releases_given = given;
     let mut plan = page_fixture().1;
     let mut scope = rule.scope.clone();
     scope.target = RuleTarget::Releases(releases_example(count));
@@ -78,10 +80,36 @@ fn the_form_asks_for_a_number_and_an_end() {
     assert!(form(3).contains("required value=\"1\">"));
 }
 
-/// The number can stay the same and still give a release more.
+/// The number approved can stay the same and still give a release more, or change and give none.
+#[test]
+fn the_review_of_an_edit_compares_what_is_left() {
+    for (given, count, change) in [
+        (1, 3, Some(("2", "3"))),
+        (3, 3, Some(("0", "3"))),
+        (1, 2, None),
+    ] {
+        let page = edit_review(given, count).into_string();
+        let row = change.map(|(old, new)| {
+            format!(
+                "<p class=\"detail\"><bdi>Releases left</bdi></p><p>From <code><bdi>{old}</bdi>\
+                 </code> to <code><bdi>{new}</bdi></code></p>"
+            )
+        });
+        match row {
+            Some(row) => assert!(page.contains(&row), "{row}: {page}"),
+            None => assert!(!page.contains("From <code>"), "{page}"),
+        }
+        assert_eq!(
+            page.contains("Nothing changed."),
+            change.is_none(),
+            "{given} {count}: {page}"
+        );
+    }
+}
+
 #[test]
 fn the_review_of_an_edit_says_what_was_left_and_what_ends() {
-    let page = edit_review(3).into_string();
+    let page = edit_review(1, 3).into_string();
     for said in [
         "The next 3 releases",
         "Releases left on the saved rule: 2. The new number counts from now on.",
@@ -164,7 +192,8 @@ fn a_list_says_how_many_releases_the_rule_is_for() {
     assert!(said.contains("can make 1 release of "), "{said}");
 }
 
-/// The section that compares the saved rule with what `change` makes of it.
+/// The section that compares the saved rule, before it gave a release, with what `change` makes of
+/// it.
 fn changed(change: impl FnOnce(&mut ReleasesScope)) -> String {
     let old = saved_rule().scope;
     let mut target = releases_example(3);
@@ -180,7 +209,7 @@ fn changed(change: impl FnOnce(&mut ReleasesScope)) -> String {
             app_id: "987654".to_owned(),
         },
     };
-    rule_changes::section(&old, &new, Some(&current)).into_string()
+    rule_changes::section(&old, &new, Some(&current), Some(3)).into_string()
 }
 
 #[test]
@@ -192,7 +221,7 @@ fn a_new_version_lists_what_changed() {
     assert!(changed(|_| {}).contains("Nothing changed."));
 
     let count = changed(|new| new.count = 5.try_into().unwrap());
-    assert!(count.contains("<bdi>Releases</bdi>"), "{count}");
+    assert!(count.contains("<bdi>Releases left</bdi>"), "{count}");
     assert!(!count.contains(ELSE) && !count.contains(COMPARE), "{count}");
 
     // The number is not in the digest, so it does not explain another one.

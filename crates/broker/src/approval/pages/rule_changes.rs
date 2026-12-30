@@ -44,9 +44,14 @@ impl Changes {
 }
 
 /// The section of the review that compares `old`, the saved rule, with `new`, which leads
-/// to `current` now.
-pub(super) fn section(old: &RuleScope, new: &RuleScope, current: Option<&CurrentSettings>) -> Html {
-    let changes = between(old, new);
+/// to `current` now. `left` is how many releases a saved rule for releases can still approve.
+pub(super) fn section(
+    old: &RuleScope,
+    new: &RuleScope,
+    current: Option<&CurrentSettings>,
+    left: Option<u8>,
+) -> Html {
+    let changes = between(old, new, left);
     let unread = matches!(current, Some(CurrentSettings::NotRead));
     html! {
         section.card.rule-review {
@@ -136,7 +141,7 @@ fn settings(current: &CurrentSettings) -> Vec<(&'static str, Vec<String>)> {
     }
 }
 
-fn between(old_scope: &RuleScope, new_scope: &RuleScope) -> Changes {
+fn between(old_scope: &RuleScope, new_scope: &RuleScope, left: Option<u8>) -> Changes {
     let mut changes = Changes::default();
     changes.compare(
         "Identity",
@@ -146,7 +151,9 @@ fn between(old_scope: &RuleScope, new_scope: &RuleScope) -> Changes {
     match (&old_scope.target, &new_scope.target) {
         (RuleTarget::Exact(old), RuleTarget::Exact(new)) => exact(&mut changes, old, new),
         (RuleTarget::Github(old), RuleTarget::Github(new)) => github(&mut changes, old, new),
-        (RuleTarget::Releases(old), RuleTarget::Releases(new)) => releases(&mut changes, old, new),
+        (RuleTarget::Releases(old), RuleTarget::Releases(new)) => {
+            releases(&mut changes, old, new, left);
+        }
         (RuleTarget::Call(old), RuleTarget::Call(new)) => {
             if old.destination != new.destination {
                 let elsewhere = "Where these calls go, or by which credential, changed.";
@@ -313,8 +320,10 @@ fn exact(changes: &mut Changes, old: &ExactScope, new: &ExactScope) {
     changes.compare("Limit on this secret", limit(old), limit(new));
 }
 
-fn releases(changes: &mut Changes, old: &ReleasesScope, new: &ReleasesScope) {
-    changes.compare("Releases", old.count.to_string(), new.count.to_string());
+fn releases(changes: &mut Changes, old: &ReleasesScope, new: &ReleasesScope, left: Option<u8>) {
+    // The new number counts from now on, so the old one is what is left and not what was approved.
+    let left = left.map_or_else(|| "not known".to_owned(), |left| left.to_string());
+    changes.compare("Releases left", left, new.count.to_string());
     // What follows is in the digest, and the number is not.
     let before = changes.values.len();
     changes.compare("Signing key", &old.key_fingerprint, &new.key_fingerprint);

@@ -176,7 +176,7 @@ impl<'a> ForCall<'a> {
                 ul { @for limit in rule_limits(self.covers) { li { (limit) } } }
                 (automatic::identity(self.rule))
                 @if let Some(replaced) = self.replaced.filter(|replaced| *replaced != self.rule) {
-                    (rule_changes::section(replaced, self.rule, None))
+                    (rule_changes::section(replaced, self.rule, None, None))
                 }
                 h2 { (approves_now(self.access)) }
                 (call::in_review(self.access, self.held, &self.view.request.goal))

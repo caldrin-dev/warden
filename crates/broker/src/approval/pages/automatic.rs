@@ -297,7 +297,7 @@ pub(in crate::approval) fn review(
                     p { "Releases left on the saved rule: " (left) ". The new number counts from now on." }
                     (release_rule::ends_grants())
                 }
-                @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current())) }
+                @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current(), plan.replaced_left())) }
             }
             @if plan.scopes.iter().any(|scope| scope.target.limits_each_grant() && scope.longest_grant() > Window::H1) {
                 p.warning { "Each automatic approval lasts longer than an hour." }
@@ -407,7 +407,7 @@ pub(super) fn in_set(plan: &RulePlan, window: Window) -> Html {
                 | RuleTarget::Call(_)
                 | RuleTarget::Releases(_) => p { (replaces(&replaced.target)) },
             }
-            @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current())) }
+            @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current(), plan.replaced_left())) }
         }
     }
 }
