@@ -43,8 +43,11 @@ the database's administrators can change it, shows such a change, and only if so
 compares them. warden does not. Compare them before service resumes after a restore
 ([the steps](deployment.md#restoring-an-older-backup)).
 
-**One broker runs per deployment**, because a session of the database holds a lock. A broker
+**One broker serves per deployment**, because a session of the database holds a lock. A broker
 that loses that session ends within about 4 s, and the next one waits 5 s before it serves.
+A [standby](deployment.md#staging-a-replacement) has the same secrets and must be trusted
+as a broker. It exposes only a local readiness result before promotion. The scheduler's
+role file gates startup, never replaces the lock, and does not revoke a running broker.
 Two cases are not covered:
 
 - **A failover that leaves the old primary running.** A broker that still reaches it keeps its

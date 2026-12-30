@@ -61,7 +61,35 @@ impl BrokerLease {
     /// # Errors
     /// Another broker runs, or the session was lost meanwhile.
     pub async fn claim(pool: &PgPool, lost: impl FnOnce() + Send + 'static) -> Result<Self> {
-        let mut session = take_lock(pool).await?;
+        Self::monitor(take_lock(pool).await?, lost).await
+    }
+
+    /// Wait in PostgreSQL for the outgoing broker's session to close on promotion.
+    /// The same loss and settlement rules apply as for [`Self::claim`].
+    ///
+    /// # Errors
+    /// The session cannot identify this deployment or cannot acquire and keep the lock.
+    pub async fn handover(pool: &PgPool, lost: impl FnOnce() + Send + 'static) -> Result<Self> {
+        let mut session = pool.acquire().await?.detach();
+        // Bounded even for a pool without a statement timeout. Detaching keeps
+        // the session settings and advisory lock out of the pool.
+        sqlx::query("SET lock_timeout = '25s'")
+            .execute(&mut session)
+            .await?;
+        sqlx::query(
+            "SELECT pg_advisory_lock(hashtextextended(current_schema(), 1)) \
+             WHERE to_regclass('broker_identity') IS NOT NULL",
+        )
+        .fetch_one(&mut session)
+        .await
+        .context("waiting for the outgoing broker of this deployment")?;
+        Self::monitor(session, lost).await
+    }
+
+    async fn monitor(
+        mut session: PgConnection,
+        lost: impl FnOnce() + Send + 'static,
+    ) -> Result<Self> {
         let held_at = settle(&mut session).await?;
         Ok(Self {
             monitor: tokio::spawn(async move {

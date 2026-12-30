@@ -20,6 +20,9 @@ you have.
 
 ### Added
 
+- A scheduler can [stage a replacement broker](https://github.com/caldrin-dev/warden/blob/v0.42.0/docs/deployment.md#staging-a-replacement)
+  and check its database and Connect access before stopping the serving broker. This requires
+  compatible versions and cannot be used for the stopped upgrade above.
 - A launcher that runs with nobody at the screen can say that you are [never
   asked](https://github.com/caldrin-dev/warden/blob/v0.42.0/docs/launchers.md#calls-that-never-ask-you): with
   `"without_rule":"refuse"` a call that no rule of yours approves is refused at once, with the reason `no_rule`. It can
