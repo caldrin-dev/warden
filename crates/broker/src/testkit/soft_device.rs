@@ -219,7 +219,7 @@ impl TestBroker {
         &self,
         device: &Id,
         request: &Id,
-        window: DecidedWindow,
+        (window, scope): (DecidedWindow, DecisionScope),
         display_sha256: [u8; 32],
     ) -> Value {
         let state = self.state();
@@ -238,7 +238,7 @@ impl TestBroker {
             request: view.id,
             request_expires_at: view.expires_at,
             window,
-            scope: DecisionScope::Once,
+            scope,
             display_sha256,
             fingerprint: view.fingerprint.clone(),
         };

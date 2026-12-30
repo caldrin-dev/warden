@@ -24,7 +24,7 @@ use crate::requests::automatic::{
 const REACHES: [&str; 4] = ["session", "repository", "project", "all_sessions"];
 
 /// The plan of a rule for the call of `view` that reaches as far as `reach`.
-fn plan(view: &PendingView, reach: &str) -> RulePlan {
+pub(super) fn plan(view: &PendingView, reach: &str) -> RulePlan {
     let Access::Call(access) = &view.request.access else {
         panic!("not a call");
     };
@@ -105,7 +105,7 @@ fn restart() -> Call {
 }
 
 /// A call of each kind, in the order of its permission.
-fn calls() -> Vec<(&'static str, Call)> {
+pub(super) fn calls() -> Vec<(&'static str, Call)> {
     let [_, send, _] = service::calls();
     let [sign, ..] = commit::calls();
     vec![

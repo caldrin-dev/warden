@@ -424,8 +424,14 @@ device too, or revoke the call on **Access**.
 **Always approve…** saves an automatic approval rule with the approval of a call: warden then approves the calls that
 the rule covers without asking you, each one once. The review asks whether you want that and says what you will not see.
 You choose there [how far the rule reaches](#how-far-a-rule-reaches), with **This session** chosen at first, and whether it
-has an end date. The passkey approves the call that is waiting too. That call, and what the rule does not cover, are under **Details**. Only your passkey
-saves such a rule. An approver device cannot.
+has an end date. The passkey approves the call that is waiting too. That call, and what the rule does not cover, are under **Details**.
+
+**An approver device can save such a rule too**, in the same signed decision that approves the call, with the reach
+[this session, this repository or this project](approver-devices.md#saving-a-rule-with-an-approval). It cannot save one
+for all sessions: only the passkey can. A rule saved from a device has no end until you remove it. warden tells you
+once, with [a notification](notifications.md), and the rule shows on **Access** and **Automatic approvals** like any
+other. A device is offered no rule that [shares a call](approver-devices.md#rules-that-share-a-call) with one that you
+paused or that needs review, whatever call is waiting.
 
 **Under a rule nobody sees the calls.** Warden rings nobody and shows no page. Of what was sent it keeps the digest, and
 the line that Access and History have for any call: never a query, a header, a body, a command or a commit. So save a
@@ -488,8 +494,9 @@ What does **not** stop a rule:
 
 - **The end of the role `launcher` only suspends it.** If you approve the role again for the same key, the rule covers
   calls again. Remove the rule, or the app, if you do not want that.
-- **Removing the passkey that saved it.** That ends the calls that you approved with this passkey, and no rule. After a
-  passkey or a phone was lost, look through **Automatic approvals** and remove what you did not save.
+- **Removing the passkey or the approver device that saved it.** That ends the calls that you approved with it and that
+  were not sent, and no rule. After a passkey or a phone was lost, pause the rules that you did not save, remove the passkey or the phone,
+  then look through **Automatic approvals** once more: until then it could save others. **Approver devices** lists the rules that each device saved and that still approve.
 
 A rule approves 100000 calls a UTC day (`WARDEN_LAUNCH_MAX_CALLS_PER_DAY`). When they are used up, you are asked about each
 further call until 00:00 UTC, and are told so once that day. The [other limits](#asking-for-a-call) hold too.

@@ -21,6 +21,7 @@ use super::{
 };
 use crate::AppState;
 use crate::api::launch::AppCall;
+use crate::launcher::words::SAVED_TOO;
 use crate::requests::automatic::{
     Eligibility, REVIEWED_RULE_CHANGED, ReachKind, Rule, RuleInput, RuleList, RulePlan,
 };
@@ -645,7 +646,7 @@ async fn approve_app_call(
         .approve_call(state, of, held, access, assertion.into(), rules)
         .await;
     match approved {
-        Ok(()) => done("Approved, and the rule is saved."),
+        Ok(_) => done(SAVED_TOO),
         Err(e) => not_approved(state, link, view.expires_at, e)
             .await
             .into_response(),

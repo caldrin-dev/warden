@@ -15,7 +15,8 @@ use super::StatusCode;
 use super::git::cut::ends_in_error;
 use super::git::{ADVERTISE, Held, START, answers, fetch, fetcher, fetching, started};
 use super::github::{
-    ISSUES, REPOSITORY, approve, at_github, hand_over, issue, launcher, may, mints, told, use_call,
+    ISSUES, REPOSITORY, approve, at_github, comment, hand_over, issue, launcher, may, mints, told,
+    use_call,
 };
 use super::launches::{OTHER_PROJECT, PROJECT, refused};
 use super::push::{is_not_enrolled, listing, may_push, pack, pusher, pushing};
@@ -41,7 +42,7 @@ const DAY: i64 = 86_400;
 pub(super) const LIMIT: i32 = 100_000;
 
 /// What becomes of `asked`. If it waits, the owner was rung for it.
-async fn ask(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> Decided {
+pub(super) async fn ask(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> Decided {
     let before = broker.capture.rung().len();
     let answer = launch
         .post(broker, "/v1/launch/create", &json!(asked))
@@ -110,7 +111,7 @@ fn saving(name: &str, link: &str, reach: &str, expires_at: Option<i64>) -> Value
 
 /// As [`always`], for a rule that ends at `expires_at`. Returns the operation, which the owner
 /// approved.
-async fn always_until(
+pub(super) async fn always_until(
     broker: &TestBroker,
     launch: &TestLaunch,
     asked: &CreateCall,

@@ -212,7 +212,12 @@ fn payload(command: &str, stdin: &str) -> Vec<u8> {
 }
 
 /// The call that runs `command` with `stdin` as `user`, and its bytes.
-fn running(launch: &TestLaunch, user: &str, command: &str, stdin: &str) -> (CreateCall, Vec<u8>) {
+pub(super) fn running(
+    launch: &TestLaunch,
+    user: &str,
+    command: &str,
+    stdin: &str,
+) -> (CreateCall, Vec<u8>) {
     let bytes = payload(command, stdin);
     let asked = json!({
         "generation": launch.generation, "nonce": Id::random(), "repository": REPOSITORY,

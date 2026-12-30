@@ -57,8 +57,9 @@ asks for access under its Tailscale identity.
   names them. `none` may follow windows in the list, so `15m,none` is valid.
 - An approver device compares windows as text, never by their length, and need not check the
   order of a list.
-- The only scope is `once`: the decision is for this request only. The only `decision` is
-  `approve`.
+- A scope is `once`, `session`, `repository` or `project`, listed in this order. `once` is for this
+  request only. The others also [save a rule](#saving-a-rule-with-an-approval), and only a launcher's
+  call offers them. The only `decision` is `approve`.
 - `outcome` is `approved` or `refused`. `rule` and `until` are `none` when there is none.
 
 ## What the values mean
@@ -141,6 +142,7 @@ change with any version.
 | `the agent gets back` | What the agent reads of the answer to a call. |
 | `detail` | Anything else that matters to the decision. |
 | `for` | How long, or how often, the asker wants the access. |
+| `allow for this session`, `allow for this repository`, `allow for this project` | Of a launcher's call only: what the [rule](#saving-a-rule-with-an-approval) of that scope lets the app do, in warden's words. |
 | `reason`, `session`, `link`, `job`, `name`, `log`, `call`, `effects`, `sends`, `working directory`, each followed by ` (from the agent)` | What the agent wrote, or a sentence around it. `sends` has a line for each header and for the body of a call. |
 | `call` or `command`, `session`, `project`, `old commit`, `new commit`, `header`, `pack`, `body` or `input`, in this order, each followed by ` (from the launcher)` | What the [launcher](launchers.md#deciding-a-call) wrote in a call of its own. `header` has a line for each header of a call to a service. `command` has all of a command over SSH, and `input` what it reads. |
 | `message`, `author`, `committer`, `session`, `project`, `tree`, `parent`, `author date`, `committer date`, `encoding`, `mergetag`, `commit`, in this order, each followed by ` (from the launcher)` | A signature on a commit. `message` has a line for each line of the message that is not blank, and an item of a list begins with `- `. `committer` is there only if it is not the author, `parent` once for each, and the two after the dates only if the commit has them. `commit` has all of the commit object, with its line feeds as `\u{a}`. |
@@ -169,7 +171,7 @@ change with any version.
   namespace, HTTP methods or a path prefix. Where the broker's own sentence is about something that the
   agent named freely, such as a job, it says `(named below)`.
 - **A launcher's call** has the labels that end in ` (from the launcher)` instead, and no line that the launcher
-  wrote has another. `title`, `can`, `access`, `permissions`, `credential`, `address`, `signing key`, `detail` and `for` are the broker's. `for` is `One call`,
+  wrote has another. `title`, `can`, `access`, `permissions`, `credential`, `address`, `signing key`, `detail`, `for` and the `allow for …` lines are the broker's. `for` is `One call`,
   `One command` for a command over SSH, or `One signature` for a commit. A body
   of a call of GitHub is shown as the JSON that the broker wrote when it read the call, so its backslashes stay as they
   are. That of a call to a service is shown as the launcher wrote it, with a backslash as in every other value,
@@ -194,6 +196,77 @@ change with any version.
   changes. For GitHub tokens it also changes with the grants of the agent that approving would end.
   It does not name the agent's other grants, which approving leaves as they are.
 
+## Saving a rule with an approval
+
+With its approval of a launcher's call, an approver device can save an [automatic approval
+rule](launchers.md#always-approving-a-kind-of-call): warden then approves the calls that the rule
+covers without asking. The statement's `scopes` lists what the owner can choose.
+
+| Scope | Line in the text | What it saves |
+|---|---|---|
+| `once` | none | Nothing. The call is approved once. |
+| `session` | `allow for this session` | A rule for the calls of this session of the project, for this repository. |
+| `repository` | `allow for this repository` | A rule for the calls of any session of the project, for this repository. |
+| `project` | `allow for this project` | A rule for the calls of any session of the project, for any repository. |
+
+The line says in words what the rule lets the app do, that it has no end until it is removed, and
+what goes unseen under it. When a rule for the same calls is on already, the line also says that the
+new one replaces it. **Show every line, offer the owner the scopes of the statement, and sign the one
+that the owner chose.** Do not choose a scope for the owner, and do not write your own words for one.
+[How far a rule reaches](launchers.md#how-far-a-rule-reaches) has more on each.
+
+A device is never offered:
+
+- **All sessions** of the app. Only the passkey saves such a rule, on the approval page.
+- **A rule that could approve a call which a stopped rule of the app is for.** A stopped rule is one that
+  is paused or needs review, also after its end date. Each scope is compared by itself with all of
+  them, by [what the two rules have in common](#rules-that-share-a-call), and not by the call that
+  waits. A stopped rule that cannot be read keeps every scope but `once` off the list. The owner gets
+  the scope back by removing the stopped rule, or saves over it with the passkey.
+- **A rule, when the text has no room for the lines:** if the text with every `allow for …` line would
+  be over 16 KiB, it has none of them and the list is `once`.
+- **Anything at all for a call that it cannot show whole.** There is no statement:
+  [`needs_passkey`](#getting-a-statement).
+- **Project for a git push.** The list is at most `once,session,repository`.
+
+Requests of agents and delegates still list only `once`.
+
+The rule and the approval are saved together, or neither is. The outcome then has `scope` as signed,
+the `rule` that was saved and `until: none`, and `message` says `Approved, and the rule is saved.` The
+owner is [notified](notifications.md).
+
+If what was shown no longer matches, such as after a rule of the app was stopped, nothing is saved and
+nothing approved, and the call still waits: a challenge is refused with `display_changed`, and a
+decision gets a signed `outcome: refused`. A scope that the statement does not list gets no challenge:
+`unsupported_scope`.
+
+**An app that knows only `once`** follows [the rule to refuse a statement with an entry that it does
+not know](#what-an-approver-device-must-do), so it refuses a launcher's call that lists more scopes.
+It can still [deny](#denying) it, and the owner can approve it on the passkey page. To approve such
+calls on the device, teach the app all four scopes.
+
+### Rules that share a call
+
+A new rule and a stopped one share a call if both of these hold:
+
+- **They can be about the same launch.** They cannot if both are for one project, one repository or one
+  session, and it is another one. So a stopped rule for one session is in the way of `repository` in every other
+  session of that repository and project, of `project` there and in the project's other repositories, and not of
+  `session` in another session. One for all sessions is in the way everywhere. Repositories count as the same if the
+  name or GitHub's ID is the same.
+- **They can be about the same kind of call:**
+
+| Call | Shared if |
+|---|---|
+| GitHub | They have a right in common, at the same level, other than `metadata:read`. Or both have only that. |
+| `git fetch`, `git push` | Always: each of them covers the list of branches that a push begins with, whatever the prefixes are. |
+| Service | The service, the method and the path are the same. |
+| SSH | The target and the user are the same. |
+| Commit signature | Always. |
+
+Where the calls go makes no difference: a rule that needs review because that changed is still in the way, once
+warden has found the change, which it does at the next call that the rule covers.
+
 ## Getting a statement
 
 `GET /v1/approver/requests/{id}/display`, a call that [the app signs](trusted-apps.md#calling-warden), with
@@ -209,10 +282,9 @@ so any that trusts the receipt key can use it.
 
 - `windows` has the longest that the approval can give, which is what the agent asked for or the
   shorter limit of the provider. Before it come those of `15m`, `1h`, `4h` and `1d` that are shorter. For
-  a call through `warden launch` and for a launcher's call it is `none`: each is made once, and no rule can be
-  saved with its approval on a device. A [rule for a launcher's
-  calls](launchers.md#always-approving-a-kind-of-call) needs the passkey, on the approval page.
-- `scopes` is `once`.
+  a call through `warden launch` and for a launcher's call it is `none`: each is made once.
+- `scopes` is `once`, except for a launcher's call, which can also offer to [save a
+  rule](#saving-a-rule-with-an-approval).
 
 Reading a statement decides nothing and changes nothing.
 
@@ -744,6 +816,78 @@ rule: none
 until: none
 at: 1800000001
 ```
+
+### A call with four scopes
+
+A launcher's command over SSH for which the device can [save a rule](#saving-a-rule-with-an-approval).
+The values are those above. The text to show, with SHA-256
+`750e4eefae24e885826df3ff7ed73c8d63140b2d55ea765e11ff87748eebe16e`:
+
+```text
+warden-display-v1
+title: desk-app asks to run one command on build-host for example/service
+can: Can modify: files and services
+detail: This runs a command on build-host as the user deploy.
+access: ssh deploy@build-host
+address: build.example.com:22
+detail: Warden connects once, only to this address, and only if the host has a key that Warden’s own configuration has for it. Warden logs in for this command alone. The launcher never gets the login.
+detail: The command can do all that this user may do there. It can go on running on the target after its connection is closed, and what it starts can go on after it ends.
+detail: The command gets no input.
+for: One command
+allow for this session: desk-app can run any command on build-host as deploy in this session. Until you remove it. Any command, not only this one. It can do all that deploy can do there. You will not see the commands.
+allow for this repository: desk-app can run any command on build-host as deploy in any session of this project that works on example/service. Until you remove it. Any command, not only this one. It can do all that deploy can do there. You will not see the commands.
+allow for this project: desk-app can run any command on build-host as deploy in any session of this project, also for repositories added later. Until you remove it. Any command, not only this one. It can do all that deploy can do there. You will not see the commands.
+command (from the launcher): systemctl restart app
+session (from the launcher): Fix the build
+project (from the launcher): service
+fingerprint: upcountry-also-pry-idiocy-aardvark (0123-4567-89ab)
+```
+
+Statement, with SHA-256
+`01b8e45afd7d46e1232303a8183ad99427f6c3bd057c5587af2d013349521712`:
+
+```text
+warden-device-display-v1
+audience: 0123456789abcdef0123456789abcdef
+request: ffeeddccbbaa99887766554433221100
+fingerprint: 0123-4567-89ab
+destination: abababababababababababababababababababababababababababababababab
+windows: none
+scopes: once,session,repository,project
+display: 750e4eefae24e885826df3ff7ed73c8d63140b2d55ea765e11ff87748eebe16e
+expires-at: 1800000600
+```
+
+Decision for `session`, with SHA-256
+`17b8f5912ee57056a1437650c03be39020b62404e7477a7f4ff2267d58655675`:
+
+```text
+warden-device-decision-v1
+audience: 0123456789abcdef0123456789abcdef
+device: 00112233445566778899aabbccddeeff
+decision: approve
+request: ffeeddccbbaa99887766554433221100
+fingerprint: 0123-4567-89ab
+destination: abababababababababababababababababababababababababababababababab
+window: none
+scope: session
+display: 750e4eefae24e885826df3ff7ed73c8d63140b2d55ea765e11ff87748eebe16e
+challenge: efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef
+signed-at: 1800000000
+```
+
+The decision for another scope differs only in the line `scope`. Its SHA-256 is then:
+
+| `scope` | SHA-256 of the decision |
+|---|---|
+| `once` | `e0ddb7641c65614250165607dfa4dde4993ffd25305ceb1f4c527c23c75a4213` |
+| `session` | `17b8f5912ee57056a1437650c03be39020b62404e7477a7f4ff2267d58655675` |
+| `repository` | `c7d60126c6f7c205972c4e0386b370ecdf6b9e102f456f9a8cfb685521507996` |
+| `project` | `10c46935566c6216a217b54dec2edd8b5d02bde6bbad33bd53bc8b6680b1a160` |
+
+The broker's tests hold these: `crates/proto/src/approver/tests/scopes.rs` the digests, with the text in
+`four-scopes.txt` beside it, and `crates/broker/src/approval/pages/tests/call_page/on_offer.rs` that
+warden shows this text.
 
 ### The broker's signatures
 

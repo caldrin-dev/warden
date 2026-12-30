@@ -83,7 +83,9 @@ pub(crate) use eligible::{ENROLL_COMMAND, Eligibility};
 pub(crate) use file::FileEntry;
 mod end;
 mod listed;
+mod on_offer;
 mod operation;
+mod overlap;
 mod permission;
 mod prepare;
 mod prepared;
@@ -94,11 +96,13 @@ mod standing;
 pub(super) use end::end_rule;
 pub(super) use operation::store_decision;
 pub(crate) use operation::{CallType, OperationScope, launcher_policy};
+pub(super) use overlap::StoppedRules;
 pub use permission::PermissionTerms;
 pub(super) use permission::{NO_RULE, PreparedPermission, check_neither, permission_slot};
 pub(super) use prepared::PreparedRules;
 
 pub(crate) use listed::{RuleList, UnreadableRule};
+pub(crate) use on_offer::OnOffer;
 pub(crate) use scope::{
     ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleTarget,
 };

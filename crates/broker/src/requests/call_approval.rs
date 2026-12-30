@@ -11,7 +11,7 @@ use warden_broker_proto::launch::call::{CallAccess, CallAction};
 use warden_broker_proto::operation::{Digest, Operation};
 use warden_broker_proto::{Access, CreateRequest, Id};
 
-use super::automatic::{PreparedRules, RulePlan};
+use super::automatic::{PreparedRules, REVIEWED_RULE_CHANGED, RulePlan, StoppedRules};
 use super::call::is_used;
 use super::launches::Cancelled;
 use super::operation::slot;
@@ -215,8 +215,9 @@ impl Requests {
     /// Approve the pending request `id` behind `link` for `held`, the call that the owner was
     /// shown and which the request stores as `access`: the request, its row in the ledger and the
     /// audit entry are one commit, made only if whoever gave `proof` is still enrolled. The
-    /// same commit saves the plan of `rules`, if the owner made a rule of the call. That an approver
-    /// device decided about this request, and showed all of the call, is for the caller to check.
+    /// same commit saves the plan of `rules`, if the owner made a rule of the call, and this returns
+    /// the ID of that. The owner is told of a rule that an approver device saved. That it decided
+    /// about this request, and showed all of the call and the rule, is for the caller to check.
     ///
     /// The same commit cancels the calls of other apps that wait by the nonce of this one.
     ///
@@ -234,13 +235,14 @@ impl Requests {
         access: &CallAccess,
         proof: Proof,
         rules: Option<RulePlan>,
-    ) -> Result<(), RequestError> {
+    ) -> Result<Option<Id>, RequestError> {
         let (this, state) = (self.clone(), state.clone());
         let (link, id) = (link.clone(), id.clone());
         let destination = destination_of(&state, &held, access).await?;
         detached(&self.background, async move {
             let _change = this.recorded_change.lock().await;
             let prepared = rules.as_ref().map(PreparedRules::new).transpose()?;
+            let rule = prepared.as_ref().map(PreparedRules::rule).transpose()?;
             let (mut tx, enrolled, mut events) = proof
                 .begin_recorded((&this.audit, &this.pool), &*this.clock, |approver| {
                     let rules = prepared.iter().flat_map(|rules| rules.events(approver));
@@ -263,7 +265,15 @@ impl Requests {
                 .approve_call_in(&mut tx, &held.op, origin, enrolled.approver())
                 .await?;
             let mut ended_grants = Vec::new();
-            if let Some(prepared) = &prepared {
+            if let (Some(prepared), Some(plan)) = (&prepared, &rules) {
+                // A rule may have been stopped since a device was shown this one. The passkey can
+                // bring a stopped rule back.
+                if device.is_some() {
+                    let stopped = StoppedRules::of(&mut tx, &access.app).await?;
+                    if stopped.overlap(plan) {
+                        return Err(RequestError::Rejected(REVIEWED_RULE_CHANGED.to_owned()));
+                    }
+                }
                 ended_grants = prepared
                     .replace(&mut tx, &enrolled, now, &mut events)
                     .await?;
@@ -272,12 +282,17 @@ impl Requests {
             }
             let overtaken = end_overtaken(&mut tx, &held.op.scope().nonce, now).await?;
             events.extend(overtaken.events);
-            commit_recorded(&this.audit, tx, events).await?;
+            let committed = commit_recorded(&this.audit, tx, events).await;
+            // Here and not where the decision is answered: an app that hangs up does not stop it.
+            if let Some(plan) = &rules {
+                this.tell_owner_of_saving(plan, enrolled.approver(), &committed);
+            }
+            committed?;
             this.end_rule_activity(ended_grants);
             for ended in overtaken.requests.iter().chain([&id]) {
                 this.publish_ended(ended);
             }
-            Ok(())
+            Ok(rule)
         })
         .await
     }

@@ -7,15 +7,6 @@ use warden_broker_proto::AppRole;
 use super::super::{AGENT, overtaken, trust};
 use super::*;
 
-/// Comments by GraphQL, which needs two rights.
-fn comment() -> Value {
-    let body = json!({
-        "query": "mutation($input:AddCommentInput!){addComment(input:$input){commentEdge{node{url}}}}",
-        "variables": {"input": {"subjectId": "I_one", "body": "done"}},
-    });
-    github_payload("POST", "/graphql", "", &body.to_string())
-}
-
 #[tokio::test]
 async fn a_call_with_two_rights_needs_a_rule_for_both() {
     let reads = github_payload("GET", "/repos/example/service/pulls", "", "");
