@@ -114,6 +114,16 @@ pub(in crate::approval::pages::tests) fn pages() -> Vec<(&'static str, Html)> {
         ),
         ("approve-app-call-left-unshown", page_of(&unshown())),
         (
+            "approve-app-call-left-graphql-unshown",
+            page_of(&left(view(github(
+                "POST",
+                "/graphql",
+                "",
+                "issues:write",
+                Shown::unshown(&[b'x'; 9_000]),
+            )))),
+        ),
+        (
             "approve-app-call-left-ssh-unshown",
             page_of(&left(view(ssh::ssh(
                 "systemctl restart app",
@@ -277,6 +287,56 @@ fn the_review_of_a_rule_for_a_left_call_approves_no_call() {
     assert!(review(restart()).contains(approves));
     let gone = review(left(restart()));
     assert!(!gone.contains("Approves<"), "{gone}");
+}
+
+/// Its details say what warden does with the calls that the rule covers, not what it does once.
+#[test]
+fn the_review_of_a_rule_for_a_left_call_does_not_say_that_it_is_sent_once() {
+    let once = [
+        "Warden connects once",
+        "Warden sends the call once",
+        "Warden sends the push once",
+        "signs it once",
+    ];
+    let later = [
+        "Warden connects only to this address",
+        "Warden sends a call only to this address",
+        "Warden sends a push only if",
+        "Warden checks that each is one commit",
+    ];
+    let mut said = [false; 4];
+    for (name, call) in rule::calls() {
+        let review =
+            |view: PendingView| rule::review_of(&view, &rule::plan(&view, "session")).into_string();
+        let waits = review(view(call.clone()));
+        let gone = review(left(view(call)));
+        for ((once, later), said) in once.into_iter().zip(later).zip(&mut said) {
+            let has_once = waits.contains(once);
+            *said |= has_once;
+            assert!(!gone.contains(once), "{name}: {once}: {gone}");
+            assert!(!waits.contains(later), "{name}: {later}: {waits}");
+            assert_eq!(gone.contains(later), has_once, "{name}: {later}: {gone}");
+        }
+    }
+    assert_eq!(said, [true; 4], "a review for a call that waits says each");
+}
+
+/// What only the launcher says stays said to be unchecked, on a page that can only deny.
+#[test]
+fn a_left_graphql_call_with_a_body_not_shown_keeps_its_caution() {
+    let call = github(
+        "POST",
+        "/graphql",
+        "",
+        "issues:write",
+        Shown::unshown(b"nine byte"),
+    );
+    let page = page_of(&left(view(call))).into_string();
+    let (_, warning) = page.split_once("<p class=\"danger-note\">").unwrap();
+    let (warning, _) = warning.split_once("</p>").unwrap();
+    let caution = "Warden has not checked yet that this is in the repository above.";
+    assert!(warning.contains(caution), "{warning}");
+    assert!(!warning.contains("before the call is sent"), "{warning}");
 }
 
 /// The button of a pass looks like the others that end something on Access.

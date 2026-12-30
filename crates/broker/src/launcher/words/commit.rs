@@ -52,6 +52,10 @@ const CLAIMS: &str = "The author, the committer and the message are what the lau
 pub(super) const ONCE: &str = "Warden checks that this is one commit and nothing else, and signs it once. The \
                     launcher gets the signature, never the key.";
 
+/// As [`ONCE`], of the commits that a rule covers.
+pub(super) const EACH: &str = "Warden checks that each is one commit and nothing else before it \
+                               signs it. The launcher gets the signature, never the key.";
+
 /// Of a commit that has only its size and its hash here.
 const OBJECT_CLAIMED: &str = "The launcher gave only the size and the hash of this commit, so its \
                               author and its message are not shown.";

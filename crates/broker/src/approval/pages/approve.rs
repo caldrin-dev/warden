@@ -115,17 +115,20 @@ pub(super) fn technical_details(view: &PendingView) -> Html {
         details.disclosure {
             summary { (heading) }
             @if let Some(said) = retried { p.detail { (said) } }
-            (in_details(view))
+            (in_details(view, false))
         }
     }
 }
 
-/// What the details of a request have.
-pub(super) fn in_details(view: &PendingView) -> Html {
+/// What the details of a request have. `of_left_rule` says that they are those of the review of a
+/// rule for a call whose command left.
+pub(super) fn in_details(view: &PendingView, of_left_rule: bool) -> Html {
     html! {
         (super::connection_details(&view.request, &view.destination))
         @if let Some((_, review)) = call_in(view) { (operation_details::details(review)) }
-        @if let Some((access, held)) = app_call_in(view) { (call::details(access, held, &view.request.goal, !nothing_once(view))) }
+        @if let Some((access, held)) = app_call_in(view) {
+            (call::details(access, held, &view.request.goal, !nothing_once(view), of_left_rule))
+        }
         span.fp-hex { "In hex " code { (view.fingerprint) } }
     }
 }

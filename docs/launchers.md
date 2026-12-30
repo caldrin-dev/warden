@@ -1135,14 +1135,14 @@ on has changed, **Access** says that it covers nothing. **History** links the an
 the answer.
 
 If you revoke the answered request after a call used its pass, that call is stopped too, as if you had revoked it
-itself. One that is being sent may still have been carried out: its launcher is told `uncertain`. One that is finished
-stays as it is, and warden tells you that there was nothing left to revoke. Withdrawing the answered call does not stop
+itself. One that is being sent, or of which nobody knows what became, may still have been carried out: its launcher is
+told `uncertain`. One that is finished stays as it is, and warden tells you that there was nothing left to revoke. Withdrawing the answered call does not stop
 the later one: the launcher withdraws that by its own ID.
 
 `status` of the answered call has `pass` while the pass is open, and once a call used it. `ends_at` is in Unix seconds,
 and `used_by` is the request of the call that used it. Without `pass`, the approval covers nothing more. An open pass
 is no promise: `status` does not look whether the enrolment or the place where the call goes has changed since your
-answer. While one has, the pass covers nothing, and the next call asks you:
+answer. While one has, the pass covers nothing, and the next call is treated as if there were none:
 
 ```text
 {"status":"revoked","request":"44444444444444444444444444444444",

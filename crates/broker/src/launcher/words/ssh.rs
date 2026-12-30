@@ -27,6 +27,11 @@ pub(super) const SENT: &str = "Warden connects once, only to this address, and o
                     Warden’s own configuration has for it. Warden logs in for this command alone. \
                     The launcher never gets the login.";
 
+/// As [`SENT`], of the commands that a rule covers.
+pub(super) const SENT_EACH: &str = "Warden connects only to this address, and only if the host has a \
+                                    key that Warden’s own configuration has for it. Warden logs in \
+                                    for one command at a time. The launcher never gets the login.";
+
 const RUNS: &str = "The command can do all that this user may do there. It can go on running on the \
                     target after its connection is closed, and what it starts can go on after it \
                     ends.";

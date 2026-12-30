@@ -181,7 +181,7 @@ impl<'a> ForCall<'a> {
                 }
                 h2 { (if self.view.is_left { LEFT_ASKED } else { approves_now(self.access) }) }
                 (call::in_review(self.access, self.held, &self.view.request.goal, self.view.is_left))
-                (approve::in_details(self.view))
+                (approve::in_details(self.view, self.view.is_left))
             }
         }
     }

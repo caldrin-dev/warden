@@ -439,10 +439,9 @@ const BODY_CHECKED: &str = "Warden checks it before the call is sent.";
 /// Of a GraphQL call, before the permissions that the launcher says it needs and after them.
 const RIGHT_CLAIMED: [&str; 2] = [
     "The launcher did not give the body. What the call does, and that it needs ",
-    ", is the launcher’s claim.",
+    ", is the launcher’s claim. Warden has not checked yet that this is in the repository above.",
 ];
-const RIGHT_CHECKED: &str = "Warden has not checked yet that this is in the repository above. It \
-                             checks both before the call is sent.";
+const RIGHT_CHECKED: &str = "It checks both before the call is sent.";
 
 /// Of a GraphQL call that changes something.
 const NODE_UNCHECKED: &str = "The body names what the call changes by an ID. Warden has not \

@@ -210,8 +210,14 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal, can_appr
 /// call is approved with the rule, unless its command `is_left`. All of it is shown, as there is no rule
 /// for any other.
 pub(super) fn in_review(access: &CallAccess, held: &AppCall, goal: &Goal, is_left: bool) -> Html {
-    let told = told_of(access, held, goal, true);
+    let told = told_for_rule(access, held, goal, is_left);
     parts(access, held, told, &html! {}, !is_left)
+}
+
+/// What is told of the call in the review of a rule, whose command may be `is_left`.
+fn told_for_rule(access: &CallAccess, held: &AppCall, goal: &Goal, is_left: bool) -> Told {
+    let told = told_of(access, held, goal, true);
+    if is_left { told.of_later_calls() } else { told }
 }
 
 /// What is `told` of the call. `is_approved` says whether what the owner does on the page can approve
@@ -267,9 +273,22 @@ fn parts(
 
 /// What approving the call would be bound to, and what the launcher calls the parts of it. Before
 /// that, what [`request`] leaves to the details. `goal` is that of the request, and `can_approve` as
-/// there.
-pub(super) fn details(access: &CallAccess, held: &AppCall, goal: &Goal, can_approve: bool) -> Html {
-    let left = is_brief(access).then(|| told_of(access, held, goal, can_approve));
+/// there. `of_left_rule` says that these are the details of the review of a rule for a call whose
+/// command left.
+pub(super) fn details(
+    access: &CallAccess,
+    held: &AppCall,
+    goal: &Goal,
+    can_approve: bool,
+    of_left_rule: bool,
+) -> Html {
+    let left = is_brief(access).then(|| {
+        if of_left_rule {
+            told_for_rule(access, held, goal, true)
+        } else {
+            told_of(access, held, goal, can_approve)
+        }
+    });
     html! {
         @if let Some(told) = &left {
             (permissions(&told.permissions, told.address.as_ref(), &told.details))

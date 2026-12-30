@@ -25,9 +25,14 @@ const PUSH_CHECKED: &str = "Before it is sent, Warden checks that the push chang
                             SHA-256. Warden does not read the commits.";
 
 /// When a push that moves a branch is sent.
-const PUSH_MOVES: &str = "Warden sends the push once, and only if the branch is still at the old \
-                          commit, GitHub has no protection or rule for it, and it is not the \
-                          default branch.";
+pub(super) const PUSH_MOVES: &str = "Warden sends the push once, and only if the branch is still \
+                                     at the old commit, GitHub has no protection or rule for it, \
+                                     and it is not the default branch.";
+
+/// As [`PUSH_MOVES`], of the pushes that a rule covers.
+pub(super) const PUSH_MOVES_EACH: &str = "Warden sends a push only if its branch is still at the old \
+                                          commit that the push names, GitHub has no protection or \
+                                          rule for the branch, and it is not the default branch.";
 
 /// What a push that moves a branch can do beside adding to it. Whether git was told to force it is
 /// not in its bytes.
@@ -35,8 +40,14 @@ const PUSH_REMOVES: &str = "It can also remove commits from the branch: Warden d
                             the new commit follows the old one.";
 
 /// When one that creates a branch is sent.
-const PUSH_CREATES: &str = "Warden sends the push once, and only if the branch does not exist yet, \
-                            GitHub has no rule for it, and it is not the default branch.";
+pub(super) const PUSH_CREATES: &str = "Warden sends the push once, and only if the branch does not \
+                                       exist yet, GitHub has no rule for it, and it is not the \
+                                       default branch.";
+
+/// As [`PUSH_CREATES`], of the pushes that a rule covers.
+pub(super) const PUSH_CREATES_EACH: &str = "Warden sends a push that creates a branch only if the \
+                                            branch does not exist yet, GitHub has no rule for it, \
+                                            and it is not the default branch.";
 
 /// Of the request for the branches, in short.
 const PUSH_REFS_ONLY: &str = "It only lists the branches and tags. The push itself \

@@ -20,6 +20,11 @@ pub(super) const SENT: &str = "Warden sends the call once, only to this address,
                     has for the service, with its credential for the service. The launcher never \
                     gets the credential.";
 
+/// As [`SENT`], of the calls that a rule covers.
+pub(super) const SENT_EACH: &str = "Warden sends a call only to this address, which its own \
+                                    configuration has for the service, with its credential for the \
+                                    service. The launcher never gets the credential.";
+
 /// Of a call that is a read by its method. A service can do anything with it.
 const READS: &str = "The method says that the call only reads. Warden does not know what the \
                      service does with it.";

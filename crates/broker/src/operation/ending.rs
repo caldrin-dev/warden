@@ -349,8 +349,9 @@ pub(crate) async fn stop_operation(
 }
 
 /// Stop in `tx`, at `now`, the call that was approved by the pass of the request `answered`, as the
-/// owner takes that answer back: also one that is being sent, as its own revocation does. Returns its
-/// request and the audit entry, or `None` if it is over.
+/// owner takes that answer back: also one that is being sent, or of which nobody knows what became,
+/// as its own revocation does. Returns its request and the audit entry, or `None` if there is nothing
+/// left to stop.
 ///
 /// # Errors
 /// Storage failures.

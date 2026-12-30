@@ -3,7 +3,7 @@
 
 use warden_broker_proto::launch::call::{Call, CallAccess, CallAction};
 
-use super::{Told, commit, hides_body, service, ssh};
+use super::{Told, commit, git, hides_body, service, ssh};
 
 /// What happened, before what each answer does.
 pub(crate) const STOPPED: &str = "The command that asked stopped waiting.";
@@ -106,7 +106,27 @@ pub(crate) fn left_answer(access: &CallAccess, held: &Call) -> String {
 /// What warden does with a call once it is approved, and what its signature then says.
 const ONCE_APPROVED: [&str; 4] = [service::SENT, ssh::SENT, commit::MEANING, commit::ONCE];
 
+/// Each sentence that says what warden does once, and what it says of the calls that a rule covers.
+const UNDER_A_RULE: [(&str, &str); 5] = [
+    (service::SENT, service::SENT_EACH),
+    (ssh::SENT, ssh::SENT_EACH),
+    (git::PUSH_MOVES, git::PUSH_MOVES_EACH),
+    (git::PUSH_CREATES, git::PUSH_CREATES_EACH),
+    (commit::ONCE, commit::EACH),
+];
+
 impl Told {
+    /// What is told of a left call in the review of a rule. No answer there has this call sent: what
+    /// warden does is said of the calls that the rule covers.
+    pub(crate) fn of_later_calls(mut self) -> Self {
+        for said in &mut self.details {
+            if let Some((_, later)) = UNDER_A_RULE.iter().find(|(once, _)| once == said) {
+                *said = later;
+            }
+        }
+        self
+    }
+
     /// What is told of the call `held` once its command left, if a part of it is not shown: no answer
     /// has it sent, so nothing says what warden does then.
     pub(crate) fn never_sent(mut self, held: &Call) -> Self {
