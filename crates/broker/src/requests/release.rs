@@ -256,6 +256,20 @@ impl Requests {
         })
     }
 
+    /// A connection to GitHub as `app` on `repository`, which finds its installation there.
+    ///
+    /// # Errors
+    /// As [`Self::check_release`].
+    pub(super) async fn release_client(
+        &self,
+        app: &ReleaseAppKey,
+        repository: &RepoName,
+    ) -> Result<ReleaseClient<'_>, RequestError> {
+        ReleaseClient::connect(&self.github, app, repository, self.clock.now())
+            .await
+            .map_err(|e| github_failed(&e))
+    }
+
     /// Check a release request against GitHub: the commit, the tag and the
     /// changelog. Returns what GitHub said.
     ///
@@ -273,9 +287,7 @@ impl Requests {
             key,
             app,
         } = candidate;
-        let client = ReleaseClient::connect(&self.github, app, repository, self.clock.now())
-            .await
-            .map_err(|e| github_failed(&e))?;
+        let client = self.release_client(app, repository).await?;
         let facts = read_facts(&client, key, tag, commit).await?;
         let policy = ReleasePolicy::new(key, app, tag);
         if facts.tag_in_place && policy.manifest.is_none() && !policy.publish {

@@ -123,6 +123,7 @@ impl Requests {
                 // The page showed which rule this replaces, also one that still approves:
                 // the agent asks ahead because that ends too soon.
                 Destination::Permission(terms) => terms.replaces.clone(),
+                Destination::ReleasePermission(terms) => terms.replaces.clone(),
                 _ => self.rule_to_review(&input.agent, target).await?,
             };
             if existing.is_some() {

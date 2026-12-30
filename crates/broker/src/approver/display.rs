@@ -57,6 +57,8 @@ impl Display {
 pub(crate) enum NeedsPasskey {
     #[error("a release is approved only with the passkey")]
     Release,
+    #[error("releases are approved ahead only with the passkey")]
+    ReleaseRule,
     #[error("an app is trusted only with the passkey")]
     TrustedApp,
     #[error("a sensitive GitHub permission is approved only with the passkey")]
@@ -121,6 +123,7 @@ impl Asker {
             | Access::Release { .. }
             | Access::Operation(_)
             | Access::Permission(_)
+            | Access::ReleasePermission { .. }
             | Access::TrustedApp(_) => Self::Agent,
         }
     }
@@ -423,6 +426,7 @@ fn lines_of(view: &PendingView) -> Result<Lines, NoDisplay> {
             .write(&mut lines);
         }
         (Access::Release { .. }, _) => return Err(NeedsPasskey::Release.into()),
+        (Access::ReleasePermission { .. }, _) => return Err(NeedsPasskey::ReleaseRule.into()),
         (Access::TrustedApp(_), _) => return Err(NeedsPasskey::TrustedApp.into()),
         // A destination is chosen from the request's own access, so these do not happen.
         (

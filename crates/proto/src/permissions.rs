@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::launch::call::CallAccess;
 use crate::operation::{OperationAccess, Provider};
-use crate::release::{CommitId, ReleaseTag, RepoName};
+use crate::release::{CommitId, ReleaseCount, ReleaseTag, RepoName};
 use crate::signing::MAX_TARGET_LEN;
 use crate::{
     Access, GithubTokenAccess, Id, ParseError, SecretName, TargetName, TrustedAppAccess, UnixUser,
@@ -104,6 +104,11 @@ enum StrictAccess {
         repository: RepoName,
         tag: ReleaseTag,
         commit: CommitId,
+    },
+    #[serde(rename = "release_permission")]
+    ReleasePermission {
+        repository: RepoName,
+        count: ReleaseCount,
     },
     Operation(Box<OperationAccess>),
     Permission(Box<OperationPermission>),
@@ -245,6 +250,11 @@ mod tests {
     fn refuses_a_need_that_no_request_could_ask_for() {
         let signing = |secs: i64| json!({"access": {"kind": "commit_signing"}, "secs": secs});
         let set = |field: &'static str, value: Value| operation(|access| access[field] = value);
+        let releases = |count: i64| {
+            let access = json!({"kind": "release_permission", "repository": "example/service",
+                "count": count});
+            json!({"access": access, "secs": 3600})
+        };
         let year = 365 * 24 * 60 * 60;
         for (need, taken) in [
             (signing(60), true),
@@ -266,6 +276,10 @@ mod tests {
                 false,
             ),
             (set("other", json!(1)), false),
+            (releases(0), false),
+            (releases(1), true),
+            (releases(20), true),
+            (releases(21), false),
         ] {
             let parsed = parse(std::slice::from_ref(&need));
             assert_eq!(parsed.is_ok(), taken, "{need}");
@@ -288,7 +302,9 @@ mod tests {
             }
             Access::GithubToken(_) => json!({"kind": "release", "repository": "example/service",
                 "tag": "v1.2.3", "commit": "1".repeat(40)}),
-            Access::Release { .. } => json!({"kind": "operation", "target": "cluster",
+            Access::Release { .. } => json!({"kind": "release_permission",
+                "repository": "example/service", "count": 2}),
+            Access::ReleasePermission { .. } => json!({"kind": "operation","target": "cluster",
                 "provider": {"nomad": {"namespace": "default", "region": "global"}},
                 "repository": "example/service", "project": "1".repeat(32), "transport": "http",
                 "method": "PUT", "path": "/v1/jobs", "digest": "1".repeat(64),
@@ -328,6 +344,7 @@ mod tests {
             json!({"kind": "github_token", "repositories": ["example/service"]}),
             json!({"kind": "release", "repository": "example/service", "tag": "v1.2.3",
                 "commit": "1".repeat(40)}),
+            json!({"kind": "release_permission", "repository": "example/service", "count": 2}),
             permission,
         ] {
             let mut need = json!({"access": access, "secs": 3600});

@@ -21,6 +21,7 @@ const fn kind(access: &Access) -> &'static str {
         Access::CommitSigning {} => "commit_signing",
         Access::GithubToken(_) => "github_token",
         Access::Release { .. } => "release",
+        Access::ReleasePermission { .. } => "release_permission",
         Access::Operation(_) => "operation",
         // Refused by every route that makes a request, so these are not in `KINDS`. The tests in
         // `launcher/kinds.rs` are about a call of a trusted app.
@@ -30,12 +31,13 @@ const fn kind(access: &Access) -> &'static str {
     }
 }
 
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 8] = [
     "ssh",
     "api",
     "commit_signing",
     "github_token",
     "release",
+    "release_permission",
     "operation",
     "trusted_app",
 ];
@@ -66,7 +68,7 @@ impl Asker {
                 github.script_github_token(crate::github_token::resolved(&broker, &names));
                 (broker, key, Some(github))
             }
-            "release" => crate::release::ready().await,
+            "release" | "release_permission" => crate::release::ready().await,
             _ => {
                 let broker = TestBroker::new().await;
                 let policy = FakeBackend::example_api_secret();
@@ -84,6 +86,7 @@ impl Asker {
                 goal: GOAL.parse().unwrap(),
                 ..TrustedAppKey::new(&broker, "desk-app").ask(AppRole::Launcher, window)
             },
+            "release_permission" => crate::release::asked_for_two(GOAL),
             _ => crate::release::asked(GOAL),
         };
         Self::Key(Box::new(Keyed {

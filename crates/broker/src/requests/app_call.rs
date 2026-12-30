@@ -67,6 +67,7 @@ impl Requests {
             | Access::Release { .. }
             | Access::Operation(_)
             | Access::Permission(_)
+            | Access::ReleasePermission { .. }
             | Access::TrustedApp(_) => self.destination(agent, access).await,
         }
     }

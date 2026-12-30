@@ -5,7 +5,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row as _};
 use url::form_urlencoded::Serializer;
 use warden_broker_proto::release::RepoName;
-use warden_broker_proto::{Access, AgentName, AppName, CreateRequest, Id, fingerprint};
+use warden_broker_proto::{AgentName, AppName, CreateRequest, Id, fingerprint};
 
 use super::app_call::asker;
 use super::automatic::{NO_RULE, asks_permission, check_neither};
@@ -524,7 +524,7 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
     check_neither(row, &request.access)?;
     let gives_neither: bool = row.try_get("gives_neither")?;
     // A removed rule is kept with its versions, so one that is not there is damage.
-    if matches!(request.access, Access::Permission(_))
+    if request.access.asks_ahead()
         && row.try_get("is_approved")?
         && !(gives_neither && row.try_get("has_rule")?)
     {

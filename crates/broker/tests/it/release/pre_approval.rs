@@ -18,6 +18,7 @@ use super::{HEAD, Harness, MANIFEST, NOW, PARENT, REPO, SIDE, Shape, TAG, harnes
 use crate::common::ahead::{PATH, answer, need, put_rules_in, stored};
 use crate::common::automatic::{AGENT, Credential, change_agent_key, create, revoke, submit};
 
+mod ask;
 mod edit;
 mod fail_closed;
 mod had_grant;

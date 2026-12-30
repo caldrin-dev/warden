@@ -349,9 +349,9 @@ impl Client {
         json(resp, StatusCode::OK).await
     }
 
-    /// The agent's pending requests, operations of `warden launch`, permissions for them and
-    /// requests to trust an app included, or `None` from a broker too old to list them, which
-    /// answers 405 on that route.
+    /// The agent's pending requests, operations of `warden launch`, permissions for them or for
+    /// the next releases and requests to trust an app included, or `None` from a broker too old to
+    /// list them, which answers 405 on that route.
     ///
     /// # Errors
     /// If the server is unreachable or refuses.
@@ -362,7 +362,8 @@ impl Client {
         url.query_pairs_mut()
             .append_pair("operations", "true")
             .append_pair("permissions", "true")
-            .append_pair("trusted_apps", "true");
+            .append_pair("trusted_apps", "true")
+            .append_pair("release_permissions", "true");
         let resp = self.call(Method::GET, url, None).await?;
         if resp.status() == StatusCode::METHOD_NOT_ALLOWED {
             return Ok(None);

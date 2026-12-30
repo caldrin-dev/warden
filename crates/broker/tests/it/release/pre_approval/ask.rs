@@ -1,0 +1,188 @@
+//! An agent asks for the next releases of a repository before there is a tag or a commit.
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use ssh_key::PrivateKey;
+use warden_broker::policy::ReleaseSigningKey;
+use warden_broker::requests::RequestError;
+use warden_broker::testkit::upstream::Scripted;
+use warden_broker_proto::permissions::Answer;
+use warden_broker_proto::release::NOT_CONFIGURED;
+use warden_broker_proto::{CreateRequest, PendingRequest};
+
+use super::super::{HEAD, Harness, MANIFEST, NOW, REPO, TAG, asked_ahead};
+use super::{DAY, count, granted, pre_approve, ready};
+use crate::common::ahead::{PATH, answer, need, put_rules_in};
+use crate::common::automatic::{AGENT, Credential, create, submit};
+
+const REQUESTS: &str = "SELECT count(*) FROM requests";
+
+/// The request for the next `count` releases of [`REPO`] for `days` days.
+fn ahead(count: u8, days: i64) -> CreateRequest {
+    asked_ahead("Release this week", REPO, count, days)
+}
+
+/// What a check answers for the access and the time of `request`.
+async fn check(h: &Harness, key: &PrivateKey, request: &CreateRequest) -> Answer {
+    let access = serde_json::to_value(&request.access).unwrap();
+    let secs = request.window.secs().try_into().unwrap();
+    answer(&key.post(&h.broker, PATH, &need(&access, secs)).await)
+}
+
+#[tokio::test]
+async fn releases_can_be_asked_for_ahead() {
+    let (h, key) = ready().await;
+    let request = ahead(2, 7);
+    assert_eq!(check(&h, &key, &request).await, Answer::NeedsApproval);
+    let created = create(&h.broker, &key, &request).await;
+    assert_eq!(created.created, Some(true));
+    assert_eq!((created.automatic, created.rule_note), (None, None));
+    let bell = h.broker.capture.next().await;
+    assert_eq!(
+        bell.title,
+        format!("warden: {AGENT} wants the next 2 releases of {REPO}")
+    );
+
+    let pending = h.broker.get("/pending").await;
+    for shown in [
+        "The next 2 releases",
+        "You will not see a release before it is made",
+        "Tagger ",
+    ] {
+        assert!(pending.body.contains(shown), "{shown}: {}", pending.body);
+    }
+
+    // The case of the repository makes no other request.
+    let other_case = asked_ahead("Release this week", "Example-Owner/Example-Repo", 2, 7);
+    for same in [request, other_case] {
+        let again = create(&h.broker, &key, &same).await;
+        assert_eq!(again.created, Some(false));
+        assert_eq!(again.id, created.id);
+        let pending = Answer::Pending {
+            id: created.id.clone(),
+        };
+        assert_eq!(check(&h, &key, &same).await, pending);
+    }
+    assert_eq!(count(&h, REQUESTS).await, 1);
+    assert_eq!(h.broker.capture.rung().len(), 1);
+}
+
+/// What a repository that cannot be released is without.
+#[derive(Debug, Clone, Copy)]
+enum Without {
+    Key,
+    App,
+    Installation,
+    Answer,
+}
+
+#[tokio::test]
+async fn a_repository_that_cannot_be_released_is_refused_before_the_owner_is_asked() {
+    let unavailable = RequestError::ReleaseUnavailable.to_string();
+    for (without, status, why) in [
+        (Without::Key, StatusCode::BAD_REQUEST, NOT_CONFIGURED),
+        (Without::App, StatusCode::BAD_REQUEST, NOT_CONFIGURED),
+        (
+            Without::Installation,
+            StatusCode::BAD_REQUEST,
+            "the release App is not installed on this repository",
+        ),
+        (
+            Without::Answer,
+            StatusCode::SERVICE_UNAVAILABLE,
+            unavailable.as_str(),
+        ),
+    ] {
+        let (h, key) = ready().await;
+        let mut repository = REPO;
+        match without {
+            Without::Key => repository = "example-owner/no-key",
+            Without::App => h.broker.backend.set_release_app(None),
+            Without::Installation => {
+                repository = "example-owner/not-installed";
+                let signing =
+                    ReleaseSigningKey::for_tests(repository, h.key.clone(), Some(MANIFEST), true);
+                h.broker.backend.replace_release_keys(signing);
+            }
+            Without::Answer => {
+                let answer = Scripted::with_body(500, r#"{"message":"marker-github-said-this"}"#);
+                h.upstream.github_release().answer_everything_with(answer);
+            }
+        }
+        let request = asked_ahead("Release this week", repository, 2, 7);
+        let refused = submit(&h.broker, &key, &request).await;
+        assert_eq!(refused.status, status, "{without:?}: {}", refused.body);
+        assert!(refused.body.contains(why), "{without:?}: {}", refused.body);
+        assert!(!refused.body.contains("marker"), "{}", refused.body);
+        assert_eq!(count(&h, REQUESTS).await, 0, "{without:?}");
+        assert!(h.broker.capture.rung().is_empty(), "{without:?}");
+    }
+}
+
+#[tokio::test]
+async fn what_a_rule_allows_already_is_not_asked_again() {
+    let (h, key) = ready().await;
+    let until = NOW + 7 * DAY;
+    pre_approve(&h, 2, until).await;
+    let allowed = Answer::Allowed { until: Some(until) };
+    assert_eq!(check(&h, &key, &ahead(2, 7)).await, allowed);
+    let refused = submit(&h.broker, &key, &ahead(2, 7)).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    let why = "a rule of the owner allows this already";
+    assert!(refused.body.contains(why), "{}", refused.body);
+    assert_eq!(count(&h, REQUESTS).await, 0);
+    assert_eq!(h.broker.capture.rung().len(), 0);
+
+    for more in [ahead(3, 7), ahead(2, 8)] {
+        assert_eq!(check(&h, &key, &more).await, Answer::NeedsApproval);
+    }
+    granted(&h, &key, TAG, HEAD).await;
+    assert_eq!(check(&h, &key, &ahead(2, 1)).await, Answer::NeedsApproval);
+    assert_eq!(check(&h, &key, &ahead(1, 1)).await, allowed);
+}
+
+#[tokio::test]
+async fn a_rule_that_was_stopped_or_ended_allows_nothing_ahead() {
+    for (state, now) in [
+        ("paused", NOW),
+        ("needs_review", NOW),
+        ("enabled", NOW + DAY),
+    ] {
+        let (h, key) = ready().await;
+        pre_approve(&h, 2, NOW + DAY).await;
+        assert!(matches!(
+            check(&h, &key, &ahead(1, 1)).await,
+            Answer::Allowed { .. }
+        ));
+        put_rules_in(&h.broker, state).await;
+        h.broker.clock.set(now);
+        let answer = check(&h, &key, &ahead(1, 1)).await;
+        assert_eq!(answer, Answer::NeedsApproval, "{state}");
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_does_not_know_the_kind_is_not_shown_it() {
+    let (h, key) = ready().await;
+    let created = create(&h.broker, &key, &ahead(2, 7)).await;
+    let list = async |query: &str| -> Vec<Value> {
+        let path = format!("/v1/requests{query}");
+        let listed = h.broker.api_signed(&key, AGENT, "GET", &path, b"").await;
+        assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+        serde_json::from_value(listed.json()).unwrap()
+    };
+    let older = "?operations=true&permissions=true&trusted_apps=true";
+    for query in ["", "?permissions=true", older] {
+        assert_eq!(list(query).await, Vec::<Value>::new(), "{query}");
+    }
+    let listed = list(&format!("{older}&release_permissions=true")).await;
+    let [one] = listed.as_slice() else {
+        panic!("{listed:?}")
+    };
+    assert_eq!(
+        one["access"],
+        json!({"kind": "release_permission", "repository": REPO, "count": 2})
+    );
+    let read: PendingRequest = serde_json::from_value(one.clone()).unwrap();
+    assert_eq!(read.id, created.id);
+}

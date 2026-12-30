@@ -276,7 +276,8 @@ pub(super) async fn for_request(
             Eligibility::Offered
             | Eligibility::Partial
             | Eligibility::NoPasskey
-            | Eligibility::PasskeyOnly,
+            | Eligibility::PasskeyOnly
+            | Eligibility::SavesItsRule,
         ) => {}
         Err(e) => return request_error(&e),
     }

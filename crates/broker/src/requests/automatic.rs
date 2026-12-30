@@ -100,6 +100,7 @@ mod overlap;
 mod permission;
 mod prepare;
 mod prepared;
+mod release_permission;
 mod scheduled;
 mod scope;
 mod standing;
@@ -111,6 +112,8 @@ pub(super) use overlap::StoppedRules;
 pub use permission::PermissionTerms;
 pub(super) use permission::{NO_RULE, PreparedPermission, check_neither, permission_slot};
 pub(super) use prepared::PreparedRules;
+pub use release_permission::ReleasePermissionTerms;
+pub(super) use release_permission::release_permission_slot;
 
 pub(crate) use listed::{RuleList, UnreadableRule};
 pub(crate) use on_offer::OnOffer;

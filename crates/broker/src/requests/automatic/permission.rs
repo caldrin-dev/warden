@@ -23,7 +23,7 @@ use crate::requests::transition::detached;
 use crate::requests::{LinkHash, RequestError, Requests, WriteTx, commit_recorded, sha256_hex};
 
 /// Why there is nothing to ask the owner.
-const ALREADY_ALLOWED: &str = "a rule of the owner allows this already for all of the time you \
+pub(super) const ALREADY_ALLOWED: &str = "a rule of the owner allows this already for all of the time you \
                                asked, so there is nothing to approve: `warden check` says until \
                                when";
 
@@ -55,7 +55,7 @@ const MAY_BE_SAVED: Notice = Notice {
 /// # Errors
 /// [`RequestError::Corrupt`] then, and storage failures.
 pub(in crate::requests) fn check_neither(row: &PgRow, access: &Access) -> Result<(), RequestError> {
-    if row.try_get("gives_neither")? && !matches!(access, Access::Permission(_)) {
+    if row.try_get("gives_neither")? && !access.asks_ahead() {
         return Err(RequestError::Corrupt(
             "a decision gives neither a grant nor an operation".to_owned(),
         ));

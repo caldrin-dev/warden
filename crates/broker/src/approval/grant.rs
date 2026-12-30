@@ -82,7 +82,7 @@ pub(crate) fn checked_grant(
             Err(("a call", "a call gives no grant".to_owned()))
         }
         // Its approval saves a rule instead.
-        Destination::Permission(_) => {
+        Destination::Permission(_) | Destination::ReleasePermission(_) => {
             Err(("a permission", "a permission gives no grant".to_owned()))
         }
         // Its approval stores the app and its role instead.

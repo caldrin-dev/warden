@@ -494,7 +494,7 @@ pub(super) async fn finish(
     let (count, denied) = (decision.approved.len(), decision.left_out.len());
     let mut chosen = Vec::with_capacity(count);
     for Approved { window, view, rule } in decision.approved {
-        if matches!(view.destination, Destination::Permission(_)) {
+        if view.destination.saves_rule() {
             let Some(rule) = rule else {
                 return request_error(&RequestError::Internal("a permission without its rule"));
             };

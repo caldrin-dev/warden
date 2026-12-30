@@ -22,6 +22,10 @@ use crate::audit::{AuditEvent, Log};
 /// The later kinds of request that a client says it knows. One that does not know a kind could
 /// not read a list that has it.
 #[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a client says each kind by itself, whatever others it knows"
+)]
 pub struct KnownKinds {
     /// The calls through `warden launch`.
     pub operations: bool,
@@ -29,6 +33,8 @@ pub struct KnownKinds {
     pub permissions: bool,
     /// The requests to trust an app.
     pub trusted_apps: bool,
+    /// The permissions for the next releases of a repository.
+    pub release_permissions: bool,
 }
 
 /// A request waiting for the owner's decision.
@@ -279,6 +285,7 @@ impl Requests {
             super::operation::is_operation!(),
             ") AND ($4 OR starts_with(dedupe_key, agent || '|permission|') IS NOT TRUE) \
              AND ($5 OR starts_with(dedupe_key, agent || '|trusted_app|') IS NOT TRUE) \
+             AND ($6 OR starts_with(dedupe_key, agent || '|permission|releases|') IS NOT TRUE) \
              ORDER BY expires_at, rowid"
         ))
         .bind(agent.as_str())
@@ -286,6 +293,7 @@ impl Requests {
         .bind(known.operations)
         .bind(known.permissions)
         .bind(known.trusted_apps)
+        .bind(known.release_permissions)
         .fetch_all(&self.pool)
         .await?;
         super::grants::readable(&rows, "request", |row| {
@@ -338,6 +346,12 @@ impl Requests {
             Access::Release {
                 repository, tag, ..
             } => Destination::Release(self.release_policy(repository, tag).await?),
+            Access::ReleasePermission { repository, count } => {
+                Destination::ReleasePermission(Box::new(
+                    self.release_permission_terms(agent, repository, *count)
+                        .await?,
+                ))
+            }
             Access::Operation(call) => Destination::Operation(call.digest.clone()),
             Access::Call(_) => {
                 return Err(RequestError::Internal("a call is found by its request"));

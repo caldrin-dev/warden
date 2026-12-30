@@ -217,7 +217,7 @@ impl Requests {
         self.spawn_notify(vec![request.clone()], bell);
     }
 
-    /// The enabled rule of `agent` with `key` for releases of the repository of `access`.
+    /// The enabled rule of `agent` with `key` for releases of `repository`.
     ///
     /// # Errors
     /// Storage failures, and a rule that cannot be read.
@@ -225,11 +225,8 @@ impl Requests {
         &self,
         agent: &AgentName,
         key: &str,
-        access: &Access,
+        repository: &RepoName,
     ) -> Result<Option<Rule>, RequestError> {
-        let Access::Release { repository, .. } = access else {
-            return Ok(None);
-        };
         let rule = self.rule_in_slot(agent, slot_of(repository)).await?;
         Ok(rule.filter(|rule| rule.scope.is_usable(key, self.clock.now())))
     }
@@ -258,7 +255,7 @@ impl Requests {
         else {
             return Ok(None);
         };
-        let Some(rule) = self.releases_rule(agent, key, access).await? else {
+        let Some(rule) = self.releases_rule(agent, key, repository).await? else {
             return Ok(None);
         };
         let RuleTarget::Releases(releases) = &rule.scope.target else {

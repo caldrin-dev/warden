@@ -40,6 +40,8 @@ pub(crate) fn check_policy(
         (Access::Operation(_), Destination::Operation(_))
         // Its destination was made from the launcher policy as it is now.
         | (Access::Permission(_), Destination::Permission(_))
+        // Its destination was made from the repository's key and the App as they are now.
+        | (Access::ReleasePermission { .. }, Destination::ReleasePermission(_))
         | (Access::CommitSigning {}, Destination::CommitSigning(_))
         // The transaction that approves it checks its name, its key and its proof.
         | (Access::TrustedApp(_), Destination::TrustedApp(_))
@@ -72,6 +74,7 @@ pub(crate) fn api_scope(
         | Access::Operation(_)
         | Access::Call(_)
         | Access::Permission(_)
+        | Access::ReleasePermission { .. }
         | Access::TrustedApp(_)
         | Access::Release { .. } => Err("the request does not match its policy kind".to_owned()),
     }

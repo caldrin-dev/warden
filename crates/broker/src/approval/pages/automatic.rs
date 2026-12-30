@@ -421,6 +421,7 @@ fn replacing(destination: &Destination, replaced: &RuleTarget) -> Html {
         | Destination::CommitSigning(_)
         | Destination::GithubToken(_)
         | Destination::Release(_)
+        | Destination::ReleasePermission(_)
         | Destination::Operation(_)
         | Destination::Call(_)
         | Destination::TrustedApp(_) => html! { p { (replaces(replaced)) } },

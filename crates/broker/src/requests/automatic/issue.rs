@@ -133,7 +133,7 @@ impl Requests {
     ) -> Result<Option<CreatedResponse>, RequestError> {
         // One that has ended does not stand in the way of a rule for the installation.
         let exact = self.usable_rule(agent, key, &request.access).await?;
-        let rule = if matches!(request.access, Access::Release { .. }) {
+        let rule = if let Access::Release { repository, .. } = &request.access {
             // Nor does one for exactly this release that no longer fits it.
             if let Some(rule) = exact
                 && let Some(created) = self
@@ -142,7 +142,7 @@ impl Requests {
             {
                 return Ok(Some(created));
             }
-            let Some(rule) = self.releases_rule(agent, key, &request.access).await? else {
+            let Some(rule) = self.releases_rule(agent, key, repository).await? else {
                 return Ok(None);
             };
             rule

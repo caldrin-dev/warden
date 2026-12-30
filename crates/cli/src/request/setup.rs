@@ -46,6 +46,7 @@ pub(super) async fn prepare(config: &Config, access: &Access) -> Result<()> {
         | Access::Operation(_)
         | Access::Call(_)
         | Access::Permission(_)
+        | Access::ReleasePermission { .. }
         | Access::TrustedApp(_) => Ok(()),
     }
 }
@@ -58,6 +59,7 @@ pub(super) fn subject(access: &Access) -> String {
         Access::CommitSigning {} => "for commit signing".to_owned(),
         Access::GithubToken(_) => github::SUBJECT.to_owned(),
         Access::Release { .. } => "for a release".to_owned(),
+        Access::ReleasePermission { .. } => "for releases ahead".to_owned(),
         Access::Operation(_) | Access::Call(_) => "for a call".to_owned(),
         Access::Permission(permission) => format!("for a {}", permission.kind()),
         Access::TrustedApp(asked) => format!("to {}", asked.summary()),
@@ -124,6 +126,9 @@ pub(super) async fn set_up(
         }
         Access::Operation(_) | Access::Call(_) | Access::Permission(_) => {
             bail!("this command cannot use a grant for `warden launch`")
+        }
+        Access::ReleasePermission { .. } => {
+            bail!("this command cannot use a grant for releases asked for ahead")
         }
         Access::TrustedApp(_) => bail!("trusting an app gives no grant for a command to use"),
     }

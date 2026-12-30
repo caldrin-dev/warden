@@ -213,6 +213,9 @@ fn access(access: &Access) -> Html {
                 code { "release " (tag) " of " (repository) }
                 code { (commit) }
             }
+            Access::ReleasePermission { repository, count } => {
+                code { (count.next_of(repository)) }
+            }
             Access::Permission(permission) => { code { bdi { (summary_ahead(permission)) } } }
             Access::TrustedApp(asked) => { span { bdi { (asked.summary()) } } }
             Access::Call(call) => {

@@ -164,6 +164,30 @@ pub(crate) fn asked(goal: &str) -> warden_broker_proto::CreateRequest {
     TestBroker::release_request(goal, REPO, TAG, HEAD, warden_broker_proto::Window::D1)
 }
 
+/// The request for the next `count` releases of `repository`, for `days` days.
+fn asked_ahead(
+    goal: &str,
+    repository: &str,
+    count: u8,
+    days: i64,
+) -> warden_broker_proto::CreateRequest {
+    warden_broker_proto::CreateRequest {
+        goal: goal.parse().unwrap(),
+        access: warden_broker_proto::Access::ReleasePermission {
+            repository: repo(repository),
+            count: count.try_into().unwrap(),
+        },
+        window: warden_broker_proto::Window::from_secs(days * 86_400).unwrap(),
+        session: None,
+        link: None,
+    }
+}
+
+/// A request for the next two releases of [`REPO`].
+pub(crate) fn asked_for_two(goal: &str) -> warden_broker_proto::CreateRequest {
+    asked_ahead(goal, REPO, 2, 7)
+}
+
 /// Request and approve a release of [`TAG`] in [`REPO`] at [`HEAD`] as
 /// `build-agent`; its active grant.
 async fn approved(h: &Harness) -> warden_broker::requests::ActiveRelease {

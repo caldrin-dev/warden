@@ -176,6 +176,13 @@ impl Requests {
                 return Ok(answer);
             }
         }
+        if let Access::ReleasePermission { repository, count } = access {
+            let answer = self.release_permission_ahead(agent, key, repository, *count, end);
+            let answer = answer.await?;
+            if answer != Answer::NeedsApproval {
+                return Ok(answer);
+            }
+        }
         let until = self.held_until(agent, key, access, grants).await?;
         if until.is_some_and(|until| until >= end) {
             return Ok(Answer::Allowed { until });
@@ -184,8 +191,8 @@ impl Requests {
         if let Some(pending) = pending.filter(|p| p.expires_at.is_some_and(|at| at > now)) {
             return Ok(Answer::Pending { id: pending.id });
         }
-        // No rule can allow either of them.
-        if matches!(access, Access::Permission(_) | Access::TrustedApp(_)) {
+        // No rule can allow any other of them.
+        if access.asks_ahead() || matches!(access, Access::TrustedApp(_)) {
             return Ok(Answer::NeedsApproval);
         }
         if let Access::Ssh {
@@ -284,6 +291,7 @@ impl Requests {
             Access::Operation(_)
             | Access::Call(_)
             | Access::Permission(_)
+            | Access::ReleasePermission { .. }
             | Access::TrustedApp(_) => Ok(None),
         }
     }

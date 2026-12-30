@@ -53,6 +53,9 @@ pub(crate) fn asks(access: &Access, is_unmerged: bool) -> Asks<'_> {
         Access::CommitSigning {} => (" to sign commits", None, ["", ""]),
         Access::Release { .. } if is_unmerged => (" to release unmerged code", None, ["", ""]),
         Access::Release { .. } => (" to publish a release", None, ["", ""]),
+        Access::ReleasePermission { .. } => {
+            (" to make releases without asking you", None, ["", ""])
+        }
         Access::Permission(permission) => (
             " to send calls to ",
             Some(permission.target.as_str()),

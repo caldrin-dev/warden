@@ -6,6 +6,7 @@ use warden_broker_proto::AgentName;
 use warden_broker_proto::release::ReleaseCount;
 
 use super::{icon, warning_icon};
+use crate::requests::ReleaseSettings;
 use crate::requests::automatic::ReleasesScope;
 
 /// What a rule of `scope` lets `agent` do. `left` is how many releases a saved one can still
@@ -30,6 +31,16 @@ pub(super) fn permission(agent: &AgentName, scope: &ReleasesScope, left: Option<
             "Only commits on the default branch. Key " code { (scope.key_fingerprint) } "."
         }
         (warning(agent))
+    }
+}
+
+/// What signs the releases of a rule of `scope` with `settings`: the key and the name on the tags.
+pub(super) fn identity(scope: &ReleasesScope, settings: &ReleaseSettings) -> Html {
+    html! {
+        p.detail { "Signing key " code { (scope.key_fingerprint) } }
+        p.detail {
+            "Tagger " bdi { (settings.tagger_name) } " " code { bdi { (settings.tagger_email) } }
+        }
     }
 }
 
