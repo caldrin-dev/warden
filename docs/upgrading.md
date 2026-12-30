@@ -29,11 +29,11 @@ shown these requests among its pending ones. Your rule approves its ordinary rel
 
 As long as no agent has asked for releases ahead, start 0.43.0 again. **It cannot read such a request, nor
 the rule that approving one saves**, and a rule that it cannot read keeps the server from starting. Removing
-the rule first is not enough, because History keeps the request. So once you approved one, the way back is a
-backup made before the first such approval, in a **new database**: follow [Going back to
+the rule first is not enough, because History keeps the request, approved or not. So once an agent asked for
+one, the way back is a backup made before the first such request, in a **new database**: follow [Going back to
 0.36.0](#going-back-to-0360) with it, and read 0.43.0 for 0.36.0 there. In its step 2, the restored database
 prints `15`. **You lose what happened since the backup**, as that section says. Keep the backup of this
-upgrade, or make one just before the first approval.
+upgrade, or make one before the first such request.
 
 ## Upgrading from 0.42.0
 

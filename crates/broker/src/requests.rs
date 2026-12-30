@@ -240,7 +240,7 @@ impl Destination {
     }
 
     /// Whether approving the request saves a rule for later and gives nothing now, as
-    /// [`Access::asks_ahead`] says of the request.
+    /// [`warden_broker_proto::Access::asks_ahead`] says of the request.
     pub(crate) const fn saves_rule(&self) -> bool {
         match self {
             Self::Permission(_) | Self::ReleasePermission(_) => true,

@@ -323,7 +323,7 @@ WCAG AA contrast in both modes.
   `.sensitive-note`, the plain token note if the agent has a bearer key, what each release does with the key, and, if
   there is a rule for the repository, a muted line that says which rule it replaces, what that one had left or when it
   ended, and that the release grants it gave end. Then the number, a field "Releases" with "From 1 to 20." under it
-  that looks like the field for a duration, and the reason. The first line always says the number in the field. Once
+  that looks like the field for a duration, and the reason. The first line says the number in the field while that is from 1 to 20. Once
   nothing is left to decide the field is gone, and the first line has the number approved, or else the one asked for.
   The duration row reads "Without asking you for", and opened says "The rule ends this long after
   you approve." The button is **Approve** and there is no "Always approve…". The number counts as a warning: if it
