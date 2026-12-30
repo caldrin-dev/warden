@@ -48,7 +48,9 @@ buttons are too, after it. The run fails if it found no such page of each kind i
 
 It opens with all that the chosen reach says above the panel with the buttons, in large text too: by itself,
 from the link of a reach, and from there without JavaScript. Where another reach is out of sight on a page that
-can approve, which takes JavaScript, something of the next one shows.
+can approve, which takes JavaScript, something of the next one shows. Where it opens pinned, its first warning
+does not start above the screen. The run fails if no review of a rule opens pinned at PINS_AT in text of the
+usual size.
 """
 
 import re
@@ -374,18 +376,26 @@ OPENS = """() => {
   if (end > fold + 0.5) wrong.push(`what the chosen reach says ends ${Math.round(end - fold)} px under the panel`);
   const isPinned = getComputedStyle(panel).position === 'sticky';
   if (isPinned && Math.min(...lines.map((rect) => rect.top)) < 0) wrong.push('what the chosen reach says starts above the screen');
+  const warning = [...review.querySelectorAll('.danger-note, .sensitive-line, .replaces, .rule-warning')]
+    .find((each) => each.checkVisibility());
+  if (isPinned && warning && warning.getBoundingClientRect().top < -0.5) wrong.push('the first warning starts above the screen');
   const shown = Math.min(fold, innerHeight);
   const next = [...review.querySelectorAll('.reach .choice')].find((each) => each.getBoundingClientRect().bottom > shown);
   const decides = document.getElementById('enable-rule').checkVisibility();
   if (decides && next && next.getBoundingClientRect().top + 16 > shown) wrong.push('nothing shows that there is another reach');
-  return wrong;
+  return { isPinned, wrong };
 }"""
+
+# The size of screen at which some review of a rule is pinned: were none, what is asked of a pinned one
+# would be asked of nothing.
+PINS_AT = (390, 844)
 
 
 def opens_wrong(browser, address, options, styles):
-    """What is wrong with where the review of a rule at `address` opens: by itself, from the link of a
-    reach, and from there without JavaScript, when there is no button that approves."""
-    wrong = []
+    """Whether the review of a rule at `address` opens pinned, and what is wrong with where it opens: by
+    itself, from the link of a reach, and from there without JavaScript, when there is no button that
+    approves."""
+    pinned, wrong = False, []
     for script, anchor in ((True, ""), (True, "#chosen"), (False, "#chosen")):
         context = browser.new_context(java_script_enabled=script, **options)
         if styles:
@@ -394,9 +404,11 @@ def opens_wrong(browser, address, options, styles):
         page.goto(address + anchor)
         found = page.evaluate(OPENS)
         if found:
-            wrong.append([f"opened {anchor or 'by itself'} {'with' if script else 'without'} JavaScript", *found])
+            pinned = pinned or (not anchor and found["isPinned"])
+        if found and found["wrong"]:
+            wrong.append([f"opened {anchor or 'by itself'} {'with' if script else 'without'} JavaScript", *found["wrong"]])
         context.close()
-    return wrong
+    return pinned, wrong
 
 
 # The parts of the call of which the pinned panel hides a first line although something of them shows
@@ -451,7 +463,7 @@ def main():
                    if re.search(r'id="(approve|enable-rule)"', page.read_text()))
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=pages))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    failed, checked, launcher_calls, pinned = 0, 0, 0, 0
+    failed, checked, launcher_calls, pinned, pinned_rules = 0, 0, 0, 0, 0
     of_git = dict.fromkeys(GIT_KINDS, 0)
     of_service = dict.fromkeys(SERVICE_KINDS, 0)
     of_command = dict.fromkeys(COMMAND_KINDS, 0)
@@ -501,7 +513,9 @@ def main():
                             if rule is not None:
                                 of_rule[rule["kind"]] += 1
                                 unseen += rule["wrong"] + page.evaluate(TOO_WIDE)
-                                unseen += opens_wrong(browser, page.url, options, styles)
+                                pins, wrong = opens_wrong(browser, page.url, options, styles)
+                                unseen += wrong
+                                pinned_rules += pins and text == "usual" and (width, height) == PINS_AT
                             # Only a launcher's call: see above why agents' pages are not held to this yet.
                             cut = page.evaluate(CUT) if unsaid is not None else None
                             pinned += cut is not None
@@ -533,14 +547,17 @@ def main():
             print(f"FAILED: found no review of a rule {kind} of a launcher to check")
     if not pinned:
         print("FAILED: found no page of a launcher's call with a pinned panel to check")
+    if not pinned_rules:
+        print(f"FAILED: found no pinned review of a rule at {PINS_AT[0]}x{PINS_AT[1]} to check")
     print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call ({pinned} of those "
           f"with a pinned panel), of git: " + ", ".join(f"{found} {kind}" for kind, found in of_git.items())
           + ", of a service: " + ", ".join(f"{found} {kind}" for kind, found in of_service.items())
           + ", of a command: " + ", ".join(f"{found} {kind}" for kind, found in of_command.items())
           + ", of a commit: " + ", ".join(f"{found} {kind}" for kind, found in of_commit.items())
-          + ", of a rule: " + ", ".join(f"{found} {kind}" for kind, found in of_rule.items()))
+          + ", of a rule: " + ", ".join(f"{found} {kind}" for kind, found in of_rule.items())
+          + f" ({pinned_rules} of them pinned at {PINS_AT[0]}x{PINS_AT[1]})")
     kinds = [*of_git.values(), *of_service.values(), *of_command.values(), *of_commit.values(), *of_rule.values()]
-    all_found = checked and launcher_calls and pinned and all(kinds)
+    all_found = checked and launcher_calls and pinned and pinned_rules and all(kinds)
     return 1 if failed or not all_found else 0
 
 
