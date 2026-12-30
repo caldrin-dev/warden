@@ -49,7 +49,11 @@ enum Command {
     /// Validate shared Connect items and stage a PostgreSQL policy catalog.
     StageCatalog(catalog::StageCatalog),
     /// Run the agent API and approval UI.
-    Serve,
+    Serve {
+        /// Wait for the scheduler to promote this allocation. See docs/deployment.md.
+        #[arg(long)]
+        activation_file: Option<PathBuf>,
+    },
     /// Print a new SSH host key for the relay on stdout, to store as the secret file
     /// that `WARDEN_RELAY_HOST_KEY_FILE` names, and its fingerprint on stderr. Needs
     /// no setting.
@@ -273,7 +277,7 @@ fn main() -> Result<ExitCode> {
         Err(e) => return Ok(server_cli::parse_failure_exit(&e)),
     };
     let runtime = Runtime::new().context("starting the async runtime")?;
-    let ended = if matches!(cli.command, Command::Serve) {
+    let ended = if matches!(cli.command, Command::Serve { .. }) {
         run_server(runtime, run(cli.command))
     } else {
         // `serve` does this for itself.
@@ -339,7 +343,7 @@ async fn run(command: Command) -> Result<u8> {
             let listen = health::api_listen(|var| std::env::var(var).ok())?;
             health::probe(listen).await?;
         }
-        Command::Serve => startup::serve().await?,
+        Command::Serve { activation_file } => startup::serve(activation_file.as_deref()).await?,
         Command::RelayKey => server_cli::relay_key()?,
         Command::ReceiptKey => server_cli::receipt_key()?,
         Command::Issuer(IssuerCommand::Files { dir, also }) => {

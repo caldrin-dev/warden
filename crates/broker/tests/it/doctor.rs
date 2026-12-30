@@ -17,6 +17,8 @@ use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const TOKEN: &str = "connect-token-do-not-leak-0123456789";
+
+mod standby;
 const VAULT_ID: &str = "vault0000000000000000000a1";
 pub(super) const REVISION: &str =
     "e682e5223ea2742426dea11f6e19522476d2140e19cdcce14c8caaf30dc559da";
