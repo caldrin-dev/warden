@@ -17,6 +17,7 @@ mod kinds;
 mod launches;
 mod ledger;
 mod left;
+mod left_pages;
 mod lookups;
 mod never_ask;
 mod push;

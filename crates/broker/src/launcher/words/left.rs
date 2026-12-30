@@ -1,6 +1,122 @@
-//! What the owner is told of a call whose command stopped waiting.
+//! What the owner is told of a call whose command stopped waiting, and of what an answer to it is
+//! still good for. Every page and an approver device take it from here.
 
-/// What an approver device says of it before the owner answers.
-pub(crate) const LEFT: &str = "The command behind this call stopped waiting for your answer. If you \
-                               approve it once, the same call can be made once more in this session \
-                               within 10 minutes.";
+use warden_broker_proto::launch::call::{Call, CallAccess, CallAction};
+
+use super::hides_body;
+
+/// What happened, before what each answer does.
+pub(crate) const STOPPED: &str = "The command that asked stopped waiting.";
+
+/// What the owner is told of an answer to what was shown before the command left. Nothing came of
+/// it, as it would have approved something else.
+pub(crate) const LEFT_SINCE: &str = "the command behind this call stopped waiting, so this request \
+                                     reads differently now and nothing was approved: load it again";
+
+/// What the review of a rule says in place of [`ALSO_APPROVES`](super::ALSO_APPROVES).
+pub(crate) const LEFT_NOT_SENT: &str = "The command that asked stopped waiting, so this call is not \
+                                        sent. If it is tried again, the rule covers it.";
+
+/// What the review of a rule calls the call that it was made of, which is not sent.
+pub(crate) const LEFT_ASKED: &str = "What was asked for";
+
+/// What the owner is told once a rule is saved with a call that is not sent.
+pub(crate) const RULE_SAVED: &str = "The rule is saved.";
+
+/// What Access says of a pass that nothing can use as things are.
+pub(crate) const PASS_COVERS_NOTHING: &str = "This covers nothing any more: what the app may ask \
+                                              for, or where the call goes, changed since you \
+                                              answered.";
+
+/// What the dialog that ends a pass says, and what the owner is told once it ended.
+pub(crate) const END_PASS: &str = "End this approval?";
+pub(crate) const ENDING_PASS: &str =
+    "If this session tries again, it asks you, unless a saved rule covers it.";
+pub(crate) const PASS_ENDED: &str =
+    "Ended. If this session tries again, it asks you, unless a saved rule covers it.";
+
+/// What History says after [`STOPPED`] of a pass that a call used, and of one that none can use any
+/// more.
+pub(crate) const PASS_USED: &str = "A later call used your approval";
+pub(crate) const PASS_UNUSED: &str = "No later call used your approval.";
+
+/// What History says after [`STOPPED`] of a pass that is open, before when it ends.
+pub(crate) fn pass_covers_until(access: &CallAccess) -> &'static str {
+    match access.action {
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. }
+        | CallAction::Api { .. } => "Your approval covers the same call once, until ",
+        CallAction::Ssh { .. } => "Your approval covers the same command once, until ",
+        CallAction::Commit {} => "Your approval covers the same commit once, until ",
+    }
+}
+
+/// What Access says of the pass for `access`.
+pub(crate) fn pass_lets(access: &CallAccess) -> String {
+    let goes = goes(&access.action);
+    format!("If this session tries again, {goes} one time without asking you.")
+}
+
+/// What the one use of an earlier answer does.
+const fn goes(action: &CallAction) -> &'static str {
+    match action {
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. }
+        | CallAction::Api { .. } => "the same call goes through",
+        CallAction::Ssh { .. } => "the same command runs",
+        CallAction::Commit {} => "the same commit is signed",
+    }
+}
+
+/// What comes after the wait for the owner.
+const fn done(action: &CallAction) -> &'static str {
+    match action {
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. }
+        | CallAction::Api { .. } => "the call is sent",
+        CallAction::Ssh { .. } => "the command runs",
+        CallAction::Commit {} => "the commit is signed",
+    }
+}
+
+/// What each answer to the call `held`, which its request stores as `access`, does once its command
+/// left: nothing can be held to an approval of what the owner was not shown.
+pub(crate) fn left_answers(access: &CallAccess, held: &Call) -> String {
+    if hides_body(held) {
+        return "Approving once does nothing now, as a part of this is not shown to you. If this \
+                session tries again, it asks again."
+            .to_owned();
+    }
+    let goes = goes(&access.action);
+    format!(
+        "Approve once: {goes} one time if this session tries again within 10 minutes. Deny or \
+         ignore: it asks again."
+    )
+}
+
+/// What an approval of `held` becomes if its command leaves later. `None` if it becomes nothing.
+pub(crate) fn carries_over(access: &CallAccess, held: &Call) -> Option<String> {
+    let (goes, done) = (goes(&access.action), done(&access.action));
+    (!hides_body(held)).then(|| {
+        format!(
+            "If the command that asked stops waiting before {done}, your approval counts for 10 \
+             minutes: {goes} one time if this session tries again."
+        )
+    })
+}
+
+/// What the owner is told once the approval of `held` is stored, whose command had left.
+pub(crate) fn approved_left(access: &CallAccess, held: &Call) -> String {
+    if hides_body(held) {
+        return "Approved, but nothing comes of it: the command that asked stopped waiting."
+            .to_owned();
+    }
+    let goes = goes(&access.action);
+    format!("Approved: {goes} one time if this session tries again within 10 minutes.")
+}

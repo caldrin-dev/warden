@@ -50,8 +50,15 @@ STATES = [
     ("automatic-call-list", "remove", ["[data-remove-rule]"], False),
     ("automatic-call-list-long", "remove", ["[data-remove-rule]"], False),
     ("automatic-call-list-paused", "removed", ["[data-remove-rule]", "dialog [data-stop-rule]"], True),
+    ("approve-app-call-left-ssh", "details", ["#approval .disclosure > summary"], True),
+    ("approve-app-call-left-long", "whole", [], True),
+    ("grants-app-call-pass", "end", ["[data-remove-rule]"], False),
+    ("grants-app-call-pass-long", "end", ["[data-remove-rule]"], False),
+    ("grants-app-call-pass", "ended", ["[data-remove-rule]", "dialog [data-stop-rule]"], False),
+    ("history-app-call-left", "whole", [], True),
 ]
 REMOVED = {"message": "Rule removed. This revokes the calls that it approved and that have not finished."}
+ENDED = {"message": "Ended. If this session tries again, it asks you, unless a saved rule covers it."}
 
 
 def png_size(path):
@@ -67,6 +74,8 @@ def take(context, address, final, viewport, clicks=(), whole=False):
         page = context.new_page()
         page.route("**/automatic/*/delete", lambda route: route.fulfill(
             content_type="application/json", body=json.dumps(REMOVED)))
+        page.route("**/requests/*/revoke", lambda route: route.fulfill(
+            content_type="application/json", body=json.dumps(ENDED)))
         page.goto(address, wait_until="load")
         page.evaluate("document.fonts.ready.then(() => true)")
         for step in clicks:
@@ -79,7 +88,7 @@ def take(context, address, final, viewport, clicks=(), whole=False):
             else:
                 page.locator(step).first.click()
         if clicks and "data-stop-rule" in clicks[-1]:
-            page.locator(".rule-card").wait_for(state="detached")
+            page.locator("dialog[open]").wait_for(state="detached")
         if whole:
             # A screen as high as the page, so that no pinned panel covers a part of it. The page grows
             # once with it, as a high screen has more space between the lines than a small phone.

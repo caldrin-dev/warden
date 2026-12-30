@@ -28,18 +28,18 @@ mod uses;
 const ABANDON: &str = "/v1/launch/abandon";
 
 /// How long a pass can be used, as `docs/launchers.md` says.
-const PASS_SECS: i64 = 600;
+pub(super) const PASS_SECS: i64 = 600;
 
 /// A call that waits for the owner, or did.
-struct Asked {
-    request: Id,
-    operation: Id,
+pub(super) struct Asked {
+    pub(super) request: Id,
+    pub(super) operation: Id,
     /// The token of the link that the owner got for it.
-    link: String,
+    pub(super) link: String,
 }
 
 /// `asked` waits for the owner.
-async fn waits(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> Asked {
+pub(super) async fn waits(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> Asked {
     match ask(broker, launch, asked).await {
         Decided::Waiting {
             request, operation, ..
@@ -53,7 +53,7 @@ async fn waits(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> 
 }
 
 /// The command behind `operation` stops waiting. Returns where the call stands then.
-async fn abandon(broker: &TestBroker, launch: &TestLaunch, operation: &Id) -> Value {
+pub(super) async fn abandon(broker: &TestBroker, launch: &TestLaunch, operation: &Id) -> Value {
     let named = json!({"generation": launch.generation, "operation": operation});
     let answer = launch.post(broker, ABANDON, &named).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
@@ -61,7 +61,7 @@ async fn abandon(broker: &TestBroker, launch: &TestLaunch, operation: &Id) -> Va
 }
 
 /// `asked` waits for the owner, and its command stopped waiting.
-async fn left(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> Asked {
+pub(super) async fn left(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> Asked {
     let call = waits(broker, launch, asked).await;
     let status = abandon(broker, launch, &call.operation).await;
     assert_eq!(
@@ -73,7 +73,11 @@ async fn left(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> A
 
 /// The operation and the request of `asked` if the owner's earlier answer approves it, and `None` if
 /// it waits.
-async fn by_pass(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> Option<(Id, Id)> {
+pub(super) async fn by_pass(
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    asked: &CreateCall,
+) -> Option<(Id, Id)> {
     match ask(broker, launch, asked).await {
         Decided::Approved {
             operation,
@@ -87,7 +91,7 @@ async fn by_pass(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -
 }
 
 /// `asked` once more: the same call with another nonce, by `launch`.
-fn again(launch: &TestLaunch, asked: &CreateCall) -> CreateCall {
+pub(super) fn again(launch: &TestLaunch, asked: &CreateCall) -> CreateCall {
     let mut asked = json!(but(asked, &json!({})));
     asked["generation"] = json!(launch.generation);
     serde_json::from_value(asked).unwrap()
@@ -95,7 +99,7 @@ fn again(launch: &TestLaunch, asked: &CreateCall) -> CreateCall {
 
 /// The passes: the request that was answered, that of the call that used it, and whether it was
 /// ended.
-async fn passes_of(broker: &TestBroker) -> Vec<(String, Option<String>, bool)> {
+pub(super) async fn passes_of(broker: &TestBroker) -> Vec<(String, Option<String>, bool)> {
     sqlx::query_as(
         "SELECT request_id, used_by, revoked_at IS NOT NULL FROM launch_passes ORDER BY ends_at",
     )
@@ -113,7 +117,7 @@ async fn approved_operations(broker: &TestBroker) -> i64 {
 }
 
 /// The status of `request`, and whether it is marked as left.
-async fn row(broker: &TestBroker, request: &Id) -> (String, bool) {
+pub(super) async fn row(broker: &TestBroker, request: &Id) -> (String, bool) {
     sqlx::query_as("SELECT status, left_at IS NOT NULL FROM requests WHERE id = $1")
         .bind(request.as_str())
         .fetch_one(&broker.state().pool)
@@ -122,7 +126,7 @@ async fn row(broker: &TestBroker, request: &Id) -> (String, bool) {
 }
 
 /// The launcher whose project may read the service at `upstream`, and one launch of it.
-async fn reader<'a>(
+pub(super) async fn reader<'a>(
     broker: &'a TestBroker,
     upstream: &HttpsUpstream,
 ) -> (TestLauncher<'a>, TestLaunch) {
@@ -142,7 +146,7 @@ async fn use_it(
 }
 
 /// Approve `call` and save a rule for the session with it.
-async fn save_rule(broker: &TestBroker, call: &Asked) -> Id {
+pub(super) async fn save_rule(broker: &TestBroker, call: &Asked) -> Id {
     let link = &call.link;
     let input = saving(APP, link, "session", None);
     let path = format!("/approve/{link}/automatic?reach=session");

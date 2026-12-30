@@ -128,6 +128,7 @@ fn waiting() -> Html {
         request: view.request,
         destination: Some(view.destination),
         expires_at: NOW + 1740,
+        is_left: false,
     };
     let list = PendingList {
         readable: vec![entry(1, deploy())],
@@ -157,6 +158,7 @@ fn saved() -> Html {
     let calls = ActiveOperations {
         readable: Vec::new(),
         unreadable: Vec::new(),
+        passes: Vec::new(),
     };
     let rules = automatic::saved(&rules, NOW);
     let live = idle(&grants.readable);

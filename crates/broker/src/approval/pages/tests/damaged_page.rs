@@ -96,6 +96,7 @@ fn a_call_that_cannot_be_read_does_not_say_what_was_to_be_done() {
                 state: OperationState::Ready,
                 live_until: NOW + 60,
             }],
+            passes: Vec::new(),
         };
         let page = operation_fixtures::access(&calls, 1, NOW).into_string();
         let line = format!("<p class=\"detail\">{said}</p>");

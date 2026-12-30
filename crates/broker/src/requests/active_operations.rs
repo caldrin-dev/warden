@@ -11,7 +11,8 @@ use super::app_call::asker;
 use super::revocation::end_access;
 use super::transition::detached;
 use super::{
-    LISTED_BY_WRONG_CLOCK, LinkedRule, RequestError, Requests, is_unusable, over_by, parse,
+    LISTED_BY_WRONG_CLOCK, LinkedRule, OpenPass, RequestError, Requests, is_unusable, over_by,
+    parse,
 };
 use crate::AppState;
 use crate::audit::AuditError;
@@ -99,15 +100,28 @@ pub struct UnreadableOperation {
 pub struct ActiveOperations {
     /// Those whose request can be read.
     pub readable: Vec<ActiveOperation>,
-    /// The others.
+    /// The others, and the passes that cannot be read.
     pub unreadable: Vec<UnreadableOperation>,
+    /// The approvals that cover the next same call of a session.
+    pub passes: Vec<OpenPass>,
+}
+
+/// What a revocation ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stopped {
+    /// The approved call, or the steps that a deployment has left.
+    Call,
+    /// The pass that the approval of the call had become.
+    Pass,
+    /// Nothing: all was over.
+    Nothing,
 }
 
 impl ActiveOperations {
     /// How many there are.
     #[must_use]
     pub const fn count(&self) -> usize {
-        self.readable.len() + self.unreadable.len()
+        self.readable.len() + self.unreadable.len() + self.passes.len()
     }
 
     /// The request and state of every one whose request has an id that can be read, and what is known
@@ -250,14 +264,14 @@ impl Requests {
         &self,
         state: &AppState,
         id: &Id,
-    ) -> Result<bool, RequestError> {
+    ) -> Result<Stopped, RequestError> {
         let (this, state, id) = (self.clone(), state.clone(), id.clone());
         detached(&self.background, async move {
             let revoked = this.revoke_in_ledger(&state, &id).await;
             // The approval of a call whose command left has become a pass, which is what can still do
             // something. After the ledger, as the command may leave while this ends the call.
             if end_access(&this.audit, |log| this.end_pass_once(log, &id)).await? {
-                return Ok(true);
+                return Ok(Stopped::Pass);
             }
             revoked
         })
@@ -266,7 +280,7 @@ impl Requests {
 
     /// End in the ledger the call that was approved under `id`. Returns whether there was something
     /// to end.
-    async fn revoke_in_ledger(&self, state: &AppState, id: &Id) -> Result<bool, RequestError> {
+    async fn revoke_in_ledger(&self, state: &AppState, id: &Id) -> Result<Stopped, RequestError> {
         let envelope: Vec<u8> =
             sqlx::query_scalar("SELECT envelope FROM proxy_operations WHERE request_id = $1")
                 .bind(id.as_str())
@@ -276,8 +290,8 @@ impl Requests {
         let op = Operation::decode(&envelope)
             .map_err(|_| RequestError::Corrupt("a call's record is damaged".to_owned()))?;
         match Ledger::new(state).revoke(&op).await {
-            Ok(()) => Ok(true),
-            Err(Error::Refused) => Ok(false),
+            Ok(()) => Ok(Stopped::Call),
+            Err(Error::Refused) => Ok(Stopped::Nothing),
             Err(Error::Unconfirmed) => Err(AuditError::CommitUnknown.into()),
             Err(e) => Err(e.into()),
         }

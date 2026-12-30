@@ -70,7 +70,7 @@ LARGE = 1.5
 # The names of the warnings that are out of sight although a button that approves is not.
 UNSEEN = """() => {
   const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
-    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning';
+    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning, .caller-left';
   const seen = (node, points) => {
     const box = node.getBoundingClientRect();
     return points.every(([x, y]) => {
@@ -237,6 +237,28 @@ COMMAND = """(large) => {
 
 # What `COMMAND` has to find at least one page of.
 COMMAND_KINDS = ("without input", "with its input shown", "with its input not shown")
+
+
+# What is wrong with what the page of a launcher's call says once its command stopped waiting, or null on
+# any other page. It says what the buttons do, so all of it is in view as the page opens, right under the
+# title, and it names nothing. In large text it may start lower, if the buttons come after it.
+LEFT = """(large) => {
+  if (!document.getElementById("approve")) return null;
+  const line = document.querySelector("#approval .caller-left");
+  if (!line) return null;
+  const wrong = [];
+  if (line.previousElementSibling?.tagName !== "H1") wrong.push("what says that the command left is not right under the title");
+  if (/[0-9a-f]{12}/.test(line.innerText)) wrong.push("what says that the command left has an identifier");
+  const box = line.getBoundingClientRect();
+  const panel = document.getElementById("approval").lastElementChild;
+  const inView = [0, 0.5, 1].every((y) => {
+    const at = document.elementFromPoint(box.left + box.width * 0.1, box.top + 1 + (box.height - 2) * y);
+    return at !== null && line.contains(at);
+  });
+  const passed = large && getComputedStyle(panel).position !== "sticky" && panel.getBoundingClientRect().top >= box.bottom;
+  if (!inView && !passed) wrong.push("what says that the command left is out of sight");
+  return wrong;
+}"""
 
 
 # Which commit the page of a signature is of, and what is wrong with what it shows as it opens, or null on
@@ -498,7 +520,7 @@ def main():
                    if re.search(r'id="(approve|enable-rule)"', page.read_text()))
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=pages))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    failed, checked, launcher_calls, pinned, pinned_rules = 0, 0, 0, 0, 0
+    failed, checked, launcher_calls, left_calls, pinned, pinned_rules = 0, 0, 0, 0, 0, 0
     of_git = dict.fromkeys(GIT_KINDS, 0)
     of_service = dict.fromkeys(SERVICE_KINDS, 0)
     of_command = dict.fromkeys(COMMAND_KINDS, 0)
@@ -540,6 +562,9 @@ def main():
                             if command is not None:
                                 of_command[command["kind"]] += 1
                                 unseen += command["wrong"]
+                            left = page.evaluate(LEFT, text == "large")
+                            left_calls += left is not None
+                            unseen += left or []
                             commit = page.evaluate(COMMIT, text == "large")
                             if commit is not None:
                                 of_commit[commit["kind"]] += 1
@@ -594,7 +619,9 @@ def main():
           + ", of a rule: " + ", ".join(f"{found} {kind}" for kind, found in of_rule.items())
           + f" ({pinned_rules} of them pinned at {PINS_AT[0]}x{PINS_AT[1]})")
     kinds = [*of_git.values(), *of_service.values(), *of_command.values(), *of_commit.values(), *of_rule.values()]
-    all_found = checked and launcher_calls and pinned and pinned_rules and all(kinds)
+    if not left_calls:
+        print("FAILED: found no page of a call whose command stopped waiting to check")
+    all_found = checked and launcher_calls and left_calls and pinned and pinned_rules and all(kinds)
     return 1 if failed or not all_found else 0
 
 

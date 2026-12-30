@@ -63,7 +63,7 @@ font-size:14px;font-weight:700;border:1.5px solid}
 .replaces strong{display:inline-flex;align-items:flex-start;gap:6px}
 .replaces strong svg,.badge svg{margin-top:4px}
 .badge svg,.replaces strong svg{flex:none}
-.also-live,.left-out{margin:0;display:flex;flex-direction:column;gap:4px;background:var(--soft);color:var(--soft-ink);border-radius:10px;padding:8px 10px;overflow-wrap:anywhere}
+.also-live,.left-out,.caller-left{margin:0;display:flex;flex-direction:column;gap:4px;background:var(--soft);color:var(--soft-ink);border-radius:10px;padding:8px 10px;overflow-wrap:anywhere}
 :is(.also-live,.left-out) ul{margin:0;padding-left:1.2em;display:flex;flex-direction:column;gap:2px}
 .also-live .detail{color:inherit}
 /* A name moves to the next line whole, and breaks only when it is longer than a line. */
@@ -259,7 +259,7 @@ background:var(--ground);color:var(--ink);font:inherit;font-size:17px}
   border-radius:22px;padding:24px;max-height:94dvh;overflow:auto;overflow-wrap:anywhere}
 .rule-confirm::backdrop{background:rgb(11 21 48 / 55%)}
 .rule-confirm h2:first-child{font-size:26px;letter-spacing:-.025em}
-.rule-card .rule-confirm>*+*{margin-top:10px}
+:is(.rule-card,.grant) .rule-confirm>*+*{margin-top:10px}
 .rule-confirm[open]{display:flex;flex-direction:column;align-items:stretch}
 .rule-confirm[open]>*{flex-shrink:0}
 .rule-confirm[open] form .btn{margin-top:0}

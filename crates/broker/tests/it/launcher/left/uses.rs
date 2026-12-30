@@ -9,6 +9,7 @@ use super::super::signing::{a_commit, signer};
 use super::super::ssh::{command_asker, running};
 use super::super::{in_line, overtaken};
 use super::*;
+use warden_broker_proto::Window;
 
 /// Each of `others` waits and leaves the pass for `asked` as it is, which then covers `asked`.
 async fn covers_only(
@@ -172,19 +173,26 @@ async fn a_give_up_and_an_approval_in_either_order_leave_one_use() {
         let leaving = async {
             abandon(&broker, &launch, &call.operation).await;
         };
-        let approving = approve(&broker, &call.link);
-        if leaves_first {
-            in_line(&broker, leaving, approving).await;
+        let approving = broker.approve(&call.link, Window::M15);
+        let approval = if leaves_first {
+            in_line(&broker, leaving, approving).await.1
         } else {
-            in_line(&broker, approving, leaving).await;
-        }
+            in_line(&broker, approving, leaving).await.0
+        };
+        // The page of the first did not say that the command had left, so nothing is approved.
+        let (answer, passes) = if leaves_first {
+            (StatusCode::CONFLICT, 0)
+        } else {
+            (StatusCode::OK, 1)
+        };
+        assert_eq!(approval.status, answer, "{}", approval.body);
         // Never a call that can be sent and a pass: the answer is carried by the pass, whichever
         // came first.
         assert_eq!(approved_operations(&broker).await, 0, "{leaves_first}");
-        assert_eq!(passes_of(&broker).await.len(), 1, "{leaves_first}");
+        assert_eq!(passes_of(&broker).await.len(), passes, "{leaves_first}");
         let retry = again(&launch, &asked);
         let retried = by_pass(&broker, &launch, &retry).await;
-        assert!(retried.is_some(), "{leaves_first}");
+        assert_eq!(retried.is_some(), !leaves_first);
     }
 }
 

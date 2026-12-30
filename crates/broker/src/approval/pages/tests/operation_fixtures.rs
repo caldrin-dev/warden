@@ -468,6 +468,7 @@ pub(super) fn waiting(n: u8, access: OperationAccess, why: &str) -> PendingEntry
         destination: Some(Destination::Operation(access.digest.clone())),
         request: request(access, goal(why)),
         expires_at: NOW + 240,
+        is_left: false,
     }
 }
 
@@ -635,6 +636,7 @@ fn approved_calls() -> ActiveOperations {
             damaged(Some(id(13)), OperationState::Running),
             damaged(None, OperationState::Ready),
         ],
+        passes: Vec::new(),
     }
 }
 

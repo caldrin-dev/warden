@@ -22,6 +22,7 @@ use crate::requests::automatic::Eligibility;
 
 mod commit;
 mod git;
+pub(super) mod left;
 mod on_offer;
 mod rule;
 mod service;
@@ -152,6 +153,7 @@ fn waiting(view: PendingView) -> Html {
         request: view.request,
         destination: Some(view.destination),
         expires_at: view.expires_at,
+        is_left: view.is_left,
     };
     pending_page(&[entry], &LinkHosts::default(), NOW)
 }
@@ -241,6 +243,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
     ];
     pages.extend(service::pages());
     pages.extend(ssh::pages());
+
     pages.extend(commit::pages());
     pages.extend(rule::pages());
     pages

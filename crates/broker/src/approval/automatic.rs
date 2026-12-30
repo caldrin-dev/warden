@@ -21,7 +21,7 @@ use super::{
 };
 use crate::AppState;
 use crate::api::launch::AppCall;
-use crate::launcher::words::SAVED_TOO;
+use crate::launcher::words::{LEFT_SINCE, RULE_SAVED, SAVED_TOO};
 use crate::requests::automatic::{
     Eligibility, REVIEWED_RULE_CHANGED, ReachKind, Rule, RuleInput, RuleList, RulePlan,
 };
@@ -325,6 +325,16 @@ fn rule_gone() -> Response {
     json_error(StatusCode::NOT_FOUND, "this rule no longer exists")
 }
 
+/// The answer to a passkey prompt for a review of the request `pending` that no longer holds.
+fn review_changed(pending: Option<&PendingView>) -> Response {
+    let changed = if pending.is_some_and(|view| view.is_left) {
+        LEFT_SINCE
+    } else {
+        REVIEWED_RULE_CHANGED
+    };
+    json_error(StatusCode::CONFLICT, changed)
+}
+
 /// Whether `error`, from [`prepare`], says that the rule `input` edits is gone. An edit
 /// never comes with a request to approve.
 fn edits_missing_rule(input: &ReviewInput, error: &RequestError) -> bool {
@@ -512,10 +522,10 @@ pub(super) async fn begin(State(state): State<AppState>, Json(body): Json<Begin>
         Err(e) => return reviewed_error(&state, &body.input, &e).await,
     };
     if reviewed.digest != body.digest {
-        let changed = if reviewed.pending.is_some() {
-            DESTINATION_CHANGED
-        } else {
-            REVIEWED_RULE_CHANGED
+        let changed = match &reviewed.pending {
+            Some(view) if view.is_left => LEFT_SINCE,
+            Some(_) => DESTINATION_CHANGED,
+            None => REVIEWED_RULE_CHANGED,
         };
         return json_error(StatusCode::CONFLICT, changed);
     }
@@ -551,7 +561,7 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
         Ok(assertion) => assertion,
         // The passkey prompt was for a review that no longer holds.
         Err(PasskeyError::WrongCeremony) => {
-            return json_error(StatusCode::CONFLICT, REVIEWED_RULE_CHANGED);
+            return review_changed(reviewed.pending.as_ref());
         }
         Err(e) => return passkey_error(&e),
     };
@@ -646,7 +656,7 @@ async fn approve_app_call(
         .approve_call(state, of, held, access, assertion.into(), rules)
         .await;
     match approved {
-        Ok(_) => done(SAVED_TOO),
+        Ok(_) => done(if view.is_left { RULE_SAVED } else { SAVED_TOO }),
         Err(e) => not_approved(state, link, view.expires_at, e)
             .await
             .into_response(),

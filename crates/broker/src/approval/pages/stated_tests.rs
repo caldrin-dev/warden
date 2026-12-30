@@ -88,6 +88,7 @@ fn pages(link: &str, hosts: &LinkHosts) -> Vec<(&'static str, String)> {
         request: request.clone(),
         destination: Some(destination()),
         expires_at: NOW + 240,
+        is_left: false,
     };
     let grant = ActiveGrant {
         grant_id: id(),

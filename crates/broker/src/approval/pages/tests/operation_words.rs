@@ -26,6 +26,7 @@ fn lists(kept: &OperationAccess) -> [(&'static str, String); 3] {
     let calls = ActiveOperations {
         readable: vec![active(11, kept.clone(), "why", OperationState::Ready)],
         unreadable: Vec::new(),
+        passes: Vec::new(),
     };
     let entry = past(kept.clone(), "why", "approved", Some(ANSWERED));
     [

@@ -421,7 +421,8 @@ fn lines_of(view: &PendingView) -> Result<Lines, NoDisplay> {
             )
             .write(&mut lines);
             if view.is_left {
-                lines.say("caller", launcher::words::LEFT);
+                let answers = launcher::words::left_answers(access, held.call());
+                lines.say("caller", format!("{} {answers}", launcher::words::STOPPED));
             }
         }
         (Access::Release { .. }, _) => return Err(NeedsPasskey::Release.into()),

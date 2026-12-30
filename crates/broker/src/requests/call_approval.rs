@@ -24,6 +24,7 @@ use crate::approver::Proof;
 use crate::launcher::call::Bound;
 use crate::launcher::call::destination::{NoDestination, Sent, destination_to_ask};
 use crate::launcher::enrolment;
+use crate::launcher::words::LEFT_SINCE;
 use crate::operation::{EndedBy, Ledger, Origin, approved_event, live_app_lease, principal};
 
 /// What the owner is told of a call whose launch is not live.
@@ -63,10 +64,6 @@ const fn other_destination(action: &CallAction) -> &'static str {
 pub(crate) const NONCE_USED: &str = "another call has the nonce of this one and was approved, so \
                                      this one cannot be: the app has to ask again with a new nonce";
 
-/// What the owner is told once the command stopped waiting while a device was approving its call.
-const REVIEWED_CALL_LEFT: &str = "the command behind this call stopped waiting since you were shown \
-                                  it, so nothing was approved: show it again";
-
 fn refused(why: &str) -> RequestError {
     RequestError::Rejected(why.to_owned())
 }
@@ -104,6 +101,24 @@ pub(super) async fn standing(
     destination: &Digest,
     now: i64,
 ) -> Result<i64, RequestError> {
+    let revision = still_lets(conn, (op, access), destination, now).await?;
+    // Apps choose their nonces, and two can wait for the owner with the same one.
+    if is_used(conn, &op.scope().nonce).await? {
+        return Err(refused(NONCE_USED));
+    }
+    Ok(revision)
+}
+
+/// As [`standing`], whether or not a call with the nonce of `op` was approved.
+///
+/// # Errors
+/// Those of [`standing`].
+pub(super) async fn still_lets(
+    conn: &mut PgConnection,
+    (op, access): (&Operation, &CallAccess),
+    destination: &Digest,
+    now: i64,
+) -> Result<i64, RequestError> {
     let lease = live_app_lease(conn, &access.app, &access.generation, now).await?;
     if lease.is_none() {
         return Err(refused(LAUNCH_OVER));
@@ -122,10 +137,6 @@ pub(super) async fn standing(
     }
     if fresh.destination != asked.destination || fresh.output != asked.output {
         return Err(refused(other_destination(&access.action)));
-    }
-    // Apps choose their nonces, and two can wait for the owner with the same one.
-    if is_used(conn, &asked.nonce).await? {
-        return Err(refused(NONCE_USED));
     }
     Ok(row.revision)
 }
@@ -267,8 +278,8 @@ impl Requests {
             let (access, is_left) = approve_row(&mut tx, (&id, hash), &held, device, now).await?;
             // The text of a device says whether the command still waits, which decides what the
             // approval is worth.
-            if device.is_some() && is_left != was_left {
-                return Err(RequestError::Rejected(REVIEWED_CALL_LEFT.to_owned()));
+            if is_left != was_left {
+                return Err(RequestError::Rejected(LEFT_SINCE.to_owned()));
             }
             let revision = standing(&mut tx, (&held.op, &access), &destination, now).await?;
             let origin = Origin::Call {

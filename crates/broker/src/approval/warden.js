@@ -132,7 +132,7 @@
    *  are what the owner has to check, so they must be in view like a warning. So must the line that
    *  says that a part of the call of an app is out of sight. */
   const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
-    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning';
+    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning, .caller-left';
 
   /** The height of a line of a call with the space around it. */
   const A_LINE = 30;
@@ -417,7 +417,8 @@
       }
     });
 
-    // Asks only whether the request ended: what it asks for never changes on an open page.
+    // Asks only whether the request ended. What it asks for never changes on an open page, and if its
+    // command stops waiting, the server refuses the answer and says to load the page again.
     const { request } = approval.dataset;
     follow = pollEvery(() => `/pending/live?shown=${request}`, (data) => {
       if (over) return;
@@ -527,7 +528,7 @@
     });
     for (const button of document.querySelectorAll('button[data-remove-rule]')) {
       button.addEventListener('click', () => {
-        const dialogs = button.closest('.rule-card').querySelectorAll('dialog');
+        const dialogs = button.closest('.rule-card, .grant').querySelectorAll('dialog');
         const dialog = [...dialogs].find((each) => each.dataset.rule === button.dataset.removeRule);
         dialog.showModal();
         dialog.querySelector('form[method="dialog"] button').focus();
@@ -539,11 +540,11 @@
         try {
           const result = await post(button.dataset.stopRule, {});
           show(result.message, true);
-          const card = button.closest('.rule-card');
+          const card = button.closest('.rule-card, .grant');
           if (reloads) {
             sessionStorage.setItem('warden-rule-stop', result.message);
             window.location.reload();
-          } else if (card && button.dataset.stopRule.endsWith('/delete')) card.remove();
+          } else if (card && /\/(delete|revoke)$/.test(button.dataset.stopRule)) card.remove();
           else if (card) window.location.reload();
         } catch (error) {
           const errorBox = button.closest('dialog')?.querySelector('.result');

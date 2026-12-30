@@ -12,6 +12,7 @@ use super::{
     stated_fields, trusted_app, window_words,
 };
 use crate::api::launch::{AppCall, Review};
+use crate::launcher::words::carries_over;
 use crate::requests::automatic::{ENROLL_COMMAND, Eligibility, offered};
 use crate::requests::{Destination, LinkHosts, PendingView};
 
@@ -95,7 +96,16 @@ pub(super) fn technical_details(view: &PendingView) -> Html {
     let heading = of_app.map_or("Technical details", |(access, _)| {
         call::details_heading(access)
     });
-    html! { details.disclosure { summary { (heading) } (in_details(view)) } }
+    let carries_over = of_app
+        .filter(|_| !view.is_left)
+        .and_then(|(access, held)| carries_over(access, held.call()));
+    html! {
+        details.disclosure {
+            summary { (heading) }
+            @if let Some(said) = carries_over { p.detail { (said) } }
+            (in_details(view))
+        }
+    }
 }
 
 /// What the details of a request have.
@@ -180,6 +190,10 @@ pub(in crate::approval) fn for_identity(
                     }
                 }
                 (question(view))
+                // Before the call, as it says what the buttons do.
+                @if let Some((access, held)) = of_app.filter(|_| view.is_left) {
+                    (call::left(access, Some(held.call())))
+                }
                 @if let Some((access, review)) = call {
                     (operation_details::request(access, review, &reason))
                     // Not in the decision panel, which would then cover the call on a small phone.

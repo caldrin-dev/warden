@@ -136,6 +136,7 @@ fn pending_entry() -> PendingEntry {
         request: release_request(),
         destination: Some(Destination::Release(release_policy())),
         expires_at: NOW + 240,
+        is_left: false,
     }
 }
 

@@ -12,6 +12,7 @@ use super::automatic::{NO_RULE, asks_permission, check_neither};
 use super::call_outcome::CallOutcome;
 use super::ended::Ended;
 use super::operation::is_call_of_rule;
+use super::passes::Carried;
 use super::revocation::{commit_refusal, end_access};
 use super::{HistoryEntry, LinkedRule, RequestError, Requests, begin, given_roles, limits, parse};
 use crate::audit::Log;
@@ -101,6 +102,8 @@ pub(crate) struct Details {
     pub withheld: Option<warden_broker_proto::Withheld>,
     /// What became of an approved call of `warden launch`.
     pub call: Option<CallOutcome>,
+    /// What it had to do with an answer that outlived the command it was for.
+    pub carried: Carried,
 }
 
 /// What the owner approved a request with.
@@ -154,7 +157,12 @@ macro_rules! select_history {
     ($requests:expr, $in_repository:expr) => {
         concat!(
             "
-    SELECT r.device_read=1 AS device_read, r.id, ",
+                SELECT r.device_read=1 AS device_read, r.left_at IS NOT NULL AS is_left,
+                       (SELECT used_by FROM launch_passes WHERE request_id = r.id) AS pass_used_by,
+                       (SELECT CASE WHEN revoked_at IS NULL THEN ends_at ELSE 0 END
+                        FROM launch_passes WHERE request_id = r.id) AS pass_until,
+                       (SELECT request_id FROM launch_passes WHERE used_by = r.id) AS pass_of,
+                       r.id, ",
             asker!("r"),
             " AS agent, r.fingerprint, r.body, r.created_at, r.decided_at,
            CASE WHEN f.request_id IS NOT NULL THEN 'refused'
@@ -582,6 +590,7 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
             grant_expired: revoked_at.is_none() && grant_expires.is_some_and(|end| end <= now),
             withheld: super::trimmed::withheld(row)?,
             call: CallOutcome::read(row, now)?,
+            carried: Carried::read(row, now)?,
         },
     })
 }

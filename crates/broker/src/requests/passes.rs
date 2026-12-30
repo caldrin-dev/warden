@@ -86,6 +86,12 @@ pub(super) async fn mark_left(
     })))
 }
 
+// After the SQL that it shares with this.
+mod open;
+
+pub use open::OpenPass;
+pub(crate) use open::{Carried, PassUse};
+
 fn id_of(stored: String) -> Result<Id, RequestError> {
     let id = Id::try_from(stored);
     id.map_err(|_| RequestError::Corrupt("the ID of an app or a request cannot be read".to_owned()))

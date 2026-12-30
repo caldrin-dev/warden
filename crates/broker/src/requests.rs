@@ -111,6 +111,7 @@ mod watchdog;
 
 use self::watchdog::{WatchedLock, Work};
 
+pub(crate) use self::active_operations::Stopped;
 pub use self::active_operations::{
     ActiveOperation, ActiveOperations, ApprovedCall, KnownCall, OperationState, UnreadableOperation,
 };
@@ -146,6 +147,7 @@ pub(crate) use self::linked_rule::LinkedRule;
 pub use self::listening::{DEFAULT_PENDING_SECS, ListenGuard, MAX_PENDING_SECS, UNHEARD_AFTER};
 pub use self::methods::ApiPart;
 pub(crate) use self::operation::{Admission, is_not_held, status_unless_approved};
+pub use self::passes::OpenPass;
 pub use self::pending::{
     KnownKinds, PendingEntry, PendingExpiry, PendingList, PendingSet, UnreadableRequest,
 };

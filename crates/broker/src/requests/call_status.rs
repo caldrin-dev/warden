@@ -15,7 +15,7 @@ use warden_broker_proto::{Access, CreateRequest, Ended, Id};
 use super::call_by_rule::{rule_of, rule_of_call};
 use super::grants::access_field;
 use super::operation::{slot, status_unless_approved};
-use super::passes::{mark_left, stop_left_approval};
+use super::passes::{Passes, end_passes, mark_left, stop_left_approval};
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{
@@ -264,7 +264,10 @@ impl Requests {
                 let of = (&who, launch);
                 let by = EndedBy::Agent;
                 let stopped = stop_unsent_call(&mut tx, request, of, by, now).await?;
-                stopped.into_iter().collect()
+                let mut events: Vec<_> = stopped.into_iter().collect();
+                // The approval may have become a pass before, which only this app can still use.
+                events.extend(end_passes(&mut tx, Passes::Of(request), by, now).await?);
+                events
             }
             (None, GivenUp::Left) => {
                 stop_left_approval(&mut tx, request, (&app.id, launch), now).await?

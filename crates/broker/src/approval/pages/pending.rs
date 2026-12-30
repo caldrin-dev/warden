@@ -8,10 +8,10 @@ use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, Id};
 
 use super::{
-    Chip, Nav, app_call, can_modify_badge, clock, commit_signing, destination_access, empty_icon,
-    end_state_parts, fingerprint_forms, github_token, icon, is_of_app, key_icon, layout,
-    modify_line, operation_details, release, server_clock, stated_fields, trusted_app, unreadable,
-    window_words,
+    Chip, Nav, app_call, call, can_modify_badge, clock, commit_signing, destination_access,
+    empty_icon, end_state_parts, fingerprint_forms, github_token, icon, is_of_app, key_icon,
+    layout, modify_line, operation_details, release, server_clock, stated_fields, trusted_app,
+    unreadable, window_words,
 };
 use crate::approval::api_scope;
 use crate::launcher::words::{extent, session_heading, summary as call_summary, waiting};
@@ -109,6 +109,10 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
     let who = format!("agent-{}", entry.id);
     let fingerprint = format!("fingerprint-{}", entry.id);
     let described_by = format!("{who} {fingerprint}");
+    let held = match &entry.destination {
+        Some(Destination::Call(held)) => Some(held.call()),
+        _ => None,
+    };
     html! {
         section.card.pending data-request=(entry.id) {
             h2.who #(who) {
@@ -121,6 +125,9 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
                     " → " bdi { (call.repository) }
                 }
             }
+            @if let Access::Call(asked) = &entry.request.access && entry.is_left {
+                (call::left(asked, held))
+            }
             (access(entry, now))
             (reason(entry))
             details.disclosure {
@@ -128,10 +135,6 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
                 @if let Access::Operation(call) = &entry.request.access {
                     (operation_details::whole_path(call))
                 } @else if let Access::Call(call) = &entry.request.access {
-                    @let held = match &entry.destination {
-                        Some(Destination::Call(held)) => Some(held.call()),
-                        _ => None,
-                    };
                     (waiting(call, held))
                 }
                 (stated_fields(&entry.request, hosts))
