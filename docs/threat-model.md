@@ -2546,7 +2546,8 @@ releases of the rule, that moment is gone. The approval page and the rule's card
 - **What bounds it:** one agent and its key, one repository, 1 to 20 releases and an end date, which the owner
   can change before approving, and commits on the default branch as GitHub says it when the agent asks. The
   signing key, the tagger, the manifest's name, whether the broker publishes, and the release App are bound as
-  well: once a request finds that one changed, the rule stops for review.
+  well: once a request finds that one changed, the rule stops for review. The approval is for the agent's key
+  and all of these as the page showed them. If one changes before the passkey answers, nothing is saved.
 - **One grant for each release, never a second.** The rule gives none for a tag and commit of a repository for
   which the agent ever had a release grant, whether the owner, another rule or an earlier version of this one
   gave it, and none for a tag that is in place. So a counted release has at most one tag, one signed manifest
@@ -2693,7 +2694,8 @@ sends its key with every call, so whoever reads one call, the Keychain or `WARDE
 has the key itself. From a device of the owner's Tailscale login, the copy then gets everything
 that the rules allow, with no prompt on the phone. Before, a copied bearer key could only use live
 grants and ask. The owner decides: the review, the rule's card and each version warn in red
-that the agent uses a plain token, for as long as that is the agent's key. A signing key in
+that the agent uses a plain token, for as long as that is the agent's key. So does a request for
+the next releases of a repository, which saves a rule without a review. A signing key in
 hardware avoids this risk. [What to do after a copy](github-app.md#if-a-plain-token-was-copied)
 says what outlives the token.
 

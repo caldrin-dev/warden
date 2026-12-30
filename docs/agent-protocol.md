@@ -1105,8 +1105,10 @@ agent, which ends after the approved time. It replaces the agent's earlier rule 
 nothing of that one carries over. The owner can change the number and the time first, and approves with the
 passkey only. A `400` before the owner is asked if releases are not configured for the repository, the
 release App is not installed on it, or a rule allows at least as many releases already for the whole
-`window`. A `503` if GitHub cannot be asked. While such a request for the repository is pending, another
-one joins it, also with another `count`: compare the `fingerprint`.
+`window`. A rule does not count for that once the signing key, the tagger, the manifest, whether the broker
+publishes, or the release App is not what the owner saw: the owner is asked. A `503` if GitHub cannot be
+asked. While such a request for the repository is pending, another one joins it, also with another `count`:
+compare the `fingerprint`.
 
 Then ask for each release as above, with its tag and commit. The rule approves it at once if
 
@@ -1512,7 +1514,7 @@ For a `release_permission`, `allowed` means that a rule has at least `count` rel
 enough. For a `release` it can mean that such a rule would approve it. The check reads only the database, so
 it cannot tell whether the commit is on the default branch, the tag is in place, or the signing key or the App
 changed. It also looks at each need alone: with one release left, two releases are both `allowed`. The
-real request decides, and asks the owner if the rule does not cover it.
+real request decides, also in a set, and asks the owner if the rule does not cover it.
 
 A grant or rule covers a need if it lasts until
 `now + secs - min(secs / 10, 300)`. The answer is a snapshot: see [the limits of
@@ -1544,7 +1546,8 @@ requests were made, `200` if none was, with a result for each need in order:
 - `waiting`: poll `id` as for a single request. `created` is `false` for a request
   that waited already: compare its `fingerprint` with your own before you wait for it.
   A release can have a `rule_note`, as in the answer of `POST /v1/requests`.
-- `allowed`: as the check answers. No request was made.
+- `allowed`: as the check answers, and for a `release_permission` only while the release policy is still as
+  the owner saw it. No request was made.
 - `approved`: a rule approved its request. `GET /v1/requests/{id}` has the grant.
 - `impossible`: no approval gives it, for the `reason` stated. The others are
   requested all the same.

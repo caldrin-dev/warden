@@ -100,8 +100,9 @@ request the access. Use **Approve once** when the reason matters each time.
 | Call of `warden launch` | The [type of call](proxy-operation.md#always-approve-a-type-of-call): target, project, repository, region, namespace, action and the job, node or variable it names. Any query values, headers and body. |
 
 An agent with a [bearer key](agent-usage.md#with-a-bearer-key) can have rules too. Its key is a
-plain token: whoever copies it gets what the rule allows, without asking you. The review and
-the rule say so in red, and [what to do after a copy](#if-a-plain-token-was-copied) is below.
+plain token: whoever copies it gets what the rule allows, without asking you. The review, the
+rule and a request for the next releases say so in red, and
+[what to do after a copy](#if-a-plain-token-was-copied) is below.
 warden ties the rule to a fingerprint
 of that key, which cannot be used as a key. When an agent of either kind gets another key, its
 rules stop for review and their grants end. Revoking the agent ends its grants, and its rules

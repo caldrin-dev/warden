@@ -5,7 +5,9 @@ releases of a repository until an end date, before there is a tag or a commit. A
 then approves ordinary release requests. **This is the first time that a release is made without the owner seeing
 its version, commit or changelog.** Reviewed: that only the passkey saves, edits or enables such a rule, which the
 broker checks where it describes the request for an approver device, where the device approves it and where the rule
-is stored; that the number and the end are the ones that the passkey was asked for; that the rule covers only
+is stored; that the number and the end are the ones that the passkey was asked for; that the agent's key, the release
+policy and the replaced rule are the ones that the page showed; that the page warns of an agent with a plain token,
+whose copy could make the releases too; that the rule covers only
 commits on the default branch, a tag that is not in place and the release policy that the owner saw; that it gives
 no grant for a tag and commit for which the agent ever had one, from anything; that the releases left are counted
 again in the transaction that gives the grant; and that a rule, a count or an earlier request that cannot be read
