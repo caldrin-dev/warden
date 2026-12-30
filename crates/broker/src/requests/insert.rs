@@ -348,6 +348,7 @@ impl Requests {
             created: Some(true),
             automatic: None,
             expires_at: Some(expires_at),
+            rule_note: None,
         })
     }
 
@@ -389,6 +390,7 @@ pub(super) fn existing_request(row: &PgRow) -> Result<CreatedResponse, RequestEr
         created: Some(false),
         automatic: None,
         expires_at: Some(row.try_get("expires_at")?),
+        rule_note: None,
     })
 }
 

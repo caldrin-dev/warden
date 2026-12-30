@@ -439,6 +439,7 @@ impl Requests {
                     AutomaticApproval::Granted
                 }),
                 expires_at: None,
+                rule_note: None,
             },
             grant,
             window: granted,

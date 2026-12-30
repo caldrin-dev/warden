@@ -36,6 +36,7 @@ fn answer(created: CreatedResponse) -> Requested {
         fingerprint: created.fingerprint,
         created: created.created == Some(true),
         expires_at: created.expires_at,
+        rule_note: None,
     }
 }
 
@@ -402,6 +403,7 @@ impl Requests {
                 created: Some(true),
                 automatic: None,
                 expires_at: Some(expires_at),
+                rule_note: None,
             })
             .collect())
     }

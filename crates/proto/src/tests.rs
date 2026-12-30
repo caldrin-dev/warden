@@ -3,7 +3,7 @@
 use crate::github_permissions::GrantedPermissions;
 use crate::github_token::GithubTokenResponse;
 use crate::github_token::GrantScope;
-use crate::release::RepoName;
+use crate::release::{ReleaseCount, RepoName};
 use crate::{
     Access, AgentName, ApiGrant, CreateRequest, CreatedResponse, Fingerprint, Goal, GrantAccess,
     GrantView, Id, InfoResponse, ListedGrant, RelayGrant, RequestStatus, SecretName, SessionLabel,
@@ -632,6 +632,7 @@ fn created_flag_is_optional_on_the_wire() {
     ))
     .unwrap();
     assert_eq!(old.created, None);
+    assert_eq!(old.rule_note, None);
     let new = CreatedResponse {
         created: Some(false),
         ..old
@@ -642,6 +643,36 @@ fn created_flag_is_optional_on_the_wire() {
         format!(r#"{{"id":"{id}","fingerprint":"42d5-403c-c2f0","created":false}}"#)
     );
     assert_eq!(serde_json::from_str::<CreatedResponse>(&json).unwrap(), new);
+}
+
+#[test]
+fn a_number_of_releases_is_from_1_to_20() {
+    for (text, taken) in [
+        ("0", false),
+        ("1", true),
+        ("20", true),
+        ("21", false),
+        ("-1", false),
+        ("+1", false),
+        ("1.5", false),
+        ("", false),
+    ] {
+        assert_eq!(text.parse::<ReleaseCount>().is_ok(), taken, "{text}");
+    }
+    for (wire, taken) in [
+        ("0", false),
+        ("1", true),
+        ("20", true),
+        ("21", false),
+        (r#""2""#, false),
+        ("256", false),
+    ] {
+        assert_eq!(
+            serde_json::from_str::<ReleaseCount>(wire).is_ok(),
+            taken,
+            "{wire}"
+        );
+    }
 }
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";

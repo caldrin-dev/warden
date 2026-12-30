@@ -78,6 +78,9 @@ pub enum Requested {
         /// As in [`CreatedResponse::expires_at`](crate::CreatedResponse::expires_at).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expires_at: Option<i64>,
+        /// Why the owner's rule for releases of this repository did not approve the request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule_note: Option<String>,
     },
     /// An automatic approval rule approved its request, whose status has the grant.
     Approved {
