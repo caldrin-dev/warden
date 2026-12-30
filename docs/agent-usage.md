@@ -898,7 +898,7 @@ each permission in the order of the list:
 | `failed` | It could not be asked for or set up. | `reason` |
 
 `covers_request` is `false` when the owner approved less than was asked, such as a
-shorter time, and `null` when the broker could not be asked.
+shorter time or fewer releases, and `null` when the broker could not be asked.
 
 It exits:
 
@@ -1453,9 +1453,10 @@ advance. Say in the goal what the releases are for: the owner sees no version, c
 - `--for` is required with it, from `1m` to `365d`.
 - The owner approves it with the passkey: an [approver device](approver-devices.md) cannot. They can
   choose another number and another time than you asked for. On the page of a list asked with
-  [`--file`](#asking-for-several-permissions-at-once), they can change only the time.
+  [`--file`](#asking-for-several-permissions-at-once), they can change only the time there, and the number too once they open that request alone.
 - Only one such request of yours per repository can be pending. If one is, the command waits on it only if
-  yours is the same in every word: number, time, goal, session and link. Otherwise it stops with exit 1 and
+  yours is the same in every word: number, time, goal, session and link (a pending one that has no
+  session and no link also counts when the rest is the same). Otherwise it stops with exit 1 and
   names the pending one, with the command that withdraws it. In a `--file` list, that permission fails and
   the command exits 1.
 
