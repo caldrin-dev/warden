@@ -179,6 +179,63 @@ async fn what_a_rule_allows_already_is_not_asked_again() {
     assert_eq!(check(&h, &key, &ahead(1, 1)).await, allowed);
 }
 
+/// Ask for the next 2 releases as the one need of a set, and return the answer for it.
+async fn ask_in_set(h: &Harness, key: &PrivateKey) -> Value {
+    let needs = json!({"goal": "Release this week", "needs": [
+        {"access": ahead(2, 7).access, "secs": 7 * DAY},
+    ]});
+    let made = key.post(&h.broker, "/v1/permissions/request", &needs).await;
+    assert!(made.status.is_success(), "{}", made.body);
+    made.json()["results"][0].clone()
+}
+
+/// The first release would stop the rule for review, and ask the owner at the last minute.
+#[tokio::test]
+async fn a_rule_of_another_policy_does_not_keep_the_owner_from_being_asked() {
+    for in_set in [false, true] {
+        let (h, key) = ready().await;
+        let until = NOW + 7 * DAY;
+        pre_approve(&h, 2, until).await;
+        let same = ReleaseSigningKey::for_tests(REPO, h.key.clone(), Some(MANIFEST), true);
+        if in_set {
+            let allowed = ask_in_set(&h, &key).await;
+            assert_eq!(allowed, json!({"result": "allowed", "until": until}));
+        }
+        let other = same.with_tagger_email("other@example.com");
+        h.broker.backend.replace_release_keys(other);
+        if in_set {
+            let answer = ask_in_set(&h, &key).await;
+            assert_eq!(answer["result"], "waiting", "{answer}");
+        } else {
+            create(&h.broker, &key, &ahead(2, 7)).await;
+        }
+        let token = next_token(&h).await;
+        let approved = if in_set {
+            let mut passkey = h.broker.enroll_soft_passkey().await;
+            let week = [json!({"approve": {"window": "7d"}})];
+            h.broker.decide_set(&mut passkey, &token, &week).await
+        } else {
+            h.broker.approve(&token, Window::D7).await
+        };
+        assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+        granted(&h, &key, TAG, HEAD).await;
+    }
+}
+
+/// Whatever a rule allows, nothing can be released any more.
+#[tokio::test]
+async fn a_rule_does_not_hide_that_releases_are_not_configured() {
+    let (h, key) = ready().await;
+    pre_approve(&h, 2, NOW + 7 * DAY).await;
+    h.broker.backend.set_release_app(None);
+    let refused = submit(&h.broker, &key, &ahead(2, 7)).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert!(refused.body.contains(NOT_CONFIGURED), "{}", refused.body);
+    let answer = ask_in_set(&h, &key).await;
+    let impossible = json!({"result": "impossible", "reason": NOT_CONFIGURED});
+    assert_eq!(answer, impossible);
+}
+
 #[tokio::test]
 async fn a_rule_that_was_stopped_or_ended_allows_nothing_ahead() {
     for (state, now) in [

@@ -3,15 +3,16 @@
 
 use warden_broker_proto::permissions::Answer;
 use warden_broker_proto::release::{ReleaseCount, RepoName};
-use warden_broker_proto::{AgentName, Window};
+use warden_broker_proto::{Access, AgentName, CreateRequest, Window};
 
 use super::permission::ALREADY_ALLOWED;
 use super::releases::slot_of;
 use super::{
-    ENABLED, NEEDS_REVIEW, PAUSED, ReleasesScope, Rule, enrolled_key, is_plain_token, refused,
+    ENABLED, NEEDS_REVIEW, PAUSED, ReleasesScope, Rule, RuleTarget, enrolled_key, is_plain_token,
+    refused,
 };
 use crate::requests::ahead::must_last_until;
-use crate::requests::release::NOT_INSTALLED;
+use crate::requests::release::{NOT_INSTALLED, policy_digest};
 use crate::requests::{ReleaseSettings, RequestError, Requests, sha256_hex};
 
 /// What approving a permission for the next releases of a repository saves.
@@ -80,11 +81,12 @@ pub(in crate::requests) fn release_permission_slot(
 
 impl Requests {
     /// Check that the owner can be asked for the next `count` releases of `repository` for
-    /// `window`.
+    /// `window`. A rule for another release policy than there is now allows none of them: the first
+    /// one would stop it for review.
     ///
     /// # Errors
-    /// [`RequestError::Rejected`] if a rule of `agent` allows them already for that time, if
-    /// releases of `repository` are not configured or if the App is not installed on it;
+    /// [`RequestError::Rejected`] if releases of `repository` are not configured, if a rule of
+    /// `agent` allows them already for that time or if the App is not installed on the repository;
     /// [`RequestError::ReleaseUnavailable`] if GitHub cannot say; failures of the storage or of
     /// the secret backend.
     pub(in crate::requests) async fn check_release_permission(
@@ -97,14 +99,14 @@ impl Requests {
         let key = enrolled_key(&mut *self.pool.acquire().await?, agent)
             .await?
             .ok_or(RequestError::AgentRevoked)?;
-        let secs = u32::try_from(window.secs())
-            .map_err(|_| RequestError::Internal("window length out of range"))?;
-        let end = must_last_until(self.clock.now(), secs);
-        let answer = self.release_permission_ahead(agent, &key, repository, count, end);
-        if matches!(answer.await?, Answer::Allowed { .. }) {
+        let (signing, app) = self.release_keys(repository).await?;
+        let end = self.needed_until(window)?;
+        let rule = self.rule_allowing(agent, &key, repository, count, end);
+        if let Some((scope, _)) = rule.await?
+            && scope.destination_digest == policy_digest(&signing, &app)
+        {
             return Err(refused(ALREADY_ALLOWED));
         }
-        let (_, app) = self.release_keys(repository).await?;
         let client = self.release_client(&app, repository, NOT_INSTALLED);
         client.await.map(drop)
     }
@@ -140,6 +142,9 @@ impl Requests {
     /// Whether the rule of `agent` with `key` for releases of `repository` allows `count` more of
     /// them until `end`.
     ///
+    /// Only the database is read, so this cannot see that the release policy changed since the
+    /// owner saw it. [`Self::release_permission_held`] can.
+    ///
     /// # Errors
     /// Storage failures, and a rule or a count that cannot be read.
     pub(in crate::requests) async fn release_permission_ahead(
@@ -150,10 +155,63 @@ impl Requests {
         count: ReleaseCount,
         end: i64,
     ) -> Result<Answer, RequestError> {
+        let rule = self.rule_allowing(agent, key, repository, count, end);
+        Ok(rule
+            .await?
+            .map_or(Answer::NeedsApproval, |(_, allows)| allows))
+    }
+
+    /// What a rule of `agent` with `key` answers for `asked`, if that is for the next releases of a
+    /// repository, with the release policy as it is now.
+    ///
+    /// # Errors
+    /// As [`Self::check_release_permission`], which asks no GitHub here.
+    pub(in crate::requests) async fn release_permission_held(
+        &self,
+        agent: &AgentName,
+        key: &str,
+        asked: &CreateRequest,
+    ) -> Result<Answer, RequestError> {
+        let Access::ReleasePermission { repository, count } = &asked.access else {
+            return Ok(Answer::NeedsApproval);
+        };
+        let end = self.needed_until(asked.window)?;
+        let rule = self.rule_allowing(agent, key, repository, *count, end);
+        let Some((scope, allows)) = rule.await? else {
+            return Ok(Answer::NeedsApproval);
+        };
+        let (signing, app) = self.release_keys(repository).await?;
+        if scope.destination_digest != policy_digest(&signing, &app) {
+            return Ok(Answer::NeedsApproval);
+        }
+        Ok(allows)
+    }
+
+    /// The rule that allows this by what is stored of it, with its answer.
+    async fn rule_allowing(
+        &self,
+        agent: &AgentName,
+        key: &str,
+        repository: &RepoName,
+        count: ReleaseCount,
+        end: i64,
+    ) -> Result<Option<(ReleasesScope, Answer)>, RequestError> {
         let rule = self.releases_rule(agent, key, repository).await?;
-        let allowed = rule
+        Ok(rule
             .filter(|rule| rule.releases_left().is_some_and(|left| left >= count.get()))
-            .and_then(|rule| rule.scope.answer_until(end));
-        Ok(allowed.unwrap_or(Answer::NeedsApproval))
+            .and_then(|rule| {
+                let allows = rule.scope.answer_until(end)?;
+                let RuleTarget::Releases(scope) = rule.scope.target else {
+                    return None;
+                };
+                Some((scope, allows))
+            }))
+    }
+
+    /// Until when a rule must last to allow what is asked for `window` now.
+    fn needed_until(&self, window: Window) -> Result<i64, RequestError> {
+        let secs = u32::try_from(window.secs())
+            .map_err(|_| RequestError::Internal("window length out of range"))?;
+        Ok(must_last_until(self.clock.now(), secs))
     }
 }
