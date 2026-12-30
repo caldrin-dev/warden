@@ -65,9 +65,9 @@ pull it, or with systemd [install the new binary](deployment-systemd.md#9-upgrad
 one without moving the link. Get the migrations at the new release tag, before you stop anything:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.43.0/crates/broker/postgres/0022_launcher_rules.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.43.0/crates/broker/postgres/0023_cloudflare_tokens.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.43.0/crates/broker/postgres/0024_cloudflare_catalog.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.44.0/crates/broker/postgres/0022_launcher_rules.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.44.0/crates/broker/postgres/0023_cloudflare_tokens.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.44.0/crates/broker/postgres/0024_cloudflare_catalog.sql"
 ```
 
 **1. Stop the broker, check the log and back up**, as in steps 1 and 2 of [Upgrading from
@@ -109,7 +109,7 @@ change nothing. They cannot read a rule for the calls of an app. The way back is
 database**: follow [Going back to 0.36.0](#going-back-to-0360) with it, and read the version that you ran for
 0.36.0 there. In its step 2, the restored database prints `13`. **You lose what happened since the backup**, as
 that section says, the rules that you saved for apps included. In its step 6, you do not have to put the CLI back to
-0.41.0 if you still use the 0.42.0 CLI. Replace the 0.43.0 CLI when rolling back.
+0.41.0 if you still use the 0.42.0 CLI. Replace the 0.44.0 CLI when rolling back.
 
 ## Upgrading from 0.40.0
 
@@ -143,10 +143,10 @@ and functions, `runtime` included. There, `broker_identity` must show `12|` inst
 0.39.0 for 0.36.0. [Verify the new image](verifying-releases.md) and pull it, or with systemd [install the
 new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Stop the
 broker and back up, as in steps 1 and 2 there. Review [the new launcher
-permissions](#upgrading-from-0400). Get the migration at the tag of 0.43.0, where it is the same file as in 0.40.0:
+permissions](#upgrading-from-0400). Get the migration at the tag of 0.44.0, where it is the same file as in 0.40.0:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.43.0/crates/broker/postgres/0021_launch_call_uses.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.44.0/crates/broker/postgres/0021_launch_call_uses.sql"
 ```
 
 Apply it, once, as the schema owner, with the grant that [the documents of 0.39.0
@@ -160,7 +160,7 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
 
 *Check:* it ends with `GRANT`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints
 `13`. The migration first waits 5 seconds, so that a broker that just lost its connection has ended. To go to
-0.43.0 in the same stop, go on with step 2 of [Upgrading from 0.41.0](#upgrading-from-0410): 0.43.0 does not start
+0.44.0 in the same stop, go on with step 2 of [Upgrading from 0.41.0](#upgrading-from-0410): 0.44.0 does not start
 before that. Otherwise pin 0.41.0, or with systemd move the link, start it, and upgrade the CLIs after the broker.
 
 *If it fails:* nothing has changed while the version is `12`. The errors are those of [Upgrading from
