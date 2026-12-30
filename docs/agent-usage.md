@@ -787,6 +787,9 @@ The answer is a snapshot, and its limits are these:
   the default branch, the tag is in place, or the release setup changed. It also looks at each release
   alone: with one left on the rule, two are both `allowed`. The real request decides, and asks the
   owner for what the rule does not cover.
+- `release` with `--next` is answered from the database alone too. It cannot tell that the release setup
+  changed since the owner approved the rule, such as another signing key or release App: the first release
+  then asks the owner.
 - A rule for a whole GitHub installation answers `needs the owner's approval`,
   though the request may be approved at once.
 - A grant whose daily calls, sessions or signatures are used up does not count,
@@ -895,7 +898,7 @@ each permission in the order of the list:
 | `failed` | It could not be asked for or set up. | `reason` |
 
 `covers_request` is `false` when the owner approved less than was asked, such as a
-shorter time or fewer releases, and `null` when the broker could not be asked.
+shorter time, and `null` when the broker could not be asked.
 
 It exits:
 
@@ -1449,22 +1452,27 @@ advance. Say in the goal what the releases are for: the owner sees no version, c
   the command exits 64 if you mix them.
 - `--for` is required with it, from `1m` to `365d`.
 - The owner approves it with the passkey: an [approver device](approver-devices.md) cannot. They can
-  choose another number and another time than you asked for.
-- If a request for the next releases of the repository is pending already, yours joins it,
-  whatever its number.
+  choose another number and another time than you asked for. On the page of a list asked with
+  [`--file`](#asking-for-several-permissions-at-once), they can change only the time.
+- Only one such request of yours per repository can be pending. If one is, the command waits on it only if
+  yours is the same in every word: number, time, goal, session and link. Otherwise it stops with exit 1 and
+  names the pending one, with the command that withdraws it. In a `--file` list, that permission fails and
+  the command exits 1.
 
 There is no grant. The approval saves a rule for this agent and repository, which replaces an
 earlier one: nothing of that one carries over. When the owner approved, the command exits 0 and prints:
 
 ```text
-approved: the next 2 releases of example-owner/example-repo, until <end>. `warden request release` for a tag and commit on the default branch is then approved without asking, until the number that the owner approved, which may be lower than asked, is used up
+approved: releases of example-owner/example-repo ahead, until <end>. `warden request release` for a tag and commit on the default branch is then approved without asking, until the number that the owner approved, which may be lower than asked, is used up
 ```
 
 The end is the one that the owner chose. The output does not have their number: the owner sees it on the
-Access page and in History, and `warden check release … --next <n>` tells you whether `n` are left.
+Access page and in History. `warden check release … --next <n> --for <window>` answers whether a rule
+allows `n` releases for all of `--for`, so give a `--for` that ends before the rule does.
 
 If a rule allows that many already for all of the time, the owner is not asked: the command prints
-`allowed already: …` with the end of the rule, and exits 0.
+`allowed already: …` with the end of the rule, and exits 0. This answer, like that of `check`, cannot see a
+changed release setup: the first release then asks the owner.
 
 Then ask for each release when it is ready, with its tag and commit as above, and take its steps.
 **The rule approves the access, not the decision to release:** make only the releases that you were told
@@ -1478,8 +1486,9 @@ to make. The request is approved at once, and the owner is notified of it, if:
 - the release item and the release App are as the owner saw them; and
 - a release is left on the rule, and it has not ended.
 
-What the rule does not cover is not refused. The owner is asked as for any release, and before it waits the
-command says why on standard error, such as:
+What the rule does not cover is not refused for that, though what is refused for any release still is.
+Otherwise the owner is asked as for any release. While the rule is there, a new request says why on standard
+error before it waits, such as below. A rerun that waits on your pending request does not say it again.
 
 ```text
 warden: the owner's rule for releases of this repository does not cover this: no release is left on it, so the owner is asked

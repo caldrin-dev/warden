@@ -347,11 +347,11 @@ Run `sign-manifest` once the draft release exists. When a step fails, its messag
 Never try another way, and never publish the draft yourself with another credential.
 
 If the person asked for several releases, or to approve them in advance, you can ask once for the
-next ones, before there is a tag or a commit. Never do so on your own. `--next` is 1 to 20, `--for` is
-required, and the goal says what the releases are for:
+next ones, before there is a tag or a commit. Never do so on your own. `--next` is how many, from 1 to
+20, `--for` is required, and the goal says what the releases are for:
 
 ```sh
-warden request release <owner/name> --next <n> --for <window> --goal "<what these releases are>"
+warden request release <owner/name> --next 2 --for <window> --goal "<what these releases are>"
 ```
 
 The person can approve fewer, or another time. Then request each release as above when it is ready: one
