@@ -2,11 +2,14 @@
 
 **2026-12-30, an approval of a launcher's call can cover the next identical one.** When the command behind a call stops
 waiting, an approval for one time becomes a pass: the same call from the same session goes through once, within 10
-minutes of the answer. Reviewed: that the pass is compared by a digest of all that the owner is shown of the call; that
+minutes of the answer. Reviewed: that the pass is compared by a digest of all that the owner is shown of what the call
+does, but for the pack of a push, which may be another one for the same branch and commits, and for a fetch, whose pass
+covers any one fetch of the repository; that
 the call that uses it is checked as any other, and against the enrolment and the destination of the answered one; that a
 call that is not shown in full gives none; that the passkey and a device's signature are bound to whether the owner was
-told that the command had left; and that a revocation, the launcher's cancel, the end of the launch, a removal and a
-restart end it. New point: whoever controls the session within those minutes chooses when the approved call happens. No
+told that the command had left; that a revocation, the launcher's cancel, the end of the launch, a removal and a
+restart, by any clock, end it; and that revoking the answered request also stops the call that used the pass, if that was
+not sent. New point: whoever controls the session within those minutes chooses when the approved call happens. No
 rating changes.
 
 **2026-12-30, release 0.43.0.** The Cloudflare issuer can grant lasting account access. Each dispatched request uses a scoped child. Deletion can take time to propagate and an unknown token ID leaves expiry as the fallback. The upgrade requires a stopped backup, state version 15 and the catalog change in migration 0024. See [Cloudflare](cloudflare.md).

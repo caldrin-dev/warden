@@ -1039,7 +1039,7 @@ credential with `401` `unauthorized`.
 | `cancelled` | `agent` | You approved it, and the launcher withdrew it before it was sent |
 | `expired` | `no answer` | Nobody answered in time: by the end of the time that any request waits, or of the lease as it was when the app asked, whichever is sooner |
 | `cancelled` | `agent` | The launcher withdrew it. The word is that of the agents' requests |
-| `revoked` | `caller timeout` | You approved it, and [its command left](#when-the-command-stops-waiting) before it was sent |
+| `revoked` | `caller timeout` | You approved it, and [its command left](#when-the-command-stops-waiting) before it was sent, or left before you approved it. `pass` says [what the approval covers now](#when-the-command-stops-waiting) |
 | `cancelled` | `launch closed`, `launch not renewed` | Its launch ended |
 | `cancelled` | `broker restarted` | Warden restarted, and does not hold the call any more. The launch goes on, so ask again with a new nonce |
 | `cancelled` | `nonce used` | A call of another app with the same nonce was approved, so this one could not be. Ask again with a new nonce |
@@ -1068,7 +1068,8 @@ answer after that.
 | The commit signing key is replaced, removed or cannot be used any more | `409` `not_approved`; still `pending`, and you cannot approve it | `409` `changed`; still `approved`. If it happens before the commit is signed: `409` `conflict`; `never_sent` | Nothing changes |
 | A call of another app with its nonce is approved | `409` `not_approved`; `cancelled`, `nonce used` | Does not happen | Does not happen |
 
-If the broker restarts while its clock is unusable, an approval that was not sent goes on until `use_before`. **History**
+If the broker restarts while its clock is unusable, an approval that was not sent goes on until `use_before`. A
+[pass](#when-the-command-stops-waiting) that no call used ends at every restart, whatever the clock says. **History**
 names the same causes. For a call that was being sent it says that the outcome is unknown, not what ended it, except for
 a restart.
 
@@ -1104,7 +1105,8 @@ request waits until it expires.
   still count from your answer.
 - **A page or a display from before the command left approves nothing.** Warden refuses the answer and says to load the
   request again.
-- Denying or ignoring it gives nothing: the next call asks you again.
+- Denying or ignoring it gives nothing: the next call asks you again, unless a pass from another request or a saved rule
+  covers it.
 
 A pass covers the next call of the same app and session, under the same project and repository, that is the same in this:
 
@@ -1117,8 +1119,12 @@ A pass covers the next call of the same app and session, under the same project 
 | Command over SSH | The target, the user, the command and its input |
 | Signature on a commit | The commit, to the byte |
 
+A body, an input and a commit are compared by their size and SHA-256. The pass of a fetch covers any one fetch of the
+repository, and that of a push also another pack that ends the branch at the same commit.
+
 A call of which the launcher gave only the size and SHA-256 of a part never becomes a pass, as you did not see all of
-it. An approval that also saves a rule becomes none either: the rule covers the next call.
+it. Once its command left, its page has no **Approve once** and says why, and an answer that is sent all the same gives
+nothing. An approval that also saves a rule becomes none either: the rule covers the next call.
 
 The new call is checked as any other, and it has to go to the same place under the same enrolment as the one that you
 answered. After that it is an approved call with the usual 5 minutes to [send it](#using-a-call). A pass is used once.
@@ -1127,12 +1133,32 @@ its role is removed, the device or passkey that approved is removed, or warden r
 on has changed, **Access** says that it covers nothing. **History** links the answered request and the call that used
 the answer.
 
+If you revoke the answered request after a call used its pass, that call is stopped too, unless it is being sent
+already. Withdrawing the answered call does not stop it: the launcher withdraws the later call by its own ID.
+
+`status` of the answered call has `pass` while the next call can use it, and once one did. `ends_at` is in Unix seconds,
+and `used_by` is the request of the call that used it. Without `pass`, the approval covers nothing more:
+
+```text
+{"status":"revoked","request":"44444444444444444444444444444444",
+ "ended":{"by":"caller timeout"},"pass":{"ends_at":1790000600}}
+
+{"status":"revoked","request":"44444444444444444444444444444444",
+ "ended":{"by":"caller timeout"},
+ "pass":{"ends_at":1790000600,"used_by":"55555555555555555555555555555555"}}
+```
+
+The audit log has `launch_call_left` when a command left a call that waits, with the ID of the app and of the request.
+It has `launch_pass` for each step of a pass, with the ID of the app, the answered request as `request_id`, when the
+pass ends, and an `outcome`: `given`, `used`, with the later request, or `revoked`, when something ended it before.
+
 For a launcher:
 
 - When its command gives up, send `abandon`, and tell the person that the request still waits for you, and that running
   the same command again within 10 minutes of your approval needs no second one.
 - After `approved`, send the call or keep asking for its `status`. If it asked before and does neither for two minutes,
-  the approval becomes a pass and the operation is over: ask again with a new nonce, and the pass covers that.
+  an approval for one time becomes a pass and the operation is over: ask again with a new nonce, and the pass covers that.
+  An approval by a rule or by a pass, and one of a call with a part that was not shown, stay good until `use_before`.
 - A call [that never asks you](#calls-that-never-ask-you) can use a pass as well. `/v1/launch/check` uses none up.
 
 ### The lease

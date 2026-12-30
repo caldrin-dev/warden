@@ -138,7 +138,7 @@ change with any version.
 | `permissions`, `beyond the default` | For GitHub tokens: what they can do, and which of it is not in your default. For a launcher's call of GitHub: the permissions that it needs. |
 | `credential`, `address` | For a launcher's call to a service: the service whose credential warden adds, and the scheme and host that warden sends the call to. Both are from the broker's own configuration. For a launcher's command over SSH, `address` is the host and the port that warden connects to. A `detail` says that the command can go on running after its connection is closed. |
 | `signing key` | For a launcher's signature on a commit: the fingerprint of the key that signs, from the broker's own configuration. A `detail` says that warden does not check what the commit changes, and that the signature is valid in any repository. |
-| `caller` | Of a launcher's call only, once [the command behind it stopped waiting](launchers.md#when-the-command-stops-waiting): that it did, and what "Approve once" does now. |
+| `caller` | Of a launcher's call only, once [the command behind it stopped waiting](launchers.md#when-the-command-stops-waiting): that it did, and what approving once does now. |
 | `then` | For a deployment: the call that follows the first one. |
 | `the agent gets back` | What the agent reads of the answer to a call. |
 | `detail` | Anything else that matters to the decision. |

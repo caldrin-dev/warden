@@ -570,7 +570,8 @@ was, or null. It also adds `pass_kind`: the digest of what such a call does, set
 one time and was shown all of it, or null. It is what the approval becomes a pass for if the command leaves
 before it sends the call. Every request that is there keeps null in both.
 
-The new table `launch_passes` has one row for each such request that was approved for one time:
+The new table `launch_passes` has one row for each approval for one time whose command left before the call was sent.
+An approval whose call was sent has none:
 
 - `request_id`: the request that was answered.
 - `launcher_app`, `session_id` and `kind`: the app, the session and what the call does, as a digest. Only a call
@@ -579,7 +580,7 @@ The new table `launch_passes` has one row for each such request that was approve
 - `passkey_id` or `approver_device_id`: what approved it, always one of the two.
 - `ends_at`: when it ends by itself.
 - `used_by`: the request of the one call that used it, or null.
-- `revoked_at`: when it was ended before that, or null.
+- `revoked_at`: when it was ended before that, or null. The table refuses a row that has both this and `used_by`.
 
 The index `launch_passes_open` finds the passes that are neither used nor ended.
 
