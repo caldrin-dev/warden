@@ -51,6 +51,9 @@ from the link of a reach, and from there without JavaScript. Where another reach
 can approve, which takes JavaScript, something of the next one shows. Where it opens pinned, its first warning
 does not start above the screen. The run fails if no review of a rule opens pinned at PINS_AT in text of the
 usual size.
+
+Once an end date is typed, the button that approves is off, the message that says why is in view, and the field and
+the button that reviews the date can be brought above the panel.
 """
 
 import re
@@ -391,6 +394,38 @@ OPENS = """() => {
 PINS_AT = (390, 844)
 
 
+# What is wrong once the owner typed an end date that is not reviewed yet: the message says why the button
+# is off, and the browser can bring the field and the button that reviews the date to above the panel.
+TYPED = """() => {
+  const review = document.querySelector('main.review.of-call');
+  const panel = review.lastElementChild;
+  const wrong = [];
+  const above = (node, what) => {
+    node.scrollIntoView({ block: 'nearest' });
+    const pinned = getComputedStyle(panel).position === 'sticky';
+    const fold = pinned ? Math.min(panel.getBoundingClientRect().top, innerHeight) : innerHeight;
+    const box = node.getBoundingClientRect();
+    if (box.top < -0.5 || box.bottom > fold + 0.5) wrong.push(`${what} cannot be brought into view`);
+  };
+  if (!document.getElementById('enable-rule').disabled) wrong.push('the rule can be saved with an end that is not reviewed');
+  const message = document.getElementById('result');
+  // In a pinned panel it is in view wherever the page is. Otherwise it is under the button that it is about.
+  if (getComputedStyle(panel).position !== 'sticky') message.scrollIntoView({ block: 'nearest' });
+  const box = message.getBoundingClientRect();
+  if (!message.textContent || box.top < 0 || box.bottom > innerHeight + 0.5) wrong.push('why it cannot be saved is out of sight');
+  above(document.getElementById('rule-end'), 'the end date field');
+  above(review.querySelector('.rule-form button[type="submit"]'), 'the button that reviews the end date');
+  return wrong;
+}"""
+
+
+def typed_wrong(page):
+    """What is wrong on the review of a rule once an end date is typed into it."""
+    page.locator("main.of-call > .duration > summary").click()
+    page.locator("#rule-end").fill("2027-03-01T09:00")
+    return page.evaluate(TYPED)
+
+
 def opens_wrong(browser, address, options, styles):
     """Whether the review of a rule at `address` opens pinned, and what is wrong with where it opens: by
     itself, from the link of a reach, and from there without JavaScript, when there is no button that
@@ -516,6 +551,8 @@ def main():
                                 pins, wrong = opens_wrong(browser, page.url, options, styles)
                                 unseen += wrong
                                 pinned_rules += pins and text == "usual" and (width, height) == PINS_AT
+                                # Last: it changes the page.
+                                unseen += typed_wrong(page)
                             # Only a launcher's call: see above why agents' pages are not held to this yet.
                             cut = page.evaluate(CUT) if unsaid is not None else None
                             pinned += cut is not None

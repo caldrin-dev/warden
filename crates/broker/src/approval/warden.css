@@ -442,6 +442,9 @@ body:has(>noscript>p) .of-call .actions{position:static}
 .of-call .disclosure h2{margin-top:18px;font-size:17px;color:var(--ink)}
 .of-call .disclosure .field{margin-bottom:10px}
 .of-call summary,.of-call .choice,.of-call .disclosure *{scroll-margin-bottom:220px}
+/* The end form is under the panel too, which is higher once it says that the new end is not reviewed, and
+   higher still in large text. On a low screen the margin leaves room for what it is brought into. */
+.of-call .duration *{scroll-margin-bottom:min(420px,100svh - 90px)}
 .of-call .fp{gap:2px}
 .of-call .actions .detail{margin:0}
 .of-call .actions{position:sticky;bottom:0;background:var(--surface);border-top:1px solid var(--line);padding-block:12px}

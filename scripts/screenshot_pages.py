@@ -26,8 +26,14 @@ SCALE = 2
 INSTALL_HINT = "scripts/playwright-run.sh install"
 DETAILS = "main.of-call > .disclosure > summary"
 END = "main.of-call > .duration > summary"
-# A page, the name of its state, what is clicked for it, and whether all of the page is taken.
+# A date that the owner typed into the end field and has not reviewed yet.
+TYPED_END = ("#rule-end", "2027-03-01T09:00")
+# The button that reviews that date, brought into view as the browser does for one that gets the focus.
+SHOWN_REVIEW = ('main.of-call .rule-form button[type="submit"]', None)
+# A page, the name of its state, the steps to it, and whether all of the page is taken. A step is a
+# selector to click, or a pair of a selector and a text to type into it, or None to bring it into view.
 STATES = [
+    ("automatic-call-ssh", "edited", [END, TYPED_END, SHOWN_REVIEW], False),
     ("automatic-call-ssh", "details", [DETAILS], True),
     ("automatic-call-push", "details", [DETAILS], True),
     ("automatic-call-ssh-renewed", "details", [DETAILS], True),
@@ -54,7 +60,8 @@ def png_size(path):
 
 
 def take(context, address, final, viewport, clicks=(), whole=False):
-    """Screenshot the page at `address` as `final`, after `clicks`. Returns what is wrong with it."""
+    """Screenshot the page at `address` as `final`, after the steps `clicks`, as STATES has them. Returns
+    what is wrong with it."""
     width, height = (side * SCALE for side in viewport)
     try:
         page = context.new_page()
@@ -62,8 +69,15 @@ def take(context, address, final, viewport, clicks=(), whole=False):
             content_type="application/json", body=json.dumps(REMOVED)))
         page.goto(address, wait_until="load")
         page.evaluate("document.fonts.ready.then(() => true)")
-        for selector in clicks:
-            page.locator(selector).first.click()
+        for step in clicks:
+            if isinstance(step, tuple):
+                selector, typed = step
+                if typed is None:
+                    page.locator(selector).evaluate("node => node.scrollIntoView({ block: 'nearest' })")
+                else:
+                    page.locator(selector).fill(typed)
+            else:
+                page.locator(step).first.click()
         if clicks and "data-stop-rule" in clicks[-1]:
             page.locator(".rule-card").wait_for(state="detached")
         if whole:
