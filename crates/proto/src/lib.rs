@@ -77,6 +77,7 @@ macro_rules! string_newtype {
 pub mod approver;
 pub mod aws;
 pub mod aws_policy;
+pub mod cloudflare;
 pub mod commit_signing;
 pub mod doctor;
 mod free_text;
