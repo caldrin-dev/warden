@@ -421,7 +421,7 @@ device too, or revoke the call on **Access**.
 **Always approve…** saves an automatic approval rule with the approval of a call: warden then approves the calls that
 the rule covers without asking you, each one once. The review asks whether you want that and says what you will not see.
 You choose there [how far the rule reaches](#how-far-a-rule-reaches), with **This session** chosen at first, and whether it
-has an end date. The call that you approve with it, and what the rule does not cover, are under **Details**. Only your passkey
+has an end date. The passkey approves the call that is waiting too. That call, and what the rule does not cover, are under **Details**. Only your passkey
 saves such a rule. An approver device cannot.
 
 **Under a rule nobody sees the calls.** Warden rings nobody and shows no page. Of what was sent it keeps the digest, and
@@ -466,8 +466,9 @@ by its size and SHA-256, the page says so in the place of the button. You can st
 
 **Access** and **Automatic approvals** list the rule by what it lets the app do, where, and until when, with **Pause** and
 **Remove**. It has the name of the session or the project only while a launch of it goes on, as the launcher gives that
-name and the rule goes by the ID. You cannot turn a stopped rule on again there: the next call that you approve with
-**Always approve…** does.
+name and the rule goes by the ID. A rule for a repository names its project too, as it holds in that project only. You
+cannot turn a stopped rule on again there: choose **Always approve…** on the next call of this kind, and choose the same
+reach. Another reach saves another rule, and the stopped one stays off.
 
 What stops a rule:
 
@@ -477,8 +478,8 @@ What stops a rule:
   The rule then needs review.
 - You remove the app. An app that you trust later under the same name gets nothing from the rule.
 
-A rule that needs review approves nothing. To have it again, choose **Always approve…** on the next call that
-warden asks you about: that replaces it. You cannot edit such a rule.
+A rule that needs review approves nothing. To have it again, choose **Always approve…** on the next call of this kind,
+and choose the same reach: that replaces it. You cannot edit such a rule.
 
 What does **not** stop a rule:
 

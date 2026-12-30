@@ -294,18 +294,23 @@ WCAG AA contrast in both modes.
   you?", with the app and a host in the accent colour. Right under it is what the owner will not see: muted
   for what only reads, `.warning.rule-warning` for what changes something, `.danger-note` where nothing bounds it.
   The first sentence of a warning is bold. Then come the reaches on offer (`.reach`), narrowest first, as
-  rows with a round mark. The chosen row has one sentence that says what the rule covers and, for a session or a project,
-  the launcher's label for it, marked as its word. The other rows are links: each reach is a review of its own, as
-  the passkey signs one, so choosing works without JavaScript. "Ends" says when, and opens the choice of
-  a date. Everything else is in closed Details: what the rule does not cover, IDs and digests, what a
+  rows with a round mark. The chosen row has one sentence that says what the rule covers and the launcher's label for
+  the session or, for a repository or a project, for the project, marked as its word. The other rows are links: each reach is a review of its own, as
+  the passkey signs one, so choosing works without JavaScript. "Ends" says when, such as "16 Jan 2027, 08:00 UTC", and opens the choice of
+  a date. A date that has passed answers with a page that says so, with Back. The page opens as far down as it takes to have
+  the whole chosen row above the panel, under the warning, with the start of the next row. Where both do not fit, the
+  decision follows everything else (`.unpinned`). The app and the host in the title move to the next line whole. Everything else is in closed Details: what the rule does not cover, IDs and digests, what a
   replaced rule had, and "You also approve this call now" with the call as its own page shows it. No identifier is in
-  view before that. The panel has the fingerprint, Back and "Approve and save rule".
+  view before that. The panel has the fingerprint, a muted line that the call that is waiting is approved too, Back
+  and "Approve and save rule".
 - **The card of a rule for a launcher's calls** (`.rule-card`, in Access and Automatic approvals). The title says what the
   app may do, such as "Run any command on build-host as deploy". One line says in which sessions, with the launcher's label
   while a launch of that session or project goes on, and otherwise "Only in one session" or "Any session of one project".
   A rule for any command has its `.danger-note` while it is on. Then "For desk-app · Until you remove it", Pause and Remove,
   and closed Details with IDs, limits and the history. There is no Edit rule: a stopped rule has its chip,
-  loses Pause and says that "Always approve…" on the next call turns it on again.
+  loses Pause and says that "Always approve…" on the next call of this kind, with the same reach, turns it on again. A
+  rule for a repository names its project too. An end reads "Until 16 Jan 2027, 08:00 UTC". Names in the title move to
+  the next line whole.
 - **Without JavaScript**. A page that needs the script to decide or change anything says so in a
   line on `--soft` under the header. Everything that would then do nothing is hidden, not disabled:
   buttons, choices, durations, and the forms and links to add or edit a rule. What is asked, granted
@@ -389,7 +394,8 @@ owner has to pass it on the way to them. `warden.js` measures this as the page o
 width changes, so it also holds for large text. `scripts/check-warnings.py` checks it, that the page of a
 launcher's call says when a part of it is out of sight and that its pinned panel cuts no first line of a part, and that
 the pages of a git fetch, a git push and the list of branches for a push open with their line under the badge in view. It also
-checks that the review of a rule for a launcher's calls has no identifier in view. Agents' pinned pages are not yet
+checks that the review of a rule for a launcher's calls has no identifier in view, and opens with all that the chosen
+reach says above its panel, also without JavaScript. Agents' pinned pages are not yet
 held to the rule on first lines.
 
 After a decision, replace the countdown and controls with the broker's
