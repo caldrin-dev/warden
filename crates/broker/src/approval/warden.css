@@ -223,6 +223,9 @@ padding:0 16px calc(12px + env(safe-area-inset-bottom));pointer-events:none}
 main[data-pending="list"] .result:not(:empty),main[data-pending="list"] .live-state{padding:10px 14px;border-radius:14px;border:1px solid var(--line);background:var(--surface);pointer-events:auto}
 main[data-pending="list"] .result:not(:empty)::after{content:"Tap to dismiss";display:block;font-size:12px;font-weight:400;color:var(--muted)}
 main[data-pending="list"] .live-state{background:var(--warn-bg);border-color:var(--warn-line)}
+/* On Access it stays at the bottom of the screen wherever the page is scrolled to: the button
+   that it answers can be far above the end of the page. */
+main.access>.result:not(:empty){position:sticky;z-index:5;bottom:calc(12px + env(safe-area-inset-bottom));padding:10px 14px;border-radius:14px;border:1px solid var(--line);background:var(--surface)}
 /* Form inputs: 48 px high, a boundary with 3:1 contrast, 17 px text (no zoom on focus on phones). */
 .input{width:100%;height:48px;padding:0 14px;border:1px solid var(--muted);border-radius:12px;
 background:var(--ground);color:var(--ink);font:inherit;font-size:17px}
