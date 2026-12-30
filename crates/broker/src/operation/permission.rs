@@ -193,7 +193,7 @@ impl Action {
         match self {
             Self::Nomad(action) => action.danger(),
             Self::Cloudflare { .. } => Some(
-                "This call may change services or disclose secrets. A rule permits every query and body for this method, path and permission.",
+                "The client receives the response, including any secrets. A rule permits every accepted query, header and body for this method, path and permission. Token changes can grant lasting access. Worker uploads can publish code.",
             ),
             Self::Tailscale(action) => action.danger(),
         }

@@ -17,12 +17,13 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## Upgrading from 0.41.0
 
-**The release after 0.41.0 needs [migration 0022](postgres.md#migration-0022), applied while the broker is
-stopped.** Without it the new broker does not start, and says so. It deletes nothing, and changes the state
-version from 13 to 15 through migrations 0022, 0023 and 0024. **0.41.0 and 0.40.0 then refuse the database**, so the way back is the backup that you
+**Stop the broker before applying [migration 0022](postgres.md#migration-0022) and migration 0023.**
+They raise the state version from 13 to 15 without deleting data. Migration 0024 updates the Connect
+catalog where present. **0.41.0 and 0.40.0 then refuse the database**, so the way back is the backup that you
 make before. From 0.40.0, which has the same state version as 0.41.0, [review the launcher
 permissions](#upgrading-from-0400) and follow these steps. From 0.37.0 to 0.39.0, follow the steps for your
-version below first, then these. Or do it in one stop: apply 0022 after 0021, before you start the new broker.
+version below first, then these. To combine the upgrades, apply 0022 through 0024 after 0021 and grant
+the service role access to the new table before starting the broker.
 From 0.36.0 or earlier, follow the steps for your version below instead: they apply this migration too.
 
 Let running `warden launch` commands and the calls of your trusted apps end first: an operation in progress is
@@ -40,7 +41,8 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0024_cloudflare_catalog.sql"
 ```
 
-Apply all three in order as schema owner. The service role needs access to the revocation table.
+Apply all three in order as schema owner. If the Connect catalog has a separate owner, have that
+owner apply 0024 separately and omit its file from the state transaction.
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 --single-transaction \
@@ -50,7 +52,7 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
 ```
 
 *Check:* it ends with `GRANT`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints `15`. The
-migration first waits 5 seconds, so that a broker that just lost its connection has ended. Then pin the new
+two state migrations each wait 5 seconds so a broker that just lost its connection has ended. Then pin the new
 release, or with systemd move the link, start it, and upgrade the CLIs after the broker.
 
 *If it fails:* nothing has changed while the version is `13`. The errors are those of [Upgrading from

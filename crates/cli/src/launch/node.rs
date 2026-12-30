@@ -19,8 +19,17 @@ pub(super) fn stage(
 ) -> Result<Option<(tempfile::TempDir, PathBuf)>> {
     use rustix::fs::{Mode, OFlags, getpath, open};
     use std::{fs::File, io::Read as _};
-    if input == Path::new("/dev/null") || !client.canonicalize()?.ends_with(WRANGLER) {
+    if !client.canonicalize()?.ends_with(WRANGLER) {
         return Ok(None);
+    }
+    // Pages writes .wrangler/cache even when listing projects without an input.
+    let dir = tempfile::Builder::new()
+        .prefix("warden-build-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/private/tmp")?;
+    if input == Path::new("/dev/null") {
+        let path = dir.path().to_owned();
+        return Ok(Some((dir, path)));
     }
     let file = File::from(open(
         input,
@@ -32,10 +41,6 @@ pub(super) fn stage(
             && getpath(&file)?.as_bytes() == input.as_os_str().as_encoded_bytes(),
         "Worker input changed"
     );
-    let dir = tempfile::Builder::new()
-        .prefix("warden-build-")
-        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .tempdir_in("/private/tmp")?;
     let staged = dir
         .path()
         .join(input.file_name().context("missing Worker file")?);
@@ -71,10 +76,11 @@ pub(super) fn build_directory(entry: &Path, cmd: &mut Command, profile: &mut Str
     }
     let path =
         PathBuf::from(std::env::var_os("WARDEN_LAUNCH_INPUT").context("missing Worker input")?);
-    if path == Path::new("/dev/null") {
-        return Ok(());
-    }
-    let dir = path.parent().context("missing Worker build directory")?;
+    let dir = if path.is_dir() {
+        &path
+    } else {
+        path.parent().context("missing Worker build directory")?
+    };
     ensure!(
         dir.parent() == Some(Path::new("/private/tmp"))
             && dir
@@ -156,4 +162,37 @@ pub(super) fn runtime(
         );
     }
     Ok(Some(node))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn wrangler_cache_is_private_and_only_the_selected_file_is_staged() {
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path().canonicalize().unwrap();
+        let client = root.join(WRANGLER);
+        fs::create_dir_all(client.parent().unwrap()).unwrap();
+        fs::write(&client, "").unwrap();
+        let input = root.join("worker.js");
+        fs::write(&input, "worker").unwrap();
+        let link = root.join("link.js");
+        symlink(&input, &link).unwrap();
+        let (cache, path) = stage(&client, Path::new("/dev/null"), &mut [])
+            .unwrap()
+            .unwrap();
+        assert!(path.is_dir() && !path.starts_with(&root));
+        fs::create_dir(path.join(".wrangler")).unwrap();
+        drop(cache);
+        assert!(!path.exists());
+        let mut args = [input.to_str().unwrap().to_owned()];
+        let (work, snapshot) = stage(&client, &input, &mut args).unwrap().unwrap();
+        fs::write(&input, "changed").unwrap();
+        assert_eq!(Path::new(&args[0]), snapshot);
+        assert_eq!(fs::read_to_string(snapshot).unwrap(), "worker");
+        assert_eq!(fs::read_dir(work.path()).unwrap().count(), 1);
+        assert!(stage(&client, &link, &mut [link.to_str().unwrap().to_owned()]).is_err());
+    }
 }
