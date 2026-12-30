@@ -46,11 +46,13 @@ fn question(view: &PendingView) -> Html {
     if let Destination::TrustedApp(terms) = &view.destination {
         return trusted_app::question(terms);
     }
+    // As the script has it once a request ended: there is nothing to allow.
+    let is_asked = !nothing_once(view);
     html! {
         h1 {
-            span.prompt { "Allow " } em { bdi { (view.agent) } }
+            span.prompt { (if is_asked { "Allow " } else { "Request for " }) } em { bdi { (view.agent) } }
             (asks(&view.request, Some(view)))
-            span.prompt { "?" }
+            @if is_asked { span.prompt { "?" } }
         }
     }
 }
@@ -79,6 +81,12 @@ fn app_call_in(view: &PendingView) -> Option<(&CallAccess, &AppCall)> {
         (Access::Call(access), Destination::Call(held)) => Some((access, held)),
         _ => None,
     }
+}
+
+/// Whether `view` is of a call that nothing can approve once any more: its command left, and no later
+/// call can be held to an answer to what is not shown.
+fn nothing_once(view: &PendingView) -> bool {
+    view.is_left && app_call_in(view).is_some_and(|(_, held)| hides_body(held.call()))
 }
 
 /// Why `agent` says it needs what `request` asks for.
@@ -117,7 +125,7 @@ pub(super) fn in_details(view: &PendingView) -> Html {
     html! {
         (super::connection_details(&view.request, &view.destination))
         @if let Some((_, review)) = call_in(view) { (operation_details::details(review)) }
-        @if let Some((access, held)) = app_call_in(view) { (call::details(access, held, &view.request.goal)) }
+        @if let Some((access, held)) = app_call_in(view) { (call::details(access, held, &view.request.goal, !nothing_once(view))) }
         span.fp-hex { "In hex " code { (view.fingerprint) } }
     }
 }
@@ -178,8 +186,7 @@ pub(in crate::approval) fn for_identity(
     // ended.
     let is_app = matches!(view.destination, Destination::TrustedApp(_));
     let of_app = app_call_in(view);
-    // Its command left, and no later call can be held to an answer to what is not shown.
-    let nothing_once = view.is_left && of_app.is_some_and(|(_, held)| hides_body(held.call()));
+    let nothing_once = nothing_once(view);
     let is_single =
         is_app || of_app.is_some() || call.is_some_and(|(access, _)| !access.deployment);
     // For the call of an app, the script looks whether its names leave room above the panel.

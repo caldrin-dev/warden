@@ -5,8 +5,8 @@ use warden_broker_proto::Goal;
 use warden_broker_proto::launch::call::{Call, CallAccess, Shown};
 
 use super::{
-    ADDRESS, BODY, CALL, Line, NO_BODY, READ_ONLY, SESSION, Told, Warning, body_of, hides_body,
-    modifies, permissions, project, whole_line,
+    ADDRESS, BODY, BODY_CLAIMED, CALL, Line, NO_BODY, READ_ONLY, SESSION, Told, Warning, body_of,
+    hides_body, modifies, permissions, project, whole_line,
 };
 
 /// What a service gets with a call that no launcher gives.
@@ -15,7 +15,8 @@ pub(super) const CREDENTIAL: &str = "credential";
 /// What one header of the call is called.
 const HEADER: &str = "header";
 
-const SENT: &str = "Warden sends the call once, only to this address, which its own configuration \
+/// What warden does once the call is approved.
+pub(super) const SENT: &str = "Warden sends the call once, only to this address, which its own configuration \
                     has for the service, with its credential for the service. The launcher never \
                     gets the credential.";
 
@@ -24,9 +25,8 @@ const READS: &str = "The method says that the call only reads. Warden does not k
                      service does with it.";
 
 /// Of a call whose body only the launcher knows.
-const BODY_CLAIMED: &str = "The launcher did not give the body, only its size and its hash. What \
-                            the body does is the launcher’s claim. Before the call is sent, Warden \
-                            checks that the body has this size and hash, and nothing else of it.";
+const BODY_CHECKED: &str = "Before the call is sent, Warden checks that the body has this size and \
+                            hash, and nothing else of it.";
 
 /// What is told of the `held` call, whose query, headers and body are given apart. It goes to
 /// `address`.
@@ -52,7 +52,7 @@ pub(super) fn told(
     Told {
         commit: None,
         can: modified.unwrap_or_else(|| READ_ONLY.to_owned()),
-        warning: hides_body(held).then_some(Warning::Body(BODY_CLAIMED)),
+        warning: hides_body(held).then_some(Warning::of_body(BODY_CLAIMED, BODY_CHECKED)),
         unseen: None,
         permissions: permissions(access, Some(held)),
         address: address.map(|address| Line::said(ADDRESS, address)),

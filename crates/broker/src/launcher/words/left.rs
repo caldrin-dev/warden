@@ -3,7 +3,7 @@
 
 use warden_broker_proto::launch::call::{Call, CallAccess, CallAction};
 
-use super::hides_body;
+use super::{Told, commit, hides_body, service, ssh};
 
 /// What happened, before what each answer does.
 pub(crate) const STOPPED: &str = "The command that asked stopped waiting.";
@@ -101,6 +101,24 @@ pub(crate) fn left_answer(access: &CallAccess, held: &Call) -> String {
         CallAction::Commit {} => "the same commit be signed",
     };
     format!("Approving once lets {through} one time if this session tries again within 10 minutes.")
+}
+
+/// What warden does with a call once it is approved, and what its signature then says.
+const ONCE_APPROVED: [&str; 4] = [service::SENT, ssh::SENT, commit::MEANING, commit::ONCE];
+
+impl Told {
+    /// What is told of the call `held` once its command left, if a part of it is not shown: no answer
+    /// has it sent, so nothing says what warden does then.
+    pub(crate) fn never_sent(mut self, held: &Call) -> Self {
+        if let Some(warning) = &mut self.warning {
+            warning.checked = None;
+        }
+        self.details.retain(|said| !ONCE_APPROVED.contains(said));
+        if matches!(held, Call::Commit { .. }) {
+            self.unseen = Some(commit::UNSIGNED.to_owned());
+        }
+        self
+    }
 }
 
 /// What the details of a left call say of every answer that lets nothing through. The session may have

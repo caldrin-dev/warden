@@ -6,8 +6,8 @@ use warden_broker_proto::{Access, Id};
 
 use super::super::operation_fixtures;
 use super::{
-    LinkHosts, NOW, OLD, PendingView, commit, id, longest, page_of, push, rule, service, ssh, view,
-    waiting,
+    LinkHosts, NOW, OLD, PendingView, commit, github, id, issue, longest, page_of, push, rule,
+    service, ssh, view, waiting,
 };
 use crate::approval::pages::history;
 use crate::requests::history::{ApprovedBy, Details};
@@ -113,6 +113,17 @@ pub(in crate::approval::pages::tests) fn pages() -> Vec<(&'static str, Html)> {
             page_of(&left(view(push("topic/a", OLD)))),
         ),
         ("approve-app-call-left-unshown", page_of(&unshown())),
+        (
+            "approve-app-call-left-ssh-unshown",
+            page_of(&left(view(ssh::ssh(
+                "systemctl restart app",
+                Shown::unshown(&[b'x'; 9_000]),
+            )))),
+        ),
+        (
+            "approve-app-call-left-commit-unshown",
+            page_of(&left(view(commit::unshown()))),
+        ),
         ("approve-app-call-left-long", page_of(&left(longest()))),
         (
             "automatic-call-ssh-left",
@@ -201,6 +212,71 @@ fn a_left_call_with_a_part_not_shown_has_nothing_to_approve_once() {
     let list = waiting(gone).into_string();
     assert_eq!(list.matches(why).count(), 1, "{list}");
     assert!(!list.contains("Approve once"), "{list}");
+}
+
+/// Each kind of call that can have a part which is not shown, by the start of its name.
+fn each_unshown() -> [(&'static str, PendingView); 5] {
+    let hidden = || Shown::unshown(&[b'x'; 9_000]);
+    [
+        ("a call to GitHub", issue(hidden())),
+        (
+            "a GraphQL call",
+            github("POST", "/graphql", "", "issues:write", hidden()),
+        ),
+        ("a call to a service", service::unshown()),
+        ("a command", ssh::ssh("systemctl restart app", hidden())),
+        ("a commit", commit::unshown()),
+    ]
+    .map(|(name, call)| (name, view(call)))
+}
+
+/// Nothing has this call sent, so no sentence says what warden does then. While its command waits, the
+/// page has each of them.
+#[test]
+fn a_left_call_with_a_part_not_shown_does_not_say_that_it_is_sent() {
+    let promises = [
+        "Approves<",
+        "Allow ",
+        "Warden sends",
+        "Warden connects",
+        "Warden signs this commit",
+        "signs it once",
+        "is sent",
+        "command runs, Warden",
+        "Before Warden signs it",
+        "was signed with",
+        "Warden checks",
+    ];
+    let mut said = [false; 11];
+    for (name, view) in each_unshown() {
+        let waits = page_of(&view).into_string();
+        for (said, promise) in said.iter_mut().zip(promises) {
+            *said |= waits.contains(promise);
+        }
+        let page = page_of(&left(view)).into_string();
+        for promise in promises {
+            assert!(!page.contains(promise), "{name}: {promise}: {page}");
+        }
+        let title =
+            "<h1><span class=\"prompt\">Request for </span><em><bdi>desk-app</bdi></em> to ";
+        assert!(page.contains(title), "{name}: {page}");
+        assert!(!page.contains("<span class=\"prompt\">?"), "{name}: {page}");
+        // What is still so of it stays.
+        assert!(page.contains("The launcher "), "{name}: {page}");
+        assert!(page.contains("class=\"danger-note\""), "{name}: {page}");
+        assert!(page.contains("SHA-256"), "{name}: {page}");
+    }
+    assert_eq!(said, [true; 11], "a page of a call that waits says each");
+}
+
+/// The rule covers what comes next, and nothing approves the call that it was made of.
+#[test]
+fn the_review_of_a_rule_for_a_left_call_approves_no_call() {
+    let review = |view| rule::review_of(&view, &rule::plan(&restart(), "session")).into_string();
+    let approves = "Approves<strong>One command</strong>";
+    assert!(review(restart()).contains(approves));
+    let gone = review(left(restart()));
+    assert!(!gone.contains("Approves<"), "{gone}");
 }
 
 /// The button of a pass looks like the others that end something on Access.

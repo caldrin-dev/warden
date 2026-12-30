@@ -273,7 +273,7 @@
       approval.querySelector('.expiry').replaceWith(status);
       const prompts = approval.querySelectorAll('.prompt');
       prompts[0].textContent = 'Request for ';
-      prompts[1].remove();
+      prompts[1]?.remove();
       // There is nothing left to choose, or to say of denying. What was not approved grants
       // nothing, so it leaves nothing out; the chip stays, as it describes the list below it.
       approval.querySelector('.choice-links')?.remove();

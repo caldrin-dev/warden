@@ -22,7 +22,8 @@ const COMMAND: &str = "command";
 /// What the command reads.
 const INPUT: &str = "input";
 
-const SENT: &str = "Warden connects once, only to this address, and only if the host has a key that \
+/// What warden does once the command is approved.
+pub(super) const SENT: &str = "Warden connects once, only to this address, and only if the host has a key that \
                     Warden’s own configuration has for it. Warden logs in for this command alone. \
                     The launcher never gets the login.";
 
@@ -34,9 +35,9 @@ const NO_INPUT: &str = "The command gets no input.";
 
 /// Of a command whose input only the launcher knows.
 const INPUT_CLAIMED: &str = "The launcher did not give the input of the command, only its size and \
-                             its hash. The input can decide what the command does. Before the \
-                             command runs, Warden checks that the input has this size and hash, and \
-                             nothing else of it.";
+                             its hash. The input can decide what the command does.";
+const INPUT_CHECKED: &str = "Before the command runs, Warden checks that the input has this size \
+                             and hash, and nothing else of it.";
 
 /// What revoking the approved command does. Nothing signals a command that runs: closing its
 /// connection takes away its input and output, and many programs do not end by that.
@@ -90,7 +91,7 @@ pub(super) fn told(
     Told {
         commit: None,
         can: modify(SSH_MODIFIES),
-        warning: is_hidden(stdin).then_some(Warning::Body(INPUT_CLAIMED)),
+        warning: is_hidden(stdin).then_some(Warning::of_body(INPUT_CLAIMED, INPUT_CHECKED)),
         unseen: Some(format!(
             "This runs a command on {target} as the user {user}."
         )),

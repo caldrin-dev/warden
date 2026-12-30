@@ -295,7 +295,11 @@ WCAG AA contrast in both modes.
   waiting." in bold, and one sentence on what an approval does now, such as "Approving once lets the same call through one
   time if this session tries again within 10 minutes." It names no button, as a card on Pending has only Deny and Review.
   Where a part of the call is not shown, it says "There is nothing to approve once now: a part of this is not shown.",
-  and the page has no **Approve once**. It has no identifier. What denying or ignoring gives is in Details.
+  and the page has no **Approve once**. Nothing else on that page speaks of approving the call or of sending it: the title
+  is "Request for …" and no question, there is no row "Approves", the red warning says only what the launcher did not give,
+  and the lines on how Warden sends the call are left out. That of a signature says "Warden does not check what a commit
+  changes, and a signature is valid in any repository." under its badge. The review of a rule for a left call has no row
+  "Approves" either. The note has no identifier. What denying or ignoring gives is in Details.
   It is short so that the panel stays pinned at 320 × 568 in usual text wherever it is pinned without the note. Where a
   warning is too tall for that, or in large text, the decision follows the page as it does without the note. A card on
   Pending has the same words. A call that still waits has only a line in Details, that the approval counts for 10 minutes if

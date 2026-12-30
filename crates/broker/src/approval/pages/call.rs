@@ -13,7 +13,8 @@ use super::{app_call, icon, warning_icon};
 use crate::api::launch::AppCall;
 use crate::approver::display::Line;
 use crate::launcher::words::{
-    Block, Body, Commit, Message, Permissions, STOPPED, Told, Warning, extent, left_answer, told,
+    Block, Body, Claim, Commit, Message, Permissions, STOPPED, Told, Warning, extent, left_answer,
+    told,
 };
 
 /// Says that the command behind the call stopped waiting, and what an approval does then, if the
@@ -94,12 +95,13 @@ fn danger(warning: &Warning) -> Html {
             strong {
                 (icon(14, "2.4", &warning_icon()))
                 span {
-                    @match warning {
-                        Warning::Body(said) => (said),
-                        Warning::Permissions([before, after], claimed) => {
+                    @match &warning.claim {
+                        Claim::Body(said) => (said),
+                        Claim::Permissions([before, after], claimed) => {
                             (before) code { bdi { (claimed) } } (after)
                         }
                     }
+                    @if let Some(checked) = warning.checked { " " (checked) }
                 }
             }
         }
@@ -181,22 +183,46 @@ pub(super) const fn details_heading(access: &CallAccess) -> &'static str {
     }
 }
 
-fn told_of(access: &CallAccess, held: &AppCall, goal: &Goal) -> Told {
-    told(held.call(), held.address(), held.signer(), access, goal)
+fn told_of(access: &CallAccess, held: &AppCall, goal: &Goal, can_approve: bool) -> Told {
+    let told = told(held.call(), held.address(), held.signer(), access, goal);
+    if can_approve {
+        told
+    } else {
+        told.never_sent(held.call())
+    }
 }
 
 /// All that is asked for with the call `held`, which its request stores as `access`. `goal` is that
-/// of the request. `can_approve` says whether the page has a button for that.
+/// of the request. `can_approve` says whether the page has a button for that: without one, nothing on
+/// it says what an approval does.
 pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal, can_approve: bool) -> Html {
-    parts(access, held, goal, &more_below(access, can_approve))
+    let told = told_of(access, held, goal, can_approve);
+    parts(
+        access,
+        held,
+        told,
+        &more_below(access, can_approve),
+        can_approve,
+    )
 }
 
-/// As [`request`], in the details of the review of a rule: without a word on what is out of sight.
-pub(super) fn in_review(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html {
-    parts(access, held, goal, &html! {})
+/// As [`request`], in the details of the review of a rule: without a word on what is out of sight. The
+/// call is approved with the rule, unless its command `is_left`. All of it is shown, as there is no rule
+/// for any other.
+pub(super) fn in_review(access: &CallAccess, held: &AppCall, goal: &Goal, is_left: bool) -> Html {
+    let told = told_of(access, held, goal, true);
+    parts(access, held, told, &html! {}, !is_left)
 }
 
-fn parts(access: &CallAccess, held: &AppCall, goal: &Goal, more_below: &Html) -> Html {
+/// What is `told` of the call. `is_approved` says whether what the owner does on the page can approve
+/// this one call.
+fn parts(
+    access: &CallAccess,
+    held: &AppCall,
+    told: Told,
+    more_below: &Html,
+    is_approved: bool,
+) -> Html {
     let Told {
         // The badge says it.
         can: _,
@@ -212,7 +238,7 @@ fn parts(access: &CallAccess, held: &AppCall, goal: &Goal, more_below: &Html) ->
         commits,
         headers,
         body,
-    } = told_of(access, held, goal);
+    } = told;
     html! {
         (app_call::warning(access, Some(held.call())))
         @if let Some(unseen) = unseen { div.field.target.unseen { span { (unseen) } } }
@@ -235,14 +261,15 @@ fn parts(access: &CallAccess, held: &AppCall, goal: &Goal, more_below: &Html) ->
             None => {}
         }
         @if !is_brief(access) { (permissions(&needed, address.as_ref(), &details)) }
-        p.receipt-row { "Approves" strong { (extent(access)) } }
+        @if is_approved { p.receipt-row { "Approves" strong { (extent(access)) } } }
     }
 }
 
 /// What approving the call would be bound to, and what the launcher calls the parts of it. Before
-/// that, what [`request`] leaves to the details. `goal` is that of the request.
-pub(super) fn details(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html {
-    let left = is_brief(access).then(|| told_of(access, held, goal));
+/// that, what [`request`] leaves to the details. `goal` is that of the request, and `can_approve` as
+/// there.
+pub(super) fn details(access: &CallAccess, held: &AppCall, goal: &Goal, can_approve: bool) -> Html {
+    let left = is_brief(access).then(|| told_of(access, held, goal, can_approve));
     html! {
         @if let Some(told) = &left {
             (permissions(&told.permissions, told.address.as_ref(), &told.details))

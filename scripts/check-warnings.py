@@ -100,7 +100,9 @@ TOO_WIDE = """() => {
 # What is wrong with what the page of a launcher's call says of its parts that are out of sight,
 # or null on any other page.
 UNSAID = """() => {
-  const end = document.querySelector('#approval > .col > .receipt-row');
+  // A left call with nothing to approve once does not say what is approved. It has the same notice.
+  const end = document.querySelector('#approval > .col > .receipt-row, '
+    + '.split:has(.caller-left):not(:has(#approve)) > .col > .call-length');
   const button = document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny');
   if (!end || !button || !/(Call|Command|Commit|Author) \\(from the launcher\\)/.test(document.body.innerText)) return null;
   const box = (node) => node.getBoundingClientRect();
@@ -330,9 +332,14 @@ COMMIT = """(large) => {
   const badge = document.querySelector('#approval .badge');
   const line = document.querySelector('.badge.modify + .unseen');
   if (!message && !unshown) wrong.push('no part of it is the message');
-  if (!/^Allow \\S+ to sign one commit for \\S+\\?$/.test(title?.textContent.trim() ?? '')) wrong.push('the title does not say that it signs one commit');
+  // Once its command left, nothing has a commit signed of which a part is not shown.
+  const isOver = document.querySelector('#approve') === null;
+  const asks = isOver ? /^Request for \\S+ to sign one commit for \\S+$/ : /^Allow \\S+ to sign one commit for \\S+\\?$/;
+  if (!asks.test(title?.textContent.trim() ?? '')) wrong.push('the title does not say that it signs one commit');
   if (badge?.innerText.trim() !== 'Can sign one commit') wrong.push('the badge does not say that it can sign one commit');
-  if (line?.innerText.trim() !== 'Warden signs this commit. It does not check what the commit changes, and the signature is valid in any repository.') wrong.push('nothing right under the badge says that the changes are not checked and that the signature is valid in any repository');
+  const unchecked = isOver ? 'Warden does not check what a commit changes, and a signature is valid in any repository.'
+    : 'Warden signs this commit. It does not check what the commit changes, and the signature is valid in any repository.';
+  if (line?.innerText.trim() !== unchecked) wrong.push('nothing right under the badge says that the changes are not checked and that the signature is valid in any repository');
   const inView = (box) => [0, 0.5, 1].every((y) => {
     const at = document.elementFromPoint(box.left + Math.min(box.width * 0.1, 10), box.top + 1 + (box.height - 2) * y);
     return at !== null && document.getElementById('approval').firstElementChild.contains(at);
