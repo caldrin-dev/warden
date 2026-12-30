@@ -254,7 +254,8 @@ fn each_kind() -> Vec<Rule> {
 
 /// Rules with the longest names, for a session, a repository and a project.
 fn long_rules() -> Vec<Rule> {
-    let reaches = ["session", "repository", "project"];
+    // In the order of the calls backwards. A push stays in its repository.
+    let reaches = ["session", "project", "repository"];
     let labels = ["long-session-", "long-project-", "long-project-"];
     let calls = long_calls().into_iter().rev();
     let rules = calls
