@@ -180,7 +180,7 @@ async fn a_device_cannot_choose_a_window_or_another_scope_for_a_call() {
     }
     for scope in ["all_sessions", "always", ""] {
         let answer = asked("none", scope).await;
-        refused(&answer, StatusCode::BAD_REQUEST, "not_offered");
+        refused(&answer, StatusCode::BAD_REQUEST, "unsupported_scope");
     }
     // Nor does the device get more by what it signs.
     let now = broker.clock.now();
