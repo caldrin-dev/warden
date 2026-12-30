@@ -129,14 +129,18 @@ fn isolate() -> Result<()> {
     binding.push(executable);
     setsid()?;
     check_descriptors()?;
-    Err(command
+    command
         .env_clear()
         .envs(if account.is_empty() {
             provider::environment(tailnet, port, &trust)
         } else {
             provider::cloudflare(account, port, &trust)
         })
-        .current_dir("/")
+        .current_dir("/");
+    if runtime.is_some() {
+        node::build_directory(&entry, &mut command, &mut profile)?;
+    }
+    Err(command
         .arg("-D")
         .arg(binding)
         .arg("-D")
@@ -180,6 +184,7 @@ pub(super) struct Launch {
     listener: TcpListener,
     child: Child,
     tls: std::sync::Arc<tls::Endpoint>,
+    _workspace: Option<tempfile::TempDir>,
 }
 
 impl Launch {
@@ -195,6 +200,13 @@ impl Launch {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let local = listener.local_addr()?;
         let tls = tls::Endpoint::new(origin)?;
+        let mut command_line = args(local);
+        let staged = if account.is_some() {
+            node::stage(client, input, &mut command_line)?
+        } else {
+            None
+        };
+        let input = staged.as_ref().map_or(input, |(_, path)| path.as_path());
         let child = Command::new(std::env::current_exe()?)
             .env_clear()
             .env("WARDEN_LAUNCH_INPUT", input)
@@ -205,7 +217,7 @@ impl Launch {
             .arg(tailnet.unwrap_or_default())
             .arg(account.unwrap_or_default())
             .arg(client)
-            .args(args(local))
+            .args(command_line)
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -215,6 +227,7 @@ impl Launch {
             listener,
             child,
             tls: std::sync::Arc::new(tls),
+            _workspace: staged.map(|(dir, _)| dir),
         })
     }
 

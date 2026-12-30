@@ -20,6 +20,28 @@ impl Route {
     pub fn alternatives(self) -> impl Iterator<Item = &'static str> {
         self.groups.split('|').filter(|name| *name != "-")
     }
+
+    /// Check a proposed name before resolving it against the account's live groups.
+    /// Missing metadata needs an explicit owner mapping in the broker.
+    #[must_use]
+    pub fn accepts(self, group: &str) -> bool {
+        !group.is_empty()
+            && group.trim() == group
+            && !group.chars().any(crate::is_hidden_char)
+            && (self.alternatives().next().is_none()
+                || self.alternatives().any(|g| g == group)
+                || (self.method == "GET" && self.template == "/zones" && group == "Zone Read"))
+    }
+}
+
+/// Resolve an exact enrollment key, never a concrete path with a wildcard match.
+#[must_use]
+pub fn enrollment(key: &str) -> Option<Route> {
+    let (verb, template) = key.split_once(' ')?;
+    routes()
+        .iter()
+        .copied()
+        .find(|r| r.method == verb && r.template == template)
 }
 
 fn routes() -> &'static [Route] {
@@ -36,6 +58,13 @@ fn routes() -> &'static [Route] {
                     groups,
                 })
             })
+            // Wrangler checks this service before uploading a script. The pinned
+            // schema lists the environment subresources but omits the service read.
+            .chain([Route {
+                method: "GET",
+                template: "/accounts/{account_id}/workers/services/{service_name}",
+                groups: "Workers Scripts Read",
+            }])
             .collect()
     })
 }

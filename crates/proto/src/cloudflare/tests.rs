@@ -2,6 +2,40 @@ use super::lookup;
 use proptest::prelude::*;
 
 #[test]
+fn enrollment_checks_templates_and_defers_missing_metadata_to_the_account() {
+    for (key, group, accepted) in [
+        ("GET /zones/{zone_id}/dns_records", "DNS Read", true),
+        ("GET /zones/{zone_id}/dns_records", "D1 Write", false),
+        ("GET /zones/example/dns_records", "DNS Read", false),
+        (
+            "GET /accounts/{account_id}/addressing/prefixes/{prefix_id}/delegations",
+            "IP Prefixes Read",
+            true,
+        ),
+        ("GET /accounts", " ", false),
+    ] {
+        assert_eq!(
+            super::enrollment(key).is_some_and(|r| r.accepts(group)),
+            accepted,
+            "{key}: {group}"
+        );
+    }
+}
+
+#[test]
+fn wrangler_service_preflight_is_read_only() {
+    let path = "/client/v4/accounts/account/workers/services/example";
+    assert_eq!(
+        lookup("GET", path)
+            .unwrap()
+            .alternatives()
+            .collect::<Vec<_>>(),
+        ["Workers Scripts Read"]
+    );
+    assert!(lookup("PUT", path).is_none());
+}
+
+#[test]
 fn literal_dns_routes_shadow_record_ids_for_every_verb() {
     let path = "/client/v4/zones/zone/dns_records/usage";
     let usage = lookup("GET", path).unwrap();

@@ -146,6 +146,9 @@ pub(super) fn describe(wanted: &OperationPermission) -> String {
 /// Calls to the provider `kind` whose action has no name, by the method and the path that a file
 /// gives for them.
 fn unknown(wanted: &OperationPermission, kind: &str) -> String {
+    if let Some([method, path, group]) = cloudflare_call(wanted) {
+        return format!("cloudflare {method} {path} with {group}");
+    }
     let given = |field: &str| {
         let action = wanted.action.get(kind)?.get("unclassified")?;
         action.get(field)?.as_str()
@@ -158,10 +161,31 @@ fn unknown(wanted: &OperationPermission, kind: &str) -> String {
     }
 }
 
+fn cloudflare_call(wanted: &OperationPermission) -> Option<[&str; 3]> {
+    let call = wanted.action.get("cloudflare")?;
+    Some([
+        call.get("method")?.as_str()?,
+        call.get("path")?.as_str()?,
+        call.get("group")?.as_str()?,
+    ])
+}
+
 /// All of `wanted`, as the arguments that ask for it again, for a shell. In words if no command
 /// can ask for it.
 pub(crate) fn command(wanted: &OperationPermission) -> String {
     let (project, repository) = (&wanted.project, &wanted.repository);
+    if let Provider::Cloudflare { account } = &wanted.provider
+        && let Some([method, path, group]) = cloudflare_call(wanted)
+    {
+        return format!(
+            "cloudflare {} {} --target {} --account {} --group {}",
+            word(method),
+            word(path),
+            wanted.target,
+            word(account),
+            word(group)
+        );
+    }
     let kind = kind(&wanted.provider);
     let name = wanted.action.get(kind).and_then(Value::as_str);
     // Only a file can ask for the log of a task elsewhere, which the broker then refuses.

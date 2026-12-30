@@ -254,6 +254,17 @@ struct View<'a> {
 }
 
 impl Catalog {
+    pub(super) fn unique_cloudflare(&self, account: &str) -> bool {
+        self.0
+            .values()
+            .filter(|entry| {
+                entry.kind == super::cloudflare::TAG
+                    && entry.policy.get("account").is_some_and(|id| id == account)
+            })
+            .count()
+            == 1
+    }
+
     fn digest(&self) -> Result<String> {
         use sha2::{Digest as _, Sha256};
         Ok(hex::encode(Sha256::digest(serde_json::to_vec(&self.0)?)))

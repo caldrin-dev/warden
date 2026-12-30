@@ -10,6 +10,86 @@ use std::{
 const CF: &str = "node_modules/cf/bin/cf";
 const WRANGLER: &str = "node_modules/wrangler/wrangler-dist/cli.js";
 
+/// Wrangler and esbuild enumerate the directory containing the entry module.
+/// Only give them a private snapshot of the one enrolled input.
+pub(super) fn stage(
+    client: &Path,
+    input: &Path,
+    args: &mut [String],
+) -> Result<Option<(tempfile::TempDir, PathBuf)>> {
+    use rustix::fs::{Mode, OFlags, getpath, open};
+    use std::{fs::File, io::Read as _};
+    if input == Path::new("/dev/null") || !client.canonicalize()?.ends_with(WRANGLER) {
+        return Ok(None);
+    }
+    let file = File::from(open(
+        input,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    ensure!(
+        file.metadata()?.is_file()
+            && getpath(&file)?.as_bytes() == input.as_os_str().as_encoded_bytes(),
+        "Worker input changed"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("warden-build-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/private/tmp")?;
+    let staged = dir
+        .path()
+        .join(input.file_name().context("missing Worker file")?);
+    let mut output = File::create_new(&staged)?;
+    let size = std::io::copy(&mut file.take(1024 * 1024 + 1), &mut output)?;
+    ensure!(
+        size <= 1024 * 1024,
+        "Worker input exceeds the launch body limit"
+    );
+    let mut found = false;
+    for arg in args {
+        let path = Path::new(arg);
+        if path == input || (!path.is_absolute() && std::env::current_dir()?.join(path) == input) {
+            staged
+                .to_str()
+                .context("invalid Worker filename")?
+                .clone_into(arg);
+            found = true;
+        }
+    }
+    ensure!(found, "pass the --input file as a Wrangler argument");
+    Ok(Some((dir, staged)))
+}
+
+pub(super) fn build_directory(entry: &Path, cmd: &mut Command, profile: &mut String) -> Result<()> {
+    // These SDKs use the explicit local API base URL. Wrangler also applies
+    // proxy variables to unrelated traffic such as checking for updates.
+    for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+        cmd.env_remove(key);
+    }
+    if !entry.ends_with(WRANGLER) {
+        return Ok(());
+    }
+    let path =
+        PathBuf::from(std::env::var_os("WARDEN_LAUNCH_INPUT").context("missing Worker input")?);
+    if path == Path::new("/dev/null") {
+        return Ok(());
+    }
+    let dir = path.parent().context("missing Worker build directory")?;
+    ensure!(
+        dir.parent() == Some(Path::new("/private/tmp"))
+            && dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("warden-build-"))
+            && path.canonicalize()? == path,
+        "invalid Worker build directory"
+    );
+    param(cmd, "STAGING", dir);
+    cmd.current_dir(dir).env("TMPDIR", dir).env("HOME", dir);
+    profile.push_str("\n(allow file-read* file-write* (subpath (param \"STAGING\")))\n");
+    Ok(())
+}
+
 fn param(cmd: &mut Command, key: &str, path: &Path) {
     let mut value = OsString::from(format!("{key}="));
     value.push(path);

@@ -31,7 +31,7 @@ fn choose(route: Route, target: &Target) -> Option<String> {
     let key = format!("{} {}", route.method, route.template);
     let choices: Vec<_> = route.alternatives().collect();
     if let Some(choice) = target.permissions.get(&key) {
-        return (choices.is_empty() || choices.contains(&choice.as_str())).then(|| choice.clone());
+        return route.accepts(choice).then(|| choice.clone());
     }
     if route.method == "GET" && route.template == "/zones" {
         return Some("Zone Read".into());
@@ -117,6 +117,25 @@ pub(crate) fn classify(request: Request<'_>, target: &Target) -> Result<Classifi
         rest(target, method, path)?
     };
     bind(target, method, path, resources, group)
+}
+
+/// A saved or preflight rule is usable only under today's account, zone and group mapping.
+pub(crate) fn covers(target: &Target, action: &Action) -> bool {
+    let Action::Cloudflare {
+        account,
+        method,
+        path,
+        group,
+    } = action
+    else {
+        return false;
+    };
+    account == &target.account
+        && if let Some((_, expected)) = r2::permission(method, path) {
+            group == expected
+        } else {
+            rest(target, method, path).is_ok_and(|(_, expected)| group == &expected)
+        }
 }
 
 fn rest(

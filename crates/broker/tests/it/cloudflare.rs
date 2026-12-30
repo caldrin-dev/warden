@@ -25,6 +25,56 @@ fn answer(value: Value) -> Scripted {
     Scripted::with_body(200, envelope.to_string())
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn cloudflare_catalog_requires_one_concealed_issuer_per_account() {
+    use crate::common::own_database::OwnDatabase;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+    for (names, kind, valid) in [
+        (&["cloud"][..], "CONCEALED", true),
+        (&["cloud"], "STRING", false),
+        (&["cloud", "duplicate"], "CONCEALED", false),
+    ] {
+        let server = MockServer::start().await;
+        let mut items = Vec::new();
+        for name in names {
+            let mut item = json!({"id":name,"title":name,"tags":["warden:cloudflare"]});
+            items.push(item.clone());
+            item["version"] = json!(1);
+            item["vault"] = json!({"id":"vault1"});
+            item["fields"] = json!([
+                {"id":"a","type":"STRING","label":"account","value":ACCOUNT},
+                {"id":"z","type":"STRING","label":"zones","value":ZONE},
+                {"id":"c","type":kind,"label":"credential","value":ISSUER}
+            ]);
+            Mock::given(path(format!("/v1/vaults/vault1/items/{name}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(item))
+                .mount(&server)
+                .await;
+        }
+        for (at, body) in [
+            ("/v1/vaults", json!([{"id":"vault1","name":"Warden"}])),
+            ("/v1/vaults/vault1/items", json!(items)),
+        ] {
+            Mock::given(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        let database = OwnDatabase::new().await;
+        let output = database.run(
+            &[
+                ("WARDEN_OP_CONNECT_URL", &server.uri()),
+                ("WARDEN_OP_CONNECT_TOKEN", "test-connect"),
+            ],
+            &["stage-catalog", "--commit"],
+        );
+        let both = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&both);
+        assert!(!text.contains(ISSUER));
+        assert_eq!(output.status.success(), valid, "{text}");
+    }
+}
+
 #[tokio::test]
 async fn only_the_approved_zone_gets_a_dns_read_token_and_it_is_deleted() {
     let broker = TestBroker::new().await;

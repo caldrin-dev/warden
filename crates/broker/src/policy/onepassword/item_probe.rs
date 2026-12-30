@@ -197,7 +197,7 @@ impl OnePasswordConnect {
             Kind::Nomad => return nomad.take(id).map(drop),
             Kind::Cloudflare => {
                 let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;
-                return self.read_cloudflare(&name).await.map(drop);
+                return self.read_cloudflare_item(&name, id).await.map(drop);
             }
             Kind::Tailscale => {
                 let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;

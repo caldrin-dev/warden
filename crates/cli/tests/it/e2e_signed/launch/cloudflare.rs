@@ -74,5 +74,31 @@ async fn sandboxed_curl_uses_the_approved_cloudflare_route() {
     let (out, _) = ended(child, 0).await;
     assert_eq!(out, "verified records");
     assert_eq!(api.received().last().unwrap().method, "DELETE");
+    let need = [
+        "cloudflare",
+        "GET",
+        &path,
+        "--account",
+        ACCOUNT,
+        "--group",
+        "DNS Read",
+        "--target",
+        "cloud",
+    ];
+    let check = [&["check"][..], &need, &["--for", "30m"]].concat();
+    let (said, _) = agent.run(&check, super::agent::EXIT_NO_GRANT).await;
+    assert!(said.contains(&path) && said.contains("DNS Read"), "{said}");
+    let ask = [
+        &["request"][..],
+        &need,
+        &["--for", "1h", "--goal", "monitor DNS"],
+    ]
+    .concat();
+    let asking = agent.start(&ask);
+    let token = agent.rung().await;
+    agent.approve(&token, Window::H1).await;
+    ended(asking, 0).await;
+    agent.run(&check, 0).await;
+    assert_eq!(api.received().len(), 4);
     agent.end().await;
 }

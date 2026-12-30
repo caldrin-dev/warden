@@ -239,7 +239,7 @@ impl Action {
             Self::Nomad(action) => action.reach(),
             Self::Tailscale(tailscale::Action::LogIn) => Reach::OfCredential,
             Self::Tailscale(_) => Reach::Tailnet,
-            Self::Cloudflare { .. } => Reach::Unknown,
+            Self::Cloudflare { .. } => Reach::Cluster,
         }
     }
 }
@@ -277,12 +277,8 @@ impl Permission {
                     || resource.is_some()
                     || !(super::cloudflare::r2::permission(method, path)
                         .is_some_and(|(_, g)| g == group)
-                        || warden_broker_proto::cloudflare::lookup(method, path).is_some_and(|r| {
-                            r.alternatives().any(|g| g == group)
-                                || (r.method == "GET"
-                                    && r.template == "/zones"
-                                    && group == "Zone Read")
-                        }))
+                        || warden_broker_proto::cloudflare::lookup(method, path)
+                            .is_some_and(|r| r.accepts(group)))
                 {
                     return Err("invalid Cloudflare account, route or permission");
                 }

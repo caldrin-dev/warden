@@ -67,8 +67,7 @@ impl Target {
                 )
             };
             let (route, group) = line.split_once(" = ").ok_or_else(bad)?;
-            if !route.contains(" /")
-                || group.trim().is_empty()
+            if !warden_broker_proto::cloudflare::enrollment(route).is_some_and(|r| r.accepts(group))
                 || line.chars().any(warden_broker_proto::is_hidden_char)
                 || choices.insert(route.to_owned(), group.to_owned()).is_some()
             {
