@@ -92,10 +92,23 @@ async fn control<T: serde::de::DeserializeOwned>(
     suffix: &str,
     body: Option<Value>,
 ) -> Option<T> {
-    let url = format!(
-        "{}/client/v4/accounts/{}/tokens{suffix}",
-        target.origin, target.account
-    );
+    let mut url = url::Url::parse(&target.origin).ok()?;
+    if url.scheme() != "https" || url.origin().ascii_serialization() != target.origin {
+        return None;
+    }
+    {
+        let mut path = url.path_segments_mut().ok()?;
+        path.extend([
+            "client",
+            "v4",
+            "accounts",
+            target.account.as_str(),
+            "tokens",
+        ]);
+        if !suffix.is_empty() {
+            path.push(suffix.strip_prefix('/')?);
+        }
+    }
     let mut request = target
         .client
         .request(method, url)

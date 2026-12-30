@@ -15,6 +15,15 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading from 0.42.0
+
+Start with state version 14. Follow the [upgrade from 0.41.0](#upgrading-from-0410)
+with these changes. Skip migration 0022, which is already installed. Download and
+apply 0023 and 0024 and grant the runtime role access to the cleanup table. Check
+that the state version is 15 before starting the new broker. Migration 0023 waits
+five seconds. A failed transaction leaves version 14 in place. To roll back after
+the migration commits, restore the stopped backup before starting 0.42.0.
+
 ## Upgrading from 0.41.0
 
 **Stop the broker before applying [migration 0022](postgres.md#migration-0022) and migration 0023.**
