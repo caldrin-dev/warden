@@ -551,8 +551,9 @@ permissions. So send `without_rule` with the call itself too.
 
 A check asks nobody, stores nothing of the calls, takes no call from a rule and stops none. So if a rule was saved for
 another destination than the call has now, a check goes on saying `no_rule`, while asking for the call stops that rule for
-review, and a wider rule can approve the next one. A check is in the server's log, with the app, the project and how many
-calls a rule covers, and not in the audit log.
+review, and a wider rule can approve the next one. A check that warden answers, or refuses because the project is not
+enrolled, is in the server's log, with the app, the project and how many calls it had, and for an answered one how many
+a rule covers. A check that ends in another error leaves no such line. No check is in the audit log.
 
 It does count against the [lookups](#registering) of the app: for each call for which warden finds a rule with a use left,
 it reads where the call goes, as when the call is asked for. Calls to the same service, to the same user on an SSH target,
