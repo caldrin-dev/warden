@@ -165,7 +165,7 @@ maintainer's signature. Set `version` to the release you picked and `platform` t
 `linux-amd64` or `linux-arm64`; releases up to 0.22.0 need `publisher=pecheriere`:
 
 ```sh
-version=0.41.0
+version=0.42.0
 publisher=caldrin-dev
 platform=linux-amd64
 file="warden-server-$version-$platform.tar.gz"
@@ -539,7 +539,8 @@ out of data backups.
 
 ## 9. Upgrades and rollback
 
-**From 0.39.0, follow [Upgrading from 0.39.0](upgrading.md#upgrading-from-0390), from 0.38.0
+**From 0.40.0 or 0.41.0, follow [Upgrading from 0.41.0](upgrading.md#upgrading-from-0410), from 0.39.0
+[Upgrading from 0.39.0](upgrading.md#upgrading-from-0390), from 0.38.0
 [Upgrading from 0.38.0](upgrading.md#upgrading-from-0380), from 0.37.0
 [Upgrading from 0.37.0](upgrading.md#upgrading-from-0370), from 0.36.0
 [Upgrading from 0.36.0](upgrading.md#upgrading-from-0360), and from 0.34.0 or 0.35.0 [the steps for

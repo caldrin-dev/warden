@@ -1,5 +1,11 @@
 # Security assessment
 
+**2026-12-29, release 0.42.0.** Since 0.41.0, the owner can save rules that approve the calls of a launcher, and a
+launcher can ask beforehand what they cover. The two assessments below cover both. No rule exists for an app until
+the owner saves one, so the upgrade itself gives no access. It needs migration 0022 with the broker stopped. That
+takes the state version from 13 to 14, so 0.41.0 refuses the database, and going back means restoring the backup.
+See [Upgrading from 0.41.0](upgrading.md#upgrading-from-0410). No rating changes.
+
 **2026-12-29, a launcher can check ahead what a rule covers.** `POST /v1/launch/check` says of up to 20 calls whether a rule
 of this app would approve them now, and `without_rule` on `POST /v1/launch/create` has a call refused when none does. Both
 decide with the code that decides on a call, so a check says no more than asking would: the ID of a rule of the same app,

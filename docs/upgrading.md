@@ -17,10 +17,10 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## Upgrading from 0.41.0
 
-**The release after 0.41.0 needs [migration 0022](postgres.md#migration-0022), applied while the broker is
+**0.42.0 needs [migration 0022](postgres.md#migration-0022), applied while the broker is
 stopped.** Without it the new broker does not start, and says so. It deletes nothing, and changes the state
 version from 13 to 14. **0.41.0 and 0.40.0 then refuse the database**, so the way back is the backup that you
-make before. From 0.40.0, which has the same state version as 0.41.0, [review the launcher
+make in step 1. From 0.40.0, which has the same state version as 0.41.0, [review the launcher
 permissions](#upgrading-from-0400) and follow these steps. From 0.37.0 to 0.39.0, follow the steps for your
 version below first, then these. Or do it in one stop: apply 0022 after 0021, before you start the new broker.
 From 0.36.0 or earlier, follow the steps for your version below instead: they apply this migration too.
@@ -29,16 +29,19 @@ Let running `warden launch` commands and the calls of your trusted apps end firs
 cut off, and may have been carried out.
 
 Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, with the same variables and
-functions. There, `broker_identity` must show `13|` instead of `2|`, and read the version that you run for
-0.36.0. [Verify the new image](verifying-releases.md) and pull it, or with systemd [install the new
-binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Stop the
-broker and back up, as in steps 1 and 2 there. Get the migration at the tag of the new release:
+functions, up to its list of migrations, which you do not need. There, `broker_identity` must show `13|`
+instead of `2|`, and read the version that you run for 0.36.0. [Verify the new image](verifying-releases.md) and
+pull it, or with systemd [install the new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old
+one without moving the link. Get the migration at the tag of 0.42.0, before you stop anything:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0022_launcher_rules.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.42.0/crates/broker/postgres/0022_launcher_rules.sql"
 ```
 
-Apply it, once, as the schema owner. The service role needs no new grant:
+**1. Stop the broker, check the log and back up**, as in steps 1 and 2 of [Upgrading from
+0.36.0](#upgrading-from-0360). Go on only after `the backup is complete`.
+
+**2. Apply the migration**, once, as the schema owner. The service role needs no new grant:
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 --single-transaction \
@@ -46,15 +49,32 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
 ```
 
 *Check:* it ends with `DO`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints `14`. The
-migration first waits 5 seconds, so that a broker that just lost its connection has ended. Then pin the new
-release, or with systemd move the link, start it, and upgrade the CLIs after the broker.
+migration first waits 5 seconds, so that a broker that just lost its connection has ended.
 
-*If it fails:* nothing has changed while the version is `13`. The errors are those of [Upgrading from
-0.38.0](#upgrading-from-0380). `migration 0022 … already applied` says that it is done.
+*If it fails:* it is applied whole or not at all, also when it is interrupted, so nothing has changed while the
+version is `13`. Do what the error says and run it again, or start the release that you ran again:
 
-To go back to the release that you ran after that, follow [Going back to 0.36.0](#going-back-to-0360) with the
-backup, and read its version for 0.36.0 there. In its step 2, the restored database prints `13`. **You lose what
-happened since the backup.**
+- `a broker … is running`: it has not stopped yet, or something started it again. A run of this migration that was
+  just cut off gives the same error for a few seconds, until the server has ended its session.
+- `canceling statement due to lock timeout`: another session uses a table. Close that session.
+- `put the state schema … first`: `schema` is not set, or not to this installation's.
+- `lacks migration 0021`: this is a database of 0.39.0 or earlier. Follow the steps for that version first.
+- `already applied`: go on with step 3.
+
+**3. Pin 0.42.0**, and for Nomad set `image` to it in your shell too, or with systemd [move the
+link](deployment-systemd.md#9-upgrades-and-rollback). **Start it with traffic closed**, then check it as in step 5
+of [Upgrading from 0.36.0](#upgrading-from-0360) before you open traffic. Change no other setting. Upgrade the
+CLIs after the broker.
+
+### Going back to 0.41.0
+
+While step 2 of the upgrade has not succeeded, start the release that you ran again: nothing has changed. After
+that, 0.41.0 and 0.40.0 say that the database `belongs to another deployment or a later version of warden`, and
+change nothing. They cannot read a rule for the calls of an app. The way back is the backup of step 1, in a **new
+database**: follow [Going back to 0.36.0](#going-back-to-0360) with it, and read the version that you ran for
+0.36.0 there. In its step 2, the restored database prints `13`. **You lose what happened since the backup**, as
+that section says, the rules that you saved for apps included. In its step 6, you do not have to put the CLI back to
+0.41.0: it is the same in 0.42.0.
 
 ## Upgrading from 0.40.0
 
@@ -88,10 +108,10 @@ and functions, `runtime` included. There, `broker_identity` must show `12|` inst
 0.39.0 for 0.36.0. [Verify the new image](verifying-releases.md) and pull it, or with systemd [install the
 new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Stop the
 broker and back up, as in steps 1 and 2 there. Review [the new launcher
-permissions](#upgrading-from-0400). Get the same migration from the 0.41.0 tag:
+permissions](#upgrading-from-0400). Get the migration at the tag of 0.42.0, where it is the same file as in 0.40.0:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.41.0/crates/broker/postgres/0021_launch_call_uses.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.42.0/crates/broker/postgres/0021_launch_call_uses.sql"
 ```
 
 Apply it, once, as the schema owner, with the grant that [the documents of 0.39.0
@@ -104,8 +124,9 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
 ```
 
 *Check:* it ends with `GRANT`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints
-`13`. The migration first waits 5 seconds, so that a broker that just lost its connection has ended. Then pin
-0.41.0, or with systemd move the link, start it, and upgrade the CLIs after the broker.
+`13`. The migration first waits 5 seconds, so that a broker that just lost its connection has ended. To go to
+0.42.0 in the same stop, go on with step 2 of [Upgrading from 0.41.0](#upgrading-from-0410): 0.42.0 does not start
+before that. Otherwise pin 0.41.0, or with systemd move the link, start it, and upgrade the CLIs after the broker.
 
 *If it fails:* nothing has changed while the version is `12`. The errors are those of [Upgrading from
 0.38.0](#upgrading-from-0380). `migration 0021 … already applied` says that it is done.
@@ -528,7 +549,7 @@ open traffic. Upgrade the CLIs after the broker.
 
 ### Going back to 0.36.0
 
-While step 3 of the upgrade has not printed `13`, start 0.36.0 again: nothing has changed. After that,
+While step 3 of the upgrade has not printed `14`, start 0.36.0 again: nothing has changed. After that,
 the way back is the backup, in a **new database**.
 
 **You lose what happened since the backup.**
