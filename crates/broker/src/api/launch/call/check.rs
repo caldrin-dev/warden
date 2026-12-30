@@ -29,9 +29,18 @@ pub(in crate::api) async fn check(
     let (limits, by) = ((&checks, &lookups), (&app, usable_now(&state)?));
     let checked = state.requests.check_calls(&state, limits, by, &asked);
     let checked = checked.await.map_err(not_asked)?;
-    // The same for a project of another launcher and for one that nobody has.
-    let checked = checked.ok_or_else(not_enrolled)?;
     // The only trace of a check: it is no entry in the audit log.
+    let Some(checked) = checked else {
+        tracing::info!(
+            app = %app.name,
+            project = %asked.project,
+            calls = asked.calls.len(),
+            enrolled = false,
+            "calls of a trusted app checked"
+        );
+        // The same for a project of another launcher and for one that nobody has.
+        return Err(not_enrolled());
+    };
     tracing::info!(
         app = %app.name,
         project = %asked.project,

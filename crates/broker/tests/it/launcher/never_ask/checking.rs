@@ -14,6 +14,7 @@ use super::super::rules::signs_in;
 use super::super::signing::a_commit;
 use super::super::ssh::{a_command, command_asker};
 use super::*;
+use crate::common::logs::Logs;
 
 pub(super) const CHECK: &str = "/v1/launch/check";
 
@@ -224,6 +225,7 @@ async fn a_rule_for_one_session_is_told_only_to_that_session() {
 
 #[tokio::test]
 async fn a_launcher_learns_nothing_of_another_one() {
+    let logs = Logs::capture();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
@@ -236,6 +238,13 @@ async fn a_launcher_learns_nothing_of_another_one() {
     let mut body = checking(&launch, &[asked.call.action()]);
     let of_another = other.post(CHECK, &body).await;
     refused(&of_another, StatusCode::FORBIDDEN, "not_enrolled");
+    // A check that is refused is in the server's log too, without what it asked about.
+    let line = logs.line_with("calls of a trusted app checked").unwrap();
+    let project = format!("project={PROJECT}");
+    for part in ["app=other-app", &project, "calls=1", "enrolled=false"] {
+        assert!(line.contains(part), "{line}");
+    }
+    assert!(!line.contains("/v1/status"), "{line}");
     body["project"] = json!(Id::random());
     let of_nobody = other.post(CHECK, &body).await;
     assert_eq!(of_nobody.status, of_another.status);

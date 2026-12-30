@@ -180,30 +180,30 @@ impl Requests {
         (app, now): (&Id, i64),
         asked: &CheckCalls,
     ) -> Result<Option<Vec<CheckedCall>>, NotAsked> {
-        let mut conn = self.pool.acquire().await.map_err(RequestError::from)?;
-        let enrolment = enrolment::read(&mut conn, app, &asked.project).await?;
-        drop(conn);
-        let Some(enrolment) = enrolment else {
-            return Ok(None);
-        };
-        let judging = Judging {
-            state,
-            lookups,
-            enrolment: Some(&enrolment),
-            now,
-            purpose: Purpose::Check,
-        };
         let checking = async {
+            let mut conn = self.pool.acquire().await.map_err(RequestError::from)?;
+            let enrolment = enrolment::read(&mut conn, app, &asked.project).await?;
+            drop(conn);
+            let Some(enrolment) = enrolment else {
+                return Ok(None);
+            };
+            let judging = Judging {
+                state,
+                lookups,
+                enrolment: Some(&enrolment),
+                now,
+                purpose: Purpose::Check,
+            };
             let mut known = Known::default();
             let mut checked = Vec::with_capacity(asked.calls.len());
             for action in &asked.calls {
                 let one = Box::pin(self.check_one(judging, &mut known, (app, asked), action));
                 checked.push(one.await?);
             }
-            Ok::<_, NotAsked>(checked)
+            Ok::<_, NotAsked>(Some(checked))
         };
         let checked = in_time(async { Ok(checking.await) }).await;
-        checked.map_err(RequestError::from)?.map(Some)
+        checked.map_err(RequestError::from)?
     }
 
     /// As [`Self::check_calls`], for the one that does `action`.

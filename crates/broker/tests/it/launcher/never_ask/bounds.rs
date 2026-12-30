@@ -187,6 +187,43 @@ async fn a_check_that_meets_a_limit_part_way_took_only_what_it_read() {
     assert_ne!(told[10].rule, Some(rule));
 }
 
+/// The read of the enrolment, which comes before those of the backend, counts too.
+#[tokio::test]
+async fn a_check_is_given_up_if_the_enrolment_is_not_read_in_20_seconds() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let body = checking(&launch, &[reading(&launch).0.call.action()]);
+    let mut lock = broker.state().pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE proxy_launcher_policy IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let still = StillClock::new();
+    let late = async {
+        within_hang("the check waiting for the enrolment", async {
+            let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
+                           AND relation = 'proxy_launcher_policy'::regclass
+                           AND database = (SELECT oid FROM pg_database
+                               WHERE datname = current_database()))";
+            while !sqlx::query_scalar::<_, bool>(waiting)
+                .fetch_one(&mut *lock)
+                .await
+                .unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        // A timer rounds its end up.
+        advance(Duration::from_secs(21)).await;
+        drop(still);
+    };
+    let answered = within_hang("the answer to the check", app.post(CHECK, &body));
+    let (answer, ()) = tokio::join!(answered, late);
+    refused(&answer, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+}
+
 /// Each read alone is within its 20 seconds.
 #[tokio::test]
 async fn a_check_that_takes_20_seconds_in_all_is_given_up() {
