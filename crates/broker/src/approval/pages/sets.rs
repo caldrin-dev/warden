@@ -37,7 +37,15 @@ const fn approve_means(view: &PendingView) -> &'static str {
         Destination::ReleasePermission(_) => {
             "Saves the rule, which ends this long after you approve."
         }
-        _ => "For the duration above.",
+        Destination::Ssh(_)
+        | Destination::Api(_)
+        | Destination::CommitSigning(_)
+        | Destination::GithubToken(_)
+        | Destination::Release(_)
+        | Destination::Operation(_)
+        | Destination::Call(_)
+        | Destination::Permission(_)
+        | Destination::TrustedApp(_) => "For the duration above.",
     }
 }
 

@@ -172,7 +172,7 @@ pub(super) fn offered_window(view: &PendingView) -> Window {
 
 /// The rule that Always approve saves for `view`, for grants of the asked duration.
 async fn plan_for(requests: &Requests, view: &PendingView) -> Result<RulePlan, RequestError> {
-    if let Some(reason) = requests.rule_eligibility(view).await?.reason() {
+    if let Some(reason) = requests.rule_eligibility(view).await?.reason_in_set() {
         return Err(RequestError::Rejected(reason));
     }
     let input = rule_from_request(view, offered_window(view), None);

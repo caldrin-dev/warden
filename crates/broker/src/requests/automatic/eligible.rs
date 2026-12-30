@@ -11,6 +11,10 @@ pub(crate) const PASSKEY_ONLY: &str = "Trusting an app needs your passkey each t
 const SAVES_ITS_RULE: &str =
     "Approving this saves the rule, with the number and the end that you choose here.";
 
+/// [`SAVES_ITS_RULE`] on the page of a set, which has no field for the number.
+const SAVES_ITS_RULE_IN_SET: &str =
+    "Approving this saves the rule, for the number asked and the duration you choose here.";
+
 /// The command that a reason can name, which a page shows as code.
 pub(crate) const ENROLL_COMMAND: &str = "warden-server enroll";
 
@@ -46,6 +50,18 @@ impl Eligibility {
             Self::PasskeyOnly => Some(PASSKEY_ONLY.to_owned()),
             Self::NotShown => Some(NO_RULE_UNSHOWN.to_owned()),
             Self::SavesItsRule => Some(SAVES_ITS_RULE.to_owned()),
+        }
+    }
+
+    /// [`Self::reason`] for a request that is decided on the page of its set.
+    pub(crate) fn reason_in_set(self) -> Option<String> {
+        match self {
+            Self::SavesItsRule => Some(SAVES_ITS_RULE_IN_SET.to_owned()),
+            Self::Offered
+            | Self::Partial
+            | Self::NoPasskey
+            | Self::PasskeyOnly
+            | Self::NotShown => self.reason(),
         }
     }
 

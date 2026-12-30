@@ -22,6 +22,9 @@ const RULES: &str = "SELECT count(*) FROM automatic_rules";
 const REVISION: &str = "SELECT max(revision) FROM automatic_rules";
 const SAVES_ITS_RULE: &str =
     "Approving this saves the rule, with the number and the end that you choose here.";
+/// The page of a set has no field for the number.
+const SAVES_ITS_RULE_IN_SET: &str =
+    "Approving this saves the rule, for the number asked and the duration you choose here.";
 
 async fn status(h: &Harness, id: &Id) -> RequestStatus {
     let requests = &h.broker.state().requests;
@@ -90,10 +93,30 @@ async fn the_owner_can_change_the_number_and_the_end() {
     let access = h.broker.get("/grants").await;
     let left = "1 of 1 releases left";
     assert!(access.body.contains(left), "{}", access.body);
+    let approved_one = format!("<code>the next release of {REPO}</code>");
+    let history = h.broker.get("/history").await;
+    assert!(history.body.contains(&approved_one), "{}", history.body);
 
     granted(&h, &key, TAG, HEAD).await;
     let second = create(&h.broker, &key, &ask("v1.2.4", HEAD)).await;
     assert_waits(&h, &second, NONE_LEFT).await;
+}
+
+/// The number asked for may not be the one approved, so it does not stand in for that.
+#[tokio::test]
+async fn history_names_no_number_when_the_saved_rule_cannot_be_read() {
+    let (h, _) = ready().await;
+    pre_approve(&h, 5, NOW + 7 * DAY).await;
+    let history = h.broker.get("/history").await;
+    let five = format!("<code>the next 5 releases of {REPO}</code>");
+    assert!(history.body.contains(&five), "{}", history.body);
+    sqlx::query("UPDATE automatic_rule_versions SET scope = '{}'")
+        .execute(&h.broker.state().pool)
+        .await
+        .unwrap();
+    let history = h.broker.get("/history").await;
+    let no_number = format!("<code>releases of {REPO}</code>");
+    assert!(history.body.contains(&no_number), "{}", history.body);
 }
 
 #[tokio::test]
@@ -263,7 +286,7 @@ async fn releases_ahead_can_be_one_of_a_set() {
     assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
     let token = next_token(&h).await;
     let page = h.broker.get(&format!("/sets/{token}")).await;
-    let why = format!("Always approve is not possible: {SAVES_ITS_RULE}");
+    let why = format!("Always approve is not possible: {SAVES_ITS_RULE_IN_SET}");
     assert_eq!(page.body.matches(&why).count(), 1, "{}", page.body);
     // That of the commit signing.
     let always = page.body.matches(r#"value="always""#).count();
@@ -280,7 +303,7 @@ async fn releases_ahead_can_be_one_of_a_set() {
         .post_json(&path, &json!({"entries": entries}))
         .await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
-    assert_eq!(refused.json()["error"], SAVES_ITS_RULE);
+    assert_eq!(refused.json()["error"], SAVES_ITS_RULE_IN_SET);
 
     let done = h.broker.decide_set(&mut passkey, &token, &choices).await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);

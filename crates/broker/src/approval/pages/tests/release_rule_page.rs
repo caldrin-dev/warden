@@ -4,13 +4,14 @@ use maud::Html;
 use warden_broker_proto::{Access, CreateRequest, Window};
 
 use super::super::{access, automatic, rule_changes, sets};
+use super::automatic_fixtures::linked;
 use super::release_fixtures::{KEY, release_policy};
 use super::{LinkHosts, NOW, agent, approve, fingerprint, goal, history, id};
 use crate::approval::pages::format::utc_parts;
 use crate::approver::display::rule_in_words;
 use crate::requests::automatic::{
-    CurrentSettings, ReleasePermissionTerms, ReleasesScope, Rule, RuleScope, RuleTarget,
-    page_fixture, releases_example,
+    CurrentSettings, Eligibility, ReleasePermissionTerms, ReleasesScope, Rule, RuleScope,
+    RuleTarget, page_fixture, releases_example,
 };
 use crate::requests::history::Details;
 use crate::requests::{
@@ -114,7 +115,7 @@ fn ahead_in_set() -> Html {
             view: Ok(view),
         }],
     };
-    let offers = [Err("Approving this saves the rule.".to_owned())];
+    let offers = [Err(Eligibility::SavesItsRule.reason_in_set().unwrap())];
     sets::page(&set, &[None], &offers, &LinkHosts::default(), NOW)
 }
 
@@ -130,18 +131,50 @@ fn ahead_pending() -> Html {
     super::super::pending(&[entry], &LinkHosts::default(), NOW)
 }
 
-fn ahead_history() -> Html {
-    let entry = HistoryEntry {
-        id: id(11),
+/// Requests for 2 releases: one that the owner approved for `approved` of them, if that can be read,
+/// and one that they denied.
+fn history_of(approved: Option<u8>) -> Html {
+    let entry = |n, status: &str, details| HistoryEntry {
+        id: id(n),
         agent: agent("build-agent"),
-        fingerprint: fingerprint(11),
+        fingerprint: fingerprint(n),
         request: ahead_request(),
-        status: "approved".to_owned(),
+        status: status.to_owned(),
         created_at: NOW - 600,
         granted_secs: None,
-        details: Details::default(),
+        details,
     };
-    history(&[entry], &LinkHosts::default())
+    let saved = Details {
+        saved_rule: Some(linked(saved_rule().id)),
+        saved_releases: approved.map(|count| count.try_into().unwrap()),
+        ..Details::default()
+    };
+    let entries = [
+        entry(11, "approved", saved),
+        entry(12, "denied", Details::default()),
+    ];
+    history(&entries, &LinkHosts::default())
+}
+
+fn ahead_history() -> Html {
+    history_of(Some(1))
+}
+
+#[test]
+fn history_says_how_many_releases_the_owner_approved() {
+    let asked = "<code>the next 2 releases of example-owner/example-repo</code>";
+    for (approved, said) in [
+        (
+            Some(1),
+            "<code>the next release of example-owner/example-repo</code>",
+        ),
+        (None, "<code>releases of example-owner/example-repo</code>"),
+    ] {
+        let page = history_of(approved).into_string();
+        assert!(page.contains(said), "{said}: {page}");
+        // That of the denied one.
+        assert_eq!(page.matches(asked).count(), 1, "{page}");
+    }
 }
 
 /// The form to edit `rule`.
@@ -433,14 +466,25 @@ fn the_page_says_what_it_replaces() {
     let (mut paused, mut review) = (enabled.clone(), enabled.clone());
     paused.state = "paused".to_owned();
     review.state = "needs_review".to_owned();
+    // What it had left is of no use, whatever its state.
+    let (mut ended, mut ended_paused) = (enabled.clone(), paused.clone());
+    ended.scope.expires_at = Some(NOW);
+    ended_paused.scope.expires_at = Some(NOW);
     let (date, time) = utc_parts(NOW + 7 * 86_400);
+    let (ended_on, ended_at) = utc_parts(NOW);
+    let has_ended = format!("ended {ended_on} {ended_at}.");
     for (rule, which) in [
         (
             enabled,
             format!("has 1 of 3 releases left and ends {date} {time}."),
         ),
-        (paused, "is paused.".to_owned()),
-        (review, "needs your review.".to_owned()),
+        (paused, "is paused and has 1 of 3 releases left.".to_owned()),
+        (
+            review,
+            "needs your review and has 1 of 3 releases left.".to_owned(),
+        ),
+        (ended, has_ended.clone()),
+        (ended_paused, has_ended),
     ] {
         let page = ahead(Some(rule)).into_string();
         let said = format!("{START}{which} {CARRIES}");

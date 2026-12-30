@@ -8,8 +8,8 @@ use warden_broker_proto::release::ReleaseCount;
 use super::automatic::plain_token_note;
 use super::format::utc_parts;
 use super::{icon, warning_icon};
-use crate::requests::ReleaseSettings;
 use crate::requests::automatic::{ReleasePermissionTerms, ReleasesScope, Rule, RuleTarget};
+use crate::requests::{ReleaseSettings, over_by};
 
 /// What a rule of `scope` lets `agent` do. `left` is how many releases a saved one can still
 /// approve.
@@ -71,22 +71,23 @@ fn covered(scope: &ReleasesScope) -> Html {
     }
 }
 
-/// What approving replaces, with what that rule had left.
-pub(super) fn replaced(rule: Option<&Rule>) -> Html {
+/// What approving replaces, with what that rule had left unless it ended by `now`.
+pub(super) fn replaced(rule: Option<&Rule>, now: i64) -> Html {
     html! {
         @if let Some(rule) = rule {
+            @let end = rule.scope.expires_at.map(|end| (end <= over_by(now), utc_parts(end)));
             p.detail.replaced-rule {
                 "Approving this replaces your rule for this repository"
-                @if rule.needs_review() {
-                    ", which needs your review"
-                } @else if !rule.is_enabled() {
-                    ", which is paused"
+                @if let Some((true, (date, time))) = &end {
+                    ", which ended " (date) " " (time)
                 } @else if let (RuleTarget::Releases(old), Some(left)) =
                     (&rule.scope.target, rule.releases_left())
                 {
-                    ", which has " (left) " of " (old.count.get()) " releases left"
-                    @if let Some(end) = rule.scope.expires_at {
-                        @let (date, time) = utc_parts(end);
+                    ", which "
+                    @if rule.needs_review() { "needs your review and " }
+                    @else if !rule.is_enabled() { "is paused and " }
+                    "has " (left) " of " (old.count.get()) " releases left"
+                    @if let Some((false, (date, time))) = &end && rule.is_enabled() {
                         " and ends " (date) " " (time)
                     }
                 }

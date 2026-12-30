@@ -7,7 +7,7 @@ use warden_broker_proto::permissions::Answer;
 use warden_broker_proto::release::{CommitId, ReleaseCount, ReleaseGrant, RepoName};
 use warden_broker_proto::{Access, AgentName, CreateRequest, Id, Window};
 
-use super::{ENABLED, NEEDS_REVIEW, PAUSED, Rule, RuleTarget};
+use super::{ENABLED, NEEDS_REVIEW, PAUSED, Rule, RuleScope, RuleTarget};
 use crate::audit::AuditEvent;
 use crate::notify::Doorbell;
 use crate::policy::{ManifestSpec, ReleaseAppKey, ReleaseSigningKey};
@@ -77,6 +77,19 @@ pub(super) fn slot_of(repository: &RepoName) -> (String, String) {
 pub(super) fn left_of(count: ReleaseCount, given: i64) -> u8 {
     let left = i64::from(count.get()).saturating_sub(given);
     u8::try_from(left).unwrap_or(0)
+}
+
+/// How many releases the version of a rule with the `stored` scope approves, or `None` if that is not
+/// a readable scope for releases.
+pub(in crate::requests) fn approved_count(stored: &str) -> Option<ReleaseCount> {
+    match RuleScope::decode(stored).ok()?.target {
+        RuleTarget::Releases(scope) => Some(scope.count),
+        RuleTarget::Installation { .. }
+        | RuleTarget::Github(_)
+        | RuleTarget::Exact(_)
+        | RuleTarget::Operation(_)
+        | RuleTarget::Call(_) => None,
+    }
 }
 
 /// The title and the body of the notice that a rule approved `grant`, with `left` releases
@@ -336,7 +349,7 @@ pub(crate) use tests::example;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::requests::automatic::{RuleScope, RuleTarget, page_fixture};
+    use crate::requests::automatic::page_fixture;
     use crate::testkit::TestBroker;
 
     /// A rule for `count` releases, with the same fixed text each time.
