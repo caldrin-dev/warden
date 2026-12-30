@@ -15,6 +15,10 @@ no rule that you have.
 
 ### Added
 
+- A scheduler can [stage a replacement broker](https://github.com/caldrin-dev/warden/blob/main/docs/deployment.md#staging-a-replacement)
+  and check its database and Connect access before stopping the serving broker. This requires
+  compatible versions and cannot be used for the stopped upgrade above.
+
 - You can [always approve a kind of
   call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#always-approving-a-kind-of-call) of a launcher: a
   rule, saved with your passkey when you approve such a call, for this session, this repository, this project or all sessions. A

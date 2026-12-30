@@ -1,5 +1,11 @@
 # Security assessment
 
+**2026-12-29, scheduler promotion.** A staged broker puts credentials in a second allocation.
+Restrict that allocation and its scheduler templates like the serving one. A stale or forged
+active role could start the wrong image when the lock becomes available. PostgreSQL still
+excludes a second serving broker on the same primary. Staging runs no recovery or grant
+processing. Readiness can go stale, so promotion repeats startup checks under the lock.
+
 **2026-12-29, a rule can approve the calls of a launcher.** The owner can save an automatic approval rule with the
 approval of a launcher's call. **This is the first time that a launcher gets access without the owner being asked.** A rule
 covers one permission: GitHub rights at their exact level, fetching, pushing to the prefixes enrolled at that time, one

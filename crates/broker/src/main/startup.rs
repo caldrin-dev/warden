@@ -1,6 +1,7 @@
 //! `warden-server serve`: build the broker's parts, bind the listeners, start
 //! the relay and the sweeper, and serve until told to stop.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -239,12 +240,18 @@ async fn end_unscoped_github(requests: &Requests) -> Result<()> {
     Ok(())
 }
 
-async fn build_app(config: &Arc<Config>) -> Result<App> {
+#[path = "standby.rs"]
+mod standby;
+
+async fn build_app(config: &Arc<Config>, activation: Option<&Path>) -> Result<App> {
     // First, as neither the database nor waiting for it can make a refused key right.
     let (relay, relay_key) = relay_endpoint(config).await?.unzip();
     let approver = approver_state(config).await?;
-    let began = Instant::now();
     let notifier = build_notifier(config)?;
+    if let Some(path) = activation {
+        standby::wait(config, path).await?;
+    }
+    let began = Instant::now();
     let teller = Teller {
         notifier: notifier.as_ref(),
         public_url: &config.public_url,
@@ -252,12 +259,23 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     };
     let pause = |wait: server_cli::Wait| tokio::time::sleep(wait.duration());
     let pool = server_cli::open_database_or_tell(config, teller, pause, || began.elapsed()).await?;
-    let lease = BrokerLease::claim(&pool, lease_lost)
-        .await
-        .context("could not become the only broker of this deployment")?;
+    let lease = match activation {
+        Some(path) => {
+            let lease = BrokerLease::handover(&pool, lease_lost).await?;
+            standby::require_active(path).await?;
+            lease
+        }
+        None => BrokerLease::claim(&pool, lease_lost)
+            .await
+            .context("could not become the only broker of this deployment")?,
+    };
     let (audience, initial_pin) = check_binding(config, &pool)
         .await
         .context("could not check the audience and the catalog of this deployment")?;
+    anyhow::ensure!(
+        activation.is_none() || initial_pin.is_none(),
+        "scheduler promotion requires an existing catalog pin"
+    );
     let audit = server_cli::open_audit_or_tell(&pool, teller, pause, || began.elapsed()).await;
     let audit = Arc::new(audit);
     let (backend, backend_throttle) = secret_backend(config, &audit).await?;
@@ -336,9 +354,13 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
 
 /// [`build_app`], ending the process at once if it is told to stop meanwhile: a server
 /// waits for as long as it cannot open its database or read its audit log.
-async fn build_app_or_stop(config: &Arc<Config>, termination: &mut Termination) -> Result<App> {
+async fn build_app_or_stop(
+    config: &Arc<Config>,
+    termination: &mut Termination,
+    activation: Option<&Path>,
+) -> Result<App> {
     tokio::select! {
-        app = build_app(config) => app,
+        app = build_app(config, activation) => app,
         () = termination.requested() => {
             tracing::info!(target: TARGET, "shutdown requested before the server started");
             // Not by returning: `run_server` gives blocking work 2 seconds, which nothing
@@ -378,7 +400,7 @@ fn log_listening(config: &Config, api: &TcpListener, approval: &TcpListener) -> 
     Ok(())
 }
 
-pub(super) async fn serve() -> Result<()> {
+pub(super) async fn serve(activation: Option<&Path>) -> Result<()> {
     server_cli::start_logging();
     #[cfg(feature = "testkit")]
     let _sooner = warden_broker::testkit::settle_sooner();
@@ -401,7 +423,7 @@ pub(super) async fn serve() -> Result<()> {
         audit,
         relay_key,
         pool,
-    } = build_app_or_stop(&config, &mut termination).await?;
+    } = build_app_or_stop(&config, &mut termination, activation).await?;
     let api_listener = TcpListener::bind(config.api_listen)
         .await
         .with_context(|| format!("binding the agent API on {}", config.api_listen))?;
