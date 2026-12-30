@@ -89,11 +89,12 @@ fn check_kind(id: &str, entry: &Entry) -> Result<(), Refused> {
             )
         }
         issuer::TAG => (issuer::POLICY_FIELDS, &[]),
+        super::super::cloudflare::TAG => (&["account"], &["zones", "permissions"]),
         tailscale::TAG => (&["tailnet", "parent"], &["description"]),
         _ => {
             return refuse(format!(
                 "--extend does not add {me}. It adds Nomad management targets, one issuer and \
-                 Tailscale targets: for any other entry, use --replace"
+                 Tailscale or Cloudflare targets. For any other entry, use --replace"
             ));
         }
     };
@@ -202,6 +203,10 @@ fn described(id: &str, entry: &Entry, signer: Option<&str>) -> Result<String, Re
             "WARNING: its key signs as warden. Whoever can change the key, or the files published \
              under that URL, can pose as warden to every service that trusts it.",
         ),
+        super::super::cloudflare::TAG => (
+            "the Cloudflare account",
+            "WARNING: the issuer can create API tokens with account-wide privileges. Approval rules for a method and path cover every query and body.",
+        ),
         tailscale::TAG => (
             "the Tailscale target",
             "Calls to Tailscale's API can then be approved, with at most what the parent identity \
@@ -245,7 +250,11 @@ impl OnePasswordConnect {
         for (id, entry) in &catalog.0 {
             if matches!(
                 entry.kind.as_str(),
-                nomad::TAG | issuer::TAG | GITHUB_APP_TAG | RELEASE_APP_TAG
+                nomad::TAG
+                    | issuer::TAG
+                    | super::super::cloudflare::TAG
+                    | GITHUB_APP_TAG
+                    | RELEASE_APP_TAG
             ) {
                 let bytes = self
                     .get_found(&["v1", "vaults", &entry.vault, "items", id], &[])

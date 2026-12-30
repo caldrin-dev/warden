@@ -63,6 +63,7 @@ pub enum Principal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Provider {
+    Cloudflare { account: String },
     Nomad { namespace: String, region: String },
     Tailscale { tailnet: String },
 }
@@ -73,6 +74,7 @@ impl Provider {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Nomad { .. } => "Nomad",
+            Self::Cloudflare { .. } => "Cloudflare",
             Self::Tailscale { .. } => "Tailscale",
         }
     }
@@ -82,6 +84,11 @@ impl Provider {
         let (namespace, region) = match self {
             Self::Nomad { namespace, region } => (namespace, region),
             Self::Tailscale { tailnet } => return check_tailnet(tailnet),
+            Self::Cloudflare { account } => {
+                return is_lower_hex(account, 32)
+                    .then_some(())
+                    .ok_or_else(|| invalid("invalid Cloudflare account ID"));
+            }
         };
         let name = |s: &str| {
             (1..=128).contains(&s.len())

@@ -1,0 +1,77 @@
+# Cloudflare through warden launch
+
+The agent runs an enrolled tool from its checkout. The broker holds an account API token
+that can **create and delete other tokens**. Treat that issuer as administrative access to
+the account, even when the issuer cannot read DNS or deploy a Worker directly.
+
+## Enrollment
+
+Use one broker-only 1Password item per account. Give the account-owned issuer
+**Account API Tokens Write**. Check Cloudflare's [account token support](https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/)
+for the services you need. Never put the issuer in an agent's environment or checkout.
+
+Tag the item `warden:cloudflare`, title it with the target name, and bind these fields
+in the [catalog](postgres.md#catalog).
+
+| Field | Value |
+| --- | --- |
+| account | Lowercase 32-digit hex account ID |
+| credential | Concealed account-owned issuer token |
+| zones | Optional space-separated zone IDs. No zones by default. |
+| permissions | Optional lines of `METHOD /template = permission name` for ambiguous or missing schema metadata |
+
+Templates are relative to `/client/v4`. Use the exact method and parameter names from
+[the generated catalog](../crates/proto/src/cloudflare/routes.tsv). For example,
+`GET /accounts/{account_id}/r2/buckets/{bucket_name} = Workers R2 Storage Read`.
+A configured choice must be one of the declared alternatives where the schema supplies them.
+The broker resolves the group against the live issuer account before issuing a child.
+
+[Enroll the launcher](postgres.md#trusted-launchers) with origin `https://api.cloudflare.com`.
+Add the target to [launch.toml](agent-usage.md) and enroll tools by absolute path.
+For Node tools install the packages and their dependencies in a dedicated host-controlled
+directory outside the checkout. Put the Node executable or a link to it at `bin/node`
+under that directory. Keep secrets out of the entire runtime tree.
+
+```toml
+[tools]
+cf = "/opt/cloud-tools/node_modules/cf/bin/cf"
+wrangler = "/opt/cloud-tools/node_modules/wrangler/wrangler-dist/cli.js"
+curl = "/usr/bin/curl"
+```
+
+## Calls and rules
+
+```sh
+warden launch --target cloud --goal 'List storage buckets' -- wrangler r2 bucket list
+warden launch --target cloud --goal 'Inspect records' -- cf dns records list --zone 22222222222222222222222222222222
+warden launch --target cloud --goal 'Inspect records' -- curl -fsS https://api.cloudflare.com/client/v4/zones/22222222222222222222222222222222/dns_records
+warden check cloudflare GET /client/v4/zones/22222222222222222222222222222222/dns_records --account 11111111111111111111111111111111 --group 'DNS Read' --target cloud
+```
+
+Use `request` in place of `check` with a goal and duration to ask ahead. The launcher
+still proposes each HTTP request separately. Approving once binds the bytes of that request.
+An automatic rule for the same account, group, method and concrete path permits **any query,
+headers and body** accepted there. A rule for a database query may allow arbitrary SQL.
+Token administration may grant lasting access independent of Warden. Worker uploads can
+publish arbitrary code. Response data, including credentials created by the operation,
+goes to the client. Review the actual target, payload and scope before approving a rule.
+
+## Boundaries
+
+* Only canonical account and enrolled zone paths, plus zone discovery for enrolled zones,
+  are classified. A schema entry alone does not establish that a service accepts an account token.
+  No fallback to a user key or a more powerful token occurs on denial.
+* Tools receive placeholders and trust the launch-specific TLS listener. The Node entry point runs
+  directly. Wrangler also needs the platform esbuild binary under `node_modules/@esbuild`.
+  The runtime can read its modules and the selected input, not the rest of the checkout.
+  The launch protocol caps a request body at 1 MiB. This rules out large deployments.
+* For [R2 S3](https://developers.cloudflare.com/r2/api/tokens/), the launcher supplies
+  `AWS_ENDPOINT_URL_S3` and placeholders. Path-style object requests use the local
+  `/r2-s3/<bucket>/<key>` prefix. The broker constructs the account's default-jurisdiction
+  endpoint and signs with bucket-scoped credentials. Keys with escaped path components,
+  presigned requests and streaming signatures are outside this adapter.
+* The broker records an intent before issuance. The child expires after three minutes.
+  It attempts immediate deletion, retrying known IDs from PostgreSQL after interruption.
+  If issuance never returns an ID, the broker relies on expiry and never deletes by name.
+  An overdue cleanup appears in `warden-server doctor`. Inspect the account inventory
+  before removing an issuer or changing its account binding.

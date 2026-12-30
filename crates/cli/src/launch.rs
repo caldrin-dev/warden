@@ -21,6 +21,7 @@ mod broker;
 mod call;
 mod caller;
 mod lease;
+mod node;
 mod provider;
 mod supervisor;
 mod tls;
@@ -112,15 +113,29 @@ fn isolate() -> Result<()> {
     let tailnet = args.next().context("missing tailnet")?;
     let tailnet = tailnet.to_str().context("invalid tailnet")?;
     let tailnet = Some(tailnet).filter(|name| !name.is_empty());
+    let account = args.next().context("missing account argument")?;
+    let account = account.to_str().context("invalid account")?;
     let client = args.next().context("missing client")?;
-    let executable = Path::new(&client).canonicalize()?;
+    let entry = Path::new(&client).canonicalize()?;
+    let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
+    let mut profile = PROFILE.to_owned();
+    let runtime = if account.is_empty() {
+        None
+    } else {
+        node::runtime(&entry, &mut command, &mut profile)?
+    };
+    let executable = runtime.as_ref().unwrap_or(&entry);
     let mut binding = OsString::from("CLIENT=");
-    binding.push(&executable);
+    binding.push(executable);
     setsid()?;
     check_descriptors()?;
-    Err(std::process::Command::new("/usr/bin/sandbox-exec")
+    Err(command
         .env_clear()
-        .envs(provider::environment(tailnet, port, &trust))
+        .envs(if account.is_empty() {
+            provider::environment(tailnet, port, &trust)
+        } else {
+            provider::cloudflare(account, port, &trust)
+        })
         .current_dir("/")
         .arg("-D")
         .arg(binding)
@@ -131,8 +146,9 @@ fn isolate() -> Result<()> {
         .arg("-D")
         .arg(format!("RELAY=localhost:{port}"))
         .arg("-p")
-        .arg(PROFILE)
+        .arg(profile)
         .arg(executable)
+        .args(runtime.as_ref().map(|_| &entry))
         .args(args)
         .exec()
         .into())
@@ -171,7 +187,7 @@ impl Launch {
     /// without one.
     pub(super) async fn spawn(
         client: &Path,
-        (origin, tailnet): (&url::Url, Option<&str>),
+        (origin, tailnet, account): (&url::Url, Option<&str>, Option<&str>),
         input: &Path,
         stdin: Stdio,
         args: impl FnOnce(SocketAddr) -> Vec<String>,
@@ -187,6 +203,7 @@ impl Launch {
             .arg(local.port().to_string())
             .arg(tls.certificate())
             .arg(tailnet.unwrap_or_default())
+            .arg(account.unwrap_or_default())
             .arg(client)
             .args(args(local))
             .stdin(stdin)
@@ -355,7 +372,7 @@ async fn check_route(route: tls::Route) -> Result<()> {
         let origin = url::Url::parse("https://check.invalid/")?;
         let mut launch = Launch::spawn(
             Path::new("/usr/bin/curl"),
-            (&origin, None),
+            (&origin, None, None),
             Path::new("/dev/null"),
             Stdio::null(),
             |local| {

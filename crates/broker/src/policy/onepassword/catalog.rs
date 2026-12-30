@@ -92,6 +92,7 @@ fn public_fields(tag: &str) -> Result<&'static [&'static str]> {
         issuer::TAG => issuer::POLICY_FIELDS,
         nomad::TAG => nomad::POLICY_FIELDS,
         tailscale::TAG => tailscale::POLICY_FIELDS,
+        super::cloudflare::TAG => &["account", "zones", "permissions"],
         super::aws::KEY => &["region"],
         super::aws::TARGET => super::aws::ROLE_FIELDS,
         GITHUB_APP_TAG => &[
@@ -119,7 +120,7 @@ fn public_fields(tag: &str) -> Result<&'static [&'static str]> {
 fn is_slot(tag: &str, label: &str) -> bool {
     match tag {
         TARGET_TAG => matches!(label, "private_key" | "password"),
-        API_TAG => label == "credential",
+        API_TAG | super::cloudflare::TAG => label == "credential",
         issuer::TAG => label == issuer::CREDENTIAL,
         nomad::TAG => nomad::CREDENTIALS.contains(&label),
         super::aws::KEY => matches!(label, "access_key_id" | "secret_access_key"),
@@ -390,6 +391,7 @@ impl Catalog {
         for migration in [
             include_str!("../../../postgres/0002_catalog.sql"),
             include_str!("../../../postgres/0013_federation_kinds.sql"),
+            include_str!("../../../postgres/0024_cloudflare_catalog.sql"),
         ] {
             sqlx::raw_sql(migration).execute(&mut *db).await?;
         }

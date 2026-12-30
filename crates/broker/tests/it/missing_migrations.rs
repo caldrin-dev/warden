@@ -40,10 +40,11 @@ const APP_LAUNCHES: &str = include_str!("../../postgres/0019_app_launches.sql");
 const LAUNCH_CALLS: &str = include_str!("../../postgres/0020_launch_calls.sql");
 const LAUNCH_CALL_USES: &str = include_str!("../../postgres/0021_launch_call_uses.sql");
 const LAUNCHER_RULES: &str = include_str!("../../postgres/0022_launcher_rules.sql");
+const CLOUDFLARE_TOKENS: &str = include_str!("../../postgres/0023_cloudflare_tokens.sql");
 /// What 0022 changed but for the version. Its other constraints and its index go with their columns.
 macro_rules! undo_launcher_rules {
     () => {
-        "DROP VIEW current_automatic_rules; \
+        "DROP TABLE cloudflare_tokens; DROP VIEW current_automatic_rules; \
          ALTER TABLE automatic_rules DROP COLUMN agent_ref, DROP COLUMN launcher_app, \
              ADD CONSTRAINT automatic_rules_agent_fkey FOREIGN KEY (agent) REFERENCES agents(name); \
          CREATE VIEW current_automatic_rules AS \
@@ -302,6 +303,13 @@ impl Server {
     fn change(&self, sql: &'static str) {
         with_database(&self.db(), async |pool| {
             sqlx::raw_sql(sql).execute(pool).await.unwrap();
+            // Tests upgrading from earlier schemas finish at the current version.
+            if sql == LAUNCHER_RULES {
+                sqlx::raw_sql(CLOUDFLARE_TOKENS)
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
         });
     }
 
@@ -379,6 +387,7 @@ impl Server {
         let said = refused.to_string();
         let number = match migration {
             LAUNCHER_RULES => "0022",
+            CLOUDFLARE_TOKENS => "0023",
             LAUNCH_CALL_USES => "0021",
             LAUNCH_CALLS => "0020",
             APP_LAUNCHES => "0019",

@@ -1,5 +1,7 @@
 # warden agent protocol
 
+Cloudflare launch registration supplies `cloudflare_account` alongside the fixed origin. The provider carries `account`. Actions carry `method`, `path`, `account` and `group`. Only the broker handles real credentials. See [Cloudflare](cloudflare.md).
+
 The PostgreSQL migration changes server storage only. Credential item and
 field identifiers stay on the broker. Existing audience IDs must be preserved.
 

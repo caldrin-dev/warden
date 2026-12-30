@@ -28,6 +28,12 @@ pub struct Permission {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
+    Cloudflare {
+        method: String,
+        path: String,
+        account: String,
+        group: String,
+    },
     Nomad(nomad::Action),
     Tailscale(tailscale::Action),
 }
@@ -91,6 +97,12 @@ impl Action {
             let (method, path) = (call.method.clone(), call.path.clone());
             match call.provider {
                 Provider::Nomad { .. } => Self::Nomad(nomad::Action::Unclassified { method, path }),
+                Provider::Cloudflare { ref account } => Self::Cloudflare {
+                    method,
+                    path,
+                    account: account.clone(),
+                    group: "unknown".into(),
+                },
                 Provider::Tailscale { .. } => {
                     Self::Tailscale(tailscale::Action::Unclassified { method, path })
                 }
@@ -110,6 +122,13 @@ impl Action {
     pub fn place(&self, provider: &Provider) -> Place {
         let (namespace, region) = match provider {
             Provider::Nomad { namespace, region } => (namespace, region),
+            Provider::Cloudflare { .. } => {
+                return Place {
+                    namespace: None,
+                    region: None,
+                    tailnet: None,
+                };
+            }
             Provider::Tailscale { tailnet } => {
                 return Place {
                     namespace: None,
@@ -136,6 +155,11 @@ impl Action {
     pub const fn words(&self) -> Words {
         match self {
             Self::Nomad(action) => action.words(),
+            Self::Cloudflare { .. } => Words {
+                call: "call the Cloudflare API",
+                job: None,
+                rule: ("call the Cloudflare API", ""),
+            },
             Self::Tailscale(action) => action.words(),
         }
     }
@@ -156,6 +180,7 @@ impl Action {
     pub fn unclassified(&self) -> Option<(&str, &str)> {
         match self {
             Self::Nomad(action) => action.unclassified(),
+            Self::Cloudflare { method, path, .. } => Some((method, path)),
             Self::Tailscale(action) => action.unclassified(),
         }
     }
@@ -167,6 +192,9 @@ impl Action {
     pub const fn danger(&self) -> Option<&'static str> {
         match self {
             Self::Nomad(action) => action.danger(),
+            Self::Cloudflare { .. } => Some(
+                "This call may change services or disclose secrets. A rule permits every query and body for this method, path and permission.",
+            ),
             Self::Tailscale(action) => action.danger(),
         }
     }
@@ -176,7 +204,7 @@ impl Action {
     #[must_use]
     pub const fn note(&self) -> Option<&'static str> {
         match self {
-            Self::Nomad(_) => None,
+            Self::Nomad(_) | Self::Cloudflare { .. } => None,
             Self::Tailscale(action) => action.note(),
         }
     }
@@ -189,6 +217,9 @@ impl Action {
         match self {
             Self::Nomad(_) => None,
             Self::Tailscale(action) => action.more(resource),
+            Self::Cloudflare { account, group, .. } => Some(format!(
+                "Cloudflare account {account} with permission {group}."
+            )),
         }
     }
 
@@ -197,7 +228,7 @@ impl Action {
     #[must_use]
     pub const fn quotes_body(&self) -> bool {
         match self {
-            Self::Nomad(_) => false,
+            Self::Nomad(_) | Self::Cloudflare { .. } => false,
             Self::Tailscale(action) => action.quotes_body(),
         }
     }
@@ -208,6 +239,7 @@ impl Action {
             Self::Nomad(action) => action.reach(),
             Self::Tailscale(tailscale::Action::LogIn) => Reach::OfCredential,
             Self::Tailscale(_) => Reach::Tailnet,
+            Self::Cloudflare { .. } => Reach::Unknown,
         }
     }
 }
@@ -229,11 +261,32 @@ impl Permission {
         let action = Action::deserialize(&wanted.action).map_err(|_| match wanted.provider {
             Provider::Nomad { .. } => OF_NOMAD.as_str(),
             Provider::Tailscale { .. } => OF_TAILSCALE.as_str(),
+            Provider::Cloudflare { .. } => "unknown Cloudflare operation",
         })?;
         let (resource, provider) = (wanted.resource.as_deref(), &wanted.provider);
         match &action {
             Action::Nomad(known) => known.check(resource, provider)?,
             Action::Tailscale(known) => known.check(resource, provider)?,
+            Action::Cloudflare {
+                method,
+                path,
+                account,
+                group,
+            } => {
+                if !matches!(provider,Provider::Cloudflare{account:id} if id==account)
+                    || resource.is_some()
+                    || !(super::cloudflare::r2::permission(method, path)
+                        .is_some_and(|(_, g)| g == group)
+                        || warden_broker_proto::cloudflare::lookup(method, path).is_some_and(|r| {
+                            r.alternatives().any(|g| g == group)
+                                || (r.method == "GET"
+                                    && r.template == "/zones"
+                                    && group == "Zone Read")
+                        }))
+                {
+                    return Err("invalid Cloudflare account, route or permission");
+                }
+            }
         }
         if wanted.logs && !matches!(action, Action::Nomad(nomad::Action::DeployJob)) {
             return Err("only a deployment returns the log of a task");

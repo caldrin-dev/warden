@@ -1,0 +1,78 @@
+//! Real enrolled checkout and signed launcher. The only remote service is a TLS fixture.
+use super::{
+    agent::{Agent, ended},
+    relay::Forward,
+};
+use serde_json::json;
+use warden_broker::testkit::{
+    TestBroker,
+    upstream::{HttpsUpstream, Scripted},
+};
+use warden_broker_proto::Window;
+
+const ACCOUNT: &str = "11111111111111111111111111111111";
+const ZONE: &str = "22222222222222222222222222222222";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sandboxed_curl_uses_the_approved_cloudflare_route() {
+    let broker = TestBroker::new().await;
+    broker.clock.follow_system();
+    let api = HttpsUpstream::start().await;
+    let named = Forward::start(
+        api.origin()
+            .strip_prefix("https://")
+            .unwrap()
+            .parse()
+            .unwrap(),
+        None,
+    )
+    .await;
+    broker.backend.set_cloudflare(
+        "cloud",
+        &api,
+        ACCOUNT,
+        ZONE,
+        "cfat_example_issuer_for_local_test_only",
+    );
+    let key = broker.enroll_cloudflare_launcher().await;
+    let agent = Agent::new(broker, &key, named).await;
+    let file = agent.cli.config_path().with_file_name("launch.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        file,
+        text.replace("[tools]", "targets = ['cloud']\n[tools]"),
+    )
+    .unwrap();
+    let tokens = format!("/client/v4/accounts/{ACCOUNT}/tokens");
+    let path = format!("/client/v4/zones/{ZONE}/dns_records");
+    api.script_route(&format!("{tokens}/permission_groups"),Scripted::with_body(200,json!({"success":true,"result":[{"name":"DNS Read","id":"33333333333333333333333333333333"}]}).to_string()));
+    api.script_route(&path, Scripted::with_body(200, "verified records"));
+    api.script_route(
+        &format!("{tokens}/44444444444444444444444444444444"),
+        Scripted::with_body(
+            200,
+            json!({"success":true,"result":{"id":"44444444444444444444444444444444"}}).to_string(),
+        ),
+    );
+    let mut child = agent.start(&[
+        "launch",
+        "--target",
+        "cloud",
+        "--goal",
+        "inspect DNS",
+        "--",
+        "curl",
+        "-q",
+        "-fsS",
+        &format!("https://api.cloudflare.com{path}"),
+    ]);
+    let token = tokio::select! {
+        token=agent.rung()=>token,
+        status=child.wait()=>panic!("launcher exited before approval: {status:?} {:?}",child.wait_with_output().await)
+    };
+    agent.approve(&token, Window::M15).await;
+    let (out, _) = ended(child, 0).await;
+    assert_eq!(out, "verified records");
+    assert_eq!(api.received().last().unwrap().method, "DELETE");
+    agent.end().await;
+}

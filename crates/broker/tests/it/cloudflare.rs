@@ -1,0 +1,163 @@
+//! Real approval, signed use and persistence. Only Cloudflare is a scripted upstream.
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use http::StatusCode;
+use serde_json::{Value, json};
+use ssh_key::Algorithm;
+use warden_broker::{
+    requests::Clock as _,
+    testkit::{
+        CapturingNotifier, TestBroker,
+        upstream::{HttpsUpstream, Scripted},
+    },
+};
+use warden_broker_proto::{Id, Window, operation::Operation};
+
+const ACCOUNT: &str = "11111111111111111111111111111111";
+const ZONE: &str = "22222222222222222222222222222222";
+const GROUP: &str = "33333333333333333333333333333333";
+const TOKEN: &str = "44444444444444444444444444444444";
+const ISSUER: &str = "cfat_example_issuer_for_local_test_only";
+const CHILD: &str = "cfat_example_child_for_local_test_only";
+
+fn answer(value: Value) -> Scripted {
+    let mut envelope = json!({"success":true});
+    envelope["result"] = value;
+    Scripted::with_body(200, envelope.to_string())
+}
+
+#[tokio::test]
+async fn only_the_approved_zone_gets_a_dns_read_token_and_it_is_deleted() {
+    let broker = TestBroker::new().await;
+    let api = HttpsUpstream::start().await;
+    broker
+        .backend
+        .set_cloudflare("cloud", &api, ACCOUNT, ZONE, ISSUER);
+    let key = broker
+        .add_signing_agent("launcher", Algorithm::Ed25519)
+        .await;
+    let project = Id::random();
+    let generation = Id::random();
+    sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+        SELECT name,key_fingerprint,$1,'example/service','cloud','https://api.cloudflare.com' FROM agents WHERE name='launcher'")
+        .bind(project.as_str()).execute(broker.operator()).await.unwrap();
+    let post = async |action: &str, body: Value| {
+        let path = format!("/v1/launch/{action}");
+        broker
+            .api_signed(
+                &key,
+                "launcher",
+                "POST",
+                &path,
+                &serde_json::to_vec(&body).unwrap(),
+            )
+            .await
+    };
+    let registered=post("register",json!({"protocol":2,"session":Id::random(),"generation":generation,
+        "project":project,"repository":"example/service","target":"cloud","goal":"inspect records"})).await;
+    assert_eq!(registered.json()["cloudflare_account"], ACCOUNT);
+    let request = |zone: &str| json!({"transport":"http","method":"GET","path_and_query":format!("/client/v4/zones/{zone}/dns_records"),"headers":[["accept","Ki8q"]],"body_b64":""});
+    let rejected = post(
+        "create",
+        json!({"generation":generation,"request":request(ACCOUNT)}),
+    )
+    .await;
+    assert!(rejected.status.is_client_error());
+    let raw = request(ZONE);
+    let created = post("create", json!({"generation":generation,"request":raw})).await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    assert!(api.received().is_empty());
+    let link = CapturingNotifier::token(&broker.capture.next().await);
+    let done = broker.approve(&link, Window::M15).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    let encoded = created.json()["operation_b64"].clone();
+    let operation =
+        Operation::decode(&STANDARD.decode(encoded.as_str().unwrap()).unwrap()).unwrap();
+    let name = format!("warden-{}", operation.scope().operation);
+    let expires = jiff::Timestamp::from_second(broker.clock.now() + 180)
+        .unwrap()
+        .to_string();
+    let tokens = format!("/client/v4/accounts/{ACCOUNT}/tokens");
+    let group = json!({"id":GROUP,"name":"DNS Read"});
+    api.script_route(
+        &format!("{tokens}/permission_groups"),
+        answer(json!([group])),
+    );
+    api.script_route(&tokens,answer(json!({"id":TOKEN,"value":CHILD,"name":name,"status":"active","expires_on":expires,
+        "policies":[{"effect":"allow","resources":{"com.cloudflare.api.account.zone.22222222222222222222222222222222":"*"},"permission_groups":[group]}]})));
+    api.script_route(raw["path_and_query"].as_str().unwrap(), answer(json!([])));
+    api.script_route(&format!("{tokens}/{TOKEN}"), answer(json!({"id":TOKEN})));
+    let sent = post("use", json!({"operation_b64":encoded,"request":raw})).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+    assert_eq!(sent.json()["status"], 200);
+    let calls = api.received();
+    let [_, mint, data, revoke] = calls.as_slice() else {
+        panic!("unexpected request count {}", calls.len())
+    };
+    assert_eq!(mint.headers["authorization"], format!("Bearer {ISSUER}"));
+    let issued: Value = serde_json::from_slice(&mint.body).unwrap();
+    assert_eq!(
+        issued["policies"][0]["permission_groups"],
+        json!([{"id":GROUP}])
+    );
+    assert_eq!(data.headers["authorization"], format!("Bearer {CHILD}"));
+    assert_eq!(revoke.method, "DELETE");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM cloudflare_tokens")
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    let replay = post("use", json!({"operation_b64":encoded,"request":raw})).await;
+    assert!(!replay.status.is_success());
+    assert_eq!(api.received().len(), 4);
+}
+
+#[tokio::test]
+async fn sweep_recovers_an_abandoned_child_without_reusing_a_rebound_target() {
+    use std::time::Duration;
+    let broker = TestBroker::new().await;
+    let api = HttpsUpstream::start().await;
+    broker
+        .backend
+        .set_cloudflare("cloud", &api, ACCOUNT, ZONE, ISSUER);
+    let state = broker.state();
+    let now = broker.clock.now();
+    for (op, account, token, end) in [
+        ("orphan", ACCOUNT, Some(TOKEN), now + 80),
+        ("rebound", ZONE, Some(GROUP), now + 80),
+        ("lost-response", ACCOUNT, None, now - 1),
+        ("unconfirmed", ACCOUNT, None, now + 10),
+    ] {
+        sqlx::query("INSERT INTO cloudflare_tokens(operation,target,account,token_id,expires_at,retry_at) VALUES($1,'cloud',$2,$3,$4,$5)")
+            .bind(op).bind(account).bind(token).bind(end).bind(now).execute(&state.pool).await.unwrap();
+    }
+    api.script_route(
+        &format!("/client/v4/accounts/{ACCOUNT}/tokens/{TOKEN}"),
+        answer(json!({"id":TOKEN})),
+    );
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let sweep = tokio::spawn(warden_broker::requests::sweep_with_step(
+        state.requests.clone(),
+        Duration::from_millis(10),
+        stopped,
+        Duration::ZERO,
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let rows: Vec<String> =
+                sqlx::query_scalar("SELECT operation FROM cloudflare_tokens ORDER BY operation")
+                    .fetch_all(&state.pool)
+                    .await
+                    .unwrap();
+            if rows == ["rebound", "unconfirmed"] {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    stop.send(true).unwrap();
+    sweep.await.unwrap();
+    assert_eq!(api.received().len(), 1);
+    assert_eq!(api.received()[0].method, "DELETE");
+}

@@ -19,7 +19,7 @@ GitHub and choose **Custom**, then **Releases**.
 
 **The release after 0.41.0 needs [migration 0022](postgres.md#migration-0022), applied while the broker is
 stopped.** Without it the new broker does not start, and says so. It deletes nothing, and changes the state
-version from 13 to 14. **0.41.0 and 0.40.0 then refuse the database**, so the way back is the backup that you
+version from 13 to 15 through migrations 0022, 0023 and 0024. **0.41.0 and 0.40.0 then refuse the database**, so the way back is the backup that you
 make before. From 0.40.0, which has the same state version as 0.41.0, [review the launcher
 permissions](#upgrading-from-0400) and follow these steps. From 0.37.0 to 0.39.0, follow the steps for your
 version below first, then these. Or do it in one stop: apply 0022 after 0021, before you start the new broker.
@@ -36,16 +36,20 @@ broker and back up, as in steps 1 and 2 there. Get the migration at the tag of t
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0022_launcher_rules.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0023_cloudflare_tokens.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0024_cloudflare_catalog.sql"
 ```
 
-Apply it, once, as the schema owner. The service role needs no new grant:
+Apply all three in order as schema owner. The service role needs access to the revocation table.
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 --single-transaction \
-  -c "SET search_path TO $schema" -f 0022_launcher_rules.sql
+  -c "SET search_path TO $schema" -f 0022_launcher_rules.sql \
+  -f 0023_cloudflare_tokens.sql -f 0024_cloudflare_catalog.sql \
+  -c "GRANT SELECT, INSERT, UPDATE, DELETE ON cloudflare_tokens TO \"$runtime\""
 ```
 
-*Check:* it ends with `DO`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints `14`. The
+*Check:* it ends with `GRANT`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints `15`. The
 migration first waits 5 seconds, so that a broker that just lost its connection has ended. Then pin the new
 release, or with systemd move the link, start it, and upgrade the CLIs after the broker.
 
@@ -422,7 +426,7 @@ settings_back() { cp -a "$job" "$job.new" && cp -a "$backup/job" "$job"; }
 
 [Verify the new image](verifying-releases.md) and pull it. With systemd, [install the new
 binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link.
-Get the thirteen migrations at the tag of the new release:
+Get the fifteen migrations at the tag of the new release:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0010_one_approval_path.sql"
@@ -438,6 +442,8 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0020_launch_calls.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0021_launch_call_uses.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0022_launcher_rules.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0023_cloudflare_tokens.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0024_cloudflare_catalog.sql"
 ```
 
 **1. Stop, and check the log.** Close traffic. Turn off whatever starts the broker again or runs
@@ -479,18 +485,20 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -f 0016_approver_devices.sql -f 0017_approvals_by_device.sql \
   -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql -f 0020_launch_calls.sql \
   -f 0021_launch_call_uses.sql -f 0022_launcher_rules.sql \
+  -f 0023_cloudflare_tokens.sql -f 0024_cloudflare_catalog.sql \
   -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\"" \
-  -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\""
+  -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\"" \
+  -c "GRANT SELECT, INSERT, UPDATE, DELETE ON cloudflare_tokens TO \"$runtime\""
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-*Check:* the first command prints `DO` thirteen times and ends with `GRANT`, and the second prints `14`. Each
-migration but 0013 waits 5 seconds, so that a broker that just lost its connection has ended. 0010 then
+*Check:* the first command prints `DO` fifteen times and ends with `GRANT`, and the second prints `15`. Each
+migration except 0013 and 0024 waits 5 seconds, so that a broker that just lost its connection has ended. 0010 then
 locks the table `requests`, for under 2 seconds with 100,000 requests and the 5 seconds that 0011, 0012,
 0014, 0015, 0016, 0017, 0018, 0019, 0020, 0021 and 0022 each wait. 0020 also [writes that table
 again](postgres.md#migration-0020).
 
-*If it fails:* all thirteen are applied, or none is, so while the second command prints `2`, nothing has
+*If it fails:* all fifteen are applied, or none is, so while the second command prints `2`, nothing has
 changed. Do what the error says and run it again, or start 0.36.0 again:
 
 - `a broker … is running`: it has not stopped yet, or something started it again.
@@ -759,7 +767,7 @@ the network, also export the [TLS settings](postgres.md#isolation-and-provisioni
 
 [Verify the new image](verifying-releases.md) and pull it. With systemd,
 [install the new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one
-without moving the link. Get the fourteen migrations at the tag of the new release:
+without moving the link. Get the sixteen migrations at the tag of the new release:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0008_audit_entries.sql"
@@ -777,6 +785,8 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0020_launch_calls.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0021_launch_call_uses.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0022_launcher_rules.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0023_cloudflare_tokens.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0024_cloudflare_catalog.sql"
 ```
 
 **1. Stop, and check the old log.** Close traffic. Stop the broker and everything that
@@ -919,12 +929,14 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction -c "SET search_path TO $schema" 
   -f 0016_approver_devices.sql -f 0017_approvals_by_device.sql \
   -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql -f 0020_launch_calls.sql \
   -f 0021_launch_call_uses.sql -f 0022_launcher_rules.sql \
+  -f 0023_cloudflare_tokens.sql -f 0024_cloudflare_catalog.sql \
   -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\"" \
-  -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\""
+  -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\"" \
+  -c "GRANT SELECT, INSERT, UPDATE, DELETE ON cloudflare_tokens TO \"$runtime\""
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-The second command must print `14`. All fourteen are applied, or none is: while it prints `1`,
+The second command must print `15`. All sixteen are applied, or none is: while it prints `1`,
 nothing has changed. Do what the error says and run them again.
 
 From here on, the database refuses the old release: see [Going back](#going-back-to-0350).

@@ -119,6 +119,7 @@ const fn kind(provider: &Provider) -> &'static str {
     match provider {
         Provider::Nomad { .. } => "nomad",
         Provider::Tailscale { .. } => "tailscale",
+        Provider::Cloudflare { .. } => "cloudflare",
     }
 }
 
@@ -128,6 +129,7 @@ pub(super) fn describe(wanted: &OperationPermission) -> String {
     let place = match &wanted.provider {
         Provider::Nomad { namespace, region } => format!("namespace {namespace}, region {region}"),
         Provider::Tailscale { tailnet } => format!("tailnet {tailnet}"),
+        Provider::Cloudflare { account } => format!("Cloudflare account {account}"),
     };
     let name = wanted.action.get(kind).and_then(Value::as_str);
     let mut call = name.map_or_else(|| unknown(wanted, kind), |name| format!("{kind} {name}"));
@@ -169,7 +171,9 @@ pub(crate) fn command(wanted: &OperationPermission) -> String {
             let (namespace, region) = (word(namespace), word(region));
             Some(format!(" --namespace {namespace} --region {region}{logs}"))
         }
-        Provider::Tailscale { .. } => (!wanted.logs).then(String::new),
+        Provider::Tailscale { .. } | Provider::Cloudflare { .. } => {
+            (!wanted.logs).then(String::new)
+        }
     };
     let (Some(name), Some(place)) = (name, place) else {
         let what = describe(wanted);

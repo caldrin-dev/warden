@@ -119,7 +119,7 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
                 // and 0022 version 14. Some commands run before them: `missing_migration` stops the
                 // others.
                 let ours = exists && sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14) AND deployment=$1)")
+                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15) AND deployment=$1)")
                     .bind(expected.id().as_str()).fetch_one(&mut *conn).await?;
                 if !ours {
                     // An unrecognized connection must never resolve a broker table, even
@@ -237,10 +237,13 @@ pub async fn initialize() -> Result<(PgPool, Deployment)> {
     sqlx::raw_sql(include_str!("../postgres/0022_launcher_rules.sql"))
         .execute(&mut *tx)
         .await?;
+    sqlx::raw_sql(include_str!("../postgres/0023_cloudflare_tokens.sql"))
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(14,$1,$2)")
+    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(15,$1,$2)")
         .bind(deployment.id().as_str())
         .bind(Audience::random().as_str())
         .execute(&mut *tx)
@@ -460,6 +463,9 @@ pub enum MissingMigration {
         self.upgrade_section()
     )]
     LauncherRules,
+    /// No recovery for Cloudflare tokens.
+    #[error("the database lacks migration 0023. With warden stopped, apply crates/broker/postgres/0023_cloudflare_tokens.sql as the owner of the schema. See \"{}\" in docs/upgrading.md",self.upgrade_section())]
+    CloudflareTokens,
 }
 
 impl MissingMigration {
@@ -479,7 +485,7 @@ impl MissingMigration {
             | Self::AppLaunches
             | Self::LaunchCalls => "Upgrading from 0.38.0",
             Self::LaunchCallUses => "Upgrading from 0.39.0",
-            Self::LauncherRules => "Upgrading from 0.41.0",
+            Self::LauncherRules | Self::CloudflareTokens => "Upgrading from 0.41.0",
         }
     }
 }
@@ -524,7 +530,8 @@ pub(crate) async fn missing_migration(
             Some(11) => Some(MissingMigration::LaunchCalls),
             Some(12) => Some(MissingMigration::LaunchCallUses),
             Some(13) => Some(MissingMigration::LauncherRules),
-            Some(14..) => None,
+            Some(14) => Some(MissingMigration::CloudflareTokens),
+            Some(15..) => None,
         }
     })
 }
@@ -616,7 +623,8 @@ pub async fn open_audit_log(deployment: &Deployment, read_only: bool) -> Result<
             | MissingMigration::AppLaunches
             | MissingMigration::LaunchCalls
             | MissingMigration::LaunchCallUses
-            | MissingMigration::LauncherRules,
+            | MissingMigration::LauncherRules
+            | MissingMigration::CloudflareTokens,
         ) => Ok(pool),
     }
 }

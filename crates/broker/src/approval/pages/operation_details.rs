@@ -72,6 +72,9 @@ fn place(provider: &Provider, reach: Reach) -> Html {
     let (namespace, region) = match provider {
         Provider::Nomad { namespace, region } => (namespace, region),
         Provider::Tailscale { tailnet } => return html! { "Tailnet " bdi { (tailnet) } },
+        Provider::Cloudflare { account } => {
+            return html! { "Cloudflare account " bdi { (account) } };
+        }
     };
     html! {
         @if reach == Reach::Cluster {
@@ -110,6 +113,7 @@ fn names(access: &OperationAccess, review: &Review) -> usize {
     let (place, within) = match &access.provider {
         Provider::Nomad { namespace, region } => (namespace.as_str(), region.as_str()),
         Provider::Tailscale { tailnet } => (tailnet.as_str(), ""),
+        Provider::Cloudflare { account } => (account.as_str(), ""),
     };
     let job = review.job.as_deref().unwrap_or_default();
     let note = unchecked(review.permission.action.reach()).map_or(0, |_| UNCHECKED);

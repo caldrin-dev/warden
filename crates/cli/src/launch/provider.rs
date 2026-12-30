@@ -8,6 +8,37 @@ use std::path::Path;
 /// nothing: the launcher takes it out of each call, and the broker sends a token of its own.
 pub(super) const PLACEHOLDER: &str = "tskey-api-warden-placeholder";
 
+/// CLI calls go directly to the same TLS listener that curl reaches by CONNECT.
+pub(super) fn cloudflare(account: &str, port: u16, trust: &Path) -> Vec<(&'static str, OsString)> {
+    let mut env = environment(None, port, trust);
+    env.retain(|(key, _)| !key.starts_with("NOMAD_"));
+    env.extend([
+        ("NO_PROXY", "127.0.0.1".into()),
+        ("no_proxy", "127.0.0.1".into()),
+        ("CLOUDFLARE_ACCOUNT_ID", account.into()),
+        (
+            "AWS_ENDPOINT_URL_S3",
+            format!("https://127.0.0.1:{port}/r2-s3").into(),
+        ),
+        ("AWS_CA_BUNDLE", trust.into()),
+        ("AWS_DEFAULT_REGION", "auto".into()),
+        ("AWS_EC2_METADATA_DISABLED", "true".into()),
+        ("AWS_ACCESS_KEY_ID", "warden-placeholder".into()),
+        ("AWS_SECRET_ACCESS_KEY", "warden-placeholder".into()),
+        (
+            "CLOUDFLARE_API_BASE_URL",
+            format!("https://127.0.0.1:{port}/client/v4").into(),
+        ),
+        ("CLOUDFLARE_API_TOKEN", "warden-placeholder".into()),
+        ("NODE_EXTRA_CA_CERTS", trust.into()),
+        ("DO_NOT_TRACK", "1".into()),
+        ("WRANGLER_WRITE_LOGS", "false".into()),
+        ("HOME", "/dev/null".into()),
+        ("CI", "true".into()),
+    ]);
+    env
+}
+
 /// The environment of the tool, and all of it: that of the launcher is not passed on. `port` is
 /// where the launcher listens and `trust` the certificate to trust there. The calls go to
 /// `tailnet`, or to a Nomad cluster without one.
@@ -51,7 +82,7 @@ pub(super) struct Rules {
     /// Whether the tool has the placeholder for a credential. The launcher then takes the one of
     /// a call out of it, and itself gives the placeholder to a tool that asks for a token for the
     /// secret of an OAuth client. A call with a credential is refused otherwise.
-    pub(super) has_placeholder: bool,
+    pub(super) auth: Auth,
     /// Whether a tool may offer any compression, if it also takes none, as no answer has one. A
     /// tool that offers another than gzip, or gives a weight, is refused otherwise.
     pub(super) any_compression: bool,
@@ -61,8 +92,15 @@ pub(super) struct Rules {
     pub(super) withholds: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Auth {
+    None,
+    Tailscale,
+    Cloudflare,
+}
+
 const NOMAD: Rules = Rules {
-    has_placeholder: false,
+    auth: Auth::None,
     any_compression: false,
     returned: &[
         "content-type",
@@ -75,8 +113,15 @@ const NOMAD: Rules = Rules {
     withholds: true,
 };
 
+pub(super) const CLOUDFLARE: Rules = Rules {
+    auth: Auth::Cloudflare,
+    any_compression: true,
+    returned: &["content-type", "etag", "retry-after"],
+    withholds: false,
+};
+
 const TAILSCALE: Rules = Rules {
-    has_placeholder: true,
+    auth: Auth::Tailscale,
     any_compression: true,
     returned: &["content-type", "etag", "retry-after"],
     withholds: false,

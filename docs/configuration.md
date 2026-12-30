@@ -1,5 +1,7 @@
 # Configuration reference
 
+The `warden:cloudflare` catalog entry binds one issuer per account. Doctor reports overdue child cleanup under `cloudflare.tokens`. See [Cloudflare](cloudflare.md).
+
 `WARDEN_GITHUB_RULES_FILE` selects a broker-local TOML file for
 [file-managed installation rules](github-app.md#file-managed-approvals).
 It is independent of which permissions agents can request.

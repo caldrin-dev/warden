@@ -251,6 +251,14 @@ pub(super) async fn sweep_with_clock(
                 // Say after each step that it is over: see `Requests::watch`.
                 let sweep = requests.sweeping.begin_or_break_off();
                 requests.sweep_tailnets();
+                if let Some(now)=requests.clock.usable_now(){
+                    let this=requests.clone();
+                    this.background.clone().spawn(async move {
+                        if crate::operation::cloudflare::sweep(&this.pool,this.backend.as_ref(),now).await.is_err(){
+                            tracing::warn!("Cloudflare token recovery failed");
+                        }
+                    });
+                }
                 requests.device_tokens.sweep(requests.clock.now()).await;
                 if let Err(e) = requests.sync_github_file().await {
                     tracing::error!(error = %e, "GitHub file reconciliation failed");

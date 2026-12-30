@@ -116,6 +116,7 @@ pub(super) struct Broker {
     pub(super) registration: Register,
     /// The tailnet that the target is, once the broker said so.
     tailnet: OnceLock<String>,
+    account: OnceLock<String>,
 }
 
 impl Broker {
@@ -161,6 +162,7 @@ impl Broker {
             poll: POLL,
             registration,
             tailnet: OnceLock::new(),
+            account: OnceLock::new(),
         })
     }
 
@@ -257,6 +259,20 @@ impl Broker {
             Err(e) if e.is::<Refused>() => e,
             done => {
                 let registered = done?;
+                ensure!(
+                    registered.cloudflare_account.is_some()
+                        == (registered.origin == "https://api.cloudflare.com"),
+                    "wrong Cloudflare launch origin"
+                );
+                if let Some(account) = &registered.cloudflare_account {
+                    ensure!(
+                        registered.tailnet.is_none()
+                            && account.len() == 32
+                            && account.bytes().all(|b| b.is_ascii_hexdigit()),
+                        "invalid Cloudflare account"
+                    );
+                    self.account.get_or_init(|| account.clone());
+                }
                 if let Some(tailnet) = &registered.tailnet {
                     ensure!(!tailnet.is_empty(), "the broker named no tailnet");
                     self.tailnet.get_or_init(|| tailnet.clone());
@@ -279,7 +295,15 @@ impl Broker {
 
     /// What the launcher does with those calls.
     pub(super) fn rules(&self) -> &'static Rules {
-        Rules::of(self.tailnet())
+        if self.cloudflare_account().is_some() {
+            &super::provider::CLOUDFLARE
+        } else {
+            Rules::of(self.tailnet())
+        }
+    }
+
+    pub(super) fn cloudflare_account(&self) -> Option<&str> {
+        self.account.get().map(String::as_str)
     }
 
     async fn info(&self) -> Result<InfoResponse> {
@@ -383,9 +407,18 @@ impl Broker {
         let scope = op.scope();
         let on_target = scope.on_target();
         let (target, provider) = on_target.context("broker returned a call without a target")?;
+        let account = match provider {
+            Provider::Cloudflare { account } => Some(account.as_str()),
+            _ => None,
+        };
+        ensure!(
+            account == self.cloudflare_account(),
+            "wrong Cloudflare launch account"
+        );
         let (provider, tailnet) = match provider {
             Provider::Tailscale { tailnet } => ("tailscale", Some(tailnet.as_str())),
             Provider::Nomad { .. } => ("nomad", None),
+            Provider::Cloudflare { .. } => ("cloudflare", None),
         };
         ensure!(
             tailnet == self.tailnet()

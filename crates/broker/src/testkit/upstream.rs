@@ -539,6 +539,39 @@ impl HttpsUpstream {
     }
 }
 
+fn cloudflare_child(method: &http::Method, path: &str, body: &[u8]) -> Option<Scripted> {
+    // Mint responses include the unpredictable operation name and deadline of this launch.
+    if *method == http::Method::POST
+        && path == "/client/v4/accounts/11111111111111111111111111111111/tokens"
+    {
+        let mut result: serde_json::Value = serde_json::from_slice(body).unwrap();
+        result["id"] = serde_json::json!("44444444444444444444444444444444");
+        result["status"] = serde_json::json!("active");
+        result["value"] = serde_json::json!("cfat_example_child_for_local_test_only");
+        result["policies"][0]["permission_groups"][0]["name"] = serde_json::json!("DNS Read");
+        return Some(Scripted::with_body(
+            200,
+            serde_json::json!({"result":result,"success":true}).to_string(),
+        ));
+    }
+    None
+}
+
+fn scripted_reply(
+    shared: &Shared,
+    method: &http::Method,
+    path: &str,
+    body: &[u8],
+) -> Option<Scripted> {
+    shared
+        .routes
+        .lock()
+        .unwrap()
+        .pop_front_if(|(name, _)| name == path)
+        .map(|(_, reply)| reply)
+        .or_else(|| cloudflare_child(method, path, body))
+}
+
 async fn handle(State(shared): State<Shared>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let body = body
@@ -559,12 +592,7 @@ async fn handle(State(shared): State<Shared>, req: Request) -> Response {
             headers: parts.headers.clone(),
             body: body.clone(),
         });
-    let scripted = shared
-        .routes
-        .lock()
-        .unwrap()
-        .pop_front_if(|(name, _)| *name == path_and_query);
-    if let Some((_, reply)) = scripted {
+    if let Some(reply) = scripted_reply(&shared, &parts.method, &path_and_query, &body) {
         return websocket::answer(parts, reply, &shared.upgrades).await;
     }
     // The release fake takes every /repos path. Route this specific public

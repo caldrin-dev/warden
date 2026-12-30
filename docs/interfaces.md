@@ -1,5 +1,7 @@
 # External interfaces
 
+The broker uses the Cloudflare v4 API over HTTPS for token management and approved calls. R2 object requests use the account's S3 endpoint. See [Cloudflare](cloudflare.md).
+
 The [native controller protocol](native-controller.md) adds authenticated
 classification, session operations, revocation and generation closure to
 the private agent listener. The broker may contact GitHub's API and Git

@@ -78,6 +78,19 @@ impl TestBroker {
         key
     }
 
+    /// Bind the test checkout to a Cloudflare launcher.
+    ///
+    /// # Panics
+    /// If the disposable agent or launch policy cannot be created.
+    pub async fn enroll_cloudflare_launcher(&self) -> PrivateKey {
+        let key = self
+            .add_signing_agent("build-agent", Algorithm::Ed25519)
+            .await;
+        self.launcher_policy("cloud", crate::policy::cloudflare::ORIGIN)
+            .await;
+        key
+    }
+
     async fn nomad_policy(
         &self,
         fields: std::collections::HashMap<String, zeroize::Zeroizing<String>>,

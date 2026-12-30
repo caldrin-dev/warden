@@ -9,6 +9,8 @@ checks under way at once. New point: a check rings nobody and is in the server's
 stolen launcher key can look for what the rules of its app allow and only that log shows it. A call that a rule approves
 rings nobody either, but it is in the audit log. No rating changes.
 
+**2026-12-29.** Cloudflare adds an administrative issuer, a persistent queue of token IDs and a trusted Node runtime. Unknown issuance outcomes rely on the requested expiry. Automatic permissions include every query and body on a matching path. See [Cloudflare](cloudflare.md).
+
 **2026-12-29, a rule can approve the calls of a launcher.** The owner can save an automatic approval rule with the
 approval of a launcher's call. **This is the first time that a launcher gets access without the owner being asked.** A rule
 covers one permission: GitHub rights at their exact level, fetching, pushing to the prefixes enrolled at that time, one

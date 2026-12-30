@@ -124,6 +124,7 @@ mod tests {
             sent.set(sent.get() + 1);
             anyhow::ensure!(renews(sent.get()), "no route");
             Ok(Registered {
+                cloudflare_account: None,
                 origin: "https://cluster.invalid".to_owned(),
                 end_before: now() + LEASE,
                 tailnet: None,

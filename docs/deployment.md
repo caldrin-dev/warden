@@ -1,5 +1,7 @@
 # Deploying warden
 
+For Cloudflare, allow outbound HTTPS from the broker to `api.cloudflare.com` and, for S3, the enrolled account's `r2.cloudflarestorage.com` subdomain. See [Cloudflare](cloudflare.md).
+
 This guide is the recommended way to run warden: what to set up, in which
 order, and why each step matters for safety.
 

@@ -41,6 +41,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 mod aws;
 mod catalog;
+mod cloudflare;
 mod commit_signing;
 mod issuer;
 mod item_probe;
@@ -592,6 +593,13 @@ impl SecretBackend for OnePasswordConnect {
     }
     async fn tailscale(&self, name: &TargetName) -> Result<super::TailscaleTarget, PolicyError> {
         self.read_tailscale(name).await
+    }
+
+    async fn cloudflare(
+        &self,
+        name: &TargetName,
+    ) -> Result<super::cloudflare::Target, PolicyError> {
+        self.read_cloudflare(name).await
     }
     async fn list_tailscale(
         &self,
