@@ -38,14 +38,15 @@ struct Notice {
 
 const SAVED: Notice = Notice {
     title: "warden: a phone saved a rule",
-    advice: "If this was not you, stop the rule and remove the phone.",
+    advice: "If this was not you, pause the rule, remove the phone, then look at Access again.",
 };
 
 /// After a commit that the database did not confirm.
 const MAY_BE_SAVED: Notice = Notice {
     title: "warden: a phone may have saved a rule",
     advice: "warden cannot tell whether the rule was saved: look under Saved rules on Access. If \
-             this was not you, stop the rule if it is there, and remove the phone.",
+             this was not you, pause the rule if it is there, remove the phone, then look at \
+             Access again.",
 };
 
 /// Refuse the request for `access` in `row` if its decision gives neither a grant nor an

@@ -57,13 +57,14 @@ warden also tells you when an approver device saved a rule: `warden: a phone sav
 lets which agent do, and until when. A name that the agent chose, such as that of a job, comes last, in quotes.
 For a launcher's calls it says in which sessions the rule holds, as its card does, with what the launcher calls the
 session or the project, in quotes and marked `(from the launcher)`.
-It links to **Access**, where you stop the rule. A rule lasts, and removing the phone does not stop it. If you did
-not approve it, stop the rule and remove the phone. An approval that saves no rule sends nothing: History names
+It links to **Access**, where you pause the rule. A rule lasts, and removing the phone does not stop it. If you did
+not approve it, pause the rule, remove the phone, then look at **Access** again: until the phone was removed it could
+save the rule once more, or another one. An approval that saves no rule sends nothing: History names
 the phone. The rule stays if no channel takes the notice, which the server's log then says.
 
 If the database did not confirm that the rule was saved, the title is `warden: a phone may have saved a rule`.
 warden cannot tell then, so look under **Saved rules** on **Access**. If the rule is there and you did not
-approve it, stop it and remove the phone.
+approve it, pause it, remove the phone, then look at **Access** again.
 
 warden also tells you if its audit log was cut, replaced or changed by something else, which
 may mean that someone tampered with it. Whatever must be recorded first has then stopped. You

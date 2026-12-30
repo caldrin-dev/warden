@@ -199,7 +199,8 @@ async fn a_device_saves_a_rule_with_the_scope_it_signed() {
         let rung = broker.capture.rung();
         let notice = rung.last().unwrap();
         let said = format!(
-            "If this was not you, stop the rule and remove the phone. {words}, with no end date. {card}"
+            "If this was not you, pause the rule, remove the phone, then look at Access again. \
+             {words}, with no end date. {card}"
         );
         assert_eq!(notice.message, said);
         assert_eq!(notice.url.path(), "/grants");
