@@ -16,15 +16,15 @@ use warden_broker_proto::{
 
 use super::{HEAD, Harness, MANIFEST, NOW, PARENT, REPO, SIDE, Shape, TAG, harness, repo};
 use crate::common::ahead::{PATH, answer, need, put_rules_in, stored};
-use crate::common::automatic::{
-    AGENT, Credential, change_agent_key, create, enable, revoke, submit,
-};
+use crate::common::automatic::{AGENT, Credential, change_agent_key, create, revoke, submit};
 
 mod edit;
+mod had_grant;
 
 const DAY: i64 = 86400;
 const NOT_COVERED: &str = "the owner's rule for releases of this repository does not cover this: ";
 const HAD_ONE: &str = "it gives one grant for each release, and this one had it";
+const TAG_IN_PLACE: &str = "the tag is already in place";
 const NONE_LEFT: &str = "no release is left on it";
 const IN_REVIEW: &str = "it waits for the owner's review";
 const ANOTHER_LIVE: &str = "another grant for this tag is live, and only the owner replaces it";
@@ -124,6 +124,21 @@ async fn granted(h: &Harness, key: &PrivateKey, tag: &str, commit: &str) -> Gran
     grant_of(h, &created.id).await
 }
 
+/// Ask for `request`, which no rule covers, and approve it as the owner. Returns the grant.
+async fn by_hand(h: &Harness, key: &PrivateKey, request: &CreateRequest) -> GrantView {
+    let created = create(&h.broker, key, request).await;
+    assert_eq!((created.automatic, created.rule_note), (None, None));
+    let token = CapturingNotifier::token(&h.broker.capture.next().await);
+    let approved = h.broker.approve(&token, request.window).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let view: String = sqlx::query_scalar("SELECT view FROM grants WHERE request_id = $1")
+        .bind(created.id.as_str())
+        .fetch_one(&h.broker.state().pool)
+        .await
+        .unwrap();
+    serde_json::from_str(&view).unwrap()
+}
+
 /// Check that `created` waits for the owner, and that its note gives `why`.
 async fn assert_waits(h: &Harness, created: &CreatedResponse, why: &str) {
     assert_eq!(created.automatic, None, "{why}");
@@ -162,19 +177,13 @@ const GRANTS: &str = "SELECT count(*) FROM grants";
 #[tokio::test]
 async fn a_rule_approves_the_next_releases_and_then_the_owner_is_asked() {
     let (h, key) = ready().await;
-    // What the owner's own approval of the same request gives.
-    let by_hand = create(&h.broker, &key, &ask(TAG, HEAD)).await;
-    assert_eq!((by_hand.automatic, by_hand.rule_note), (None, None));
-    let token = CapturingNotifier::token(&h.broker.capture.next().await);
-    let approved = h.broker.approve(&token, Window::D1).await;
-    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
-    let view: String = sqlx::query_scalar("SELECT view FROM grants WHERE request_id = $1")
-        .bind(by_hand.id.as_str())
-        .fetch_one(&h.broker.state().pool)
-        .await
-        .unwrap();
-    let mut expected: GrantView = serde_json::from_str(&view).unwrap();
+    // What the owner's own approval gives, for the same tag at another commit.
+    let mut expected = by_hand(&h, &key, &ask(TAG, PARENT)).await;
     revoke(&h.broker, &key, &expected.grant_id).await;
+    let GrantAccess::Release(release) = &mut expected.access else {
+        panic!("{expected:?}")
+    };
+    release.commit = HEAD.parse().unwrap();
 
     let rule = pre_approve(&h, 2, NOW + 7 * DAY).await;
     let first = granted(&h, &key, TAG, HEAD).await;
@@ -235,12 +244,12 @@ async fn the_rule_gives_one_grant_for_a_release() {
     assert_eq!(tagged.status, StatusCode::OK, "{}", tagged.body);
     // The steps left are other ones.
     let other_steps = create(&h.broker, &key, &ask(TAG, HEAD)).await;
-    assert_waits(&h, &other_steps, HAD_ONE).await;
+    assert_waits(&h, &other_steps, TAG_IN_PLACE).await;
     deny_next(&h).await;
 
     revoke(&h.broker, &key, &first.grant_id).await;
     let after = create(&h.broker, &key, &ask(TAG, HEAD)).await;
-    assert_waits(&h, &after, HAD_ONE).await;
+    assert_waits(&h, &after, TAG_IN_PLACE).await;
     deny_next(&h).await;
 
     // The repeats took none of the count.
@@ -371,19 +380,6 @@ async fn a_grant_ends_with_the_rule() {
     pre_approve(&h, 1, NOW + 3 * 3600).await;
     let grant = granted(&h, &key, TAG, HEAD).await;
     assert_eq!(grant.not_after, NOW + 3 * 3600);
-}
-
-/// A rule for one exact release that no longer fits does not stand in the way.
-#[tokio::test]
-async fn the_rule_approves_what_an_exact_rule_no_longer_does() {
-    let (h, key) = ready().await;
-    enable(&h.broker, &key, &ask(TAG, HEAD)).await;
-    pre_approve(&h, 1, NOW + 7 * DAY).await;
-    // Among the facts that the exact rule is for.
-    h.upstream
-        .github_release()
-        .add_lightweight_tag(&repo(REPO), "v1.2.2", PARENT);
-    granted(&h, &key, TAG, HEAD).await;
 }
 
 /// A new version starts a new count, and a release that had its grant gets no other.
@@ -616,35 +612,14 @@ async fn check_knows_which_releases_the_rule_gave() {
 }
 
 #[tokio::test]
-async fn check_answers_from_the_rule_when_an_exact_rule_ends_too_soon() {
+async fn check_knows_a_release_that_the_owner_approved() {
     let (h, key) = ready().await;
-    let (_, exact) = enable(&h.broker, &key, &ask(TAG, HEAD)).await;
-    let live: Id = sqlx::query_scalar::<_, String>("SELECT id FROM grants")
-        .fetch_one(&h.broker.state().pool)
-        .await
-        .unwrap()
-        .parse()
-        .unwrap();
-    revoke(&h.broker, &key, &live).await;
-    let pool = &h.broker.state().pool;
-    let scope: String =
-        sqlx::query_scalar("SELECT scope FROM automatic_rule_versions WHERE rule_id = $1")
-            .bind(exact.as_str())
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    let mut scope: Value = serde_json::from_str(&scope).unwrap();
-    scope["expires_at"] = (NOW + 3600).into();
-    add_version(&h, &exact, 2, &scope.to_string()).await;
-    sqlx::query("UPDATE automatic_rules SET revision = 2")
-        .execute(pool)
-        .await
-        .unwrap();
-    assert_eq!(check(&h, &key, TAG, HEAD, DAY).await, Answer::NeedsApproval);
-
+    let first = by_hand(&h, &key, &ask(TAG, HEAD)).await;
+    revoke(&h.broker, &key, &first.grant_id).await;
     pre_approve(&h, 1, NOW + 7 * DAY).await;
+    assert_eq!(check(&h, &key, TAG, HEAD, DAY).await, Answer::NeedsApproval);
     assert_eq!(
-        check(&h, &key, TAG, HEAD, DAY).await,
+        check(&h, &key, TAG, PARENT, DAY).await,
         allowed_until(NOW + 7 * DAY)
     );
 }

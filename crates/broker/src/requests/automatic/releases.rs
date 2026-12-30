@@ -122,18 +122,18 @@ impl Taken {
 }
 
 /// How many releases would be left after this one, or `None` if the rule with `id` and `revision`
-/// cannot give it: none is left, or a version of the rule gave a grant for the same tag and commit.
+/// cannot give it: none is left, or the same tag and commit had a grant.
 /// Counted from what is stored, in the caller's transaction.
 ///
 /// # Errors
-/// Storage failures, and [`RequestError::Corrupt`] for a decision or request that cannot be read.
+/// Storage failures, and [`RequestError::Corrupt`] for a request that cannot be read.
 pub(super) async fn left_after(
     conn: &mut PgConnection,
     id: &Id,
     revision: i64,
     taken: &Taken,
 ) -> Result<Option<u8>, RequestError> {
-    if had_grant(conn, id, &taken.slot, &taken.commit).await? {
+    if had_grant(conn, &taken.slot, &taken.commit).await? {
         return Ok(None);
     }
     let given = given(conn, id, revision).await?;
@@ -153,19 +153,20 @@ pub(super) async fn given(
         .await
 }
 
-/// Whether a version of the rule `id` gave a grant for the release of `commit` in `slot`, which
-/// [`release::slot`] made.
+/// Whether the release of `commit` in `slot`, which [`release::slot`] made, ever had a grant: from
+/// the owner or from any rule. The decision of a rule that lost its grant counts too.
 async fn had_grant(
     conn: &mut PgConnection,
-    id: &Id,
     slot: &str,
     commit: &CommitId,
 ) -> Result<bool, RequestError> {
     let bodies: Vec<String> = sqlx::query_scalar(
-        "SELECT r.body FROM automatic_decisions d JOIN requests r ON r.id = d.request_id
-         WHERE d.rule_id = $1 AND d.reused = 0 AND r.dedupe_key = $2",
+        "SELECT r.body FROM requests r
+         WHERE r.dedupe_key = $1
+           AND (EXISTS(SELECT 1 FROM grants g WHERE g.request_id = r.id)
+                OR EXISTS(SELECT 1 FROM automatic_decisions d
+                          WHERE d.request_id = r.id AND d.reused = 0))",
     )
-    .bind(id.as_str())
     .bind(slot)
     .fetch_all(conn)
     .await?;
@@ -177,7 +178,7 @@ async fn had_grant(
         }) = serde_json::from_str(&body)
         else {
             return Err(RequestError::Corrupt(
-                "a release that a rule approved cannot be read".to_owned(),
+                "a release that had a grant cannot be read".to_owned(),
             ));
         };
         had |= given == *commit;
@@ -230,9 +231,9 @@ impl Requests {
     /// What the rule for the releases of its repository answers for `access`: it allows a
     /// release that it would give a grant now, if it does not end before `end`.
     ///
-    /// Only the database is read. Whether the commit is on the default branch and whether the
-    /// release policy changed since the owner saw it are found out by the real request, as for
-    /// every rule, which then asks the owner.
+    /// Only the database is read. Whether the commit is on the default branch, whether the tag is
+    /// in place and whether the release policy changed since the owner saw it are found out by the
+    /// real request, as for every rule, which then asks the owner.
     ///
     /// # Errors
     /// Storage failures, and a rule, a live grant or a count that cannot be read.
@@ -272,7 +273,7 @@ impl Requests {
     /// not approve `access`.
     ///
     /// # Errors
-    /// Storage failures, and a rule, a decision or a request that cannot be read.
+    /// Storage failures, and a rule or a request that cannot be read.
     pub(in crate::requests) async fn release_rule_note(
         &self,
         agent: &AgentName,
@@ -307,10 +308,12 @@ impl Requests {
             "it has ended"
         } else if !facts.on_default_branch {
             "the commit is not on the default branch"
+        } else if facts.tag_in_place {
+            "the tag is already in place"
         } else {
             let slot = release::slot(agent, repository, tag);
             let mut conn = self.pool.acquire().await?;
-            if had_grant(&mut conn, &rule.id, &slot, commit).await? {
+            if had_grant(&mut conn, &slot, commit).await? {
                 "it gives one grant for each release, and this one had it"
             } else if rule.releases_left() == Some(0) {
                 "no release is left on it"

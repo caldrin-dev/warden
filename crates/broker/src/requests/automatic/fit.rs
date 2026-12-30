@@ -44,7 +44,7 @@ pub(super) fn fit(
                 .release
                 .as_ref()
                 .ok_or(RequestError::Internal("a release request without facts"))?;
-            if !facts.on_default_branch {
+            if !facts.on_default_branch || facts.tag_in_place {
                 return Ok(Fit::Outside);
             }
             if destination.digest() != scope.destination_digest {

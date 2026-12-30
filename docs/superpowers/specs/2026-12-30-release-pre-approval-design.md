@@ -159,7 +159,9 @@ request when all of these hold:
 - the rule is enabled, its end has not passed, and the agent's key is the bound one;
 - the policy still matches what the rule binds;
 - the commit is on the repository's default branch;
-- a release is left, or this tag and commit already took one (below).
+- the tag is not in place yet;
+- this tag and commit never had a release grant, from the rule or from the owner (below);
+- a release is left.
 
 Then the request is approved by the rule, in one transaction with the count, and gives the
 ordinary release grant. Everything after is unchanged: the steps, their one-time use, the
@@ -173,13 +175,15 @@ another commit is another release and takes one.
 pair takes none of the count. While the first grant is live and covers the same steps, the
 agent gets that grant back, as today. When the steps differ, as for the "new grant for the
 steps left" after a signing script failed, or when the first grant has ended, the owner is
-asked with the passkey as today. So a counted release has one tag, one signed manifest and
-one publication without the owner, and a failure brings the owner in.
+asked with the passkey as today. It does not matter what gave the first grant: this rule in
+any version, one that was removed since, a rule for exactly this release, or the owner. A
+tag that is in place asks the owner too, whoever made it. So a counted release has one tag,
+one signed manifest and one publication without the owner, and a failure brings the owner in.
 
-**Not covered means asked, not refused.** A commit off the default branch, a spent count, a
-passed end, a paused rule or a rule under review: the request becomes an ordinary pending
-release request, and the owner is asked with the passkey as today. The agent's output says
-that no rule covered it and why.
+**Not covered means asked, not refused.** A commit off the default branch, a tag in place, a
+release that had its grant, a spent count, a passed end, a paused rule or a rule under
+review: the request becomes an ordinary pending release request, and the owner is asked with
+the passkey as today. The agent's output says that no rule covered it and why.
 
 **Fail closed.** If the rule, the count or the policy cannot be read, or GitHub cannot say
 whether the commit is on the default branch, the rule does not cover the request, and the
