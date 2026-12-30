@@ -62,7 +62,7 @@ fn named_by_rule(target: &RuleTarget) -> Option<&str> {
             | CallPermission::Push { .. }
             | CallPermission::Commit {} => None,
         },
-        RuleTarget::Installation { .. } | RuleTarget::Github(_) => None,
+        RuleTarget::Installation { .. } | RuleTarget::Github(_) | RuleTarget::Releases(_) => None,
     }
 }
 

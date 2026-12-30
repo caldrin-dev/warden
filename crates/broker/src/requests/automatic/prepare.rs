@@ -7,15 +7,15 @@ use warden_broker_proto::{Access, Window};
 
 use super::prepared::check_plan;
 use super::{
-    CurrentSettings, ExactScope, GithubScope, NEW_REQUEST_NEEDED, Replacement, Rule, RuleInput,
-    RulePlan, RuleScope, RuleTarget, refused, require_installation,
+    CurrentSettings, ExactScope, GithubScope, NEW_REQUEST_NEEDED, ReleasesScope, Replacement, Rule,
+    RuleInput, RulePlan, RuleScope, RuleTarget, refused, require_installation,
 };
 use crate::github_app;
 use crate::launcher::words::SAVED_WITH_A_CALL;
 use crate::policy::GithubTokenPolicy;
 use crate::requests::github_permissions::{check_extras, full_set, not_allowed_text};
 use crate::requests::github_scope::{self, Resolution, resolution_of};
-use crate::requests::{Destination, PendingView, RequestError, Requests};
+use crate::requests::{Destination, PendingView, ReleaseSettings, RequestError, Requests};
 
 impl RulePlan {
     /// This plan with `cap` as the longest grant each time, which storing it checks again. A
@@ -225,6 +225,16 @@ impl Requests {
                 (target.clone().reviewed(), Some(CurrentSettings::NotRead))
             }
             RuleTarget::Call(_) => return Err(refused(SAVED_WITH_A_CALL)),
+            RuleTarget::Releases(saved) => {
+                let (key, app) = self.release_keys(&saved.repository).await?;
+                (
+                    RuleTarget::Releases(ReleasesScope::new(&key, &app, saved.count)),
+                    Some(CurrentSettings::Release {
+                        signing_key: key.fingerprint(),
+                        settings: ReleaseSettings::of(&key, &app),
+                    }),
+                )
+            }
         })
     }
 

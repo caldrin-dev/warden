@@ -51,6 +51,7 @@ impl<'a> ForCall<'a> {
             RuleTarget::Installation { .. }
             | RuleTarget::Github(_)
             | RuleTarget::Exact(_)
+            | RuleTarget::Releases(_)
             | RuleTarget::Operation(_) => return None,
         };
         Some(Self {

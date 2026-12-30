@@ -29,6 +29,7 @@ mod operation_words;
 mod page_items;
 mod release_fixtures;
 mod release_page;
+mod release_rule_page;
 mod rule_ending_words;
 mod self_contained;
 mod set_page;
@@ -486,6 +487,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(github_fixtures::github_extras_pages())
         .chain(choose_page::choose_pages())
         .chain(release_fixtures::release_pages())
+        .chain(release_rule_page::pages())
         .chain(trusted_app_page::pages())
         .chain(app_call_page::pages())
         .chain(app_call_page::service::pages())

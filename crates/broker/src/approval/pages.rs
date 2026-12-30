@@ -36,6 +36,7 @@ mod operation_details;
 mod operation_rule;
 mod pending;
 mod release;
+mod release_rule;
 mod rule_changes;
 pub(super) mod rule_ending;
 mod server_clock;

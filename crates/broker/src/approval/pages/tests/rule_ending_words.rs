@@ -8,7 +8,7 @@ use super::super::rule_ending::{after, before};
 use super::operation_fixtures::{DEPLOY, view};
 use super::{api_request, goal, ssh_request};
 use crate::requests::automatic::{
-    ExactDetails, ExactScope, InstallationPermissions, RuleTarget, page_fixture,
+    ExactDetails, ExactScope, InstallationPermissions, RuleTarget, page_fixture, releases_example,
 };
 
 fn exact(access: Access, details: ExactDetails) -> RuleTarget {
@@ -120,6 +120,10 @@ fn each_kind_of_rule_says_what_ends_and_what_does_not() {
         ),
         (
             Some(release()),
+            "This revokes its release grants. A step that already started may still take effect.",
+        ),
+        (
+            Some(RuleTarget::Releases(releases_example(2))),
             "This revokes its release grants. A step that already started may still take effect.",
         ),
         (

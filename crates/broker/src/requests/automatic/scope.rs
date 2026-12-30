@@ -8,7 +8,8 @@ use warden_broker_proto::release::{ReleaseSteps, RepoName};
 use warden_broker_proto::{Access, AgentName, ApiGrant, CommitSigningGrant, GrantAccess, Window};
 
 use super::{
-    CallScope, ENABLED, NEEDS_REVIEW, OperationScope, PAUSED, Rule, RuleScope, extras_slot, refused,
+    CallScope, ENABLED, NEEDS_REVIEW, OperationScope, PAUSED, ReleasesScope, Rule, RuleScope,
+    extras_slot, refused,
 };
 use crate::policy::{GithubPermissionPolicy, SshMode};
 use crate::requests::{Destination, ReleaseFacts, RequestError, Requests, sha256_hex};
@@ -51,6 +52,8 @@ pub(crate) enum RuleTarget {
     Operation(Box<OperationScope>),
     /// The calls of a trusted app.
     Call(Box<CallScope>),
+    /// The next releases of a repository, up to a number.
+    Releases(ReleasesScope),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -306,6 +309,7 @@ impl RuleTarget {
             Self::Exact(exact) => slot(&exact.access),
             Self::Operation(scope) => Ok((scope.slot()?, extras_slot(None))),
             Self::Call(scope) => Ok((scope.slot()?, extras_slot(None))),
+            Self::Releases(scope) => Ok(scope.slot()),
         }
     }
 
@@ -314,7 +318,18 @@ impl RuleTarget {
     pub(crate) const fn is_for_calls(&self) -> bool {
         match self {
             Self::Operation(_) | Self::Call(_) => true,
-            Self::Installation { .. } | Self::Github(_) | Self::Exact(_) => false,
+            Self::Installation { .. } | Self::Github(_) | Self::Exact(_) | Self::Releases(_) => {
+                false
+            }
+        }
+    }
+
+    /// Whether the rule itself limits how long each grant lasts. Not for calls, which get none,
+    /// nor for releases, where the request says it.
+    pub(crate) const fn limits_each_grant(&self) -> bool {
+        match self {
+            Self::Installation { .. } | Self::Github(_) | Self::Exact(_) => true,
+            Self::Operation(_) | Self::Call(_) | Self::Releases(_) => false,
         }
     }
 }

@@ -70,7 +70,8 @@ pub(super) fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
                 RuleTarget::Installation { .. }
                 | RuleTarget::Github(_)
                 | RuleTarget::Exact(_)
-                | RuleTarget::Operation(_) => (card(rule, changeable, enabled)),
+                | RuleTarget::Operation(_)
+                | RuleTarget::Releases(_) => (card(rule, changeable, enabled)),
             }
         }
     }
@@ -100,7 +101,7 @@ fn card(rule: &Rule, changeable: bool, enabled: bool) -> Html {
             (state_chip(rule, enabled))
             @if rule.asked_ahead { span.chip { "Asked ahead" } }
             @let earlier = rule.scope.target.has_earlier_reach() && rule.key != BoundKey::Revoked;
-            (permission(&rule.scope))
+            (permission(&rule.scope, rule.releases_left()))
             (duration(&rule.scope))
             @if earlier { p.detail { "Saved before rules could cover every permission of the GitHub App. Other requests wait for you until you review this rule and save it again." } }
             (key_note(&rule.scope, rule.key, enabled))
@@ -131,7 +132,7 @@ fn card(rule: &Rule, changeable: bool, enabled: bool) -> Html {
             }
             dialog.rule-confirm data-rule=(rule.id) aria-labelledby=(format!("remove-{}", rule.id)) {
                 h2 id=(format!("remove-{}", rule.id)) { "Remove this rule?" }
-                (permission(&rule.scope))
+                (permission(&rule.scope, rule.releases_left()))
                 p { (rule_ending::before(Some(&rule.scope.target), &rule.scope.key_fingerprint)) }
                 button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/delete", rule.id)) {
                     "Remove rule and revoke access"

@@ -6,6 +6,12 @@ use crate::requests::automatic::{ExactDetails, RuleTarget};
 
 const ALREADY_SENT: &str = " What was already sent may still take effect.";
 
+/// What stopping a rule for one release, or for the next ones, revokes, and what goes on.
+const RELEASES: (&str, &str) = (
+    "its release grants",
+    " A step that already started may still take effect.",
+);
+
 /// What stopping a rule for `target` revokes, after "This revokes", and what goes on all the
 /// same, if anything. `None` is a rule that cannot be read: it can be of any kind.
 fn ending(target: Option<&RuleTarget>) -> (&'static str, &'static str) {
@@ -35,12 +41,10 @@ fn ending(target: Option<&RuleTarget>) -> (&'static str, &'static str) {
                 "its commit signing grants",
                 " Commits already signed stay signed.",
             ),
-            (Access::Release { .. }, ExactDetails::Release { .. }) => (
-                "its release grants",
-                " A step that already started may still take effect.",
-            ),
+            (Access::Release { .. }, ExactDetails::Release { .. }) => RELEASES,
             _ => ending(None),
         },
+        Some(RuleTarget::Releases(_)) => RELEASES,
         None => (
             "what it approved",
             " Certificates and tokens already issued can work until they expire, and SSH \

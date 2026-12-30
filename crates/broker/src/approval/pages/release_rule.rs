@@ -1,0 +1,50 @@
+//! What the pages say of a rule for the next releases of a repository. The owner sees none of them
+//! before it is made, so the page says that beside what each one does.
+
+use maud::{Html, html};
+use warden_broker_proto::AgentName;
+
+use super::{icon, warning_icon};
+use crate::requests::automatic::ReleasesScope;
+
+/// What a rule of `scope` lets `agent` do. `left` is how many releases a saved one can still
+/// approve.
+pub(super) fn permission(agent: &AgentName, scope: &ReleasesScope, left: Option<u8>) -> Html {
+    html! {
+        h2 { bdi { (agent) } " can release " bdi { (scope.repository) } }
+        p {
+            @match (left, scope.count.get()) {
+                (Some(left), count) => { (left) " of " (count) " releases left" }
+                (None, 1) => "The next release",
+                (None, count) => { "The next " (count) " releases" }
+            }
+        }
+        p.detail {
+            "Each one: sign and create the tag"
+            @if let Some(pattern) = &scope.manifest { ", sign " code { bdi { (pattern) } } }
+            @if scope.publish { ", publish the draft" }
+            "."
+        }
+        p.detail {
+            "Only commits on the default branch. Key " code { (scope.key_fingerprint) } "."
+        }
+        (warning(agent))
+    }
+}
+
+/// The red warning that the owner agrees to releases of `agent` that nobody can show yet.
+pub(super) fn warning(agent: &AgentName) -> Html {
+    html! {
+        div.sensitive-note role="note" {
+            strong {
+                (icon(14, "2.4", &warning_icon()))
+                "You will not see a release before it is made"
+            }
+            p {
+                "Not its version, its commit or its changelog. Whatever reaches the default \
+                 branch can be released by " bdi { (agent) } " until this ends. A published \
+                 release cannot be recalled."
+            }
+        }
+    }
+}

@@ -4,8 +4,8 @@ use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, Id, Window};
 
 use super::{
-    Nav, call_rule, icon, layout, operation_details, operation_rule, rule_changes, utc_parts,
-    warning_icon, window_words,
+    Nav, call_rule, icon, layout, operation_details, operation_rule, release_rule, rule_changes,
+    utc_parts, warning_icon, window_words,
 };
 use crate::agents::AgentInfo;
 use crate::launcher::words::{
@@ -94,7 +94,7 @@ pub(in crate::approval) fn page(
                 summary { @if edit.is_some() { "Edit limits" } @else if entries.is_some() { "Repository-specific rules" } @else { "Add a GitHub rule" } }
                 form.rule-form action="/automatic/review" method="get" {
                     @if let Some(rule) = edit {
-                        (permission(&rule.scope))
+                        (permission(&rule.scope, rule.releases_left()))
                         @if rule.needs_review() {
                             p.detail { "This is the access as you saved it. The next page shows what changed since." }
                         }
@@ -184,6 +184,7 @@ const fn without_its_key(target: &RuleTarget) -> (&'static str, &'static str, &'
         RuleTarget::Installation { .. }
         | RuleTarget::Github(_)
         | RuleTarget::Exact(_)
+        | RuleTarget::Releases(_)
         | RuleTarget::Operation(_) => (
             "Agent revoked",
             "This agent is revoked, so the rule gives nothing.",
@@ -281,7 +282,7 @@ pub(in crate::approval) fn review(
             @if let Some(replaced) = plan.replaced() { (wider_reach(replaced, &plan.scopes)) }
             @for scope in &plan.scopes {
                 section.card.rule-review {
-                    (permission(scope))
+                    (permission(scope, None))
                     (duration(scope))
                     details {
                         summary { "Technical details" }
@@ -293,7 +294,7 @@ pub(in crate::approval) fn review(
                 @if let Some((_, view, _)) = approval { (replacing(&view.destination, &replaced.target)) }
                 @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current())) }
             }
-            @if plan.scopes.iter().any(|scope| scope.longest_grant() > Window::H1) {
+            @if plan.scopes.iter().any(|scope| scope.target.limits_each_grant() && scope.longest_grant() > Window::H1) {
                 p.warning { "Each automatic approval lasts longer than an hour." }
             }
             @if plan.scopes.iter().any(|scope| scope.longest_grant() < scope.cap) {
@@ -384,7 +385,7 @@ pub(super) fn in_set(plan: &RulePlan, window: Window) -> Html {
             }
             details.disclosure {
                 summary { "What the rule covers" }
-                (permission(scope))
+                (permission(scope, None))
                 (identity(scope))
             }
         }
@@ -396,7 +397,8 @@ pub(super) fn in_set(plan: &RulePlan, window: Window) -> Html {
                 RuleTarget::Installation { .. }
                 | RuleTarget::Github(_)
                 | RuleTarget::Exact(_)
-                | RuleTarget::Call(_) => p { (replaces(&replaced.target)) },
+                | RuleTarget::Call(_)
+                | RuleTarget::Releases(_) => p { (replaces(&replaced.target)) },
             }
             @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current())) }
         }
@@ -425,6 +427,7 @@ pub(super) const fn replaces(replaced: &RuleTarget) -> &'static str {
         RuleTarget::Installation { .. }
         | RuleTarget::Github(_)
         | RuleTarget::Exact(_)
+        | RuleTarget::Releases(_)
         | RuleTarget::Operation(_) => "This replaces the saved rule that needs review.",
         RuleTarget::Call(_) => {
             "This replaces the rule that you saved for the same calls before, and ends what that \
@@ -452,9 +455,10 @@ pub(super) fn named_permissions(scopes: &[RuleScope]) -> PermissionSet {
                 | CallPermission::Ssh { .. }
                 | CallPermission::Commit {} => None,
             },
-            RuleTarget::Installation { .. } | RuleTarget::Exact(_) | RuleTarget::Operation(_) => {
-                None
-            }
+            RuleTarget::Installation { .. }
+            | RuleTarget::Exact(_)
+            | RuleTarget::Releases(_)
+            | RuleTarget::Operation(_) => None,
         })
         .fold(PermissionSet::metadata_only(), |all, set| all.union(set))
 }
@@ -490,8 +494,9 @@ pub(super) fn limits(scope: Option<&RuleScope>) -> Html {
     let cap = scope.map_or(Window::M15, |scope| scope.cap);
     let expires_at = scope.and_then(|scope| scope.expires_at);
     html! {
-        @if scope.is_some_and(|scope| scope.target.is_for_calls()) {
-            // A call is approved once, so there is no time to choose.
+        @if scope.is_some_and(|scope| !scope.target.limits_each_grant()) {
+            // A call is approved once, and a release for as long as its request says, so there is no
+            // time to choose.
             input type="hidden" name="cap" value=(cap);
         } @else {
             fieldset {
@@ -519,7 +524,7 @@ pub(super) fn limits(scope: Option<&RuleScope>) -> Html {
 pub(super) fn duration(scope: &RuleScope) -> Html {
     html! {
         p.detail {
-            @if !scope.target.is_for_calls() {
+            @if scope.target.limits_each_grant() {
                 "Up to " (window_words(scope.longest_grant())) " each time · "
             }
             @if let Some(expires) = scope.expires_at {
@@ -566,7 +571,8 @@ fn managed_heading(scope: &RuleScope) -> &'static str {
     }
 }
 
-fn permission(scope: &RuleScope) -> Html {
+/// What a rule of `scope` lets its agent do. `left` is [`Rule::releases_left`] of a saved one.
+fn permission(scope: &RuleScope, left: Option<u8>) -> Html {
     html! {
         // Its sentence names the agent.
         @if !scope.target.is_for_calls() { h2 { bdi { (scope.agent) } } }
@@ -576,6 +582,7 @@ fn permission(scope: &RuleScope) -> Html {
         @match &scope.target {
             RuleTarget::Operation(call) => (operation_rule::permission(&scope.agent, call)),
             RuleTarget::Call(call) => p { (rule_lets(&scope.agent, call)) "." },
+            RuleTarget::Releases(releases) => (release_rule::permission(&scope.agent, releases, left)),
             RuleTarget::Installation { file_owner, installation_id, permissions, .. } => {
                 @if let Some(owner) = file_owner {
                     p.label { "GitHub · " (owner) " · Broker configuration" }
@@ -662,7 +669,7 @@ pub(in crate::approval) fn version(
                     p.detail { "This version gives nothing now." }
                 }
                 (key_note(scope, *key, in_force))
-                (permission(scope))
+                (permission(scope, None))
                 (duration(scope))
                 (identity(scope))
                 a.text-link href=(format!("/history?rule={id}")) { "View rule history" }

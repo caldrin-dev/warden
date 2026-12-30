@@ -33,6 +33,12 @@ macro_rules! asks_permission {
 }
 pub(super) use asks_permission;
 
+// Before the query below, which its macro is part of.
+#[macro_use]
+mod releases;
+#[cfg(test)]
+pub(crate) use releases::example as releases_example;
+
 /// The query for the rules that match a condition, with every column that
 /// [`Rule::from_row`] and [`UnreadableRule`] read. `enrolled_key` is the identity that
 /// the rule's agent has now, as [`enrolled_key`] gives it.
@@ -59,7 +65,11 @@ macro_rules! rules_where {
                              AND d.grant_id IS NULL AND d.operation IS NULL
                              AND ",
             asks_permission!(),
-            ") AS asked_ahead
+            ") AS asked_ahead,
+                    CASE WHEN c.repository LIKE 'releases:%' THEN ",
+            // Only for those: a rule for calls can have a million decisions.
+            releases_given!("c.id", "c.revision"),
+            " ELSE 0 END AS releases_given
              FROM current_automatic_rules c WHERE ",
             $condition
         )
@@ -103,6 +113,7 @@ pub(super) use prepared::PreparedRules;
 
 pub(crate) use listed::{RuleList, UnreadableRule};
 pub(crate) use on_offer::OnOffer;
+pub(crate) use releases::ReleasesScope;
 pub(crate) use scope::{
     ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleTarget,
 };
@@ -167,6 +178,7 @@ impl RuleScope {
             RuleTarget::Installation { .. }
             | RuleTarget::Github(_)
             | RuleTarget::Exact(_)
+            | RuleTarget::Releases(_)
             | RuleTarget::Operation(_)
             | RuleTarget::Call(_) => self.cap,
         }
@@ -191,14 +203,18 @@ impl RuleScope {
         {
             return Err(refused("grant cap exceeds the provider limit"));
         }
+        if matches!(self.target, RuleTarget::Releases(_)) && self.expires_at.is_none() {
+            return Err(refused("a rule for releases needs an end date"));
+        }
         let is_over = match &self.target {
             // It gives no grant, so there is no shortest one that has to fit.
             RuleTarget::Operation(_) | RuleTarget::Call(_) => {
                 self.expires_at.is_some_and(|end| end <= now)
             }
-            RuleTarget::Installation { .. } | RuleTarget::Github(_) | RuleTarget::Exact(_) => {
-                self.window_at(self.cap, now).is_none()
-            }
+            RuleTarget::Installation { .. }
+            | RuleTarget::Github(_)
+            | RuleTarget::Exact(_)
+            | RuleTarget::Releases(_) => self.window_at(self.cap, now).is_none(),
         };
         if is_over {
             return Err(refused("choose an end date in the future"));
@@ -246,6 +262,7 @@ pub(crate) fn page_fixture() -> (Rule, RulePlan) {
         state: "enabled".to_owned(),
         key: BoundKey::Live,
         asked_ahead: false,
+        releases_given: 0,
         label: None,
         generation: 1,
     };
@@ -311,6 +328,8 @@ pub(crate) struct Rule {
     pub key: BoundKey,
     /// Whether an agent asked for a version of it before any call needed it.
     pub asked_ahead: bool,
+    /// How many releases this version of a rule for releases approved, and 0 for another kind.
+    pub releases_given: i64,
     /// What the launcher calls the session or the project that the rule is for, while a launch of
     /// that goes on. No rule stores it.
     pub label: Option<String>,
@@ -360,9 +379,26 @@ impl Rule {
             scope,
             state: row.try_get("state")?,
             asked_ahead: row.try_get("asked_ahead")?,
+            releases_given: row.try_get("releases_given")?,
             label: None,
             generation: row.try_get("generation")?,
         })
+    }
+
+    /// The releases that this version of the rule can still approve; `None` for another kind.
+    pub(crate) fn releases_left(&self) -> Option<u8> {
+        match &self.scope.target {
+            RuleTarget::Releases(scope) => {
+                let left = i64::from(scope.count.get()).saturating_sub(self.releases_given);
+                // Below zero there is none left either.
+                Some(u8::try_from(left).unwrap_or(0))
+            }
+            RuleTarget::Installation { .. }
+            | RuleTarget::Github(_)
+            | RuleTarget::Exact(_)
+            | RuleTarget::Operation(_)
+            | RuleTarget::Call(_) => None,
+        }
     }
 
     /// Whether warden stopped the rule because what the owner reviewed changed.
