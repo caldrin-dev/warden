@@ -3,12 +3,14 @@
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
-use warden_broker_proto::release::{CommitId, ReleaseCount, RepoName};
+use warden_broker_proto::release::{CommitId, ReleaseCount, ReleaseGrant, RepoName};
 use warden_broker_proto::{Access, AgentName, CreateRequest, Id, Window};
 
 use super::{ENABLED, NEEDS_REVIEW, PAUSED, Rule};
+use crate::notify::Doorbell;
 use crate::policy::{ManifestSpec, ReleaseAppKey, ReleaseSigningKey};
 use crate::requests::github_permissions::extras_slot;
+use crate::requests::limits::history_link;
 use crate::requests::release::{self, policy_digest};
 use crate::requests::{ReleaseFacts, RequestError, Requests};
 
@@ -73,6 +75,30 @@ pub(super) fn slot_of(repository: &RepoName) -> (String, String) {
 pub(super) fn left_of(count: ReleaseCount, given: i64) -> u8 {
     let left = i64::from(count.get()).saturating_sub(given);
     u8::try_from(left).unwrap_or(0)
+}
+
+/// The title and the body of the notice that a rule approved `grant`, with `left` releases
+/// left on it.
+fn notice(agent: &AgentName, grant: &ReleaseGrant, left: u8) -> (String, String) {
+    let ReleaseGrant {
+        repository,
+        tag,
+        commit,
+        ..
+    } = grant;
+    let left = match left {
+        0 => "No release is left on it.".to_owned(),
+        1 => "1 more release is left on it.".to_owned(),
+        more => format!("{more} more releases are left on it."),
+    };
+    let mut message = format!(
+        "Your rule approved {repository} {tag} at {:.7}. {left}",
+        commit.as_str()
+    );
+    if !tag.as_str().is_ascii() {
+        message.push_str(" The tag has characters that can look like others.");
+    }
+    (format!("warden: {agent} can release {tag}"), message)
 }
 
 /// The release that a request takes from a rule for several.
@@ -150,6 +176,30 @@ async fn had_grant(
 }
 
 impl Requests {
+    /// Tell the owner that a rule approved `request`, after its commit. A channel that fails
+    /// stops nothing: the audit log says so and the request is in History.
+    pub(super) fn tell_owner_of_release(
+        &self,
+        request: &Id,
+        agent: &AgentName,
+        grant: &ReleaseGrant,
+        left: u8,
+    ) {
+        let Some(mut url) = history_link(&self.public_url) else {
+            tracing::error!("public URL cannot be a base; not sending a release notice");
+            return;
+        };
+        url.query_pairs_mut()
+            .append_pair("request", request.as_str());
+        let (title, message) = notice(agent, grant, left);
+        let bell = Doorbell {
+            title,
+            message,
+            url,
+        };
+        self.spawn_notify(vec![request.clone()], bell);
+    }
+
     /// The enabled rule of `agent` with `key` for releases of the repository of `access`.
     ///
     /// # Errors
@@ -294,6 +344,40 @@ mod tests {
             let mut other = whole.clone();
             other["target"]["releases"]["count"] = count.into();
             assert!(RuleScope::decode(&other.to_string()).is_err(), "{count}");
+        }
+    }
+
+    #[test]
+    fn the_notice_counts_what_is_left_and_warns_of_look_alikes() {
+        let agent: AgentName = "build-agent".parse().unwrap();
+        for (tag, left, end) in [
+            ("v1.2.3", 0, "No release is left on it."),
+            ("v1.2.3", 1, "1 more release is left on it."),
+            ("v1.2.3", 2, "2 more releases are left on it."),
+            (
+                "v1.2.3-\u{e9}",
+                2,
+                "2 more releases are left on it. The tag has characters that can look like others.",
+            ),
+        ] {
+            let grant: ReleaseGrant = serde_json::from_value(serde_json::json!({
+                "repository": "example-owner/example-repo",
+                "tag": tag,
+                "commit": "0123456789".repeat(4),
+                "key_fingerprint": "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8",
+                "steps": {"tag": true, "publish": true},
+                "digest": "4".repeat(64),
+            }))
+            .unwrap();
+            assert_eq!(
+                notice(&agent, &grant, left),
+                (
+                    format!("warden: build-agent can release {tag}"),
+                    format!(
+                        "Your rule approved example-owner/example-repo {tag} at 0123456. {end}"
+                    )
+                )
+            );
         }
     }
 

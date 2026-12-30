@@ -405,41 +405,7 @@ impl Requests {
         let fp = fingerprint(&snapshot.agent, requested);
         let granted = grant_window(&grant)?;
 
-        let mut events = vec![AuditEvent::RequestCreated {
-            id: id.clone(),
-            agent: snapshot.agent.clone(),
-            app_id: None,
-            fingerprint: fp.clone(),
-            summary: format!(
-                "{} for {}: {}",
-                checked.subject, requested.window, requested.goal
-            ),
-            session: requested.session.as_ref().map(ToString::to_string),
-            by: None,
-        }];
-        if let Some(resolution) = &candidate.resolution {
-            events.push(resolution_event(&id, resolution));
-        }
-        events.push(AuditEvent::AutomaticallyApproved {
-            id: id.clone(),
-            grant_id: grant.grant_id.clone(),
-            rule_id: candidate.rule.id.clone(),
-            revision: candidate.rule.revision,
-            requested_secs: requested.window.secs(),
-            granted_secs: granted.secs(),
-            permissions: match &grant.access {
-                GrantAccess::GithubToken(token) => github_permissions_of(token)?.to_string(),
-                _ => checked.subject.clone(),
-            },
-            reused,
-        });
-        if matches!(grant.access, GrantAccess::Ssh(_)) {
-            events.push(AuditEvent::CertIssued {
-                key_id: ssh_ca::key_id(&snapshot.agent, &grant.grant_id),
-                grant_id: grant.grant_id.clone(),
-                not_after: grant.not_after,
-            });
-        }
+        let events = approval_events(&id, requested, checked, candidate, &grant, reused)?;
 
         if candidate.file_managed {
             self.sync_github_file().await?;
@@ -463,6 +429,13 @@ impl Requests {
         )
         .await?;
         limits::give_up(&mut tx, &snapshot.agent, checked.place).await?;
+        // Counted before this decision is stored.
+        let left = match &candidate.taken {
+            Some(taken) if !reused => {
+                left_after(&mut tx, &candidate.rule.id, candidate.rule.revision, taken).await?
+            }
+            Some(_) | None => None,
+        };
         let decision = Decision {
             response: CreatedResponse {
                 id,
@@ -485,9 +458,60 @@ impl Requests {
                 .await?;
         }
         commit_recorded(&self.audit, tx, events).await?;
+        if let (Some(left), GrantAccess::Release(release)) = (left, &decision.grant.access) {
+            self.tell_owner_of_release(&decision.response.id, &snapshot.agent, release, left);
+        }
 
         Ok(Some(decision.response))
     }
+}
+
+/// The audit entries of the approval that gives `grant` to the request `id`.
+fn approval_events(
+    id: &Id,
+    requested: &CreateRequest,
+    checked: &Checked,
+    candidate: &Candidate,
+    grant: &GrantView,
+    reused: bool,
+) -> Result<Vec<AuditEvent>, RequestError> {
+    let snapshot = &candidate.rule.scope;
+    let mut events = vec![AuditEvent::RequestCreated {
+        id: id.clone(),
+        agent: snapshot.agent.clone(),
+        app_id: None,
+        fingerprint: fingerprint(&snapshot.agent, requested),
+        summary: format!(
+            "{} for {}: {}",
+            checked.subject, requested.window, requested.goal
+        ),
+        session: requested.session.as_ref().map(ToString::to_string),
+        by: None,
+    }];
+    if let Some(resolution) = &candidate.resolution {
+        events.push(resolution_event(id, resolution));
+    }
+    events.push(AuditEvent::AutomaticallyApproved {
+        id: id.clone(),
+        grant_id: grant.grant_id.clone(),
+        rule_id: candidate.rule.id.clone(),
+        revision: candidate.rule.revision,
+        requested_secs: requested.window.secs(),
+        granted_secs: grant_window(grant)?.secs(),
+        permissions: match &grant.access {
+            GrantAccess::GithubToken(token) => github_permissions_of(token)?.to_string(),
+            _ => checked.subject.clone(),
+        },
+        reused,
+    });
+    if matches!(grant.access, GrantAccess::Ssh(_)) {
+        events.push(AuditEvent::CertIssued {
+            key_id: ssh_ca::key_id(&snapshot.agent, &grant.grant_id),
+            grant_id: grant.grant_id.clone(),
+            not_after: grant.not_after,
+        });
+    }
+    Ok(events)
 }
 
 fn grant_window(grant: &GrantView) -> Result<Window, RequestError> {

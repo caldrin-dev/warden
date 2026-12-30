@@ -759,7 +759,7 @@ impl Requests {
 }
 
 /// The owner's request history under `public_url`.
-fn history_link(public_url: &Url) -> Option<Url> {
+pub(super) fn history_link(public_url: &Url) -> Option<Url> {
     let mut url = public_url.clone();
     url.path_segments_mut().ok()?.pop_if_empty().push("history");
     Some(url)

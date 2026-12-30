@@ -135,9 +135,14 @@ async fn assert_waits(h: &Harness, created: &CreatedResponse, why: &str) {
     assert_eq!(status, "pending", "{why}");
 }
 
-/// Deny the request that the owner was told of next.
+/// Deny the next request that the owner was asked about. The notices of releases that the
+/// rule approved are passed over.
 async fn deny_next(h: &Harness) {
-    let token = CapturingNotifier::token(&h.broker.capture.next().await);
+    let mut bell = h.broker.capture.next().await;
+    while bell.url.path() == "/history" {
+        bell = h.broker.capture.next().await;
+    }
+    let token = CapturingNotifier::token(&bell);
     assert_eq!(h.broker.deny(&token).await.status, StatusCode::OK);
 }
 
@@ -486,4 +491,62 @@ async fn a_set_of_releases_takes_only_what_is_left() {
     assert_eq!(results[0]["result"], "approved", "{results:?}");
     assert_eq!(results[1]["result"], "waiting", "{results:?}");
     assert_eq!(results[1]["rule_note"], format!("{NOT_COVERED}{NONE_LEFT}"));
+}
+
+#[tokio::test]
+async fn the_owner_is_told_once_of_each_release() {
+    let (h, key) = ready().await;
+    pre_approve(&h, 2, NOW + 7 * DAY).await;
+    let first = create(&h.broker, &key, &ask(TAG, HEAD)).await;
+    let bell = h.broker.capture.next().await;
+    assert_eq!(
+        (bell.title, bell.message),
+        (
+            format!("warden: {AGENT} can release {TAG}"),
+            format!(
+                "Your rule approved {REPO} {TAG} at {}. 1 more release is left on it.",
+                &HEAD[..7]
+            )
+        )
+    );
+    let query = format!("request={}", first.id);
+    assert_eq!(
+        (bell.url.path(), bell.url.query()),
+        ("/history", Some(&*query))
+    );
+    let page = h.broker.get(&format!("/history?{query}")).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains(TAG), "{}", page.body);
+
+    let again = create(&h.broker, &key, &ask(TAG, HEAD)).await;
+    assert_eq!(again.automatic, Some(AutomaticApproval::Reused));
+    granted(&h, &key, "v1.2.4", HEAD).await;
+    let bell = h.broker.capture.next().await;
+    assert_eq!(bell.title, format!("warden: {AGENT} can release v1.2.4"));
+    assert!(
+        bell.message.ends_with(". No release is left on it."),
+        "{}",
+        bell.message
+    );
+    assert_eq!(h.broker.capture.rung().len(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_notification_does_not_stop_the_release() {
+    let (h, key) = ready().await;
+    pre_approve(&h, 1, NOW + 7 * DAY).await;
+    h.broker.capture.set_outage(true);
+    let created = create(&h.broker, &key, &ask(TAG, HEAD)).await;
+    assert_eq!(created.automatic, Some(AutomaticApproval::Granted));
+    let failed = h.broker.wait_for_audit_kind("notify_failed", 1).await;
+    assert_eq!(failed[0]["id"], created.id.as_str());
+    let status: String = sqlx::query_scalar("SELECT status FROM requests WHERE id = $1")
+        .bind(created.id.as_str())
+        .fetch_one(&h.broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "approved");
+    let target = json!({"repository": REPO, "tag": TAG});
+    let tagged = key.post(&h.broker, "/v1/release/tag", &target).await;
+    assert_eq!(tagged.status, StatusCode::OK, "{}", tagged.body);
 }
