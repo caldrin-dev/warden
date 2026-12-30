@@ -6,10 +6,10 @@ that the statement lists only scopes whose line is in the text, that the signatu
 the rule is made from the broker's state and compared again in the transaction that saves it with the approval, that all
 sessions has no scope, and that no device turns a stopped rule on again or saves one that has a call in common with a
 stopped rule of the app, whatever call it is saved with. New points: a stolen or misused device key can make standing
-access, with no end, from a call that it is shown, up to the whole project; it can take the end date off a rule that is
-on by saving the same one, and save again one that was removed, but not one that is paused; and removing the device
-leaves those rules on. The owner is notified of each rule saved, and pauses or removes it on **Access**. No rating
-changes.
+access, with no end, from a call that it is shown, up to the whole project; an end date holds it back in nothing, as it
+can save the same rule or a wider one without one, also after the end date has passed; it can save again a rule that was
+removed, but not one that is paused; and removing the device leaves those rules on. The owner is notified of each rule
+saved, and pauses or removes it on **Access**. No rating changes.
 
 **2026-12-29, release 0.42.0.** Since 0.41.0, the owner can save rules that approve the calls of a launcher, and a
 launcher can ask beforehand what they cover. The two assessments below cover both, and the third covers the standby

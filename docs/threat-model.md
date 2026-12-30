@@ -1232,7 +1232,7 @@ These were recorded during implementation and are accepted for this release.
   confirmation. What keeps the passkey is out of its reach. Enroll only an app whose maker you trust with that.
 - **A rule outlives the approver device that saved it.** Whoever has an unlocked approver device can save a rule
   that approves again and again, until its end, and one saved with a launcher's call has none. The notification and the
-  list on **Approver devices** are what tells the owner. Stop the rule under Saved rules on **Access**.
+  list on **Approver devices** are what tells the owner. Pause the rule under Saved rules on **Access**.
   Removing a phone ends neither the rules it saved nor the access it approved. End those on Access. So after losing
   one, pause on **Access** every rule that **Approver devices** lists for it and that you did not save, remove the
   phone, then look at the list again: until it was removed it could save others.
@@ -2610,10 +2610,13 @@ key.** The owner sees the one call that the rule is saved with, and none after t
   the project of that call. So whoever has its key, unlocked, and a way through an approval screen, can make standing
   access out of a call that the device is shown. It cannot save a rule for all sessions, turn on again a rule that was
   paused or needs review, or save one that [shares a call](approver-devices.md#rules-that-share-a-call) with such a
-  rule. It can save again a rule that was removed, and replace one that is on by the same one without an end date.
-  It gets no rule from a call that it
-  cannot show whole. The signature covers the text with the line that says what the rule lets through, and the scope,
-  and the broker makes the rule from its own state, not from what the app sends: a change of either refuses the
+  rule. It can save again a rule that was removed. An end date holds no device back: it can replace a rule that is on
+  by the same one without an end date, save a wider one with no end, or save either after the end date has passed.
+  The comparison is of calls, not of what they do. Pausing a rule for one session leaves the key free to save a rule
+  for another session of the same repository, and a hostile launcher can open one when it likes. Pausing a push rule
+  does not keep the key from saving a rule for `contents: write` through the GitHub API, which changes branches too.
+  It gets no rule from a call that it cannot show whole. The signature covers the text with the line that says what
+  the rule lets through, and the scope, and the broker makes the rule from its own state, not from what the app sends: a change of either refuses the
   decision. The rule and the approval are one commit, and the owner is notified. The rule that would be saved is
   compared with the stopped ones when the scopes are offered and again in that commit, and not the call that waits, as
   the launcher chooses that. Removing the device does not end the rules that it saved.

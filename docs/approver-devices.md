@@ -250,9 +250,10 @@ calls on the device, teach the app all four scopes.
 A new rule and a stopped one share a call if both of these hold:
 
 - **They can be about the same launch.** They cannot if both are for one project, one repository or one
-  session, and it is another one. So a stopped rule for one session is in the way of `repository` and
-  `project` in every other session of that repository and project, and not of `session` there. One for all
-  sessions is in the way everywhere. Repositories count as the same if the name or GitHub's ID is the same.
+  session, and it is another one. So a stopped rule for one session is in the way of `repository` in every other
+  session of that repository and project, of `project` there and in the project's other repositories, and not of
+  `session` in another session. One for all sessions is in the way everywhere. Repositories count as the same if the
+  name or GitHub's ID is the same.
 - **They can be about the same kind of call:**
 
 | Call | Shared if |
@@ -263,7 +264,8 @@ A new rule and a stopped one share a call if both of these hold:
 | SSH | The target and the user are the same. |
 | Commit signature | Always. |
 
-Where the calls go makes no difference: a rule that needs review because that changed is still in the way.
+Where the calls go makes no difference: a rule that needs review because that changed is still in the way, once
+warden has found the change, which it does at the next call that the rule covers.
 
 ## Getting a statement
 
