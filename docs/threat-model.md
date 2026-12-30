@@ -79,8 +79,9 @@ agent or to notification services. Grants are bounded in time and scope and
 are audited. The owner's passkey authorizes individual approvals and
 automatic approval rules. An [approver device](#approval-binding), which only the
 passkey enrols, can approve ordinary requests too. Every version of a rule is authorized by the passkey,
-or by an approver device that approves a permission asked ahead, which never replaces a rule that is
-paused or needs review. Separately, the broker operator
+or by an approver device: one that approves a permission asked ahead, or that saves [a rule for a
+launcher's calls](#automatic-approvals) with the approval of one of them. A device never turns on again a
+rule that is paused or needs review. Separately, the broker operator
 can allow an exact device GET at enrolment. This is standing access.
 
 warden does **not** protect against:
@@ -740,7 +741,8 @@ could show one thing and have the passkey sign another, and needs no signature t
   serves once and ends after 120 seconds. It approves nothing.
     - What keeps the passkey gets no challenge: a release, trusting an app, a sensitive GitHub
         permission, and a request that is too long to show. No approver device enrols another, decides several
-        requests at once, or saves a rule with an approval but for a permission that was asked for ahead.
+        requests at once, or saves a rule with an approval but for a permission that was asked for ahead and for a
+        launcher's call.
     - Only the app that enrolled the approver device can ask for one, and only that app can use it.
         Another app that has its ID can neither use it nor spend it, and gets the answer for an unknown one.
     - An approver device has at most four. A fifth, or any new one while every place is taken, ends its
@@ -1226,9 +1228,12 @@ These were recorded during implementation and are accepted for this release.
   can so approve any ordinary request while you believe that you approve another, or none if the app asks for no
   confirmation. What keeps the passkey is out of its reach. Enroll only an app whose maker you trust with that.
 - **A rule outlives the approver device that saved it.** Whoever has an unlocked approver device can save a rule
-  that approves again and again, until its end. The notification and the list on **Approver devices** are what tells
-  the owner. Stop the rule under Saved rules on **Access**.
-  Removing a phone ends neither the rules it saved nor the access it approved. End those on Access.
+  that approves again and again, until its end, and one saved with a launcher's call has none. The notification and the
+  list on **Approver devices** are what tells the owner. Stop the rule under Saved rules on **Access**.
+  Removing a phone ends neither the rules it saved nor the access it approved. End those on Access. So after losing
+  one, remove it on **Approver devices**, then pause or remove every rule listed for it that you did not save.
+  A stolen or misused device key that can reach warden through an approval screen can so turn one waiting call into
+  standing access up to its whole project, and only your reading the notification ends it.
 - **Confirming on the approver device that is being enrolled catches a wrong or malicious app, not a
   compromised system.** The system shows both the code and the page, and can change either. The passkey on
   another device does not help against an approver device that lies about its own code: it helps against one
@@ -2595,6 +2600,15 @@ key.** The owner sees the one call that the rule is saved with, and none after t
   also if the form is forged, and any reach that the review does not offer.
 - A rule for one session or one repository rests on the enrolment as it was when the owner saved it. A wider one also
   covers what the operator enrols later, and a permission that is withdrawn and given again.
+- **An approver device can save such a rule**, with its signed approval of a call, for the session, the repository or
+  the project of that call. So whoever has its key, unlocked, and a way through an approval screen, can make standing
+  access out of a call that the device is shown. It cannot save a rule for all sessions, turn on again a rule that was
+  paused or needs review, or save any rule while such a rule would cover the call. It gets no rule from a call that it
+  cannot show whole. The signature covers the text with the line that says what the rule lets through, and the scope,
+  and the broker makes the rule from its own state, not from what the app sends: a change of either refuses the
+  decision. The rule and the approval are one commit, and the owner is notified. A stopped rule is compared with the
+  call in hand only: a wider rule saved with another call, such as of another session, can cover what that rule
+  covered. Removing the device does not end the rules that it saved.
 - The end of the role suspends the rules of an app and does not end them. Removing a passkey ends no rule that it
   saved, as for agents: after a compromise, the owner has to look through the rules.
 - Such calls ring nobody and count against the daily limit of the rule, and against the limit on lookups before it. One

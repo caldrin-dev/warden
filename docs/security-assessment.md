@@ -1,5 +1,15 @@
 # Security assessment
 
+**2026-12-29, an approver device can save a rule for a launcher's calls.** The signed decision that approves a launcher's
+call can save a rule too, for its session, its repository or its project. Until now only the passkey saved one. Reviewed:
+that the statement lists only scopes whose line is in the text, that the signature covers the text and the scope, that
+the rule is made from the broker's state and compared again in the transaction that saves it with the approval, that all
+sessions has no scope, and that no device turns a stopped rule on again or saves any rule while a stopped one would
+cover the call. New points: a stolen or misused device key can make standing access, with no end, from a call that it is
+shown, up to the whole project; removing the device leaves those rules on; and a stopped rule is compared with the call
+in hand only, so a wider rule saved from another call can cover what it covered. The owner is notified of each rule
+saved, and pauses or removes it on **Access**. No rating changes.
+
 **2026-12-29, a launcher can check ahead what a rule covers.** `POST /v1/launch/check` says of up to 20 calls whether a rule
 of this app would approve them now, and `without_rule` on `POST /v1/launch/create` has a call refused when none does. Both
 decide with the code that decides on a call, so a check says no more than asking would: the ID of a rule of the same app,
