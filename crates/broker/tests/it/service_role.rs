@@ -39,7 +39,7 @@ const UPGRADE_OF_0_39: &str = "GRANT SELECT, INSERT, UPDATE ON warden.trusted_ap
     warden.trusted_app_roles, warden.tailscale_children, warden.approver_devices TO run_warden;";
 
 /// The migrations from 0.38.0 on, in the order of the upgrade steps.
-const MIGRATIONS: [(&str, &str); 11] = [
+const MIGRATIONS: [(&str, &str); 13] = [
     (
         "0012_operation_not_sent.sql",
         include_str!("../../postgres/0012_operation_not_sent.sql"),
@@ -83,6 +83,14 @@ const MIGRATIONS: [(&str, &str); 11] = [
     (
         "0022_launcher_rules.sql",
         include_str!("../../postgres/0022_launcher_rules.sql"),
+    ),
+    (
+        "0023_cloudflare_tokens.sql",
+        include_str!("../../postgres/0023_cloudflare_tokens.sql"),
+    ),
+    (
+        "0024_cloudflare_catalog.sql",
+        include_str!("../../postgres/0024_cloudflare_catalog.sql"),
     ),
 ];
 
@@ -183,11 +191,12 @@ impl Made {
             .unwrap();
         let role = match self {
             Self::New => service_role(&operator).await,
-            Self::Upgraded => upgrade(&operator, &grants_in(steps_from("0.38.0"))).await,
+            Self::Upgraded => upgrade(&operator, &upgrade_grants()).await,
             Self::Repaired => {
                 let role = upgrade(&operator, &[]).await;
                 grant(&operator, &role, UPGRADE_OF_0_39).await;
                 grant(&operator, &role, &repair().join(" ")).await;
+                grant(&operator, &role, &grants_in(steps_from("0.41.0")).join(" ")).await;
                 role
             }
         };
@@ -266,6 +275,12 @@ fn files_in(command: &str) -> Vec<&str> {
 
 /// The steps from each earlier version apply the same migrations and give the same grants. Those
 /// from 0.38.0 are for 0.39.0, and go on with the ones from there and then from 0.41.0.
+fn upgrade_grants() -> Vec<String> {
+    let mut grants = grants_in(steps_from("0.38.0"));
+    grants.extend(grants_in(steps_from("0.41.0")));
+    grants
+}
+
 #[test]
 fn every_upgrade_gives_the_same_grants() {
     let upgrades = upgrades();
@@ -276,12 +291,14 @@ fn every_upgrade_gives_the_same_grants() {
     let expected = MIGRATIONS.map(|(name, _)| name);
     for command in upgrades {
         let mut files = files_in(command);
+        let mut grants = grants_in(command);
         if command == from_0_38 {
+            grants.extend(grants_in(steps_from("0.41.0")));
             files.extend(files_in(from_0_39));
             files.extend(files_in(steps_from("0.41.0")));
         }
         assert!(files.ends_with(&expected), "{command}");
-        assert_eq!(grants_in(command), grants_in(from_0_38), "{command}");
+        assert_eq!(grants, upgrade_grants(), "{command}");
         assert!(!grants_in(command).is_empty(), "{command}");
     }
     // The documents of 0.39.0 lacked one, so its steps give that again.

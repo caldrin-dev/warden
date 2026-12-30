@@ -45,6 +45,30 @@ impl From<nomad::Classification> for Policy {
 }
 
 impl Policy {
+    pub(super) async fn cloudflare(
+        state: &AppState,
+        name: &TargetName,
+        request: Request<'_>,
+    ) -> Result<Self, Failure> {
+        let target = state
+            .backend
+            .cloudflare(name)
+            .await
+            .map_err(|_| unavailable())?;
+        let c = crate::operation::cloudflare::classify(request, &target)
+            .map_err(|e| refused(e.to_owned()))?;
+        Ok(Self {
+            provider: c.provider,
+            job: None,
+            authority: c.authority,
+            output: c.output,
+            effects: c.effects,
+            disclosure: crate::operation::cloudflare::DISCLOSURE.to_owned(),
+            permission: c.permission,
+            told_for: Some(target.destination),
+        })
+    }
+
     /// What `request` is, as Nomad's or as one to `tailnet`.
     ///
     /// # Errors
@@ -88,6 +112,13 @@ impl Policy {
         launch: &Launch,
         request: Request<'_>,
     ) -> Result<(Self, Option<Place>), Failure> {
+        if launch.origin == crate::policy::cloudflare::ORIGIN {
+            let place = state.requests.take_place(&launch.agent).await?;
+            return Ok((
+                Self::cloudflare(state, &launch.target, request).await?,
+                Some(place),
+            ));
+        }
         if !tailscale::is_call(request) {
             let policy = Self::of(request, None)?;
             nomad::address(request, &launch.origin).map_err(|e| refused(e.to_string()))?;
@@ -122,6 +153,9 @@ impl Policy {
             .is_none_or(|told| told == now.as_str())
         {
             return Ok(self);
+        }
+        if matches!(self.provider, Provider::Cloudflare { .. }) {
+            return Err(unavailable());
         }
         let target = state.ceilings.target(&launch.target);
         let target = target.ok_or_else(unavailable)?;
@@ -236,6 +270,20 @@ pub(super) async fn destination(
     provider: &Provider,
 ) -> Result<Digest, Failure> {
     let destination = match provider {
+        Provider::Cloudflare { account } => {
+            if launch.origin != crate::policy::cloudflare::ORIGIN {
+                return Err(denied());
+            }
+            let target = state
+                .backend
+                .cloudflare(&launch.target)
+                .await
+                .map_err(|_| unavailable())?;
+            if target.account != *account {
+                return Err(denied());
+            }
+            target.destination
+        }
         Provider::Nomad { .. } => {
             let management = state.backend.nomad_management(&launch.target).await;
             let management = management.map_err(|_| unavailable())?;
@@ -257,6 +305,9 @@ pub(super) async fn send(guard: Guard<'_>, request: Request<'_>) -> Sent<Reply> 
     match guard.scope().on_target() {
         Some((_, Provider::Nomad { .. })) => nomad::execute(guard, request).await,
         Some((_, Provider::Tailscale { .. })) => tailscale::execute(guard, request).await,
+        Some((_, Provider::Cloudflare { .. })) => {
+            crate::operation::cloudflare::execute(guard, request).await
+        }
         None => Sent::Never(None),
     }
 }

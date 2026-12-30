@@ -15,14 +15,24 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading from 0.42.0
+
+Start with state version 14. Follow the [upgrade from 0.41.0](#upgrading-from-0410)
+with these changes. Skip migration 0022, which is already installed. Download and
+apply 0023 and 0024 and grant the runtime role access to the cleanup table. Check
+that the state version is 15 before starting the new broker. Migration 0023 waits
+five seconds. A failed transaction leaves version 14 in place. To roll back after
+the migration commits, restore the stopped backup before starting 0.42.0.
+
 ## Upgrading from 0.41.0
 
-**0.42.0 needs [migration 0022](postgres.md#migration-0022), applied while the broker is
-stopped.** Without it the new broker does not start, and says so. It deletes nothing, and changes the state
-version from 13 to 14. **0.41.0 and 0.40.0 then refuse the database**, so the way back is the backup that you
-make in step 1. From 0.40.0, which has the same state version as 0.41.0, [review the launcher
+**Stop the broker before applying [migration 0022](postgres.md#migration-0022) and migration 0023.**
+They raise the state version from 13 to 15 without deleting data. Migration 0024 updates the Connect
+catalog where present. **0.42.0, 0.41.0 and 0.40.0 then refuse the database**, so the way back is the backup that you
+make before. From 0.40.0, which has the same state version as 0.41.0, [review the launcher
 permissions](#upgrading-from-0400) and follow these steps. From 0.37.0 to 0.39.0, follow the steps for your
-version below first, then these. Or do it in one stop: apply 0022 after 0021, before you start the new broker.
+version below first, then these. To combine the upgrades, apply 0022 through 0024 after 0021 and grant
+the service role access to the new table before starting the broker.
 From 0.36.0 or earlier, follow the steps for your version below instead: they apply this migration too.
 
 Let running `warden launch` commands and the calls of your trusted apps end first: an operation in progress is
@@ -32,24 +42,29 @@ Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, wi
 functions, up to its list of migrations, which you do not need. There, `broker_identity` must show `13|`
 instead of `2|`, and read the version that you run for 0.36.0. [Verify the new image](verifying-releases.md) and
 pull it, or with systemd [install the new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old
-one without moving the link. Get the migration at the tag of 0.42.0, before you stop anything:
+one without moving the link. Get the migrations at the new release tag, before you stop anything:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.42.0/crates/broker/postgres/0022_launcher_rules.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0022_launcher_rules.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0023_cloudflare_tokens.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0024_cloudflare_catalog.sql"
 ```
 
 **1. Stop the broker, check the log and back up**, as in steps 1 and 2 of [Upgrading from
 0.36.0](#upgrading-from-0360). Go on only after `the backup is complete`.
 
-**2. Apply the migration**, once, as the schema owner. The service role needs no new grant:
+**2. Apply all three in order as schema owner.** If the Connect catalog has a separate owner, have that
+owner apply 0024 separately and omit its file from the state transaction.
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 --single-transaction \
-  -c "SET search_path TO $schema" -f 0022_launcher_rules.sql
+  -c "SET search_path TO $schema" -f 0022_launcher_rules.sql \
+  -f 0023_cloudflare_tokens.sql -f 0024_cloudflare_catalog.sql \
+  -c "GRANT SELECT, INSERT, UPDATE, DELETE ON cloudflare_tokens TO \"$runtime\""
 ```
 
-*Check:* it ends with `DO`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints `14`. The
-migration first waits 5 seconds, so that a broker that just lost its connection has ended.
+*Check:* it ends with `GRANT`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints `15`. The
+two state migrations each wait 5 seconds so a broker that just lost its connection has ended.
 
 *If it fails:* it is applied whole or not at all, also when it is interrupted, so nothing has changed while the
 version is `13`. Do what the error says and run it again, or start the release that you ran again:
@@ -59,9 +74,9 @@ version is `13`. Do what the error says and run it again, or start the release t
 - `canceling statement due to lock timeout`: another session uses a table. Close that session.
 - `put the state schema … first`: `schema` is not set, or not to this installation's.
 - `lacks migration 0021`: this is a database of 0.39.0 or earlier. Follow the steps for that version first.
-- `already applied`: go on with step 3.
+- `already applied`: check the state version and service grants before going on with step 3.
 
-**3. Pin 0.42.0**, and for Nomad set `image` to it in your shell too, or with systemd [move the
+**3. Pin the new release**, and for Nomad set `image` to it in your shell too, or with systemd [move the
 link](deployment-systemd.md#9-upgrades-and-rollback). **Start it with traffic closed**, then check it as in step 5
 of [Upgrading from 0.36.0](#upgrading-from-0360) before you open traffic. Change no other setting. Upgrade the
 CLIs after the broker.
@@ -443,7 +458,7 @@ settings_back() { cp -a "$job" "$job.new" && cp -a "$backup/job" "$job"; }
 
 [Verify the new image](verifying-releases.md) and pull it. With systemd, [install the new
 binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link.
-Get the thirteen migrations at the tag of the new release:
+Get the fifteen migrations at the tag of the new release:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0010_one_approval_path.sql"
@@ -459,6 +474,8 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0020_launch_calls.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0021_launch_call_uses.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0022_launcher_rules.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0023_cloudflare_tokens.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0024_cloudflare_catalog.sql"
 ```
 
 **1. Stop, and check the log.** Close traffic. Turn off whatever starts the broker again or runs
@@ -500,18 +517,20 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -f 0016_approver_devices.sql -f 0017_approvals_by_device.sql \
   -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql -f 0020_launch_calls.sql \
   -f 0021_launch_call_uses.sql -f 0022_launcher_rules.sql \
+  -f 0023_cloudflare_tokens.sql -f 0024_cloudflare_catalog.sql \
   -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\"" \
-  -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\""
+  -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\"" \
+  -c "GRANT SELECT, INSERT, UPDATE, DELETE ON cloudflare_tokens TO \"$runtime\""
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-*Check:* the first command prints `DO` thirteen times and ends with `GRANT`, and the second prints `14`. Each
-migration but 0013 waits 5 seconds, so that a broker that just lost its connection has ended. 0010 then
+*Check:* the first command prints `DO` fifteen times and ends with `GRANT`, and the second prints `15`. Each
+migration except 0013 and 0024 waits 5 seconds, so that a broker that just lost its connection has ended. 0010 then
 locks the table `requests`, for under 2 seconds with 100,000 requests and the 5 seconds that 0011, 0012,
 0014, 0015, 0016, 0017, 0018, 0019, 0020, 0021 and 0022 each wait. 0020 also [writes that table
 again](postgres.md#migration-0020).
 
-*If it fails:* all thirteen are applied, or none is, so while the second command prints `2`, nothing has
+*If it fails:* all fifteen are applied, or none is, so while the second command prints `2`, nothing has
 changed. Do what the error says and run it again, or start 0.36.0 again:
 
 - `a broker … is running`: it has not stopped yet, or something started it again.
@@ -780,7 +799,7 @@ the network, also export the [TLS settings](postgres.md#isolation-and-provisioni
 
 [Verify the new image](verifying-releases.md) and pull it. With systemd,
 [install the new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one
-without moving the link. Get the fourteen migrations at the tag of the new release:
+without moving the link. Get the sixteen migrations at the tag of the new release:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0008_audit_entries.sql"
@@ -798,6 +817,8 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0020_launch_calls.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0021_launch_call_uses.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0022_launcher_rules.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0023_cloudflare_tokens.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0024_cloudflare_catalog.sql"
 ```
 
 **1. Stop, and check the old log.** Close traffic. Stop the broker and everything that
@@ -940,12 +961,14 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction -c "SET search_path TO $schema" 
   -f 0016_approver_devices.sql -f 0017_approvals_by_device.sql \
   -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql -f 0020_launch_calls.sql \
   -f 0021_launch_call_uses.sql -f 0022_launcher_rules.sql \
+  -f 0023_cloudflare_tokens.sql -f 0024_cloudflare_catalog.sql \
   -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\"" \
-  -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\""
+  -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\"" \
+  -c "GRANT SELECT, INSERT, UPDATE, DELETE ON cloudflare_tokens TO \"$runtime\""
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-The second command must print `14`. All fourteen are applied, or none is: while it prints `1`,
+The second command must print `15`. All sixteen are applied, or none is: while it prints `1`,
 nothing has changed. Do what the error says and run them again.
 
 From here on, the database refuses the old release: see [Going back](#going-back-to-0350).

@@ -19,8 +19,10 @@ use crate::request::default_window;
 use crate::{EXIT_USAGE, Exit, http};
 
 mod calls;
+mod cloudflare;
 mod nomad;
 mod tailscale;
+pub(crate) use cloudflare::CloudflareNeed;
 
 pub(crate) use calls::{Launches, command as calls_command};
 pub(crate) use nomad::NomadNeed;

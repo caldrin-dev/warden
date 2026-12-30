@@ -113,6 +113,10 @@ async fn migration_0022_keeps_the_rules_of_agents() {
     assert_eq!(before.len(), 1);
 
     sqlx::raw_sql(LAUNCHER_RULES).execute(&pool).await.unwrap();
+    sqlx::raw_sql(super::CLOUDFLARE_TOKENS)
+        .execute(&pool)
+        .await
+        .unwrap();
     let after: Vec<String> = sqlx::query_scalar(rules).fetch_all(&pool).await.unwrap();
     assert_eq!(after, before);
     let of_agent: bool = sqlx::query_scalar(

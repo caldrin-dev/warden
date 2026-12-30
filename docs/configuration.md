@@ -1,5 +1,7 @@
 # Configuration reference
 
+The `warden:cloudflare` catalog entry binds one issuer per account. Doctor reports overdue child cleanup under `cloudflare.tokens`. See [Cloudflare](cloudflare.md).
+
 For a scheduler-managed standby, see [`warden-server serve --activation-file`](deployment.md#staging-a-replacement).
 Without that option a broker still refuses to start if another holds the database lock.
 

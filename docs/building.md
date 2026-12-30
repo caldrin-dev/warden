@@ -1,5 +1,7 @@
 # Building and dependencies
 
+The Cloudflare route catalog is checked in. Regenerate it from the pinned schema using `scripts/cloudflare-catalog.py`. Builds need no Cloudflare connection. See [Cloudflare](cloudflare.md).
+
 Install PostgreSQL 16 or later with `pg_config`, `initdb`, `pg_ctl` and
 `psql` from the same installation. Run broker tests with
 `bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked`.

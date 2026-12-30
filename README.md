@@ -19,6 +19,9 @@ use cases and how to start.
 
 <img src="docs/design/mockups/approve-iphone-light.png" alt="The approve page on a phone: the agent, the access with a read-only badge, the goal, the fingerprint, the grant window and the Approve and Deny buttons" width="320">
 
+For [Cloudflare](docs/cloudflare.md), run enrolled Wrangler, cf and HTTP clients through
+`warden launch`. The broker mints and revokes a child token for each approved request.
+
 ## Try the demo
 
 A local demo shows the whole flow on one machine, with no Tailscale, 1Password,

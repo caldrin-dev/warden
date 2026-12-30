@@ -575,6 +575,13 @@ restoring an older backup, keep
 launches offline, retire old generations and reconcile uncertain writes
 against the upstream before authorizing further work.
 
+### Migrations 0023 and 0024
+
+0023 changes state version 14 to 15. The revocation queue stores target, account, operation,
+token ID and deadlines. The service role needs SELECT, INSERT, UPDATE and DELETE on that table.
+0024 allows the Cloudflare tag in the Connect catalog if one exists. Apply both after 0022
+as described in [Upgrading](upgrading.md#upgrading-from-0410).
+
 ## Trusted launchers
 
 This section is about the agents that use [`warden launch`](agent-usage.md#standalone-launcher), whose rows
@@ -607,7 +614,7 @@ without a trailing slash. For example, a repository can be `example/service`
 and its origin `https://cluster.example:4646`. The origin of a [Tailscale
 target](1password-items.md#tailscale-target) is `https://api.tailscale.com`. Use the same project ID
 and repository in the host launcher's checkout policy. A checkout that launches to several
-targets needs a row for each.
+targets needs a row for each. Use `https://api.cloudflare.com` for a [Cloudflare account](cloudflare.md).
 
 Policies start empty. To change a binding close the old launch, remove
 the old policy row and insert a fresh row. Never edit the revision,

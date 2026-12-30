@@ -1,5 +1,7 @@
 # 1Password item conventions
 
+Use a `warden:cloudflare` item with a concealed `credential` and a pinned `account`. Optional `zones` and `permissions` are policy fields. See [Cloudflare](cloudflare.md).
+
 This is the legacy input format for `warden-server stage-catalog`. The examples
 below describe the old vault layout for migrations. For new installations use
 [the PostgreSQL catalog](postgres.md). Keep only credential values in Connect.

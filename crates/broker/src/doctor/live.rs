@@ -221,6 +221,22 @@ impl Environment for Live {
         count_waiting_read_only(db).await
     }
 
+    async fn cloudflare_tokens(&self, db: &Deployment) -> Result<i64, String> {
+        let pool = match store::open_read_only(db).await {
+            Ok(pool) => pool,
+            Err(error) if store::is_missing(&error) => return Ok(0),
+            Err(_) => return Err("The broker database could not be opened.".into()),
+        };
+        let count = sqlx::query_scalar(
+            "SELECT count(*) FROM cloudflare_tokens WHERE expires_at - 120 <= extract(epoch FROM now())",
+        )
+        .fetch_one(&pool)
+        .await
+        .map_err(|_| "Cloudflare cleanup records could not be read.".into());
+        pool.close().await;
+        count
+    }
+
     async fn audit_log(&self, db: &Deployment) -> AuditLogProbe {
         audit_log::probe(db).await
     }

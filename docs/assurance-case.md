@@ -1,5 +1,7 @@
 # Security assurance case
 
+The Cloudflare broker tests exercise zone isolation, replay rejection and deferred revocation. These tests use a scripted HTTPS upstream and do not establish service compatibility. See [Cloudflare](cloudflare.md).
+
 **2026-12-25, the audit log in PostgreSQL.** R7 and "Audit before action" below
 follow it: a change that gives access is committed with its entries, and one that
 ends access does not wait for the log. The

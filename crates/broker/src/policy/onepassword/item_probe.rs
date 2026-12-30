@@ -22,6 +22,8 @@ pub struct ItemsProbe {
     pub nomad: usize,
     /// Valid Tailscale items.
     pub tailscale: usize,
+    /// Valid Cloudflare issuers.
+    pub cloudflare: usize,
     /// Valid AWS role items.
     pub aws_targets: usize,
     /// A unique, structurally valid AWS issuer was configured.
@@ -45,6 +47,7 @@ enum Kind {
     Aws,
     Nomad,
     Tailscale,
+    Cloudflare,
     Target,
     ApiSecret,
 }
@@ -55,6 +58,7 @@ impl Kind {
             Self::Aws => super::aws::TARGET,
             Self::Nomad => super::nomad::TAG,
             Self::Tailscale => super::tailscale::TAG,
+            Self::Cloudflare => super::cloudflare::TAG,
             Self::Target => TARGET_TAG,
             Self::ApiSecret => API_TAG,
         }
@@ -110,6 +114,9 @@ impl OnePasswordConnect {
             Err(e) => probe.unread.push(e.to_string()),
         }
         let none = super::nomad::Batch::default;
+        probe.cloudflare = self
+            .probe_kind(Kind::Cloudflare, &items, none(), &mut probe)
+            .await;
         probe.tailscale = self
             .probe_kind(Kind::Tailscale, &items, none(), &mut probe)
             .await;
@@ -188,6 +195,10 @@ impl OnePasswordConnect {
                 return self.read_aws_item(&name, id).await.map(drop);
             }
             Kind::Nomad => return nomad.take(id).map(drop),
+            Kind::Cloudflare => {
+                let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;
+                return self.read_cloudflare_item(&name, id).await.map(drop);
+            }
             Kind::Tailscale => {
                 let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;
                 return self.read_tailscale_item(&name, id).await.map(drop);

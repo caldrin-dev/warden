@@ -44,6 +44,8 @@ pub struct Register {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registered {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudflare_account: Option<String>,
     pub origin: String,
     pub end_before: i64,
     /// The tailnet that the calls go to, if the target is one. It is left out otherwise, and by

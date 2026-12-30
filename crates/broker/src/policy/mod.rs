@@ -30,6 +30,7 @@ pub enum ApiTransport {
     /// Owner-approved Nomad API scope with a fresh client token per call.
     NomadApi(Box<NomadTarget>),
 }
+pub mod cloudflare;
 pub mod onepassword;
 mod release_app;
 mod release_signing;
@@ -349,6 +350,11 @@ pub trait SecretBackend: Send + Sync + 'static {
     /// # Errors
     /// [`PolicyError::NotFound`], [`PolicyError::Invalid`] or [`PolicyError::Unavailable`].
     async fn tailscale(&self, name: &TargetName) -> Result<TailscaleTarget, PolicyError> {
+        Err(PolicyError::NotFound(name.to_string()))
+    }
+
+    /// Read the account and its private issuer, including the current catalog binding.
+    async fn cloudflare(&self, name: &TargetName) -> Result<cloudflare::Target, PolicyError> {
         Err(PolicyError::NotFound(name.to_string()))
     }
 

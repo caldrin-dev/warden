@@ -11,7 +11,8 @@ use warden_broker_proto::signing::Audience;
 use warden_broker_proto::{AgentName, Goal, Id, SecretName, SessionLabel, TargetName};
 
 use crate::needs::{
-    ApiNeed, GithubNeed, NomadNeed, ReleaseNeed, SigningNeed, SshNeed, TailscaleNeed,
+    ApiNeed, CloudflareNeed, GithubNeed, NomadNeed, ReleaseNeed, SigningNeed, SshNeed,
+    TailscaleNeed,
 };
 use crate::request::{AppNeed, SetArgs};
 use crate::request_context::RequestContext;
@@ -410,6 +411,16 @@ pub(crate) enum RequestKind {
     Nomad {
         #[command(flatten)]
         need: NomadNeed,
+        /// What the access is for, shown to the owner.
+        #[arg(long)]
+        goal: Goal,
+        #[command(flatten)]
+        context: RequestContext,
+    },
+    /// Approve a Cloudflare method and path for any query and body during the window.
+    Cloudflare {
+        #[command(flatten)]
+        need: CloudflareNeed,
         /// What the access is for, shown to the owner.
         #[arg(long)]
         goal: Goal,

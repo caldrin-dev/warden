@@ -21,6 +21,7 @@ mod broker;
 mod call;
 mod caller;
 mod lease;
+mod node;
 mod provider;
 mod supervisor;
 mod tls;
@@ -112,16 +113,34 @@ fn isolate() -> Result<()> {
     let tailnet = args.next().context("missing tailnet")?;
     let tailnet = tailnet.to_str().context("invalid tailnet")?;
     let tailnet = Some(tailnet).filter(|name| !name.is_empty());
+    let account = args.next().context("missing account argument")?;
+    let account = account.to_str().context("invalid account")?;
     let client = args.next().context("missing client")?;
-    let executable = Path::new(&client).canonicalize()?;
+    let entry = Path::new(&client).canonicalize()?;
+    let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
+    let mut profile = PROFILE.to_owned();
+    let runtime = if account.is_empty() {
+        None
+    } else {
+        node::runtime(&entry, &mut command, &mut profile)?
+    };
+    let executable = runtime.as_ref().unwrap_or(&entry);
     let mut binding = OsString::from("CLIENT=");
-    binding.push(&executable);
+    binding.push(executable);
     setsid()?;
     check_descriptors()?;
-    Err(std::process::Command::new("/usr/bin/sandbox-exec")
+    command
         .env_clear()
-        .envs(provider::environment(tailnet, port, &trust))
-        .current_dir("/")
+        .envs(if account.is_empty() {
+            provider::environment(tailnet, port, &trust)
+        } else {
+            provider::cloudflare(account, port, &trust)
+        })
+        .current_dir("/");
+    if runtime.is_some() {
+        node::build_directory(&entry, &mut command, &mut profile)?;
+    }
+    Err(command
         .arg("-D")
         .arg(binding)
         .arg("-D")
@@ -131,8 +150,9 @@ fn isolate() -> Result<()> {
         .arg("-D")
         .arg(format!("RELAY=localhost:{port}"))
         .arg("-p")
-        .arg(PROFILE)
+        .arg(profile)
         .arg(executable)
+        .args(runtime.as_ref().map(|_| &entry))
         .args(args)
         .exec()
         .into())
@@ -164,6 +184,7 @@ pub(super) struct Launch {
     listener: TcpListener,
     child: Child,
     tls: std::sync::Arc<tls::Endpoint>,
+    _workspace: Option<tempfile::TempDir>,
 }
 
 impl Launch {
@@ -171,7 +192,7 @@ impl Launch {
     /// without one.
     pub(super) async fn spawn(
         client: &Path,
-        (origin, tailnet): (&url::Url, Option<&str>),
+        (origin, tailnet, account): (&url::Url, Option<&str>, Option<&str>),
         input: &Path,
         stdin: Stdio,
         args: impl FnOnce(SocketAddr) -> Vec<String>,
@@ -179,6 +200,13 @@ impl Launch {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let local = listener.local_addr()?;
         let tls = tls::Endpoint::new(origin)?;
+        let mut command_line = args(local);
+        let staged = if account.is_some() {
+            node::stage(client, input, &mut command_line)?
+        } else {
+            None
+        };
+        let input = staged.as_ref().map_or(input, |(_, path)| path.as_path());
         let child = Command::new(std::env::current_exe()?)
             .env_clear()
             .env("WARDEN_LAUNCH_INPUT", input)
@@ -187,8 +215,9 @@ impl Launch {
             .arg(local.port().to_string())
             .arg(tls.certificate())
             .arg(tailnet.unwrap_or_default())
+            .arg(account.unwrap_or_default())
             .arg(client)
-            .args(args(local))
+            .args(command_line)
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -198,6 +227,7 @@ impl Launch {
             listener,
             child,
             tls: std::sync::Arc::new(tls),
+            _workspace: staged.map(|(dir, _)| dir),
         })
     }
 
@@ -355,7 +385,7 @@ async fn check_route(route: tls::Route) -> Result<()> {
         let origin = url::Url::parse("https://check.invalid/")?;
         let mut launch = Launch::spawn(
             Path::new("/usr/bin/curl"),
-            (&origin, None),
+            (&origin, None, None),
             Path::new("/dev/null"),
             Stdio::null(),
             |local| {

@@ -420,6 +420,11 @@ async fn run_request(set: SetArgs, kind: Option<RequestKind>) -> Result<()> {
             goal,
             context,
         } => request_permission(need.asked(Launches::here)?, goal, context).await,
+        RequestKind::Cloudflare {
+            need,
+            goal,
+            context,
+        } => request_permission(need.asked()?, goal, context).await,
         RequestKind::Tailscale {
             need,
             goal,

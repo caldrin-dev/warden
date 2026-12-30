@@ -386,6 +386,10 @@ async fn supervise(
         registration.tailnet.is_none() || !tool.interactive,
         "--stdin is for an exec session of Nomad, and this target is a tailnet"
     );
+    ensure!(
+        registration.cloudflare_account.is_none() || (deployment.is_none() && !tool.interactive),
+        "Cloudflare does not take Nomad deployment or exec flags"
+    );
     let origin = registration.origin.parse()?;
     let end = registration.end_before;
     let lease = end.saturating_sub(unix_now());
@@ -449,7 +453,11 @@ impl Session<'_> {
         } else {
             Stdio::null()
         };
-        let to = (&self.origin, self.broker.tailnet());
+        let to = (
+            &self.origin,
+            self.broker.tailnet(),
+            self.broker.cloudflare_account(),
+        );
         Launch::spawn(&self.tool.client, to, input, stdin, |_| argv).await
     }
 

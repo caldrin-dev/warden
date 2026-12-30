@@ -1,5 +1,7 @@
 # Threat model
 
+Treat the Cloudflare token issuer as account administration. The trusted Node installation is readable by the tool. Wrangler can fork and run bundled esbuild under the same sandbox. The supervisor still checks socket ownership against the original process. See [Cloudflare](cloudflare.md).
+
 [Deployment approvals](proxy-operation.md#approved-deployments) rely on
 the authenticated Nomad cluster for job indexes, evaluation IDs and
 allocation provenance. A dishonest cluster can misattribute a workload.

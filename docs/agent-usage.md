@@ -457,9 +457,10 @@ The launcher supplies the local `NOMAD_ADDR` and proxy settings, or for a tailne
 Tailscale](#tailscales-api).
 It disables Nomad UI hints to avoid an extra agent lookup. Each
 ordinary invocation receives a fresh session, generation and public CA certificate.
-It cannot fork, read the host profile, or contact other services.
+It cannot read the host profile or contact other services. For [Cloudflare](cloudflare.md),
+the dedicated Wrangler runtime also permits forks and execution of its bundled esbuild.
 
-**The tool has to be one program that does all of its work itself**, such as the stock Nomad CLI, or the
+**Other tools must do their work in one program**, such as the stock Nomad CLI, or the
 `curl` and `perl` of macOS. The sandbox lets it start no other program, and read only the libraries of macOS, its own file, the
 certificate and the file of `--input`. It can write no file, not even `/dev/null`, so `curl -o` ends with
 exit status 23: leave the output on standard output, and redirect it from your shell. These fail, for Nomad as

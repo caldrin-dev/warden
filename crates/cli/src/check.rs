@@ -48,6 +48,8 @@ enum Kind {
     Release(ReleaseNeed),
     /// Calls to Nomad through `warden launch`.
     Nomad(NomadNeed),
+    /// Cloudflare API calls through `warden launch`.
+    Cloudflare(crate::needs::CloudflareNeed),
     /// Calls to Tailscale through `warden launch`.
     Tailscale(TailscaleNeed),
 }
@@ -64,6 +66,7 @@ impl Kind {
             Self::Github(need) => need.asked()?,
             Self::Release(need) => need.asked(),
             Self::Nomad(need) => need.asked(Launches::here)?,
+            Self::Cloudflare(need) => need.asked()?,
             Self::Tailscale(need) => need.asked(Launches::here, offered_tailnets).await?,
         })
     }

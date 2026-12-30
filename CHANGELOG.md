@@ -6,8 +6,14 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**Schedule a stopped upgrade.** [Upgrading from 0.42.0](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0420)
+requires a backup and migrations 0023 and 0024. The new broker needs state version 15.
+Earlier releases refuse that database. Rolling back requires restoring the backup.
+
 ### Added
 
+- [Cloudflare](docs/cloudflare.md) support for standalone launches, including account and zone
+  permissions, short-lived child tokens, recovery of outstanding revocations and R2 object signing.
 - An approver device can [save a rule for a launcher's calls with its
   approval](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#saving-a-rule-with-an-approval) of one
   of them, for this session, this repository or this project, and never for all sessions. The rule has no end

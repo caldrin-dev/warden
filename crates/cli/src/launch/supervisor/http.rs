@@ -24,7 +24,7 @@ use super::{Generation, Step};
 use crate::launch::broker::{Refused, Use, stream};
 use crate::launch::call::Call;
 use crate::launch::caller::{Caller, Gone};
-use crate::launch::provider::{PLACEHOLDER, Rules};
+use crate::launch::provider::{Auth, PLACEHOLDER, Rules};
 use tokio::process::ChildStdin;
 use tokio::sync::oneshot;
 #[cfg(test)]
@@ -106,7 +106,7 @@ fn kept(headers: &HeaderMap, ws: bool, rules: &Rules) -> Result<Vec<(String, Str
                 ensure!(is_taken, "unsupported compression preference");
             }
             // It is worth nothing where the call goes, and the broker adds its own.
-            "authorization" if rules.has_placeholder => {}
+            "authorization" if rules.auth != Auth::None => {}
             "connection"
                 if value.as_bytes().eq_ignore_ascii_case(b"close")
                     || value.as_bytes().eq_ignore_ascii_case(b"keep-alive") => {}
@@ -136,7 +136,16 @@ async fn capture(
     rules: &Rules,
 ) -> Result<launch::Request> {
     let path = target(&req, expected)?;
-    let headers = kept(req.headers(), ws, rules)?;
+    let mut headers = kept(req.headers(), ws, rules)?;
+    if path.starts_with("/r2-s3/") && rules.auth == Auth::Cloudflare {
+        // The broker signs its own request. Never carry a client signature forward.
+        headers.retain(|(name, _)| {
+            !matches!(
+                name.as_str(),
+                "x-amz-date" | "x-amz-content-sha256" | "amz-sdk-invocation-id" | "amz-sdk-request"
+            )
+        });
+    }
     let mut path_and_query = path.to_owned();
     if ws {
         ensure!(
@@ -335,7 +344,7 @@ async fn explained(
 /// What the server may read as another path is the owner's to decide on, as any call.
 fn asks_token(req: &Request<Incoming>, expected: &str, rules: &Rules) -> Result<bool> {
     target(req, expected)?;
-    Ok(rules.has_placeholder
+    Ok(rules.auth == Auth::Tailscale
         && req.method() == hyper::Method::POST
         && tailscale::is_token(req.uri().path()))
 }
