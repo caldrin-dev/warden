@@ -259,9 +259,9 @@ async fn set_grants(
 }
 
 /// Every object of warden's, the database and the schema `public` where `role` can still do
-/// more than it was just granted: PUBLIC has a right on it, another than its owner granted
-/// `role` one, or `role` owns it. A `REVOKE` by the owner leaves what another role granted,
-/// and only warns.
+/// more than it was just granted: PUBLIC has a right on it, another role than the one that
+/// runs this granted `role` one, or `role` owns it. The `REVOKE` of who runs this leaves what
+/// another role granted, the object's owner too, and only warns.
 const BEYOND_GRANTS: &str = "WITH places(name, owner, acl) AS (
     SELECT format('the schema %I', nspname), nspowner, nspacl FROM pg_catalog.pg_namespace
         WHERE nspname = ANY($1) OR nspname = 'public'
@@ -285,7 +285,8 @@ const BEYOND_GRANTS: &str = "WITH places(name, owner, acl) AS (
 )
 SELECT DISTINCT p.name FROM places p JOIN pg_catalog.pg_roles r ON r.rolname = $2
 WHERE p.owner = r.oid OR EXISTS (SELECT FROM aclexplode(p.acl) a
-    WHERE a.grantee = 0 OR a.grantee = r.oid AND a.grantor <> p.owner)
+    WHERE a.grantee = 0 OR a.grantee = r.oid AND a.grantor <>
+        (SELECT c.oid FROM pg_catalog.pg_roles c WHERE c.rolname = current_user))
 ORDER BY p.name";
 
 /// That `role` can do nothing on warden's objects that the grants of [`set_grants`] do not say.
@@ -293,14 +294,41 @@ async fn check_rights(conn: &mut PgConnection, schemas: &[&str], role: &RoleName
     let beyond: Vec<String> = sqlx::query_scalar(BEYOND_GRANTS)
         .bind(schemas)
         .bind(&role.0)
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await?;
     ensure!(
         beyond.is_empty(),
         "nothing was changed, as the role {role} could still do more than the service may on: \
-         {}. It owns that, or another role than the owner granted it, to the role or to PUBLIC. \
-         Take that back as who granted it, then run this again",
+         {}. It owns that, or another role than the one that runs this granted it, to the role \
+         or to PUBLIC. Take that back as who granted it, then run this again",
         beyond.join(", ")
+    );
+    check_audit_log(conn, schemas[0], role).await
+}
+
+/// The audit log, and what an earlier `audit accept` kept of it, where `role` has a right to
+/// change or remove entries, or to add a trigger.
+const AUDIT_LOG_CHANGEABLE: &str = "SELECT format('%I.%I', n.nspname, c.relname)
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_catalog.pg_roles r ON r.rolname = $2
+WHERE n.nspname = $1 AND c.relkind = 'r'
+    AND (c.relname = 'audit_entries' OR c.relname LIKE 'audit\\_entries\\_archive\\_%')
+    AND (has_table_privilege(r.oid, c.oid, 'UPDATE, DELETE, TRUNCATE, TRIGGER')
+        OR has_any_column_privilege(r.oid, c.oid, 'UPDATE'))
+ORDER BY 1";
+
+/// Ask the server what `role` can do on the audit log, whatever gave it the right.
+async fn check_audit_log(conn: &mut PgConnection, schema: &str, role: &RoleName) -> Result<()> {
+    let changeable: Vec<String> = sqlx::query_scalar(AUDIT_LOG_CHANGEABLE)
+        .bind(schema)
+        .bind(&role.0)
+        .fetch_all(conn)
+        .await?;
+    ensure!(
+        changeable.is_empty(),
+        "nothing was changed, as the role {role} could still change or remove what is in the \
+         audit log: {}. Take that right back as who gave it, then run this again",
+        changeable.join(", ")
     );
     Ok(())
 }

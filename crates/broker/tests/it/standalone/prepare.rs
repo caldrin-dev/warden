@@ -413,6 +413,44 @@ async fn a_right_that_cannot_be_taken_back_is_refused() {
     }
 }
 
+/// Where another role owns a table and the database's owner holds a right on it, that owner's
+/// `REVOKE` only warns, and what the table's owner granted stays.
+#[tokio::test]
+async fn a_right_on_a_table_of_another_role_is_refused() {
+    for table in ["audit_entries", "broker_identity"] {
+        let database = OwnDatabase::new().await;
+        let role = database.service_role().await;
+        let owner = database.service_role().await.to_string();
+        let other = database.service_role().await;
+        let name: String = sqlx::query_scalar("SELECT current_database()::text")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        run_sql(&database, format!("ALTER DATABASE {name} OWNER TO {owner}")).await;
+        let service = role.to_string();
+        let args = ["standalone", "prepare-database", "--service-role", &service];
+        let output = database.run_as(&owner, &args);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let state = found(&database, &role).await.schema().to_owned();
+        run_sql(
+            &database,
+            format!(
+                "ALTER TABLE {state}.{table} OWNER TO {other};
+                 GRANT SELECT ON {state}.{table} TO {owner};
+                 GRANT UPDATE, DELETE ON {state}.{table} TO {role};"
+            ),
+        )
+        .await;
+        let before = snapshot(&database.pool).await;
+
+        let output = database.run_as(&owner, &args);
+        assert_eq!(output.status.code(), Some(1), "{table}: {output:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains(table), "{table}: {said}");
+        assert_eq!(snapshot(&database.pool).await, before, "{table}");
+    }
+}
+
 #[tokio::test]
 async fn only_the_owner_of_the_database_prepares_it() {
     let database = OwnDatabase::new().await;
