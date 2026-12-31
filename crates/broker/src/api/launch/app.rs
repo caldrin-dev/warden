@@ -12,11 +12,11 @@ use warden_broker_proto::operation::Principal;
 use warden_broker_proto::{AppName, AppRole, Id};
 
 use super::auth::{
-    AnyLaunch, AppLaunch, Confirmed, PREFIX, not_enrolled, not_now, unavailable, usable_now,
+    AnyLaunch, AppLaunch, new_credential, not_enrolled, not_now, unavailable, usable_now,
 };
 use super::{LEASE, lease_end};
 use crate::AppState;
-use crate::agents::{TokenError, key_hash, random_token};
+use crate::agents::key_hash;
 use crate::api::coded::{CodedJson, Nothing, Refused, invalid};
 use crate::audit::{self, AuditEvent};
 use crate::identity::{AuthRejection, Launcher, TrustedApp, WithRole, is_held};
@@ -211,12 +211,7 @@ pub(super) async fn register(
 ) -> Result<Json<LaunchRegistered>, Refused> {
     asked.check_new().map_err(|e| invalid(e.to_string()))?;
     let (enrolled, found) = reachable(&state, &lookups, &app, &asked).await?;
-    let credential = random_token(PREFIX).map_err(|e| {
-        unavailable(RequestError::Internal(match e {
-            TokenError::Random(_) => "the system gave no randomness for a launch",
-            TokenError::Encoding(_) => "the credential of a launch could not be encoded",
-        }))
-    })?;
+    let credential = new_credential().map_err(unavailable)?;
     let mut tx = begin_recorded(&state.audit, &state.pool, &[])
         .await
         .map_err(unavailable)?;
@@ -254,7 +249,7 @@ pub(super) async fn register(
 
 /// The answer to a renewal at `now` of a lease that ends at `end_before`, if that was renewed or
 /// registered just now. A lease that ends later than a new one would is of a clock that ran ahead.
-fn as_it_is(end_before: i64, now: i64) -> Option<Json<Renewed>> {
+pub(super) fn as_it_is(end_before: i64, now: i64) -> Option<Json<Renewed>> {
     lease_end(now)
         .is_some_and(|new| new.abs_diff(end_before) < RENEWED_JUST_NOW)
         .then_some(Json(Renewed { end_before }))
@@ -262,7 +257,7 @@ fn as_it_is(end_before: i64, now: i64) -> Option<Json<Renewed>> {
 
 /// `POST /v1/launch/renew`, by the credential: the lease goes on from now. Within
 /// [`RENEWED_JUST_NOW`] of the last time it stays as it is, without the write lock or an entry.
-pub(in crate::api) async fn renew(
+pub(super) async fn renew(
     State(state): State<AppState>,
     launch: AppLaunch,
     CodedJson(Nothing {}): CodedJson<Nothing>,
@@ -276,7 +271,13 @@ pub(in crate::api) async fn renew(
         return Ok(answer);
     }
     let end_before = lease_from(confirmed.now())?;
-    let change = extend(&mut confirmed, end_before).await?;
+    let (who, generation) = {
+        let launch = confirmed.launch();
+        (launch.principal(), launch.generation().clone())
+    };
+    let change = extend(confirmed.tx(), who, generation, end_before)
+        .await
+        .map_err(unavailable)?;
     confirmed
         .commit(&state, vec![change])
         .await
@@ -284,10 +285,14 @@ pub(in crate::api) async fn renew(
     Ok(Json(Renewed { end_before }))
 }
 
-/// Have the lease of the launch end at `end_before`. Returns the entry to commit with it.
-async fn extend(confirmed: &mut Confirmed, end_before: i64) -> Result<AuditEvent, Refused> {
-    let who = confirmed.launch().principal();
-    let generation = confirmed.launch().generation().clone();
+/// Have the lease of `who`'s launch `generation`, which is live in `tx`, end at `end_before`. Returns
+/// the entry to commit with it.
+pub(super) async fn extend(
+    tx: &mut WriteTx,
+    who: Principal,
+    generation: Id,
+    end_before: i64,
+) -> Result<AuditEvent, sqlx::Error> {
     sqlx::query(
         "UPDATE proxy_launches SET end_before = $3, confirmed_before = $3
          WHERE principal = $1 AND generation = $2",
@@ -295,9 +300,8 @@ async fn extend(confirmed: &mut Confirmed, end_before: i64) -> Result<AuditEvent
     .bind(principal(&who))
     .bind(generation.as_str())
     .bind(end_before)
-    .execute(&mut **confirmed.tx())
-    .await
-    .map_err(unavailable)?;
+    .execute(&mut **tx)
+    .await?;
     Ok(AuditEvent::LaunchRenewed(audit::LaunchRenewed {
         principal: who,
         generation,

@@ -6,7 +6,9 @@ use warden_broker::agents;
 use warden_broker_proto::AgentName;
 
 const LOGIN: &str = "WardenDevice workstation";
-const CAP: &str = r#"{"github.com/pecheriere/warden/device":[{"agent":"workstation"}]}"#;
+/// The header in which Serve says what the peer may be, and that of this device.
+pub(super) const CAPABILITY: &str = "tailscale-app-capabilities";
+pub(super) const CAP: &str = r#"{"github.com/pecheriere/warden/device":[{"agent":"workstation"}]}"#;
 
 fn call(action: &str) -> http::request::Builder {
     Request::post(format!("/v1/launch/{action}")).header("Content-Type", "application/json")

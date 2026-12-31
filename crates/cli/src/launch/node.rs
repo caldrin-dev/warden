@@ -48,9 +48,12 @@ pub(super) fn stage(
         .path()
         .join(input.file_name().context("missing Worker file")?);
     let mut output = File::create_new(&staged)?;
-    let limit = u64::try_from(warden_broker_proto::cloudflare::MAX_UPLOAD)?;
+    let limit = 64 * 1024 * 1024_u64;
     let size = std::io::copy(&mut file.take(limit + 1), &mut output)?;
-    ensure!(size <= limit, "Worker input exceeds the launch body limit");
+    ensure!(
+        size <= limit,
+        "Worker input exceeds the 64 MiB project limit"
+    );
     let mut found = false;
     for arg in args {
         let path = Path::new(arg);

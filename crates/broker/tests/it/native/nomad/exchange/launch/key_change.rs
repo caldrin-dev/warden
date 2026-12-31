@@ -20,7 +20,7 @@ use super::{request, token};
 const CAUSE: &str = "agent key changed";
 
 /// Make `key` the key of the launcher's agent, as `warden-server agent set-key` does.
-async fn set_key(f: &Fixture, key: &PrivateKey) {
+pub(super) async fn set_key(f: &Fixture, key: &PrivateKey) {
     let public = AgentPublicKey::parse(&key.public_key().to_openssh().unwrap()).unwrap();
     let state = f.broker.state();
     let agent = "launcher".parse().unwrap();

@@ -2,17 +2,18 @@
 //! bytes in base64url. Warden gave it to the app once and keeps only its SHA-256.
 
 use axum::extract::FromRequestParts;
-use axum::http::StatusCode;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode, Uri};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use secrecy::SecretString;
 use sqlx::Row as _;
 use warden_broker_proto::operation::Principal;
 use warden_broker_proto::{AppName, Id, SessionLabel};
 
 use crate::AppState;
-use crate::agents::key_hash;
+use crate::agents::{TokenError, key_hash, random_token};
 use crate::api::coded::Refused;
 use crate::audit::{AuditError, AuditEvent};
 use crate::launcher::enrolment;
@@ -27,7 +28,17 @@ use crate::signed::has_signing_headers;
 pub(super) const SCHEME: &str = "WardenLaunch";
 
 /// What every credential of a launch starts with.
-pub(super) const PREFIX: &str = "wdl_";
+const PREFIX: &str = "wdl_";
+
+/// The credential of a new launch, of an app or an agent.
+pub(super) fn new_credential() -> Result<SecretString, RequestError> {
+    random_token(PREFIX).map_err(|e| {
+        RequestError::Internal(match e {
+            TokenError::Random(_) => "the system gave no randomness for a launch",
+            TokenError::Encoding(_) => "the credential of a launch could not be encoded",
+        })
+    })
+}
 
 /// Extractor: the launch whose credential came as `Authorization: WardenLaunch wdl_…`. Its lease
 /// goes on, it was not closed, its app holds the role `launcher`, and its project is enrolled. All
@@ -252,7 +263,7 @@ async fn is_ended(tx: &mut WriteTx, launch: &AnyLaunch, now: i64) -> Result<bool
     .map_err(unavailable)
 }
 
-fn unauthorized() -> Refused {
+pub(super) fn unauthorized() -> Refused {
     let why = "unauthorized".to_owned();
     Refused::Coded(StatusCode::UNAUTHORIZED, "unauthorized", why)
 }
@@ -286,13 +297,18 @@ pub(super) fn usable_now(state: &AppState) -> Result<i64, Refused> {
     state.clock.usable_now().ok_or_else(not_now)
 }
 
-/// The hash of the one credential that `parts` have, if they have nothing else that says who
-/// calls, and no query.
+/// As [`credential_hash`].
 fn shown(parts: &Parts) -> Option<String> {
-    if parts.uri.query().is_some() || has_signing_headers(&parts.headers) {
+    credential_hash(&parts.uri, &parts.headers)
+}
+
+/// The hash of the one credential that a request to `uri` with `headers` has, if it has nothing
+/// else that says who calls, and no query.
+pub(super) fn credential_hash(uri: &Uri, headers: &HeaderMap) -> Option<String> {
+    if uri.query().is_some() || has_signing_headers(headers) {
         return None;
     }
-    let mut values = parts.headers.get_all(AUTHORIZATION).iter();
+    let mut values = headers.get_all(AUTHORIZATION).iter();
     let value = values.next().filter(|_| values.next().is_none())?;
     let value = value.to_str().ok()?;
     let credential = value.strip_prefix(SCHEME)?.strip_prefix(' ')?;

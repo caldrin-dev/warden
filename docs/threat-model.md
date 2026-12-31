@@ -1,5 +1,12 @@
 # Threat model
 
+Cloudflare uploads over 5 MiB disclose size and digests for approval. A digest
+does not identify what code does. Trust the source or compare a known digest.
+The launcher stores ciphertext in an anonymous file with a fresh local key
+and authenticates the position of every block. The broker verifies the approved
+block digests before forwarding. An upstream can observe an approved prefix
+even if a later block fails or the connection breaks.
+
 Selecting a Wrangler project shares every visible file in that directory with the tool.
 Keep secrets outside it. Warden skips hidden entries and rejects links, bounds the copy,
 and grants write access only to the private staging directory. Build outputs there are discarded.
@@ -655,6 +662,34 @@ The lease conveys no authority to approve a provider operation. A launcher renew
 as its tool runs, so a launch has no fixed end. An operation is sent only while the lease is
 live: when renewals stop, everything the launch asked for ends within 15 minutes.
 
+From launch protocol 3 on, an agent's launch is called with [a credential of its
+own](agent-protocol.md#the-credential-of-an-agents-launch). Whoever holds it acts as that launch and as nothing else: they
+ask for calls under its policy, which the owner or a rule decides as before, send the approved ones, and renew
+the lease for as long as the policy, the agent's enrolment and its key stay as they were. They cannot register a launch,
+call another one of the same agent, or use a grant. Unlike a signature, the credential is not bound to one request, so one
+that leaks can be used again until the launch is closed: only the launcher holds it, in memory, outside the tool's sandbox.
+Warden stores only its SHA-256, with the fingerprint of the key that registered the launch, and never logs, audits or shows
+the credential or that hash. An agent's own
+signature cannot make a call for such a launch, so the key can stay where the registration is signed. It can only close
+the launch, which ends access, for a launcher that never got the credential.
+
+The credential of a launch that a [trusted device](trusted-devices.md) registered works from that device only: each call
+also needs the capability that Serve sets, as the registration did. Only closing the launch and giving up one of its calls
+take the credential alone, as they end access. A stream that runs is not cut when the capability goes: with every launch
+protocol, that is checked when a stream is opened.
+
+**A launch can be renewed without end**, so whoever copied its credential can keep it alive after the launcher is gone. No
+page and no command of the owner ends one launch by itself. What ends it:
+
+- Its launcher closes it, or does not renew it. Warden then ends it for good within a sweep, also if nobody calls it.
+- The operator [removes its policy row](postgres.md#trusted-launchers). That ends every launch of the agent for that
+  project, repository and target, and nothing else. A new row does not bring them back.
+- `warden-server agent revoke` ends all that the agent has.
+- For an agent with a signing key, `warden-server agent set-key` closes each launch with a credential that the earlier key
+  registered, for good, also if the agent gets that key back. A device has no key to replace.
+- For a device, removing its capability in the tailnet policy stops the calls, but closes nothing: with the capability
+  back, a launch whose lease still goes on works again.
+
 A [launcher stream](agent-protocol.md#launcher-streams) requires an
 empty authenticated GET bound to the exact opening message. Each upgraded
 socket retains a listener slot and a per-agent wait slot, including
@@ -1158,14 +1193,19 @@ the changes it records, so a change and its entries are committed together.
   listener reached without Serve.
 - Agent endpoints also require the agent to authenticate, in one of three ways.
     A request with any `Warden-*` header is authenticated by its signature or
-    refused; it is never treated as a bearer request.
+    refused; it is never treated as a bearer request. The calls of a launch are
+    the exception: from launch protocol 3 on they show [the credential of that
+    launch](agent-protocol.md#the-credential-of-an-agents-launch), which the agent
+    got by authenticating in the first or second way, and which opens no other route.
     - **Trusted devices** rely entirely on Serve to replace peer capability
         headers. The explicit Authorization scheme selects the enrolled name.
         It has no secrecy or replay protection. A direct listener connection,
         a compromised proxy or tailnet administrator, or any process on a peer
         with that capability can impersonate the device. Keep the listener
         isolated. Never assign a shared source. Removing a capability prevents
-        further requests once policy propagates. Revoke the agent to end grants.
+        further requests once policy propagates, those with the credential of a launch
+        included, but for closing the launch and giving up its calls. It cuts no stream
+        that runs. Revoke the agent to end grants, launches and streams.
         The broker operator can enable repeated exact GETs independently of
         passkeys. Changes in account rights behind a named secret can expand
         what the same URL returns. Each grant has its own usage limit. See

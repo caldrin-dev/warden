@@ -1,10 +1,14 @@
 //! The agent can name a registered launch and propose application bytes.
 //! Only the broker selects effect, audience, TTL, destination and disclosure.
 use super::{
-    AppState, Error, Failure, Identity, Launcher, Ledger, Review, denied, failed, reviews::Full,
+    AppState, Error, Failure, Ledger, Review,
+    agent::{AnyCaller, Caller},
+    denied, failed,
+    reviews::Full,
     unavailable,
 };
 use crate::{
+    agents::DEVICE_IDENTITY_PREFIX,
     operation::{Status, nomad, principal},
     requests::{Admission, Place, RequestError, automatic::CallType, status_unless_approved},
 };
@@ -14,7 +18,6 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{Method, StatusCode};
-use sqlx::Row as _;
 use std::sync::{Arc, atomic::AtomicI64};
 use warden_broker_proto::{
     AgentName, Ended, Goal, Id, TargetName,
@@ -25,10 +28,14 @@ use warden_broker_proto::{
     release::RepoName,
 };
 mod bytes;
+mod current;
 mod provider;
 mod streaming;
+mod upload;
+pub(in crate::api) use upload::stream_upload;
 mod workflow;
 use bytes::Bytes;
+pub(super) use current::{current, current_at};
 use provider::Policy;
 pub(super) use provider::tailnet_name;
 pub(in crate::api) use streaming::stream;
@@ -47,6 +54,8 @@ pub(super) struct Launch {
     pub(super) origin: String,
     pub(super) revision: i64,
     protocol: i64,
+    /// Whether its calls show a credential of its own, and none is signed.
+    pub(super) has_credential: bool,
 }
 
 /// The times of a new operation.
@@ -106,11 +115,12 @@ impl Launch {
             origin: "https://cluster.example:4646".to_owned(),
             revision: 0,
             protocol: 2,
+            has_credential: false,
         }
     }
 
     pub(super) fn device_wide(&self) -> bool {
-        self.fingerprint.starts_with("device:")
+        self.fingerprint.starts_with(DEVICE_IDENTITY_PREFIX)
     }
 
     async fn proposal_destination(
@@ -136,81 +146,41 @@ impl Launch {
     }
 }
 
-/// The live launch `generation` of `agent`, and when its lease ends.
-pub(super) async fn current(
-    state: &AppState,
-    agent: &AgentName,
-    fingerprint: &str,
-    generation: &Id,
-) -> Result<(Launch, i64), Failure> {
-    let row=sqlx::query(
-        "SELECT l.session_id,l.project,l.repository,l.target,l.goal,l.origin,l.revision,l.protocol,l.confirmed_before
-           FROM proxy_launches l
-           JOIN proxy_launcher_policy p ON (p.revision,p.agent,p.project,p.repository,p.target,p.origin)
-             = (l.revision,l.agent,l.project,l.repository,l.target,l.origin)
-           JOIN agent_identities a ON a.name=p.agent AND a.key_fingerprint=p.fingerprint
-          WHERE l.agent=$1 AND l.generation=$2 AND p.fingerprint=$3
-            AND a.auth_kind IN ('ssh-key','device') AND a.revoked_at IS NULL
-            AND l.started <= $4 AND l.confirmed_before > $4
-            AND NOT EXISTS (SELECT 1 FROM proxy_closed WHERE principal=$5 AND generation=$2)")
-        .bind(agent.as_str()).bind(generation.as_str()).bind(fingerprint)
-        .bind(state.clock.usable_now().ok_or_else(unavailable)?)
-        .bind(format!("agent:{agent}")).fetch_optional(&state.pool).await.map_err(|_|unavailable())?.ok_or_else(denied)?;
-    let field = |column: &str| row.try_get::<String, _>(column).map_err(|_| unavailable());
-    let target: TargetName = field("target")?.parse().map_err(|_| denied())?;
-    let origin = field("origin")?;
-    Ok((
-        Launch {
-            agent: agent.clone(),
-            fingerprint: fingerprint.to_owned(),
-            session: field("session_id")?.parse().map_err(|_| denied())?,
-            project: field("project")?.parse().map_err(|_| denied())?,
-            repository: field("repository")?.parse().map_err(|_| denied())?,
-            target,
-            goal: field("goal")?.parse().map_err(|_| denied())?,
-            origin,
-            revision: row.try_get("revision").map_err(|_| unavailable())?,
-            protocol: row.try_get("protocol").map_err(|_| unavailable())?,
-        },
-        row.try_get("confirmed_before").map_err(|_| unavailable())?,
-    ))
-}
-
-type Body<T> = Result<Json<T>, JsonRejection>;
+pub(super) type Body<T> = Result<Json<T>, JsonRejection>;
 
 pub(in crate::api) async fn create(
     State(state): State<AppState>,
-    Launcher(signer): Launcher,
+    caller: Caller,
     body: Body<Create>,
 ) -> Result<Json<Entry>, Failure> {
     let Json(Create {
         generation,
         request: raw,
     }) = body.map_err(|_| denied())?;
-    propose(&state, &signer, generation, raw, None, false).await
+    propose(&state, &caller, generation, raw, None, false).await
 }
 
 pub(in crate::api) async fn upload(
     State(state): State<AppState>,
-    Launcher(signer): Launcher,
+    caller: Caller,
     body: Body<Create>,
 ) -> Result<Json<Entry>, Failure> {
     let Json(Create {
         generation,
         request,
     }) = body.map_err(|_| denied())?;
-    propose(&state, &signer, generation, request, None, true).await
+    propose(&state, &caller, generation, request, None, true).await
 }
 
 pub(in crate::api) async fn deploy(
     State(state): State<AppState>,
-    Launcher(signer): Launcher,
+    caller: Caller,
     body: Body<launch::Deploy>,
 ) -> Result<Json<Entry>, Failure> {
     let Json(deploy) = body.map_err(|_| denied())?;
     propose(
         &state,
-        &signer,
+        &caller,
         deploy.generation.clone(),
         deploy.plan.clone(),
         Some(&deploy),
@@ -250,14 +220,13 @@ fn no_room(full: Full) -> Failure {
 
 async fn propose(
     state: &AppState,
-    signer: &Identity,
+    caller: &Caller,
     generation: Id,
     raw: launch::Request,
     deploy: Option<&launch::Deploy>,
     upload: bool,
 ) -> Result<Json<Entry>, Failure> {
-    let (launch, lease) =
-        current(state, signer.agent(), signer.key_fingerprint(), &generation).await?;
+    let (launch, lease) = caller.live(state, &generation).await?;
     let bytes = launch.decode(&raw, upload)?;
     let mut headers = vec![];
     let request = bytes.request(&mut headers);
@@ -269,7 +238,7 @@ async fn propose(
         .map(|d| Workflow::new(d, request, &launch, &mut policy, &mut details))
         .transpose()?;
     let reviews = &state.requests.reviews;
-    let parent = reviews.workflow(signer.agent(), &generation, issued);
+    let parent = reviews.workflow(caller.agent(), &generation, issued);
     let step = match &parent {
         Some(root) => reserve_step(root, &launch, request, &policy, workflow.is_some())?,
         None => None,
@@ -279,7 +248,7 @@ async fn propose(
         _ => launch.times(state, issued, lease),
     };
     let capacity = reviews
-        .reserve(signer.agent(), issued, line.len() + details.len())
+        .reserve(caller.agent(), issued, line.len() + details.len())
         .map_err(no_room)?;
     // Before the backend is read. A step of an approved deployment asks nobody.
     let admission = match &step {
@@ -306,7 +275,7 @@ async fn propose(
     };
     let scope = Scope {
         audience: state.audience.clone(),
-        principal: Principal::Agent(signer.agent().clone()),
+        principal: Principal::Agent(caller.agent().clone()),
         session: launch.session.clone(),
         project: launch.project.clone(),
         generation: generation.clone(),
@@ -475,13 +444,13 @@ async fn status_of(state: &AppState, op: &Operation) -> Result<launch::Status, F
 }
 
 /// End `op`, whether it waits for the owner or was approved.
-async fn withdraw(state: &AppState, signer: &Identity, op: &Operation) -> Result<(), Failure> {
+async fn withdraw(state: &AppState, caller: &Caller, op: &Operation) -> Result<(), Failure> {
     let look = "The status of the operation shows whether it was cancelled";
     let request = state.requests.operation_request(op).await;
     if let Some((id, status)) = request.map_err(|_| unavailable())?
         && status == "pending"
     {
-        match state.requests.cancel(signer.agent(), &id).await {
+        match state.requests.cancel(caller.agent(), &id).await {
             Ok(()) => return Ok(()),
             // Approved meanwhile, or ended, which the ledger does not have.
             Err(RequestError::AlreadyDecided) => {}
@@ -511,7 +480,7 @@ async fn abandoned(state: &AppState, op: &Operation) -> Result<(), Failure> {
 /// protocol 1 refuses an answer with a field it does not know.
 async fn ending_of(
     state: &AppState,
-    signer: &Identity,
+    caller: &Caller,
     op: &Operation,
     status: launch::Status,
 ) -> Result<Option<Ended>, Failure> {
@@ -530,7 +499,7 @@ async fn ending_of(
     let request = state.requests.operation_request(op).await;
     match request.map_err(|_| unavailable())? {
         Some((id, _)) if knows == Some(true) => {
-            let told = state.requests.ending_told(signer.agent(), &id).await;
+            let told = state.requests.ending_told(caller.agent(), &id).await;
             told.map_err(|_| unavailable())
         }
         _ => Ok(None),
@@ -547,7 +516,7 @@ enum Act {
 
 async fn entry(
     state: &AppState,
-    signer: &Identity,
+    caller: &Caller,
     body: Body<Reference>,
     act: Act,
 ) -> Result<Json<Entry>, Failure> {
@@ -556,16 +525,17 @@ async fn entry(
     // ends. An envelope that the broker did not make matches no record.
     let bytes = STANDARD.decode(&operation_b64).map_err(|_| denied())?;
     let op = Operation::decode(&bytes).map_err(|_| denied())?;
-    if op.scope().principal != Principal::Agent(signer.agent().clone()) {
+    if op.scope().principal != Principal::Agent(caller.agent().clone()) {
         return Err(denied());
     }
+    caller.check(state, &op.scope().generation).await?;
     match act {
         Act::Look => {}
-        Act::Cancel => withdraw(state, signer, &op).await?,
+        Act::Cancel => withdraw(state, caller, &op).await?,
         Act::Abandon => abandoned(state, &op).await?,
     }
     let status = status_of(state, &op).await?;
-    let ended = ending_of(state, signer, &op, status).await?;
+    let ended = ending_of(state, caller, &op, status).await?;
     Ok(Json(Entry {
         operation_b64,
         status,
@@ -575,27 +545,27 @@ async fn entry(
 
 pub(in crate::api) async fn status(
     State(state): State<AppState>,
-    Launcher(signer): Launcher,
+    AnyCaller(caller): AnyCaller,
     body: Body<Reference>,
 ) -> Result<Json<Entry>, Failure> {
-    entry(&state, &signer, body, Act::Look).await
+    entry(&state, &caller, body, Act::Look).await
 }
 
 pub(in crate::api) async fn cancel(
     State(state): State<AppState>,
-    Launcher(signer): Launcher,
+    AnyCaller(caller): AnyCaller,
     body: Body<Reference>,
 ) -> Result<Json<Entry>, Failure> {
-    entry(&state, &signer, body, Act::Cancel).await
+    entry(&state, &caller, body, Act::Cancel).await
 }
 
 /// The command stopped waiting for the operation, so an answer would reach nobody.
 pub(in crate::api) async fn abandon(
     State(state): State<AppState>,
-    Launcher(signer): Launcher,
+    AnyCaller(caller): AnyCaller,
     body: Body<Reference>,
 ) -> Result<Json<Entry>, Failure> {
-    entry(&state, &signer, body, Act::Abandon).await
+    entry(&state, &caller, body, Act::Abandon).await
 }
 
 impl Launch {
@@ -616,26 +586,45 @@ impl Launch {
 
 pub(in crate::api) async fn execute<const UPLOAD: bool>(
     State(state): State<AppState>,
-    Launcher(signer): Launcher,
+    caller: Caller,
     body: Body<Execute>,
 ) -> Result<Json<Reply>, Failure> {
-    let Json(Execute {
+    let Json(body) = body.map_err(|_| denied())?;
+    deliver(state, caller, body, UPLOAD, None).await
+}
+
+async fn deliver(
+    state: AppState,
+    caller: Caller,
+    body: Execute,
+    large: bool,
+    stream: Option<upload::Payload>,
+) -> Result<Json<Reply>, Failure> {
+    let Execute {
         operation_b64,
         request,
-    }) = body.map_err(|_| denied())?;
+    } = body;
     let review = state
         .requests
         .reviews
-        .authenticated(&signer, &operation_b64)?;
-    let bytes = review.launch.decode(&request, UPLOAD)?;
+        .authenticated(&caller, &operation_b64)?;
+    let bytes = review.launch.decode(&request, large)?;
     drop(request);
     let mut headers = vec![];
     let request = bytes.request(&mut headers);
+    let manifest = crate::operation::cloudflare::manifest(request).map_err(|_| denied())?;
+    let payload = match (stream, manifest) {
+        (None, None) => None,
+        (Some(input), Some(info)) if review.launch.origin == crate::policy::cloudflare::ORIGIN => {
+            Some(input.verified(info)?)
+        }
+        _ => return Err(denied()),
+    };
     let dispatch = consume(&state, &review, request, false).await?;
     let sent = dispatch
         .run(
             || review.live(&state),
-            async |guard| provider::send(guard, request).await,
+            async |guard| provider::send(guard, request, payload).await,
         )
         .await;
     release(&state, &review);

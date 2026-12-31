@@ -100,12 +100,15 @@ async fn sandboxed_curl_uses_the_approved_cloudflare_route() {
     ended(asking, 0).await;
     agent.run(&check, 0).await;
     assert_eq!(api.received().len(), 4);
-    worker_upload(&agent, &api, &tokens).await;
+    for size in [5 * 1024 * 1024, 6 * 1024 * 1024 + 17] {
+        worker_upload(&agent, &api, &tokens, size).await;
+    }
     agent.end().await;
 }
 
-async fn worker_upload(agent: &Agent, api: &HttpsUpstream, tokens: &str) {
-    let path = format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/example");
+async fn worker_upload(agent: &Agent, api: &HttpsUpstream, tokens: &str, size: usize) {
+    let before = api.received().len();
+    let path = format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/example-{size}");
     api.script_route(&format!("{tokens}/permission_groups"),Scripted::with_body(200,json!({"success":true,"result":[{"name":"Workers Scripts Write","id":"55555555555555555555555555555555"}]}).to_string()));
     api.script_route(&path, Scripted::with_body(200, "uploaded"));
     api.script_route(
@@ -116,7 +119,7 @@ async fn worker_upload(agent: &Agent, api: &HttpsUpstream, tokens: &str) {
         ),
     );
     let file = agent.checkout.canonicalize().unwrap().join("upload.bin");
-    let bytes = vec![0xff; 5 * 1024 * 1024];
+    let bytes = vec![0xff; size];
     std::fs::write(&file, &bytes).unwrap();
     let input = file.to_str().unwrap();
     let mut child = agent.start(&[
@@ -132,7 +135,11 @@ async fn worker_upload(agent: &Agent, api: &HttpsUpstream, tokens: &str) {
         "-q",
         "-fsS",
         "-H",
-        "Expect:",
+        if size > 5 * 1024 * 1024 {
+            "Transfer-Encoding: chunked"
+        } else {
+            "Expect:"
+        },
         "--upload-file",
         input,
         &format!("https://api.cloudflare.com{path}"),
@@ -141,6 +148,8 @@ async fn worker_upload(agent: &Agent, api: &HttpsUpstream, tokens: &str) {
         token=agent.rung()=>token,
         status=child.wait()=>panic!("upload ended before approval: {status:?} {:?}",child.wait_with_output().await)
     };
+    assert_eq!(api.received().len(), before);
+    std::fs::write(&file, b"changed after approval was requested").unwrap();
     agent.approve(&token, Window::M15).await;
     let (out, _) = ended(child, 0).await;
     assert_eq!(out, "uploaded");

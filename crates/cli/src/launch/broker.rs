@@ -1,12 +1,15 @@
-//! Use the enrolled device or signer. No bearer fallback, ambient HTTP
-//! proxy or redirects. Nothing is sent twice but a status poll.
+//! Register with the enrolled device or signer, and make every other call with the credential
+//! that the broker gave the launch then. Without one the launch can only be closed, by the device
+//! or signer again. No bearer fallback, ambient HTTP proxy or redirects. Nothing is sent twice but
+//! a status poll.
 
 use std::{sync::OnceLock, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use hyper::header::{HeaderName, HeaderValue};
+use hyper::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use reqwest::{Client, StatusCode};
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::time::timeout;
 use url::Url;
@@ -15,7 +18,7 @@ use warden_broker_proto::{
     doctor::sanitize,
     launch::{
         Close, Create, Deploy, Entry, Execute, LAUNCH_PROTOCOL, LIVE_SECS, Reference, Register,
-        Registered, Reply, Request, Status, Transport, not_sent, not_sent_call,
+        Registered, Renewed, Reply, Request, Status, Transport, not_sent, not_sent_call,
     },
     operation::{self, Operation, Principal, Provider},
     signing::Audience,
@@ -32,6 +35,12 @@ mod tests;
 
 const USE_PATH: &str = "/v1/launch/use";
 const UPLOAD_USE: &str = "/v1/launch/cloudflare/use";
+
+/// What every credential of a launch starts with.
+const PREFIX: &str = "wdl_";
+
+/// Said of a broker that gives a launch no credential.
+const TOO_OLD: &str = "this broker is older than this CLI: upgrade the broker first";
 
 /// Why a broker without [`InfoResponse::launch_hosts`] refused a call that names its host.
 const NO_HOSTS: &str =
@@ -66,6 +75,7 @@ fn passes(error: &anyhow::Error) -> bool {
     }
 }
 
+/// Who registers the launch, and closes one that got no credential.
 enum Login {
     Device(Audience),
     Signed(Box<Signer>),
@@ -115,7 +125,7 @@ impl Proposal {
     }
 }
 
-/// The signed request that has the broker send one operation.
+/// The request that has the broker send one operation, ready to go.
 pub(super) struct Use(reqwest::RequestBuilder);
 
 pub(super) struct Broker {
@@ -126,6 +136,9 @@ pub(super) struct Broker {
     controller: Option<Channel>,
     poll: Duration,
     pub(super) registration: Register,
+    /// What every call after the registration shows. It stays in this process: the tool, its
+    /// environment and its arguments never have it, and no file, error or output does.
+    credential: OnceLock<SecretString>,
     /// The tailnet that the target is, once the broker said so.
     tailnet: OnceLock<String>,
     account: OnceLock<String>,
@@ -173,6 +186,7 @@ impl Broker {
             controller,
             poll: POLL,
             registration,
+            credential: OnceLock::new(),
             tailnet: OnceLock::new(),
             account: OnceLock::new(),
         })
@@ -186,43 +200,65 @@ impl Broker {
         }
     }
 
-    async fn authenticate(
-        &self,
-        mut req: reqwest::RequestBuilder,
-        method: &str,
-        path: &str,
-        body: &[u8],
-    ) -> Result<reqwest::RequestBuilder> {
-        match &self.login {
-            Login::Device(_) => Ok(crate::client::device_request(req, &self.agent)),
-            Login::Signed(signer) => {
-                for (name, value) in signer.sign_request(method, path, body).await? {
-                    req = req.header(name, value);
-                }
-                Ok(req)
-            }
-        }
+    /// `req` with the credential of the launch.
+    ///
+    /// # Errors
+    /// If the broker gave none. The agent's key or device never takes its place.
+    fn show(&self, req: reqwest::RequestBuilder) -> Result<reqwest::RequestBuilder> {
+        let credential = self
+            .credential
+            .get()
+            .context("the broker gave this launch no credential")?;
+        let line = Zeroizing::new(format!("WardenLaunch {}", credential.expose_secret()));
+        let mut value = HeaderValue::from_str(&line)?;
+        // Debug output of the request leaves it out.
+        value.set_sensitive(true);
+        Ok(req.header(AUTHORIZATION, value))
     }
 
-    /// The signed request that posts `body` to `path`.
-    async fn sign(&self, path: &str, body: &impl Serialize) -> Result<reqwest::RequestBuilder> {
-        let bytes = serde_json::to_vec(body)?;
-        let mut req = self
+    /// The request that posts `body` to `path`, which does not say yet who makes it.
+    fn json(&self, path: &str, body: Vec<u8>) -> Result<reqwest::RequestBuilder> {
+        let req = self
             .http
             .post(self.server.join(path)?)
             .header("content-type", "application/json");
+        Ok(req.body(body))
+    }
+
+    /// The request of the launch that posts `body` to `path`.
+    fn ready(&self, path: &str, body: &impl Serialize) -> Result<reqwest::RequestBuilder> {
+        let mut req = self.json(path, serde_json::to_vec(body)?)?;
         if matches!(path, USE_PATH | UPLOAD_USE) {
             req = req.timeout(USE);
         }
-        let req = self.authenticate(req, "POST", path, &bytes).await?;
-        Ok(req.body(bytes))
+        self.show(req)
+    }
+
+    /// The request that posts `body` to `path` by the agent's key or device. Only what registers a
+    /// launch, and what closes one without a credential, is made so.
+    async fn authenticated(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<reqwest::RequestBuilder> {
+        let bytes = serde_json::to_vec(body)?;
+        let signer = match &self.login {
+            Login::Device(_) => {
+                let req = self.json(path, bytes)?;
+                return Ok(crate::client::device_request(req, &self.agent));
+            }
+            Login::Signed(signer) => signer,
+        };
+        let headers = signer.sign_request("POST", path, &bytes).await?;
+        let req = self.json(path, bytes)?;
+        Ok(headers
+            .into_iter()
+            .fold(req, |req, (name, value)| req.header(name, value)))
     }
 
     async fn post(&self, path: &str, body: &impl Serialize) -> Result<reqwest::Response> {
-        let req = self.sign(path, body).await?;
-        if path != "/v1/launch/close" {
-            self.check_controller()?;
-        }
+        let req = self.ready(path, body)?;
+        self.check_controller()?;
         Self::send(req).await
     }
 
@@ -262,12 +298,31 @@ impl Broker {
         serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("invalid broker response"))
     }
 
-    /// Register the launch.
+    /// Send the registration of the launch and keep the credential of the answer, which is returned
+    /// without it.
+    async fn enter(&self) -> Result<Registered> {
+        let req = self.authenticated("/v1/launch/register", &self.registration);
+        let req = req.await?;
+        self.check_controller()?;
+        let mut registered: Registered = Self::decode(Self::send(req).await?).await?;
+        let credential = registered.credential.take().context(TOO_OLD)?;
+        let credential = SecretString::from(credential);
+        ensure!(
+            is_credential(credential.expose_secret()),
+            "invalid broker response"
+        );
+        let kept = self.credential.set(credential);
+        ensure!(kept.is_ok(), "the launch was registered twice");
+        Ok(registered)
+    }
+
+    /// Register the launch, once: a generation has one registration.
     ///
     /// # Errors
-    /// Those of [`Broker::renew`]. The one for a broker too old for this CLI says so.
+    /// [`Refused`], or that the broker cannot be reached. The one for a broker too old for this
+    /// CLI says so.
     pub(super) async fn register(&self) -> Result<Registered> {
-        let refused = match self.renew().await {
+        let refused = match self.enter().await {
             Err(e) if e.is::<Refused>() => e,
             done => {
                 let registered = done?;
@@ -293,9 +348,7 @@ impl Broker {
             }
         };
         match self.info().await {
-            Ok(info) if info.launch_protocol < LAUNCH_PROTOCOL => {
-                Err(refused.context("this broker is older than this CLI: upgrade the broker first"))
-            }
+            Ok(info) if info.launch_protocol < LAUNCH_PROTOCOL => Err(refused.context(TOO_OLD)),
             _ => Err(refused),
         }
     }
@@ -323,20 +376,31 @@ impl Broker {
         Self::decode(self.http.get(url).send().await?).await
     }
 
-    /// Renew the lease of the launch, whose registration does not change.
+    /// Renew the lease of the launch.
     ///
     /// # Errors
     /// [`Refused`], or that the broker cannot be reached.
-    pub(super) async fn renew(&self) -> Result<Registered> {
-        self.exchange("/v1/launch/register", &self.registration)
+    pub(super) async fn renew(&self) -> Result<Renewed> {
+        self.exchange("/v1/launch/renew", &serde_json::json!({}))
             .await
     }
 
+    /// Close the launch for good, also when its controller is gone. Without the answer to its
+    /// registration it has no credential, but may be registered: then the agent closes it.
+    ///
+    /// # Errors
+    /// If the broker did not confirm it.
     pub(super) async fn close(&self) -> Result<()> {
+        let path = "/v1/launch/close";
         let body = Close {
             generation: self.registration.generation.clone(),
         };
-        let res = self.post("/v1/launch/close", &body).await?;
+        let req = if self.credential.get().is_some() {
+            self.ready(path, &body)?
+        } else {
+            self.authenticated(path, &body).await?
+        };
+        let res = Self::send(req).await?;
         ensure!(
             res.status() == StatusCode::NO_CONTENT,
             "generation close unconfirmed"
@@ -526,22 +590,48 @@ impl Broker {
         })
     }
 
-    /// Sign the request that has the broker send the operation of `body`. A signature can take
-    /// long, when a person confirms it.
-    pub(super) async fn sign_use(&self, body: &Execute) -> Result<Use> {
+    pub(super) fn ready_upload(
+        &self,
+        body: &Execute,
+        upload: super::upload::Upload,
+    ) -> Result<Use> {
+        let (length, bytes) = upload.body(serde_json::to_vec(body)?)?;
+        let path = warden_broker_proto::cloudflare::upload::PATH;
+        let request = self
+            .http
+            .post(self.server.join(path)?)
+            .header("content-type", "application/octet-stream")
+            .header("content-length", length)
+            .body(bytes)
+            .timeout(USE);
+        Ok(Use(self.show(request)?))
+    }
+
+    /// The request that has the broker send the operation of `body`.
+    pub(super) fn ready_use(&self, body: &Execute) -> Result<Use> {
         let path = if large(&body.request) {
             UPLOAD_USE
         } else {
             USE_PATH
         };
-        Ok(Use(self.sign(path, body).await?))
+        Ok(Use(self.ready(path, body)?))
     }
 
-    pub(super) async fn execute(&self, signed: Use) -> Result<Reply> {
+    pub(super) async fn execute(&self, ready: Use) -> Result<Reply> {
         self.check_controller()?;
-        let answer = Self::decode(Self::send(signed.0).await?).await;
+        let answer = Self::decode(Self::send(ready.0).await?).await;
         answer.map_err(Refused::after_send)
     }
+}
+
+/// Whether `text` has the form of a credential: [`PREFIX`] and base64url.
+fn is_credential(text: &str) -> bool {
+    text.strip_prefix(PREFIX).is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    })
 }
 
 /// Why an operation in `status` is not sent, and what to do next. `ended` is what the broker

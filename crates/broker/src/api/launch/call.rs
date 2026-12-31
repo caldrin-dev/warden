@@ -293,7 +293,8 @@ async fn status_by_launch(
     Ok(Json(status))
 }
 
-/// `POST /v1/launch/cancel`: by the credential of an app's launch, or by an agent.
+/// `POST /v1/launch/cancel`: by the credential of an app's launch, or by an agent. For both it works
+/// without a usable clock and once the launch is over.
 pub(in crate::api) async fn cancel(State(state): State<AppState>, request: Request) -> Response {
     if is_by_launch(&request) {
         cancel_by_launch.call(request, state).await

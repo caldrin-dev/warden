@@ -43,8 +43,8 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use axum::body::{Body, Bytes, HttpBody as _};
-use axum::extract::{FromRequest as _, OriginalUri, Request, State};
+use axum::body::Body;
+use axum::extract::{OriginalUri, Request, State};
 use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -67,6 +67,8 @@ use crate::agents::AgentError;
 use crate::apps::{self, Signer};
 use crate::identity::{AuthRejection, clock_wrong};
 use crate::load::{BodyBudget, BodyShares};
+
+mod body;
 
 /// Longest accepted `Warden-Signature`, in characters; longer values are
 /// refused before they are decoded. Real signatures are under 400.
@@ -538,48 +540,8 @@ async fn authenticate(
         ));
     }
 
-    // 4. The body, within the limit the route's DefaultBodyLimit set and the
-    // time allowed for it, and only if the budget of bodies read before their
-    // signature is verified, and the signer's share of it, have room for it:
-    // as much as its length says, or the route's limit when it has none. The
-    // reservations end with this function. A body also takes one of the
-    // signer's places while it is read, so that small slow ones cannot hold
-    // the listener's connections; an empty one has nothing to wait for and
-    // takes none. The body is read through a request carrying the same
-    // extensions, so the limit applies exactly as it would to the handler's
-    // extractor.
-    let (mut parts, body) = req.into_parts();
-    let size = body
-        .size_hint()
-        .upper()
-        .and_then(|upper| usize::try_from(upper).ok())
-        .map_or(route.body_limit, |upper| upper.min(route.body_limit));
-    let place = (size > 0)
-        .then(|| {
-            route.shares.try_place(signer.name()).ok_or(Refusal::Busy(
-                "the signing key's agent has as many bodies being read as it may",
-            ))
-        })
-        .transpose()?;
-    let _share = route
-        .shares
-        .try_reserve(signer.name(), size)
-        .ok_or(Refusal::Busy(
-            "the signing key's agent uses its whole share",
-        ))?;
-    let _reservation = route
-        .budget
-        .try_reserve(size)
-        .ok_or(Refusal::Busy("unverified bodies use the whole budget"))?;
-    let body_timeout = state.config.body_read_timeout.for_limit(route.body_limit);
-    let mut body_req = Request::new(body);
-    body_req.extensions_mut().clone_from(&parts.extensions);
-    let bytes = tokio::time::timeout(body_timeout, Bytes::from_request(body_req, &()))
-        .await
-        .map_err(|_| Refusal::BodyTimeout)?
-        .map_err(|rejection| Refusal::Body(rejection.status()))?;
-    // Read: what follows must not keep the agent's next body out.
-    drop(place);
+    // 4. The body, within the budgets. What it takes of them ends with this function.
+    let (mut parts, bytes, _room) = route.read(signer.name(), req).await?;
 
     // 5. The signature, over the request as received: the original target
     // (not one a nested router stripped), byte for byte.

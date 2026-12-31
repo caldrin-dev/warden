@@ -14,18 +14,8 @@ one-use request records. Agent authentication and grants do not work there.
 The [standalone launcher](agent-usage.md#standalone-launcher) needs
 [broker policy](postgres.md#trusted-launchers) binding an existing
 trusted device or signing key to a project, repository and target.
-The calls below use authenticated HTTPS `POST`. The launcher never sends
-a bearer token, follows redirects or retries a dispatch.
-
-| Path | JSON request | Required response |
-|---|---|---|
-| `/v1/launch/register` | `protocol`, `session`, `generation`, `project`, `repository`, `target`, `goal` | 200 with `origin` and exclusive Unix deadline `end_before` |
-| `/v1/launch/create` | `generation`, `request` | 200 with `operation_b64`, `status` |
-| `/v1/launch/deploy` | `generation`, `plan`, `run`, optional `logs` | 200 with plan `operation_b64`, `status` |
-| `/v1/launch/status` | `operation_b64` | 200 with the same `operation_b64` and updated `status` |
-| `/v1/launch/use` | `operation_b64`, `request` | 200 with filtered provider `status`, `headers`, `body_b64` |
-| `/v1/launch/abandon` | `operation_b64` | 200 as for `status`: its caller stopped waiting |
-| `/v1/launch/close` | `generation` | 204 |
+Its calls use authenticated HTTPS `POST`: see [the launch routes](#launch-routes). The
+launcher never sends a bearer token of the agent, follows redirects or retries a dispatch.
 
 All IDs are 32 lower-case hexadecimal characters. The standalone launcher
 creates fresh session and generation IDs. `operation_b64` is the canonical
@@ -644,12 +634,7 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 |-----------------|---------|
 | `GET /healthz` | Liveness, unauthenticated. |
 | `GET /v1/info` | Protocols and audience, unauthenticated. |
-| `POST /v1/launch/register` | Register or renew a trusted launch using its enrolled identity. A [trusted app](#launches-of-a-trusted-app) that is a launcher registers one. |
-| `POST /v1/launch/renew` | Only for the credential of an [app's launch](#launches-of-a-trusted-app): renew its lease. |
-| `POST /v1/launch/close` | Permanently retire this identity's launch generation. Also for an [app's launch](#launches-of-a-trusted-app). |
-| `POST /v1/launch/describe` | Only for the credential of an [app's launch](#launches-of-a-trusted-app): [what a call of GitHub does](#describing-a-call), read from its bytes. |
-| `POST /v1/launch/check` | Only for a [trusted app](#launches-of-a-trusted-app) that is a launcher: [which calls a rule would approve now](launchers.md#calls-that-never-ask-you). |
-| `POST /v1/launch/use/{operation}` | Only for the credential of an [app's launch](#launches-of-a-trusted-app): [send the call that the owner approved](launchers.md#using-a-call), once. |
+| `/v1/launch/*` | The launches of `warden launch` and of trusted apps: see [the launch routes](#launch-routes). |
 | `POST /v1/requests[?partial=1]` | Ask for access. |
 | `GET /v1/requests` | The agent's own pending requests. |
 | `GET /v1/requests/{id}[?wait=N]` | A request's state; long poll. |
@@ -668,11 +653,41 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 | `POST /v1/github-token` | Mint a GitHub App installation token under the least privileged ordinary grant covering the repository and permissions. |
 | `POST /v1/github-read-token` | Read pull requests and checks, optionally issues, using an exact scheduled rule. |
 
+### Launch routes
+
+Two kinds of launch use these routes: that of an agent, by [`warden launch`](#trusted-launcher-registration), and that
+of a [trusted app](#launches-of-a-trusted-app). Each has a credential of its own, that of an agent from launch protocol 3
+on, which its calls show as `Authorization: WardenLaunch wdl_…`. The broker knows from its own record whose launch a
+credential is of. A dash means that the route refuses that kind of launch.
+
+| Route | An agent's launch | An app's launch |
+|---|---|---|
+| `POST /v1/launch/register` | By the agent. `protocol`, `session`, `generation`, `project`, `repository`, `target`, `goal`. 200 with `origin`, the exclusive Unix deadline `end_before` and, from protocol 3 on, `credential` | By the app, [signing](#3-signing-requests) as itself. [Its own fields](#launches-of-a-trusted-app). 200 with `credential` |
+| `POST /v1/launch/renew` | By the credential. `{}`. 200 `{"end_before":…}` | The same |
+| `POST /v1/launch/close` | By the credential or by the agent, with every launch protocol. `generation`. 204 | The same, by the credential or by the app signing as itself |
+| `POST /v1/launch/create` | `generation`, `request`. 200 with `operation_b64`, `status` | By the credential. [What `describe` answered](#describing-a-call), or [a git fetch](launchers.md#fetching-with-git) or [push](launchers.md#pushing-with-git), [a call to a service](launchers.md#calling-a-service), [a command over SSH](launchers.md#running-a-command-over-ssh) or [a commit to sign](launchers.md#signing-a-commit), with `generation` and `nonce`. 200 with [what became of it](launchers.md#asking-for-a-call) |
+| `POST /v1/launch/status` | `operation_b64`. 200 with the same `operation_b64` and updated `status` | By the credential. `{"generation":"…","operation":"…","wait":30}`, `wait` optional. 200 with [where the call stands](launchers.md#watching-and-withdrawing-a-call), after a change or `wait` seconds |
+| `POST /v1/launch/cancel` | As for `status` | By the credential. As for `status`. The same, once the call is withdrawn |
+| `POST /v1/launch/abandon` | `operation_b64`. 200 as for `status`: its caller stopped waiting | By the credential. As for `cancel`: [its command stopped waiting](launchers.md#when-the-command-stops-waiting) |
+| `POST /v1/launch/deploy` | `generation`, `plan`, `run`, `cleanup`, optional `logs`. 200 with the plan's `operation_b64`, `status` | - |
+| `POST /v1/launch/use` | `operation_b64`, `request`. 200 with the filtered provider `status`, `headers`, `body_b64` | - |
+| `POST /v1/launch/cloudflare/{create,use}` | As `create` and `use`, for [larger uploads](#launcher-operations) | - |
+| `GET /v1/launch/stream/{digest}` | [A stream](#launcher-streams), over WebSocket | - |
+| `POST /v1/launch/describe` | - | By the credential. [A call](#describing-a-call). 200 with its description |
+| `POST /v1/launch/use/{operation}` | - | By the credential. The exact bytes of the approved call, as `application/octet-stream`, at most 2 MiB, or 16 MiB for a git fetch or push and 256 KiB for a commit. 200 with the `status` of GitHub or of the service, `headers`, `body_b64` and `redactions`, for a command over SSH with its exit code as `status`, `stdout_b64` and `stderr_b64`, for a commit with its `signature`, the ID of the signed `commit` and the `public_key`, or, for a git fetch or push, [git's answer as a stream](launchers.md#fetching-with-git), for which the request has to be HTTP/1.1 or later |
+| `POST /v1/launch/check` | - | By the app, signing as itself. [`project`, `repository`, `calls`](launchers.md#calls-that-never-ask-you), and `session`, optional. At most 64 KiB. 200 with a list, one entry for each call |
+| `GET /v1/launch/rules`, `GET /v1/launch/requests` | - | By the app, signing as itself. [Its own rules and requests](launchers.md#reading-rules-and-requests-back) |
+| `POST /v1/launch/rules/{id}/{pause,remove}` | - | By the app, signing as itself. `{}`. [It stops a rule of its own](launchers.md#a-launcher-stops-its-own-rule) |
+
+Where the table does not say who calls for an agent's launch, that depends on the launch protocol: with 3 the
+launch's credential, before that the agent.
+
 ### Trusted launcher registration
 
 This section is about the launches of `warden launch`. A [trusted app](launchers.md) registers its own on
-the same routes. All launch routes of an agent require the [enrolled launcher](postgres.md#trusted-launchers)
-to use the same authentication on every call, including WebSocket upgrades.
+the same routes. An agent [authenticates](postgres.md#trusted-launchers) the registration, and
+[with protocol 3](#the-credential-of-an-agents-launch) nothing else, except to close the launch. With the
+protocols before that, it uses the same authentication on every call, including WebSocket upgrades.
 Use [trusted device authentication](#trusted-device-authentication) or
 sign the exact request with a fresh nonce and the pinned broker audience.
 Never mix modes or retry with another identity. Device mode covers every
@@ -683,7 +698,7 @@ process on the machine. Use JSON without query parameters.
 (lowercase owner/name), `target` and `goal`. The broker checks the pinned
 identity, repository, project and target against offline policy. A successful
 response is HTTP 200 with the canonical HTTPS `origin` and exclusive Unix
-deadline `end_before`. An authenticated renewal of the same live registration
+deadline `end_before`. Before protocol 3, an authenticated renewal of the same live registration
 extends the lease to 900 seconds from the broker's current time. Neither
 registration nor renewal grants or extends provider access.
 
@@ -693,18 +708,55 @@ instead of leaving the field out. Each such answer counts as a request towards t
 the agent, and past them it answers 429. A launcher that does not know the field refuses the response, so
 upgrade the launchers before they are enrolled for a tailnet.
 
-`protocol` is the launch protocol the launcher speaks, `2` now. A renewal must repeat the
-fields of the registration, this one too. With protocol 2 an operation waits for the owner
-like any other request, so the launcher must renew the lease, every five minutes, for as long
+`protocol` is the launch protocol the launcher speaks, `3` at most. From protocol 2 on, an operation waits for
+the owner like any other request, so the launcher must renew the lease, every five minutes, for as long
 as the tool runs: once it is over it cannot be renewed, and every operation of the launch ends
-with it. Without the field it is protocol 1, of launchers that do not renew: their operations
+with it. With protocol 2 a renewal is a registration that repeats all fields, this one too. Without the field it
+is protocol 1, of launchers that do not renew: their operations
 end with the lease. A broker whose [`/v1/info`](#get-v1info) has no `launch_protocol`, or a
 lower one, refuses the field. Upgrade the broker before the launchers.
 
 `POST /v1/launch/close` takes only `generation`. A successful close returns
 204 and ends operations for this generation, including active exchanges.
-Expiry or closure requires a fresh generation. The old identity
-can close its own launch after policy removal while still enrolled.
+Expiry or closure requires a fresh generation. The launch can be closed after
+policy removal, without a credential only while its agent is still enrolled.
+
+#### The credential of an agent's launch
+
+With protocol 3 the answer to the registration has `credential`: `wdl_` and 32 random bytes in base64url without
+padding. It is given only here, and warden keeps only its SHA-256. Every other call of the launch shows it, alone, as
+`Authorization: WardenLaunch wdl_…`: no `Warden-*` header, no second `Authorization` header and no query. The bodies and
+the answers are those of protocol 2, and so are the limits on them.
+
+- **The agent does not sign the calls of such a launch.** One that it signs, or that comes from its device, is refused
+  with 403. Only a close is accepted, as it ends access and gives none. The credential calls its own launch only, and
+  no route but those of [an agent's launch](#launch-routes).
+- **A generation is registered once.** Registering it again answers 403 and gives no other credential. If the answer is
+  lost, close the launch as the agent, and register a new generation.
+- **`POST /v1/launch/renew` renews**, with the body `{}`, to 900 seconds from the broker's current time. Within 60 seconds
+  of the last renewal, or of the registration, it changes nothing and answers with the `end_before` that is stored.
+  Renewing a launch whose lease is over closes it for good, and the broker soon closes it by itself. A launch can be
+  renewed any number of times: no age ends it.
+- **It is good for as long as the agent could launch.** Each call checks that the launch is live, that its
+  policy is still there, and that the agent is enrolled with the key or as the device that registered the launch. After a
+  revocation, a new key or a changed policy the next call is refused, and a stream that runs is cut. Replacing the
+  agent's key also closes the launch for good.
+- **The credential of a device's launch works from that device only.** Each call needs [the
+  capability](#trusted-device-authentication) that Serve sets for it, once, as the registration did, and is refused with 403
+  without it. The launcher sends nothing for that. When the device loses the capability, a stream that runs goes on, as with
+  protocol 2, and a new one is refused.
+- **`status` works also once the launch is over** or its policy is gone, to tell what became of a call of that launch. It
+  still needs a usable clock, the agent enrolled with the same key, and the capability of a device.
+- **`close`, `cancel` and `abandon` need nothing but the credential**: they work also when the agent is revoked, the lease
+  is over or the broker's clock is unusable, and without the capability of a device. They give no access, but the answer
+  of `abandon`, and of a `cancel` that is accepted, names what became of the call also where `status` is refused. As with
+  protocol 2, `cancel` answers 403 for a call that is over already.
+
+A credential that is unknown or malformed answers 401. Otherwise a refusal is a 403, and 503 means that nothing was
+changed and the call can be made again, or says in its message what may have been.
+
+Keep it in the launcher's memory, away from the tool that it runs. It approves nothing: every call is decided as with a
+signature.
 
 #### Launches of a trusted app
 
@@ -712,20 +764,8 @@ A [trusted app](launchers.md#launches) with the role `launcher` registers launch
 access by itself. A call of it can be [described](#describing-a-call), asked for, watched and withdrawn. The owner can [approve or deny
 it](launchers.md#deciding-a-call), and the launcher then [has an approved one sent once](launchers.md#using-a-call). Bodies are JSON with
 `Content-Type: application/json`, except that of `use`, which is the bytes of the call. In JSON, unlike on other routes, an unknown field is
-refused. The launch protocol of these routes is `3`. The
-`launch_protocol` of [`/v1/info`](#get-v1info) is that of `warden launch`, and says nothing about them.
-
-| Route | Who calls | Body | Success |
-|---|---|---|---|
-| `POST /v1/launch/register` | The app, [signing](#3-signing-requests) as itself | See below | 200 |
-| `POST /v1/launch/renew` | The launch's credential | `{}` | 200 `{"end_before":…}` |
-| `POST /v1/launch/close` | The launch's credential, or the app signing as itself | `{"generation":"…"}` | 204 |
-| `POST /v1/launch/describe` | The launch's credential | [A call](#describing-a-call) | 200 with its description |
-| `POST /v1/launch/create` | The launch's credential | That description, or [a git fetch](launchers.md#fetching-with-git) or [push](launchers.md#pushing-with-git), [a call to a service](launchers.md#calling-a-service), [a command over SSH](launchers.md#running-a-command-over-ssh) or [a commit to sign](launchers.md#signing-a-commit), with `generation` and `nonce` | 200 with [what became of it](launchers.md#asking-for-a-call) |
-| `POST /v1/launch/check` | The app, signing as itself | [`project`, `repository`, `calls`](launchers.md#calls-that-never-ask-you), and `session`, optional. At most 64 KiB | 200 with a list, one entry for each call |
-| `POST /v1/launch/status` | The launch's credential | `{"generation":"…","operation":"…","wait":30}`, `wait` optional | 200 with [where the call stands](launchers.md#watching-and-withdrawing-a-call), after a change or `wait` seconds |
-| `POST /v1/launch/cancel` | The launch's credential | As for `status` | The same, once the call is withdrawn |
-| `POST /v1/launch/use/{operation}` | The launch's credential | The exact bytes of the approved call, as `application/octet-stream`, at most 2 MiB, or 16 MiB for a git fetch or push and 256 KiB for a commit | 200 with the `status` of GitHub or of the service, `headers`, `body_b64` and `redactions`, for a command over SSH with its exit code as `status`, `stdout_b64` and `stderr_b64`, for a commit with its `signature`, the ID of the signed `commit` and the `public_key`, or, for a git fetch or push, [git's answer as a stream](launchers.md#fetching-with-git), for which the request has to be HTTP/1.1 or later |
+refused. [The launch routes](#launch-routes) say who calls which one, and with what. The launch protocol of an app's launch is `3`. The
+`launch_protocol` of [`/v1/info`](#get-v1info) is that of `warden launch`, and says nothing about it.
 
 `use` has [its own codes](launchers.md#using-a-call), of which `502` `uncertain` says never to send the call again, unless it was a commit to sign, and `502`
 `not_sent` that nothing was sent, also as the service could not be connected to. After `429` `busy` the approval can still be used. The table of
@@ -886,7 +926,7 @@ The broker stores nothing and writes no audit entry. The answer does not say tha
 ### Launcher operations
 
 Use the [wire types](../crates/proto/src/launch.rs). HTTP 200 carries
-the following results. The signed outer body limit is 2 MiB for create
+the following results. The outer body limit is 2 MiB for create
 and use, 4 MiB for deploy and 16 KiB for status and cancel.
 
 - `POST /v1/launch/deploy` starts one [deployment](proxy-operation.md#approved-deployments).
@@ -907,10 +947,21 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
 
 - For larger Cloudflare HTTP POST, PUT and PATCH requests, use
   `POST /v1/launch/cloudflare/create` and `POST /v1/launch/cloudflare/use`.
-  These signed endpoints use the same messages and checks as create and use below.
+  These endpoints use the same authentication, messages and checks as create and use below.
   Each accepts a 7 MiB JSON envelope with up to 5 MiB of decoded body. Two concurrent
   uploads share the broker, with HTTP 429 when both slots are busy.
   Reviews preserve larger binary bodies as labelled base64.
+- For Cloudflare POST, PUT or PATCH above 5 MiB through 5 GiB, a protocol 3
+  agent proposes the request via ordinary create with the reserved header
+  `warden-cloudflare-upload: sha256-v1`. Its body is the unsigned 64-bit
+  big-endian length, the raw SHA-256 of the whole payload, then one raw SHA-256
+  per successive 1 MiB block including the final partial block. The broker
+  strips the marker before dispatch. After approval, use the launch credential
+  on `POST /v1/launch/cloudflare/stream`. Supply an exact Content-Length and
+  application/octet-stream. Send a four-byte unsigned big-endian length,
+  that many bytes of ordinary use JSON (at most 1 MiB, same manifest),
+  then the original payload. The stream shares the two upload slots.
+  The broker verifies each block before sending and the total before the last block.
 - `POST /v1/launch/create` takes `generation` and `request`. The request
   includes `transport` (`http`), `method`, exact `path_and_query`, `headers`
   (at most 100 pairs of lowercase name and base64 value, stably sorted by
@@ -962,7 +1013,7 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   Saying it again changes nothing. A launcher that dies without saying it stops polling, which
   has the same result after the two minutes. Use `cancel` when the agent withdraws the
   operation, and `close` when the launch ends.
-- With launch protocol 2, the answers of `status`, `cancel` and `abandon` have
+- From launch protocol 2 on, the answers of `status`, `cancel` and `abandon` have
   [`ended`](#what-ended-a-request) once something ended the operation before it was sent, or
   before the last step of a deployment. A deployment's plan may then have been sent.
 - `POST /v1/launch/use` takes `operation_b64` and the same `request`.
@@ -982,7 +1033,7 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
 An operation [waits like any other request](proxy-operation.md#how-long-a-call-lives), and must be
 sent and answered within five minutes of its approval, or sooner when the registered
 lease ends. The envelope's `dispatch_before` and `end_before` are the latest times possible, not
-the end of the approval. With launch protocol 2, one that is `pending` waits for the owner until 300 seconds
+the end of the approval. From launch protocol 2 on, one that is `pending` waits for the owner until 300 seconds
 before `dispatch_before` at most. A renewal keeps the launch alive and extends no approval. Expired or
 lost review state can return a refusal instead of a status. No operation
 survives a broker restart as usable authority. `create` and `deploy` answer 429 when the broker
@@ -1037,7 +1088,7 @@ Not signed. `200` with the plain-text body `ok`.
 Not signed (the tailnet policy still decides who can reach it). `200`:
 
 ```json
-{"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a","github_token_max_window":"30d","scoped_github_tokens":true,"github_token_permissions":true,"launch_protocol":2,"trusted_apps":true,"launch_hosts":["amazonaws.com"]}
+{"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a","github_token_max_window":"30d","scoped_github_tokens":true,"github_token_permissions":true,"launch_protocol":3,"trusted_apps":true,"launch_hosts":["amazonaws.com"]}
 ```
 
 `protocols` lists the signing protocols the broker accepts; `audience` is

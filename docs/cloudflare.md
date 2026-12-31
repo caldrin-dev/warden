@@ -76,7 +76,14 @@ goes to the client. Review the actual target, payload and scope before approving
   Run offline builds outside Warden. Even if an offline dry run builds successfully,
   the launcher reports failure when the tool never calls the broker.
   The runtime can read its modules and the selected input, not the rest of the checkout.
-  Cloudflare POST, PUT and PATCH accept up to 5 MiB including multipart framing.
+  Cloudflare POST, PUT and PATCH show the complete body through 5 MiB including
+  multipart framing. For larger uploads through 5 GiB the launcher first reads the
+  body into an encrypted temporary file. Allow enough free disk space. Approval
+  shows the size and SHA-256 instead of the contents. Only after approval does the
+  launcher stream the captured bytes to the broker, which checks each 1 MiB block
+  before forwarding. The service's own limits and the remaining grant and token
+  lifetime can reduce the usable size. A failure can leave a partial transfer.
+  Check upstream state before retrying.
   Other requests and responses retain the 1 MiB limit.
 * For [R2 S3](https://developers.cloudflare.com/r2/api/tokens/), the launcher supplies
   `AWS_ENDPOINT_URL_S3` and placeholders. Path-style object requests use the local

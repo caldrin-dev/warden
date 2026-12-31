@@ -18,7 +18,9 @@ use warden_broker_proto::{
 use zeroize::Zeroizing;
 
 use super::{
-    Failure, Identity, Ledger, denied,
+    Failure, Ledger,
+    agent::Caller,
+    denied,
     operation::{Launch, Step, Workflow, current},
 };
 use crate::{
@@ -439,6 +441,18 @@ impl Reviews {
         reviews.map(|review| review.agent().clone()).collect()
     }
 
+    /// The launches of agents whose calls are held, each with the ids these are held under.
+    pub(crate) fn agent_launches(&self) -> HashMap<(AgentName, Id), Vec<Id>> {
+        let mut launches: HashMap<_, Vec<Id>> = HashMap::new();
+        for (id, held) in self.lock().iter() {
+            if let Some(review) = held.agents() {
+                let launch = (review.agent().clone(), review.op.scope().generation.clone());
+                launches.entry(launch).or_default().push(id.clone());
+            }
+        }
+        launches
+    }
+
     /// Forget every call of `agent`.
     pub(crate) fn end_agent(&self, agent: &AgentName) {
         self.retain_agents(|review| review.agent() != agent);
@@ -474,18 +488,20 @@ impl Reviews {
             .cloned()
     }
 
-    /// The call that `signer` made as `encoded`.
+    /// The call that `caller` made as `encoded`, or whoever has the same launch or key.
     pub(super) fn authenticated(
         &self,
-        signer: &Identity,
+        caller: &Caller,
         encoded: &str,
     ) -> Result<Arc<Review>, Failure> {
         self.lock()
             .values()
             .filter_map(Kind::agents)
             .find(|review| {
-                signer.agent() == review.agent()
-                    && signer.key_fingerprint() == review.launch.fingerprint
+                let launch = &review.launch;
+                caller.agent() == review.agent()
+                    && caller.key_fingerprint() == launch.fingerprint
+                    && caller.may_act(&review.op.scope().generation, launch.has_credential)
                     && encoded == review.encoded
             })
             .cloned()

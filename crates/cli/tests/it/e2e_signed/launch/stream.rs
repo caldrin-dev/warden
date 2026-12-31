@@ -1,5 +1,5 @@
 //! Real macOS sandbox, curl, authenticated TLS and both WebSocket handshakes.
-use super::{HANG, Scenario, SignedCli, approval, now, profile};
+use super::{CREDENTIAL, HANG, Scenario, SignedCli, approval, assert_caller, now, profile};
 use futures_util::{SinkExt as _, StreamExt as _};
 use http_body_util::{BodyExt as _, Full};
 use hyper::{
@@ -79,16 +79,12 @@ impl Server {
         mut req: Request<Incoming>,
     ) -> Result<Response<Full<Bytes>>, Infallible> {
         let path = req.uri().path().to_owned();
-        if self.device {
+        if self.device && path == "/v1/info" {
             assert!(!req.headers().contains_key("warden-signature"));
-            if path == "/v1/info" {
-                let info = json!({"protocols":[],"audience":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"});
-                return Ok(Response::new(Full::new(info.to_string().into())));
-            }
-            assert_eq!(req.headers()["authorization"], "WardenDevice build-agent");
-        } else {
-            assert!(req.headers().contains_key("warden-signature"));
+            let info = json!({"protocols":[],"audience":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"});
+            return Ok(Response::new(Full::new(info.to_string().into())));
         }
+        assert_caller(&path, req.headers(), self.device);
         if let Some(hash) = path.strip_prefix("/v1/launch/stream/") {
             assert_eq!(req.method(), hyper::Method::GET);
             let key = derive_accept_key(req.headers()["sec-websocket-key"].as_bytes());
@@ -112,7 +108,7 @@ impl Server {
                     .lock()
                     .unwrap()
                     .replace(serde_json::from_slice(&body).unwrap());
-                json!({"origin":"https://cluster.invalid","end_before":now()+300})
+                json!({"origin":"https://cluster.invalid","end_before":now()+300,"credential":CREDENTIAL.as_str()})
             }
             "/v1/launch/create" => {
                 self.proposed.fetch_add(1, Ordering::SeqCst);

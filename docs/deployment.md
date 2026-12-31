@@ -270,9 +270,12 @@ Behaviour to know:
 
 - **Blocking requests.** On a reverse proxy in front of the API, allow
   305 seconds for the upstream response on `POST /v1/launch/use`,
-  `POST /v1/launch/cloudflare/use` and `POST /v1/launch/use/{operation}` only.
+  `POST /v1/launch/cloudflare/use`, `POST /v1/launch/cloudflare/stream`
+  and `POST /v1/launch/use/{operation}` only.
   Allow 7 MiB request envelopes on `POST /v1/launch/cloudflare/create` and
   `POST /v1/launch/cloudflare/use` for Cloudflare uploads.
+  On the stream route alone allow 5,369,757,700 bytes (5 GiB plus 1 MiB
+  and four framing bytes). Disable request buffering on that route.
   This covers the five-minute operation limit and leaves room for the
   [launcher deadline](agent-protocol.md#launcher-operations). Preserve
   the normal authentication checks and disable automatic retries: an
@@ -1283,8 +1286,8 @@ at once, including database session limits and support for concurrent Connect in
 
 ### Upgrades
 
-The release after 0.45.0 needs migration 0027, applied while the broker is stopped: follow
-[Upgrading from 0.45.0](upgrading.md#upgrading-from-0450), which also has the way back.
+The release after 0.45.0 needs the migrations 0027 and 0028, applied while the broker is stopped, and the broker
+upgraded before the CLIs: follow [Upgrading from 0.45.0](upgrading.md#upgrading-from-0450), which also has the way back.
 
 0.45.0 needs the migrations 0025 and 0026, applied while the broker is stopped: follow
 [Upgrading from 0.44.0](upgrading.md#upgrading-from-0440), which also has the way back.

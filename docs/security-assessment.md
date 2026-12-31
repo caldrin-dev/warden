@@ -11,8 +11,34 @@ start and by `stage-catalog --replace`, with the item and the field where warden
 service; that nothing AWS said except its status, and no pass or credential, reaches a log, an error or an answer; and that
 no setting sends the login anywhere but to AWS. New points: **the issuer's key, and whoever can change its published
 files, now also open the role of every AWS target**; a role whose trust policy lacks the subject condition is open to the
-passes of every target; and AWS has no call that ends a session early. One long-lived secret less to steal. This was tested
-against a fake that behaves as AWS's documentation says, not yet against AWS. No rating changes.
+passes of every target; and AWS has no call that ends a session early. One long-lived secret less to steal. The broker's
+code was tested against a fake. What the fake assumes of AWS (the claims of the pass, the trust policy, the session
+policy and each refusal) was tested against AWS on 2026-12-31 with a script that sends the same request and a throwaway
+key. The broker's own code has not yet logged in at AWS. No rating changes.
+
+**2026-12-31, Cloudflare streaming.** A live agent launch credential is required.
+Only a bounded manifest enters approval. It binds the length, whole digest and
+ordered block digests to the destination and operation. The broker consumes the
+approval before sending any data and withholds an invalid block. This protects
+integrity, but the owner cannot inspect the contents in the approval page.
+Each concurrent upload can use up to 5 GiB plus authentication tags on the
+launcher's disk. Two broker slots bound concurrent transfers. A timeout can
+leave the outcome unknown. Cleanup still has a durable intent and token expiry.
+
+**2026-12-31, a launch of an agent can have a credential.** From launch protocol 3 on, an agent authenticates only the
+registration of its launch, and [the credential](agent-protocol.md#the-credential-of-an-agents-launch) that this gives makes the
+other calls. It can be replayed while the launch lives, which a signature cannot, and it makes the calls of one launch, where
+the key makes those of every launch and of the whole agent API. The agent can still close such a launch by its key or
+device, which only ends access. Each call reads the policy, the enrolment and the key
+again, and what the owner decides does not change. For a launch that a trusted device registered, each call also needs the
+capability that Serve sets for that device, by the same check as the registration, so a copied credential is of no use
+elsewhere and removing the capability in the tailnet policy still stops the calls. Only what ends access, closing the launch
+and giving up a call, takes the credential alone. Replacing an agent's key closes the launches that the earlier key registered,
+and the sweep closes those whose lease is over, so that neither the old key nor a clock that is set back makes a credential work
+again. The record of the credential, never the caller, says whether it is of an agent or
+an app. New points: a credential that is copied from an agent with a key works from any peer that reaches the agent API; and a
+launch can be renewed without end, while no page of the owner ends a single one. [The threat
+model](threat-model.md#approval-binding) lists what does. It needs migration 0028 with the broker stopped. No rating changes.
 
 **2026-12-31, asking for releases that a rule allows no longer uses up the agent's limits.** An agent that asks, among
 several permissions, for the next releases that a rule allows by what is stored of it gets the place in its limits back
