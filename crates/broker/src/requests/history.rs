@@ -471,7 +471,8 @@ impl Requests {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
         let asker = limits::Asker::Agent(place);
-        limits::check_new(&mut tx, &self.limits, agent, asker, now).await?;
+        let limits = self.limits.read(&mut tx).await?.requests;
+        limits::check_new(&mut tx, &limits, agent, asker, now).await?;
         if let Some(id) = save_refusal(&mut tx, agent, request, slot, reason, now).await? {
             if limits::Place::counts_by_set(place) {
                 sqlx::query("UPDATE requests SET counted_by_set = TRUE WHERE id = $1")

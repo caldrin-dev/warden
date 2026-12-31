@@ -15,7 +15,7 @@
 //! can only ever use up its own allowance.
 //!
 //! A mint is a GitHub token call that checks an automatic approval by itself, with no
-//! request made. Mints have an allowance of their own, of the same size, so that those
+//! request made. Mints have a separately configured allowance so that those
 //! that fail do not stop the agent's requests, nor the other way round. A mint keeps its
 //! place even when it is stored, and its row in `requests` counts for neither.
 //!
@@ -47,6 +47,9 @@ use super::operation::is_call_of_rule;
 use super::{MAX_PENDING_SECS, RequestError, Requests};
 use crate::audit::{AuditEvent, bounded_text};
 use crate::notify::Doorbell;
+
+mod settings;
+pub use settings::RequestOverrides;
 
 /// Longest between audit entries for an agent still being refused, in seconds.
 const AUDIT_EVERY_SECS: i64 = 60;
@@ -173,12 +176,14 @@ pub struct RequestLimits {
     pub window_secs: u32,
 }
 
+// Fixture for tests that explicitly set the request limits.
+#[cfg(any(test, feature = "testkit"))]
 impl Default for RequestLimits {
     fn default() -> Self {
         Self {
             max_pending: 5,
-            max_new: 10,
-            window_secs: 600,
+            max_new: 60,
+            window_secs: 60,
         }
     }
 }
@@ -284,7 +289,7 @@ fn wait_until(at: i64, now: i64, longest: u32) -> u32 {
 /// [`RequestError::Limited`], or storage failures, which also refuse it.
 pub(super) async fn check(
     conn: &mut PgConnection,
-    limits: &RequestLimits,
+    settings: &RequestOverrides,
     agent: &AgentName,
     asker: Asker,
     dedupe_key: &str,
@@ -303,8 +308,9 @@ pub(super) async fn check(
     if duplicate.is_some() {
         return Ok(());
     }
-    check_pending(conn, limits, agent, now).await?;
-    check_new(conn, limits, agent, asker, now).await
+    let limits = settings.read(conn).await?.requests;
+    check_pending(conn, &limits, agent, now).await?;
+    check_new(conn, &limits, agent, asker, now).await
 }
 
 /// As [`check`], for new requests that `agent` makes together and that hold `place`. They take
@@ -314,13 +320,14 @@ pub(super) async fn check(
 /// [`RequestError::Limited`], or storage failures, which also refuse them.
 pub(super) async fn check_set(
     conn: &mut PgConnection,
-    limits: &RequestLimits,
+    settings: &RequestOverrides,
     agent: &AgentName,
     place: Place,
     now: i64,
 ) -> Result<(), RequestError> {
-    check_pending(conn, limits, agent, now).await?;
-    check_new(conn, limits, agent, Asker::Agent(Some(place)), now).await
+    let limits = settings.read(conn).await?.requests;
+    check_pending(conn, &limits, agent, now).await?;
+    check_new(conn, &limits, agent, Asker::Agent(Some(place)), now).await
 }
 
 async fn check_pending(
@@ -491,10 +498,13 @@ impl Requests {
         // deletes them, as they do not count.
         sqlx::query(
             "DELETE FROM automatic_checks \
-             WHERE agent = $1 AND (abs(started_at) <= $2 OR abs(started_at) > $3)",
+             WHERE agent = $1 AND (started_at BETWEEN -($2::bigint) AND $2 \
+             OR started_at < -($3::bigint) OR started_at > $3)",
         )
         .bind(agent.as_str())
-        .bind(now.saturating_sub(i64::from(self.limits.window_secs)))
+        // Retain history for the longest configurable window. A change can
+        // lengthen either window without resetting the other counter.
+        .bind(now.saturating_sub(3600))
         .bind(now)
         .execute(&mut *tx)
         .await?;
@@ -523,12 +533,13 @@ impl Requests {
         allowance: Allowance,
         now: i64,
     ) -> Result<(), RequestError> {
+        let policy = self.limits.read(conn).await?;
         match allowance {
             Allowance::Requests => {
-                check_pending(conn, &self.limits, agent, now).await?;
-                check_new(conn, &self.limits, agent, Asker::Agent(None), now).await
+                check_pending(conn, &policy.requests, agent, now).await?;
+                check_new(conn, &policy.requests, agent, Asker::Agent(None), now).await
             }
-            Allowance::Mints => check_mints(conn, &self.limits, agent, now).await,
+            Allowance::Mints => check_mints(conn, &policy.mints, agent, now).await,
         }
     }
 }
@@ -634,9 +645,9 @@ impl Refusals {
 }
 
 impl Requests {
-    /// Hold agents to `limits` instead of the default [`RequestLimits`].
+    /// Apply explicit environment settings over the database policy.
     #[must_use]
-    pub const fn with_limits(mut self, limits: RequestLimits) -> Self {
+    pub const fn with_limits(mut self, limits: RequestOverrides) -> Self {
         self.limits = limits;
         self
     }

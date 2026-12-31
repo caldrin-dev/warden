@@ -19,6 +19,13 @@ All notable changes to this project are recorded here. The format follows
   and byte range information on partial GET responses.
 - Cloudflare calls covered by a saved rule or temporary approval now use the
   rule's daily allowance even when the agent's new request window is full.
+### Changed
+
+- The schema owner can [change request limits](https://github.com/caldrin-dev/warden/blob/main/docs/configuration.md#request-limits)
+  without restarting the broker. Each agent can now make 60 new requests
+  per minute by default, up from 10 in ten minutes. Five can wait at once.
+  Automatic GitHub token checks retain their own 10 per ten minutes.
+  Explicit environment settings still take precedence.
 
 ## [0.46.0] - 2026-12-31
 

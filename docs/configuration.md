@@ -66,9 +66,9 @@ proxy is not supported for these connections.
 | `WARDEN_PROXY_MAX_CALLS_PER_AGENT` | `4` | Proxied calls in flight per agent, 1 to 64. |
 | `WARDEN_PROXY_MAX_CALLS` | `16` | Proxied calls in flight overall, 1 to 256, at least the per-agent limit. |
 | `WARDEN_REQUEST_PENDING_SECS` | `1800` (30 minutes) | How long a request waits for the owner before it expires, 60 to 86400 seconds. See [How long a request waits](#how-long-a-request-waits). |
-| `WARDEN_REQUEST_MAX_PENDING_PER_AGENT` | `5` | Requests of one agent that may wait for the owner at once, 1 to 256, at most the limit on new requests. See [Request limits](#request-limits). |
-| `WARDEN_REQUEST_MAX_NEW_PER_AGENT` | `10` | New requests one agent may make per window, 1 to 1024. See [Request limits](#request-limits). |
-| `WARDEN_REQUEST_LIMIT_WINDOW_SECS` | `600` (10 minutes) | Length of that sliding window, 60 to 3600 seconds. |
+| `WARDEN_REQUEST_MAX_PENDING_PER_AGENT` | database (`5`) | Requests of one agent that may wait for the owner at once, 1 to 256, at most the limit on new requests. See [Request limits](#request-limits). |
+| `WARDEN_REQUEST_MAX_NEW_PER_AGENT` | database (`60`) | New requests one agent may make per window, 1 to 1024. See [Request limits](#request-limits). |
+| `WARDEN_REQUEST_LIMIT_WINDOW_SECS` | database (`60` seconds) | Length of that sliding window, 60 to 3600 seconds. |
 | `WARDEN_COMMIT_SIGNING_MAX_PER_DAY` | `5000` | Signatures per commit signing grant per UTC day, 1 to 1000000. At the limit commits fail until the next day, and warden tries once to notify the owner. See [the threat model](threat-model.md#commit-signing). A [launcher](launchers.md#signing-a-commit) has as many in any 24 hours, over all its projects and launches, and gets `429` beyond them. |
 | `WARDEN_PROXY_MAX_CALLS_PER_DAY` | `10000` | Proxied calls per API grant per UTC day, 1 to 1000000. At the limit calls fail until the next day, and warden tries once to notify the owner. See [the threat model](threat-model.md#proxy-mode-residual-risks). |
 | `WARDEN_RELAY_MAX_SESSIONS_PER_DAY` | `1000` | Relay sessions per relay grant per UTC day, 1 to 1000000. At the limit new sessions are refused until the next day, and warden tries once to notify the owner. See [the threat model](threat-model.md#relay-mode-residual-risks). |
@@ -142,6 +142,32 @@ and the History filter for caller timeouts does not list it while it waits.
 
 ### Request limits
 
+The schema owner can change the single row of `warden.request_limits` on the
+primary. The broker reads it at admission, including inside the write
+transaction. Changes apply on commit without restarting the broker. The
+service account has read access only. For example, to restore the older
+agent rate while keeping the GitHub allowance separate, use
+
+```sql
+UPDATE warden.request_limits
+SET max_pending = 5, max_new = 10, window_secs = 600,
+    mint_max_new = 10, mint_window_secs = 600
+WHERE singleton RETURNING *;
+```
+
+Use `SET max_new = DEFAULT, window_secs = DEFAULT` to restore the current
+agent rate. Both counters allow 1 to 1024 calls over 60 to 3600 seconds.
+The pending limit is 1 to 256 and cannot exceed `max_new`. Lowering a limit
+leaves pending requests and counters in place. The broker keeps reservations
+for the longest supported window, so lengthening the window can bring earlier
+requests back into the count. An unreadable policy blocks new admissions.
+
+Explicit `WARDEN_REQUEST_MAX_PENDING_PER_AGENT`, `WARDEN_REQUEST_MAX_NEW_PER_AGENT`
+and `WARDEN_REQUEST_LIMIT_WINDOW_SECS` settings override the corresponding
+database fields. The last two apply to both counters. Copy any overrides to
+the row before removing them from the environment. Inconsistent effective
+limits block requests.
+
 A request that is approved automatically or gets an active grant back counts as a new
 request like any other. GitHub token calls are counted apart, as described below, and so are
 [calls of `warden launch` that a rule approves](#calls-that-a-rule-approves).
@@ -150,8 +176,8 @@ Configure rules and review decisions in the owner UI. See
 
 Each agent has its own allowance, so that it cannot flood the owner with
 notifications, grow the database or keep the secret backend busy. With the
-defaults, one agent can have 5 requests waiting and make 10 new ones every 10
-minutes. A request counts from the moment the broker looks up its policy, once,
+defaults, one agent can have 5 requests waiting and make 60 new ones each
+minute. A request counts from the moment the broker looks up its policy, once,
 whatever becomes of it: cancelled, refused by the policy, or failed because the
 backend or GitHub could not be reached. A request that repeats a pending one is
 answered with that one, without reading the backend, and does not count. An API
@@ -170,8 +196,8 @@ request for that repository that waits. It counts as usual if the backend could 
 owner has to be asked, or if anything else had to be looked up, even something that turns out to wait already.
 
 `POST /v1/github-token` calls that check an automatic approval rule because no live
-grant covers them have an allowance of their own, as large as the one for new
-requests and over the same window: 10 every 10 minutes by default. Each counts,
+grant covers them have an independent allowance of
+10 every 10 minutes by default. Each counts,
 whether it gets a grant, is not covered by the rule or fails, so calls that
 keep failing do not hold back the agent's requests, and requests, pending ones
 included, do not hold back these calls. A grant made this way does not
@@ -187,7 +213,7 @@ machine. This is fixed, and recorded in the same way.
 
 An agent over a limit gets `429` with a `Retry-After` header and a message
 saying how long to wait. A request held back by the limit on new requests waits
-for the window at most, so 10 minutes by default and an hour at the highest
+for the window at most, so one minute by default and an hour at the highest
 setting. One held back by the pending limit waits until a pending request expires,
 so [30 minutes by default](#how-long-a-request-waits) at most, and less if the owner
 decides one, the agent cancels one or nobody waits for one any more. An agent's

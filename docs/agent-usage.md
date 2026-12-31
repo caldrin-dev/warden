@@ -408,8 +408,8 @@ answer, or none. The launch has no time limit of its own: it
 ends with the tool, or when the launcher has not reached the broker for 15 minutes.
 
 Each call or deployment that no [rule](proxy-operation.md#always-approve-a-type-of-call) approves counts as a
-new request against the agent's [request limits](configuration.md#request-limits): by default at most 10 in
-10 minutes (`WARDEN_REQUEST_MAX_NEW_PER_AGENT`). So for work that makes many calls, ask the owner for them
+new request against the agent's [request limits](configuration.md#request-limits): by default at most 60 in
+one minute. So for work that makes many calls, ask the owner for them
 [ahead](#calls-of-warden-launch-ahead).
 
 If the tool leaves after its call was sent, the launch fails, whatever the exit status of the
@@ -534,8 +534,8 @@ warden launch --target tailnet-01 --goal 'List the devices to find the old one' 
 Each call is a request that the owner approves, as for Nomad, and is sent with [an identity of its
 own](proxy-operation.md#how-a-call-to-tailscale-is-sent). A call that warden does not know is not
 refused: the owner sees a warning in red. Each call that no rule approves counts against the [request
-limits](configuration.md#request-limits), by default 10 new requests in 10 minutes
-(`WARDEN_REQUEST_MAX_NEW_PER_AGENT`).
+limits](configuration.md#request-limits), by default 60 new requests per minute.
+The owner can change this limit in the database.
 
 - The tool finds `TAILSCALE_API_KEY` and `TS_API_KEY` in its environment, because many do not start without a
   key. The value is a placeholder that opens nothing. `TAILSCALE_TAILNET` and `TS_TAILNET` have the name of
@@ -2164,9 +2164,9 @@ A command started with its output closed (`>&-`) cannot tell that from `>/dev/nu
 its output is dropped and it exits 0, even where the output is the result.
 
 A broker error includes being over the [request limits](configuration.md#request-limits):
-an agent can have 5 requests pending and make 10 new ones per 10 minutes by
+an agent can have 5 requests pending and make 60 new ones per minute by
 default. Requests that were cancelled, that the policy refused or that failed count
-too. GitHub token calls under an automatic approval have a limit of their own, also 10
+too. GitHub token calls under an automatic approval have a limit of their own, by default 10
 per 10 minutes, refused and failed ones included. The message says which limit it is and
 how long to wait. Do not retry sooner: reuse a grant
 or a pending request where you can.

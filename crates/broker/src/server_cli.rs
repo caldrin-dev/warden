@@ -309,7 +309,11 @@ pub async fn open_database_or_tell(
         let opened = store::open_serving(&config.deployment).await;
         let e = match opened {
             Err(e) if store::may_open_later(&e) => e,
-            done => return done,
+            done => {
+                let pool = done?;
+                config.requests.check(&pool).await?;
+                return Ok(pool);
+            }
         };
         tracing::error!(
             error = %format_args!("{e:#}"),

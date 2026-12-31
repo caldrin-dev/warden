@@ -67,6 +67,7 @@ async fn check_deployment(config: &Config) -> anyhow::Result<()> {
     let pool = store::open_read_only(&config.deployment).await?;
     store::audience(&pool).await?;
     store::check_request_limits(&pool).await?;
+    config.requests.check(&pool).await?;
     let catalog = config
         .backend
         .catalog()

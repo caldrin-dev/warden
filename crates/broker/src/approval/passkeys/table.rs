@@ -17,8 +17,8 @@ const MAX_CEREMONIES_PER_REQUEST: usize = 4;
 
 /// Approval ceremonies kept at once, only to bound memory. A request that has ended
 /// keeps its ceremonies until they expire, so what counts is the requests begun in the
-/// last 120 s, 4 ceremonies each: with an agent's default 10 new requests per 10
-/// minutes, that takes about 26 agents all spending their allowance at once.
+/// last 120 s, 4 ceremonies each. With 60 new requests per minute per agent,
+/// it takes at least three agents and access to the owner's login to fill it.
 const MAX_APPROVAL_CEREMONIES: usize = 1024;
 
 /// Enrollment ceremonies kept at once, apart from approvals: each one spends a code
