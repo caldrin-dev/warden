@@ -157,6 +157,8 @@ pub(super) fn runtime(
         param(cmd, "ESBUILD", &helper);
         profile.push_str(
             r#"
+; Node resolves the staged project root one ancestor at a time.
+(allow file-read-metadata (literal "/private") (literal "/private/tmp"))
 (allow process-fork)
 (allow process-exec (literal (param "ESBUILD")))
 "#,

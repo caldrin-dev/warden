@@ -34,8 +34,10 @@ const USE_PATH: &str = "/v1/launch/use";
 const UPLOAD_USE: &str = "/v1/launch/cloudflare/use";
 
 fn large(request: &Request) -> bool {
-    request.body_b64.len() > MAX.div_ceil(3) * 4
-        || (request.body_b64.len() == MAX.div_ceil(3) * 4 && !request.body_b64.ends_with("=="))
+    // Canonical padded base64. Adjacent decoded sizes can have the same encoded length.
+    let encoded = &request.body_b64;
+    let padding = encoded.len() - encoded.trim_end_matches('=').len();
+    (encoded.len() / 4 * 3).saturating_sub(padding) > MAX
 }
 
 /// How long the outcome of an operation that was sent is waited for. The broker allows up to five
