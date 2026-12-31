@@ -120,7 +120,7 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
                 // version 18 and 0028 version 19. Some commands run before them:
                 // `missing_migration` stops the others.
                 let ours = exists && sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,$2) AND deployment=$1)")
+                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version BETWEEN 1 AND $2 AND deployment=$1)")
                     .bind(expected.id().as_str()).bind(STATE_VERSION).fetch_one(&mut *conn).await?;
                 if !ours {
                     // An unrecognized connection must never resolve a broker table, even
@@ -487,7 +487,7 @@ pub(crate) async fn missing_migration(
             Some(16) => Some(MissingMigration::LaunchAsks),
             Some(17) => Some(MissingMigration::DedupeKeyIndex),
             Some(18) => Some(MissingMigration::AgentLaunchCredentials),
-            Some(19..) => None,
+            Some(STATE_VERSION..) => None,
         }
     })
 }
