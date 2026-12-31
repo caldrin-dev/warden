@@ -1,6 +1,7 @@
 # Standalone mode: the core
 
-Bead: `warden-t6ea.7`. Status: design, revised after a security review and a builder's review.
+Bead: `warden-t6ea.7`. Status: design, revised after two rounds of a security review and a builder's
+review.
 
 This is the first part of the
 [first-time setup design](2026-12-31-first-time-setup-design.md), called "the overall design"
@@ -188,6 +189,18 @@ the mode refuses to start: someone believes the mode is on.
 service's and refuses the mode as its first step, so no hosted code can run in it by mistake.
 `Standalone` is a small type of its own.
 
+**The database says which mode it is for, too.** The mark is the schema `warden_standalone`, which any
+role can see in PostgreSQL's catalog. Both sides look for it:
+
+- Without the mode, `serve` and every command that opens the database refuse one that has the mark, and
+  name `WARDEN_MODE`. That includes `init-database` and `stage-catalog`. Otherwise
+  `WARDEN_DEPLOYMENT` alone would bring back `enroll` and `agent add` on this database, and the hosted
+  service would trust Tailscale's header on it.
+- In the mode, a database with anything of warden's and without the mark is refused.
+
+No database of today has that schema, so nothing changes for one. Whoever can write SQL as the
+database's user can still do what these commands refuse.
+
 ### Not in a release until it is complete
 
 The parts of this design merge one after another, and a release can come between any two. Until the
@@ -206,7 +219,8 @@ threat model are there.
 4. Take the broker's lease, then check the deployment and the version once more. No migration can
    run while the service holds the lease, and one may have run just before.
 5. Open the audit log, then check what the service's role may do.
-6. Load the keys, or make them on the very first start.
+6. Check that the database is not older than [the service last saw it](#a-database-that-was-restored),
+   then load the keys, or make them on the very first start.
 7. Report `running`.
 
 **It stays up when a step fails.** launchd and systemd would otherwise start it again every second,
@@ -234,6 +248,7 @@ does not. The reasons are fixed codes, each with a sentence for people:
 | `database_refused` | refused | Its directory is not safe, the role has too many or too few rights, or the layout is damaged |
 | `audit_refused` | refused | The audit log does not verify, so it takes no entry |
 | `keys_refused` | refused | See [Keys](#keys) |
+| `database_restored` | refused | It lacks something that this service saw in it: see [below](#a-database-that-was-restored) |
 
 The service logs one line each time the reason changes. No sentence names a path, a user or a
 database.
@@ -259,11 +274,12 @@ Headers mean nothing on the control socket. The kernel says who calls.
 The next part adds the first listener. These rules bind it. They are here because the reviews of this
 part found them.
 
-1. **No credential over plain loopback.** Nothing is handed out until the caller checks the pinned
-   key on each connection. Loopback is not enough, also while the service is up. A client that is
-   given `localhost` can reach another process on `::1` while the service holds `127.0.0.1`. A process
-   that held the port before the service started can keep a connection that it accepted, relay it, and
-   read the answers.
+1. **No credential over plain loopback.** In this mode every network or loopback listener is TLS with
+   `listener.key`, and there is no plain HTTP one. The caller checks the pinned key on each
+   connection. Loopback is not enough, also while the service is up. A client that is given
+   `localhost` can reach another process on `::1` while the service holds `127.0.0.1`. A process that
+   held the port before the service started can keep a connection that it accepted, relay it, and read
+   the answers. A test sends plain HTTP to the port and gets no HTTP answer.
 2. **A gate in front of the whole router.** Each call is held with 503 and the reason unless an owner
    and a secret store exist, read from the database each time. An unreadable answer holds it too. A
    route added later is held by default. Let through by name: `GET /healthz`, `GET /v1/info`, and what
@@ -273,7 +289,7 @@ part found them.
    `identity::device_of` moves behind that trait. A test sends the owner's login with a bearer key, and
    the capability header, to the real binary with an owner and a secret store present. Both are refused.
 4. **An address that is taken does not stop the service.** It is reported in a field of its own and
-   tried again, and is never counted as ready.
+   tried again, and is never counted as ready. A test holds the port and finds the service `running`.
 5. **The hosted settings are set apart in `Config`** when the first code needs what both modes share.
 
 ### The setup states
@@ -305,8 +321,10 @@ learned, gives `owner_lost`. From there the only ways on are the recovery key, o
 empties warden first.
 
 **`had_owner` cannot be reset by removing phones.** It is the rows themselves. The service's role
-cannot delete one, and no command does. Only starting over gives an empty table, in a new deployment.
-The next part must keep that true: it adds a row only when a link is complete, and never deletes one.
+cannot delete one, and no command does. Starting over gives an empty table, in a new deployment. So
+does a database restored from before the first phone, which the service refuses before it reads any
+fact: see [below](#a-database-that-was-restored). The next part must keep that true: it adds a row only
+when a link is complete, and never deletes one.
 
 If any fact cannot be read, the whole setup is unknown.
 
@@ -446,17 +464,58 @@ The order is: stop the service, `prepare-database` with the new program, start t
   dump before `prepare-database`.
 
 **A dump also brings back what was ended since.** A phone removed, an agent revoked or a rule deleted
-after the dump would work again, and the audit log would end where it did before and still verify. This
-part cannot detect that, and does not claim to. It is a rule for whoever restores, which the Mac app's
-updater must follow and the guide states:
+after the dump would work again, and the restored log would still verify. Two things stand against it: a
+rule for whoever restores, here, and a check by the service, in the next section. The Mac app's updater
+must follow the rule, and the guide states it:
 
 1. When the dump is made, with the service stopped, note the number and the hash of the log's last
-   entry, as `audit verify` prints them, and that doctor reports no entry waiting.
-2. Before restoring, stop the service and compare. **Restore only if both are the same.** Whatever
-   gives or ends access writes an entry, so nothing was ended since.
-3. If they differ, do not go back. Go forward with a fixed release.
+   entry, as `audit verify` prints them. Make it only if no entry waits.
+2. Before restoring, stop the service and run `audit verify` again, with the new program, which has just
+   migrated this database: the old one refuses its schema. **Restore only if the number and the
+   hash are the same and no entry waits.** If any of the three cannot be read, do not restore. A change
+   that ends access takes effect even when the log refuses its entry, which then waits: the number and
+   the hash alone do not show it. `audit verify` reports waiting entries as a warning on standard error
+   and still exits 0, so an updater must read that warning.
+3. If anything differs, do not go back. Go forward with a fixed release.
 4. Any other restore is one from a backup. Whoever does it is told that what was ended since may work
    again, and goes through the lists of phones, agents and rules.
+
+#### A database that was restored
+
+The service keeps a fact about the database outside of it: the file `mark`, beside its keys. It says how
+far the audit log had come when the service last looked:
+
+- the hash of the log's first entry, which says which log it is;
+- the number and the hash of its last entry;
+- the highest number of an entry that waits in `unwritten_audit`, or 0.
+
+**At each start, before a key is loaded or a row added, the database must still hold all of it**: the
+same first entry, an entry with that number and that hash, and a sequence of `unwritten_audit` that has
+reached that number. A database restored from before then lacks one of them. So a revocation whose entry
+was still waiting counts too. The start ends in `refused` with `database_restored`, and is audited as
+`start_refused`. No key is made, no row is added, and the setup is unknown, not `no_owner`.
+
+- **A log that `audit accept` started anew** has another first entry. It passes if that entry is
+  `audit_log_accepted` and names a last entry that is not before the mark's (with the same hash, if it is
+  the same number). Two in a row without a start between them are refused.
+- **The mark moves forward only.** The service writes it at each start that passed the check, and looks
+  again every 5 seconds while it runs. It writes a new file, syncs it, renames it over the old one and
+  syncs the directory. The first one is made together with the keys, so a missing or unreadable one is
+  `keys_refused`, as a lost key is.
+- **The ways out** are the right database, the state directory and the database from the same backup, or
+  starting over. A backup copies the state directory first and the database after it, so that the
+  database always holds the mark.
+
+**What stays unsolved:**
+
+- What was ended after the last mark: in the seconds before the service looks again, or by a command
+  while the service was stopped or refused to start. The rule above covers these, and nothing else does.
+- **A restore of the state directory together with the database**, as from a snapshot of the whole
+  computer. Both agree, and warden has no witness elsewhere. The Mac app's part owes an answer: its
+  updater follows the rule, it never restores a backup by itself, and it settles what a restored Mac tells
+  the owner.
+- Whoever can write to the database as its owner can forge its log. The mark is against a restore, not
+  against them.
 
 ### Keys
 
@@ -468,14 +527,15 @@ At its very first start the service makes two keys:
 | `listener.key` | ECDSA P-256, PKCS#8 | The TLS listener for phones, in the next part. P-256 because Apple's TLS takes it |
 
 They live in `<state dir>/<deployment id>/`, a directory `0700` with files `0600`, all of the
-service's user. The secrets part puts the 1Password token in the same directory.
+service's user. The file [`mark`](#a-database-that-was-restored) is beside them. The secrets part puts
+the 1Password token in the same directory.
 
-**Made whole or not at all.** The service writes both files into `.new-<deployment id>`, syncs
+**Made whole or not at all.** The service writes the three files into `.new-<deployment id>`, syncs
 them, renames the directory, and syncs its parent. Then it stores both fingerprints in
 `service_keys` and adds the entry `service_keys_made`, in one transaction. It uses neither
 key before that. A leftover `.new-*` directory was never used and is removed.
 
-At each start:
+At each start, once the mark was checked where there is a directory:
 
 | The directory | The row in `service_keys` | What follows |
 |---|---|---|
@@ -539,21 +599,23 @@ environment of the caller.
 
 The Mac app's part installs a small helper that root owns and launchd starts. What it must do:
 
-- It has **two rights of warden's own** in the system's authorization database, one for each operation:
+- It has **three rights of warden's own** in the system's authorization database, one for each operation:
   class `user`, group `admin`, `authenticate-user` on, `timeout` 0, `shared` off, `allow-root` off. So
   no earlier login, no `sudo` and no other program's prompt counts, and being root does not count
   either. The prompt's text is the right's own and names the operation.
-- For each operation it reads the right back, refuses if it is not exactly that, evaluates it with a
-  new, empty authorization, and destroys the credential afterwards.
+- For each statement it reads the right back, refuses if it is not exactly that, evaluates it with an
+  authorization that holds no right beforehand, and destroys the credential afterwards.
 - Only then it signs a statement with its key. The key is made at the install, in a file that only root
   can read or in the Mac's secure chip. `prepare-database --administrator <public key>` stores the
   public half.
+- It uses the statement itself: it runs `start-over`, or talks to the control socket. It never returns a
+  statement to the app, which runs as the owner.
 
 **What the service and the command check** is this part's:
 
 ```text
 warden-administrator-v1
-<operation: start_over or link_first_phone>
+<operation: start_over, begin_first_phone or confirm_first_phone>
 <deployment id>
 <what it is about>
 <unix time>
@@ -562,12 +624,24 @@ warden-administrator-v1
 Each line ends with a line feed. The signature is ECDSA P-256 over the SHA-256 of that text, as `r`
 and `s` in base64, the form that approver devices use. The checker builds the text itself and takes
 only the time and the signature from the caller. It refuses a time that is more than 2 minutes old or
-more than 30 seconds ahead. "What it is about" makes each statement good for one thing:
+more than 30 seconds ahead. The operation names the stage too, and the checker takes it from what is
+being done, never from the caller. So no statement passes for another operation or another stage. "What
+it is about" makes each good for one use:
 
-- For `start_over`: the ID given to `--also-forget`, or the deployment's own ID without one. The
-  deployment is gone afterwards, so the statement cannot serve twice.
-- For `link_first_phone`: the one-time ID that the service gave this pairing. Beginning the link and
-  confirming its check code each need a statement of their own. The caller must also be root.
+- `start_over`: the ID given to `--also-forget`, or the deployment's own ID without one. The deployment
+  is gone afterwards, so the statement cannot serve twice.
+- `begin_first_phone`: a one-time ID. The helper asks the service for it first, on the control socket, as
+  root. It is random, kept in memory, valid for 2 minutes, and grants nothing. Beginning uses it up, and
+  it is then the pairing's ID.
+- `confirm_first_phone`: that ID, a space, and the SHA-256 in hex of the public key of the phone whose
+  check code the owner confirmed. So another phone's key does not pass. The pairing ends with it, done or
+  refused.
+
+For the two about a phone the caller must also be root, and the statement goes over the control socket,
+never as an argument of a command, which other users can read. This part builds `start_over` alone, and
+tests that a statement with either of the other two names is refused for it. The next part tests that a
+begin statement is refused as a confirm, that a confirm for another key is refused, and that each is
+refused the second time.
 
 A caller that is root and brings no statement is refused, with a sentence that names the app.
 
@@ -594,7 +668,9 @@ forbid it elsewhere: it says what it gives up.
   through its own commands.
 
 That macOS asks each time with such a right, and offers Touch ID for it, is documented behaviour that
-was not tried here. The Mac app's part must prove it before it relies on it.
+was not tried here. Nor was it tried that a launch daemon can show the prompt at all: it may have no
+session for it, and then the app passes an authorization to the helper. The Mac app's part must prove
+both before it relies on them.
 
 **The stored choice is not changed by a command.** `prepare-database` refuses another value, or a root
 shell could switch to `root` first. An installer that lost the helper's key must install anew. It
@@ -683,11 +759,13 @@ caller would be dead code. The rules are fixed here:
 
 1. **It grants nothing.** It stores a statement that waits. Only a linked phone's signature
    makes it take effect. Linking the first phone is the one exception, by rule 2.
-2. **Linking the first phone is for the administrator**, by a statement of the helper or as root,
-   whichever this warden was prepared for. It exists only in the state `no_owner`, which is read again
-   in the transaction that adds the phone.
-3. **What completes that link needs the administrator too**: the check code comes with a statement of
-   its own.
+2. **Linking the first phone is for the administrator**, by a statement `begin_first_phone` of the helper
+   or as root, whichever this warden was prepared for. It exists only in the state `no_owner`, which is
+   read again in the transaction that adds the phone.
+3. **What completes that link needs the administrator too**: the check code comes with a statement
+   `confirm_first_phone`. The link is reported complete, to the phone and on the socket, only once the
+   [mark](#a-database-that-was-restored) with its entry is on the disk. The same holds for every later
+   answer that says that access was ended.
 4. **Few at a time.** At most 3 wait, one of each operation, and at most 10 begin in 10 minutes.
    Beyond that the answer is 429 and says when to try again. The administrator's are counted apart,
    so a user's process cannot block the first phone.
@@ -712,14 +790,18 @@ A command run on the host still must not give access: a phone does.
   `healthcheck`, which asks the agent API: it names `standalone status`.
 - **Work**, finding the deployment in the database: every `list`, `show`, `remove` and `revoke`,
   `audit verify`, `audit export`, `audit accept`, `doctor`. Those that read or end access work on an
-  older or newer schema too, as today.
+  older schema too, as today. **On a newer one they are refused, as today**: the program does not know
+  its tables. The error says that the database is newer, and to use the newer program, which the update
+  brought. `store::standalone::look()` tells which it is. It reads the version by the schema's full name,
+  on a connection of its own, and does not go through `store::connect`, which shows no table of a version
+  that it does not know.
 - `seal-policy`, `relay-key` and `receipt-key` need no setting and stay as they are.
 
 Refusing is a matter of consistency, not a boundary. Whoever is root can write to the database.
 `approver-device remove` says, when it removed the last phone, that only the recovery key or starting
 over links another.
 
-**Doctor** reports, in this mode: the settings, the state directory and the keys, the control
+**Doctor** reports, in this mode: the settings, the state directory, the keys and the mark, the control
 socket's mode and whether it answers, the database, its directory and its role, the audit log, who the
 administrator is and what that gives up, and the setup with each fact. It fails if the service and the
 database run as the same user. A step that is not done is `could not check` with what to do. It is not
@@ -758,7 +840,7 @@ For the Mac app's part, and for the guide of a person on Linux:
    user, with the service's group). Every directory above them belongs to root, and nobody else can
    write to it.
 3. Make the cluster, its two roles, its database and the mapping. Run PostgreSQL.
-4. On a Mac: install the helper, its two rights and its key.
+4. On a Mac: install the helper, its three rights and its key.
 5. Run `prepare-database` as the database's user, at each install and update, after a dump. Follow the
    [rule for restoring it](#an-update).
 6. Start the service with `WARDEN_MODE`, `WARDEN_STATE_DIR`, `WARDEN_CONTROL_SOCKET`,
@@ -772,7 +854,8 @@ For the Mac app's part, and for the guide of a person on Linux:
   listeners exist and the same answers come. No migration is added to the shared series. The
   tests of today are not edited. One exception, which the changelog names: a stray `WARDEN_MODE`,
   `WARDEN_STATE_DIR`, `WARDEN_CONTROL_SOCKET` or `WARDEN_DATABASE_UID` was a warning, and now stops the
-  start.
+  start. A hosted command also asks whether the database has the schema `warden_standalone`, which none of
+  today has.
 - **The demo**, the identity source, the agent API, the Docker image, the Linux packages and the
   release workflow. `warden-server` for macOS is built and tested by bead `warden-t6ea.5` and
   released by the Mac app's part, `warden-t6ea.14`.
@@ -796,8 +879,9 @@ For the Mac app's part, and for the guide of a person on Linux:
 6. **The database on the same host.** The service trusts a socket directory only of the user that root
    named. The service's role cannot change the schema or the log. The database's user can, and root
    can. The log has no witness elsewhere: [export it](../../deployment.md#archive-the-audit-log).
-7. **Going back to a dump** revives what was ended since, unless the rule for restoring is followed.
-   Warden does not detect it.
+7. **Going back to an older database** would revive what was ended since. The service refuses one that is
+   older than its mark. It cannot see what was ended after the mark, nor a restore of the state directory
+   and the database together: [what stays unsolved](#a-database-that-was-restored).
 8. **Starting over** needs the administrator, keeps the log, and leaves the old token on the disk until
    the next start.
 9. **Keeping it running** is not promised against a local user, who can make it start suspended.
@@ -837,6 +921,8 @@ Made after the security review, open to override:
   was that the administrator links a new phone to the warden as it is.
 - Nothing is handed out on this computer until the listener with the pinned key exists. The other
   option was plain loopback, with the risk stated.
+- A database older than the service last saw is refused. The other option was a rule for whoever
+  restores, and nothing that checks it.
 
 Mine, open to override:
 
