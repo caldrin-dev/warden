@@ -125,10 +125,20 @@ async fn a_rule_of_each_kind_and_reach_is_told() {
     }
     assert_eq!(read(&broker, me, RULES).await, json!({ "rules": expected }));
 
-    // The last is paused by the owner, the one before by the app, the next needs a review, and the
-    // end of the first passes.
-    let id = |at: usize| -> Id { expected[at]["id"].as_str().unwrap().parse().unwrap() };
-    stop(&broker, &id(0), "pause").await;
+    each_state_is_told(&broker, &app, &expected, start + HOUR).await;
+}
+
+/// The last of the `saved` rules is paused by the owner, the one before by the app, the next needs a
+/// review, and the end of the first passes, at `end`.
+async fn each_state_is_told(
+    broker: &TestBroker,
+    app: &TestLauncher<'_>,
+    saved: &[Value],
+    end: i64,
+) {
+    let me = (APP, &app.app);
+    let id = |at: usize| -> Id { saved[at]["id"].as_str().unwrap().parse().unwrap() };
+    stop(broker, &id(0), "pause").await;
     let path = format!("{RULES}/{}/pause", id(1));
     let paused = app.post(&path, &json!({})).await;
     assert_eq!(paused.status, StatusCode::NO_CONTENT, "{}", paused.body);
@@ -143,14 +153,14 @@ async fn a_rule_of_each_kind_and_reach_is_told() {
         ("needs_review", Value::Null),
         ("enabled", Value::Null),
         ("enabled", Value::Null),
-        ("enabled", json!(start + HOUR)),
+        ("enabled", json!(end)),
     ]
     .map(|(state, end)| (json!(state), end));
-    broker.clock.set(start + HOUR - 1);
-    assert_eq!(states(&broker, me).await, told);
+    broker.clock.set(end - 1);
+    assert_eq!(states(broker, me).await, told);
     broker.clock.advance(1);
     told[5].0 = json!("expired");
-    assert_eq!(states(&broker, me).await, told);
+    assert_eq!(states(broker, me).await, told);
 }
 
 #[tokio::test]
