@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** `WARDEN_MODE=standalone` runs `warden-server` with no owner, no secret store and no notifier: it says what is missing on a local control socket, hands out nothing, and has one command that prepares its database and one that starts over.
+**Goal:** `WARDEN_MODE=standalone` runs `warden-server` with no owner, no secret store and no notifier: it says what is missing on a local control socket, listens nowhere else, and has one command that prepares its database and one that starts over.
 
-**Architecture:** `Config` separates what only today's service ("hosted") needs. A new library module `standalone` holds the control socket, the setup facts, the keys and the start sequence. Two commands run as the schema owner. The routers, requests, audit log and lease are today's.
+**Architecture:** Hosted code is not touched but to refuse the mode. A new library module `standalone` holds the control socket, the start sequence, the keys and the setup facts. Two commands run as the schema owner. The audit log and the lease are today's.
 
-**Tech Stack:** Rust (workspace toolchain), `axum` and `hyper` on a Tokio Unix listener, `sqlx` on PostgreSQL 16+, `rustix`, `ssh-key`, `aws-lc-rs`, `reqwest` (its `unix_socket`), `cargo nextest`. No new dependency.
+**Tech Stack:** Rust (workspace toolchain), `axum` and `hyper` on a Tokio Unix listener, `sqlx` on PostgreSQL 16+, `rustix`, `ssh-key`, `p256`, `aws-lc-rs`, `reqwest` (its `unix_socket`), `cargo nextest`. No new dependency.
 
 **Spec:** `docs/superpowers/specs/2026-12-31-standalone-core-design.md`. Read it first, whole. Where this plan and the spec differ, the spec wins: stop and say so.
 
@@ -25,68 +25,68 @@ From the plan of the whole, which bind here:
 
 For this plan:
 
+- **No release has the mode before Task 11.** Every way into it goes through `standalone::check_offered()` (Task 2), which refuses unless the build has the `testkit` feature. Tests have that feature and see the mode. Tasks 2 to 10 therefore add no line to `CHANGELOG.md` and no user documentation. Task 11 does, and removes the refusal. The one change that hosted users can meet earlier, in Task 6, has its line there.
+- Until Task 11, `0001_layout.sql`, the new audit entries and the control channel's JSON may still change: no release has them.
 - `unsafe_code` is forbidden. No macOS call that needs it.
-- Clippy pedantic is denied. No `unwrap`, `expect` or `panic!` outside tests. `unreachable_pub` is denied. No `TODO`.
-- **An item that no code uses yet fails the build if it is `pub(crate)`.** What a later task calls is `pub` in the public module `standalone`, and has tests from the start.
+- Clippy pedantic is denied, with and without the `testkit` feature (`clippy` and `clippy-shipped`). No `unwrap`, `expect` or `panic!` outside tests. `unreachable_pub` is denied. No `TODO`.
+- **Add an item in the task that first uses it.** An unused `pub(crate)` item fails the build. Do not make it `pub` to silence that: leave it to its task.
+- The binary crate (`main.rs`, `main/*`) and `tests/it` see only `pub` items of public modules. `standalone` and `store` are public modules.
 - Never edit a released file in `crates/broker/postgres`. This plan adds none to the shared series: the state version stays 19.
-- The code must build and its tests pass on macOS and Linux.
-- Tests never depend on timing: wait on a condition with `testkit::wait::within_hang`.
+- The code must build and its tests pass on macOS and Linux. Bead `warden-t6ea.5` adds a macOS job to CI. Until it has merged, run `scripts/gate.sh` on a Mac for each pull request, and say so in it.
+- Tests never depend on timing: wait on a condition, within `warden_broker::test_wait::within_hang`.
 - Every test that touches `warden_standalone` or `warden_catalog` uses a database of its own (`tests/it/common/own_database.rs`), and roles with random names: roles are shared by the whole cluster.
-- Keep files under about 800 lines. `config.rs` (756), `audit/event.rs` (787), `doctor/mod.rs` (764), `testkit/broker.rs` (735) and `store.rs` (690) are near it, so new code goes in the new files below.
+- `files::open_directory` refuses a symbolic link anywhere on the path. On macOS the temporary directory is behind one, so every test canonicalizes its `TempDir` first.
+- Keep files under about 800 lines. `config.rs` (756), `config/tests.rs` (843), `audit/event.rs` (787), `doctor/mod.rs` (764) and `store.rs` (690) are near or over it: new code and new tests go in the new files below. In `audit/event.rs` a new variant is one line with a one-line doc, and its body's docs are on the struct in `audit/event/standalone.rs`.
 - Run one test with `bash scripts/postgres-test.sh cargo nextest run -p warden-broker --all-features --locked -E 'test(<name>)'`. Run `scripts/gate.sh` once before each push.
 - A test block whose body is comments lists the assertions that the test must make. Write each as code before implementing.
 - Commit with `git commit -s` under the configured identity, signed.
 
 ## Review Focus
 
-- **A setting of today is lost or misspelled.** The service must refuse as today and never start in standalone mode. Pinned in Task 1, `each_missing_hosted_setting_is_refused_as_before`, and Task 8, `standalone_settings_without_the_mode_are_refused`.
-- **A local process writes Tailscale's headers to the loopback API.** It must be neither the owner nor a device. Pinned in Task 7, `no_header_makes_an_owner_or_a_device`.
-- **The keys are gone, and the database says they existed.** The service must refuse and make none. Pinned in Task 6, `lost_keys_are_never_made_again`.
-- **Starting over leaves something behind, or loses the log.** Pinned in Task 4, `starting_over_forgets_everything_but_the_log`, and Task 6, `the_secrets_of_a_former_deployment_are_deleted`.
-- **An update is under way.** The new program waits on an old schema, the old program refuses a new one, and a failed migration changes nothing. Pinned in Task 3, `a_failed_migration_changes_nothing`, and Task 8, `it_waits_for_an_older_schema_and_refuses_a_newer_one`.
+- **An agent takes ownership without the owner**: as root by a recent `sudo`, or by a first phone after the last one is gone. Pinned in Task 5, `root_alone_cannot_start_over`, and Task 9, `after_the_last_phone_no_first_phone_can_be_linked`.
+- **A local process forges Tailscale's headers, or a credential leaves over loopback.** Pinned in Task 6, `forged_headers_change_nothing` and `nothing_listens_but_the_control_socket`, with the real binary.
+- **A database that another user serves is believed.** Pinned in Task 6, `a_socket_directory_of_another_user_is_refused` and `a_parent_that_others_can_write_is_refused`.
+- **Starting over leaves something behind, loses the log, or is impossible when the database is lost.** Pinned in Task 4, `starting_over_forgets_everything_but_the_log`, and Task 8, `the_secrets_of_a_former_deployment_are_deleted` and `a_lost_database_is_started_over`.
+- **The mode reaches somebody who did not ask for it**: a hosted deployment, or a release that is not complete. Pinned in Task 6, `each_missing_hosted_setting_is_refused_as_before`, and Task 2, `a_release_does_not_have_the_mode_yet`.
 
 ## Builder decisions
 
 | Left open by the spec | Decision | Reason |
 |---|---|---|
-| Name of today's service in code | `Mode::Hosted` | "Normal" or "default" would age badly |
 | Where the library code lives | `crates/broker/src/standalone/`, public | The binary wires it, tests reach it |
+| Where the start sequence lives | In the library, `standalone/start.rs`. The binary only calls it | The binary cannot see `pub(crate)` items such as `store::open_serving` |
+| Settings | A type of its own, `config::Standalone`, not a variant in `Config` | No hosted code changes, and none can run in the mode |
 | Fingerprint of the listener key | Lower-case hex SHA-256 of the DER `SubjectPublicKeyInfo` | It is what a phone computes from the certificate |
 | Fingerprint of the receipt key | Today's `SHA256:…` | It is what `approver_devices.receipt_key` holds |
-| Router before the service runs | One front router that looks up the inner one in a `watch` channel | The address is bound once, so no other process can take it in between |
 | Sharing `policy/local/files.rs` | Make the module and the functions used `pub(crate)`; do not move the file | Smallest change to audited code |
-| Hidden until it works | The `standalone` subcommand has `#[command(hide = true)]` until Task 8 | `main` stays releasable |
+| Seams for tests | A parameter of a private function, or a `Limit` that `testkit::settle_sooner` lowers | No environment variable that a release would read |
 
 ## File Structure
 
 **New**
 
-| File | Responsibility |
-|---|---|
-| `crates/broker/src/config/hosted.rs` | `Hosted`, and reading it |
-| `crates/broker/src/config/standalone.rs` | `Mode` by name, `Standalone`, what each mode refuses |
-| `crates/broker/src/store/migrations.rs` | The list of migrations with the version each makes, and applying them |
-| `crates/broker/src/store/standalone.rs` | What the service finds in the database (`look`) |
-| `crates/broker/src/store/standalone/prepare.rs` | `prepare-database` |
-| `crates/broker/src/store/standalone/start_over.rs` | `start-over` |
-| `crates/broker/postgres/standalone/0001_layout.sql`, `grants.sql` | The schema `warden_standalone`, the grants |
-| `crates/broker/src/standalone.rs` | The module: `ServiceState`, `Reason` and its sentences |
-| `crates/broker/src/standalone/socket.rs` | Binding the control socket, `Caller` |
-| `crates/broker/src/standalone/control.rs` | The control router and the status |
-| `crates/broker/src/standalone/lists.rs` | The three lists |
-| `crates/broker/src/standalone/setup.rs` | Facts, state, next step |
-| `crates/broker/src/standalone/gate.rs` | `Gate` and its middleware |
-| `crates/broker/src/standalone/keys.rs` | Making, loading and forgetting keys |
-| `crates/broker/src/standalone/placeholders.rs` | `NoSecretStore`, `NoNotifier` |
-| `crates/broker/src/standalone/client.rs` | `standalone status` |
-| `crates/broker/src/audit/event/standalone.rs` | The bodies of the new entries |
-| `crates/broker/src/audit/moved.rs` | Moving the log to a new deployment |
-| `crates/broker/src/doctor/standalone.rs` | Doctor's report in this mode |
-| `crates/broker/src/main/standalone.rs` | The start sequence and the subcommand |
-| `crates/broker/tests/it/standalone.rs`, `standalone/{prepare,start_over,control,keys,gate,serve,commands,doctor,walk}.rs` | Tests |
-| `docs/standalone.md` | The guide for the command line, and the control channel |
+| File | Task | Responsibility |
+|---|---|---|
+| `crates/broker/src/store/migrations.rs` | 1 | The list of migrations, and applying them |
+| `crates/broker/src/standalone.rs` | 2 | The module, and `check_offered` until Task 11 |
+| `crates/broker/src/store/standalone.rs` | 2 | What is in the database (`Found`), `RoleName` |
+| `crates/broker/src/store/standalone/prepare.rs` | 2 | `prepare-database` |
+| `crates/broker/postgres/standalone/0001_layout.sql`, `grants.sql` | 2 | The schema `warden_standalone`, the grants |
+| `crates/broker/src/main/standalone.rs` | 2 | The subcommands |
+| `crates/broker/src/store/standalone/start_over.rs` | 4 | `start-over` |
+| `crates/broker/src/audit/moved.rs`, `audit/event/standalone.rs` | 4 | Moving the log, the bodies of the new entries |
+| `crates/broker/src/standalone/administrator.rs` | 5 | The administrator's statement |
+| `crates/broker/src/config/standalone.rs`, `config/tests/standalone.rs` | 6 | `Mode`, `Standalone`, what each mode refuses |
+| `crates/broker/src/standalone/state.rs` | 6 | `ServiceState`, `Reason` and its sentences |
+| `crates/broker/src/standalone/socket.rs`, `control.rs`, `start.rs` | 6 | The control socket, its router, the start sequence |
+| `crates/broker/src/store/standalone/directory.rs` | 6 | Whether the socket's directory can be trusted |
+| `crates/broker/src/standalone/keys.rs` | 8 | Making, loading and forgetting keys |
+| `crates/broker/src/standalone/setup.rs`, `client.rs` | 9 | Facts and state, `standalone status` |
+| `crates/broker/src/doctor/standalone.rs` | 10 | Doctor's report in this mode |
+| `crates/broker/tests/it/standalone.rs`, `standalone/{prepare,update,start_over,administrator,serve,lease,keys,status,commands,doctor,walk}.rs` | 2 on | Tests, one file for each task |
+| `docs/standalone.md` | 11 | The guide for the command line, and the control channel |
 
-**Modified:** `config.rs`, `config/warnings.rs`, `store.rs`, `serve.rs`, `lib.rs`, `identity.rs`, `api.rs`, `approval/{mod,devices,sets,automatic,decision,pending,renew}.rs`, `audit/event.rs`, `doctor/{mod,live}.rs`, `server_cli.rs`, `main.rs`, `main/{startup,standby,catalog}.rs`, `policy/local.rs`, `policy/local/files.rs`, `testkit/broker.rs`, `testkit/broker/approval.rs`, `crates/demo/src/{lib,parts}.rs`, `scripts/check-demo-not-shipped.sh`, `.github/workflows/ci.yml` (only if a new test module is too slow for the macOS job), and the docs each task names.
+**Not touched:** `Config`'s fields, `identity.rs`, `api.rs`, `approval/*`, `AppState`, the demo, `scripts/check-demo-not-shipped.sh`. A task that seems to need one has left the plan: stop and say so.
 
 ## Pull requests and order
 
@@ -94,131 +94,63 @@ Each task is one pull request with its own bead under `warden-t6ea.8`.
 
 | Task | Needs | `main` after it |
 |---|---|---|
-| 1. Hosted settings apart | none | No change of behaviour |
-| 2. Migrations as a list with versions | none | No change of behaviour |
-| 3. `prepare-database` | 2 | A hidden command |
-| 4. `start-over` | 3 | A hidden command |
-| 5. The control socket | none | Library code with tests |
-| 6. Keys | 4 | Library code with tests |
-| 7. Nobody by header, and the gate | 1, 5 | No change of behaviour |
-| 8. The mode | 6, 7 | The mode works and is documented |
-| 9. Lists and `standalone status` | 8 | |
-| 10. The other commands, and doctor | 8 | |
-| 11. The guide and a whole walk | 9, 10 | |
+| 1. The state schema in one function | none | No change of behaviour |
+| 2. `prepare-database`: a new database | 1 | A command that releases refuse |
+| 3. `prepare-database`: an update | 2 | The same |
+| 4. `start-over` | 3 | The same |
+| 5. The administrator's word | 4 | The same |
+| 6. The mode and its control socket | 3 | A mode that releases refuse. Hosted: three names refused |
+| 7. The lease and the audit log | 6 | The same |
+| 8. Keys | 5, 7 | The same |
+| 9. Setup states and `standalone status` | 8 | The same |
+| 10. The other commands, and doctor | 9 | The same |
+| 11. The guide, a whole walk, and the mode in releases | 10 | The mode works and is documented |
 
-**In parallel:** two lines that meet in Task 8. One is 2, 3, 4, 6. The other is 1 and 5 side by side, then 7. After 8, tasks 9 and 10 run side by side, then 11.
-
----
-
-### Task 1: The hosted settings are apart
-
-**Files:** Create `crates/broker/src/config/hosted.rs`. Modify `config.rs`, and every reader of a moved field: `identity.rs:157`, `approval/mod.rs:231`, `doctor/{mod,live,receipt_key}.rs`, `server_cli.rs:300-330`, `main/{startup,standby}.rs`, `testkit/broker.rs`, `crates/demo/src/lib.rs`. Test: `config/tests.rs`.
-
-**Interfaces, produced:**
-
-```rust
-/// Which service this is.
-#[derive(Debug, Clone)]
-pub enum Mode { Hosted(Hosted) }          // Task 8 adds Standalone
-
-/// What only the hosted service has. The fields and their docs move here unchanged.
-#[derive(Debug, Clone)]
-pub struct Hosted {
-    pub deployment: Deployment,
-    pub approval_listen: SocketAddr,
-    pub public_url: Url,
-    pub owner_login: String,
-    pub backend: BackendSettings,
-    pub notify: ChannelList,
-    pub receipt_key_file: Option<PathBuf>,
-}
-
-pub struct Config { pub mode: Mode, /* api_listen, relay, every limit, warnings: as today */ }
-impl Config {
-    /// The hosted service's settings, or `None` in another mode.
-    pub const fn hosted(&self) -> Option<&Hosted>;
-}
-```
-
-Functions that serve the hosted service alone take `&Hosted` beside `&Config`: `doctor::examine(config, hosted, env, asked)`, `server_cli::open_database_or_tell(&Deployment, …)`. `Owner` and `require_same_origin_json` ask `config.hosted()`, and refuse when it is `None`. `plain_http_urls` reads the hosted settings. The demo sets its public URL through `Mode::Hosted`.
-
-- [ ] **Step 1: Write the test, before moving anything**
-
-```rust
-/// The names and the texts are what a deployment of today sees.
-#[test]
-fn each_missing_hosted_setting_is_refused_as_before() {
-    // From the full valid environment of these tests, remove one variable at a time:
-    // WARDEN_DEPLOYMENT, WARDEN_PUBLIC_URL, WARDEN_OWNER_LOGIN, WARDEN_OP_CONNECT_URL,
-    // WARDEN_OP_CONNECT_TOKEN -> ConfigError::Missing(that name).
-    // WARDEN_NOTIFY -> ConfigError::NoChannels.
-    // An empty environment -> Missing("WARDEN_PUBLIC_URL"), the first of today.
-}
-```
-
-- [ ] **Step 2: Run it on the old code.** `-E 'test(each_missing_hosted_setting)'`. Expected: PASS. It pins today's answers, so it must pass before and after.
-- [ ] **Step 3: Move the fields.** Keep the order in which `from_lookup` reads settings, as it decides which error comes first. No other test changes, but for the path to a field.
-- [ ] **Step 4: Run** `cargo nextest run -p warden-broker -p warden-demo` through `scripts/postgres-test.sh`. Expected: PASS.
-- [ ] **Step 5: Commit** `Put the settings of the hosted service apart (<bead>)`. The pull request says that behaviour does not change.
+**In parallel:** after Task 3, two lines that meet in Task 8. One is 4, then 5. The other is 6, then 7. Both add a line to `tests/it/standalone.rs`, `store/standalone.rs` and `standalone.rs`, so whichever merges second resolves that. Everything else is one after the other.
 
 ---
 
-### Task 2: Migrations as a list with versions
+### Task 1: The state schema in one function
 
 **Files:** Create `crates/broker/src/store/migrations.rs`. Modify `store.rs`. Test: in `store/migrations.rs`.
 
 **Interfaces, produced:**
 
 ```rust
-/// One file of `crates/broker/postgres`, after the baseline.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Migration {
-    pub(crate) name: &'static str,        // "0028_agent_launch_credentials.sql"
-    pub(crate) sql: &'static str,
-    /// The state version it makes. `None` for 0013, which changes the policy catalog alone.
-    pub(crate) makes: Option<i64>,
-}
 /// The state version of this program.
 pub(crate) const STATE_VERSION: i64 = 19;
-/// What `initialize` applies today, in its order. 0024 stays out: it always alters the catalog,
-/// which the owner of a hosted state schema may not own.
-pub(crate) const MIGRATIONS: [Migration; 25];
-/// The catalog's own series: 0002, 0013, 0024. Task 3 applies it, and counts what it applied.
-pub const CATALOG: [&str; 3];
+/// What a new schema gets after its baseline, in order. Moved from `store.rs` unchanged.
+const MIGRATIONS: [&str; 25];
 
 /// Make the state schema of `deployment` in the transaction on `conn`, with every migration
-/// and a new audience. What `initialize` does today between `begin` and `commit`.
+/// and a new audience: what `initialize` does today between `begin` and `commit`. The files name
+/// no schema, so this first runs `SET LOCAL search_path = <schema>, pg_catalog, pg_temp`, once
+/// the schema exists, and leaves it set.
 pub(crate) async fn make_state(conn: &mut PgConnection, deployment: &Deployment) -> Result<()>;
 ```
 
-`connect()` binds `1..=STATE_VERSION` in place of the literal list. `initialize()` calls `make_state`. Migrations 0003 to 0008 make version 1: they run on a new database before it has a row, so `makes` is `Some(1)`.
+`initialize()` calls `make_state`. `connect()` keeps its literal list of versions but for the last, and `make_state` binds `STATE_VERSION` in the row it adds, in place of the literal `19`.
 
-- [ ] **Step 1: Write the failing tests**
+- [ ] **Step 1: Write the test, before moving anything**
 
 ```rust
-#[test]
-fn every_file_is_in_the_list_once_and_in_order() {
-    // The files in crates/broker/postgres that match ^\d{4}_.*\.sql$, without 0001_state.sql, are
-    // those of MIGRATIONS and CATALOG together. Only 0013 is in both. MIGRATIONS is sorted.
-    // The Some(_) versions never go down, and the last is STATE_VERSION.
-}
 #[tokio::test]
 async fn a_new_database_is_of_this_programs_version() {
-    // store::fixture::initialize, then SELECT version FROM broker_identity == STATE_VERSION.
+    // store::fixture::initialize, then SELECT version FROM broker_identity: STATE_VERSION, and
+    // store::missing_migration is None.
 }
 ```
 
-- [ ] **Step 2: Run.** Expected: does not compile, `Migration` not found.
-- [ ] **Step 3: Implement.** Then run all of `-E 'test(/missing_migrations/) | test(/^store::/) | test(/service_role/)'`. Expected: PASS, unedited.
-- [ ] **Step 4: Commit** `Keep the migrations in a list with their versions (<bead>)`.
+- [ ] **Step 2: Move the code**, then run `-E 'test(/missing_migrations/) | test(/^store::/) | test(/service_role/)'`. Expected: PASS, unedited.
+- [ ] **Step 3: Commit** `Make the state schema in one function (<bead>)`.
 
 ---
 
-### Task 3: `standalone prepare-database`
+### Task 2: `standalone prepare-database`, for a new database
 
-**Files:** Create `crates/broker/postgres/standalone/{0001_layout,grants}.sql`, `store/standalone.rs`, `store/standalone/prepare.rs`, `main/standalone.rs`, `tests/it/standalone.rs`, `tests/it/standalone/prepare.rs`. Modify `store.rs` (the module), `main.rs` (the subcommand, hidden).
+**Files:** Create `standalone.rs`, `crates/broker/postgres/standalone/{0001_layout,grants}.sql`, `store/standalone.rs`, `store/standalone/prepare.rs`, `main/standalone.rs`, `tests/it/standalone.rs`, `tests/it/standalone/prepare.rs`. Modify `lib.rs` (`pub mod standalone`), `store.rs` (`pub mod standalone`, `connection_options`), `store/fixture.rs`, `main.rs` (the subcommand, `#[command(hide = true)]`), `tests/it/main.rs` (`#[cfg(test)] mod standalone;`), `tests/it/common/own_database.rs`.
 
-`0001_layout.sql` is the SQL of the spec's section "`warden_standalone`", with `CREATE SCHEMA warden_standalone; REVOKE ALL ON SCHEMA warden_standalone FROM PUBLIC;` before it. The code adds the row of `layout`: version 1, and the length of `CATALOG`. `grants.sql` is the block of `docs/postgres.md` that starts with `GRANT USAGE ON SCHEMA warden TO run_warden;`, word for word, then a line `-- standalone`, then:
+`0001_layout.sql` is the SQL of the spec's section "`warden_standalone`", **without the column `administrator`**, which Task 5 adds, and with `CREATE SCHEMA warden_standalone; REVOKE ALL ON SCHEMA warden_standalone FROM PUBLIC;` before it. The code adds the row of `layout`: version 1, and the number of catalog files. `grants.sql` is the block of `docs/postgres.md` that starts with `GRANT USAGE ON SCHEMA warden TO run_warden;`, word for word, then a line `-- standalone`, then:
 
 ```sql
 GRANT USAGE ON SCHEMA warden_standalone TO run_warden;
@@ -231,19 +163,23 @@ The names are replaced as `testkit::database::grant` does.
 **Interfaces, produced:**
 
 ```rust
+// standalone.rs
+/// Refuses where this build does not offer the mode yet: in every release, until it is complete.
+pub fn check_offered() -> Result<(), NotOffered> { offered(cfg!(feature = "testkit")) }
+fn offered(is_for_tests: bool) -> Result<(), NotOffered>;
+/// "this version does not have the standalone mode yet"
+#[derive(Debug, thiserror::Error)] pub struct NotOffered;
+
 // store/standalone.rs
-pub const LAYOUT_VERSION: i32 = 1;
-
 /// A role's name that needs no quoting: ^[a-z_][a-z0-9_]{0,62}$
-pub struct RoleName(String);              // FromStr, Display, clap value parser
+#[derive(Debug, Clone)] pub struct RoleName(String);   // FromStr, Display
 
-/// What the service finds. An `Err` is a database that does not answer.
+/// What is in the database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
+    /// Nothing of warden's and no table of anybody's.
     NotPrepared,
-    Older,
-    Newer,
-    /// The layout is damaged, or no deployment or several are in use. For the log.
+    /// Not a database of this mode, or a damaged one. The text is for the log.
     Refused(&'static str),
     Current(Deployment),
 }
@@ -251,33 +187,32 @@ pub async fn look() -> Result<Found>;     // one read-only connection, closed ag
 
 // store/standalone/prepare.rs
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Prepared { Made, Migrated { from: i64, to: i64 }, UpToDate }
+pub enum Prepared { Made, UpToDate }
 pub async fn prepare(role: &RoleName) -> Result<Prepared>;
-/// `prepare` with the list of migrations and the version it leads to.
-async fn prepare_with(role: &RoleName, migrations: &[Migration], to: i64) -> Result<Prepared>;
-/// Takes every right from `role`, then grants the documented ones, and takes those on every
-/// `audit_entries_archive_*` again: "ALL TABLES" gave them. Task 4 uses it.
-pub(crate) async fn set_grants(conn: &mut PgConnection, deployment: &Deployment, role: &RoleName) -> Result<()>;
-```
+/// Takes every right from `role` and those of PUBLIC on the database, then grants the
+/// documented ones.
+async fn set_grants(conn: &mut PgConnection, deployment: &Deployment, role: &RoleName) -> Result<()>;
 
-Two helpers for the tests of this task and the next ones. A test cannot set `PGDATABASE` in its own process (`set_var` is unsafe), and an integration test cannot see `prepare_with`:
-
-```rust
 // store/fixture.rs, behind the testkit feature
 /// From now on this process connects with `options`: another database, or another role.
 /// `connection_options` returns them. nextest gives each test a process of its own.
 pub fn connect_with(options: PgConnectOptions);
-/// `prepare` by a later program: `sql` is its one migration more, to STATE_VERSION + 1.
-pub async fn prepare_with_next(role: &RoleName, sql: &'static str) -> Result<Prepared>;
 ```
+
+The command prints the deployment's ID with its result, from `look()`. `prepare` decides on the same query, inside its transaction. A version of `broker_identity` or `layout` that is not this program's is `Refused` until Task 3.
 
 `OwnDatabase` gains `options(&self, role: Option<&str>) -> PgConnectOptions` and `service_role(&self) -> RoleName`, which makes a login role with a random name.
 
-Command: `warden-server standalone prepare-database --service-role <role>`. It uses `store::connection_options`, and refuses a `PGHOST` that is not an absolute path. It logs nothing to stdout but its one line: `made`, `migrated from 19 to 20` or `up to date`, with a sentence. The server's checks (version, encoding, collation, `fsync`, the role) are one query each before anything changes, and each refusal says what to do.
+`set_grants`, in this order: for each of the three schemas, `REVOKE ALL ON ALL TABLES IN SCHEMA`, `ALL SEQUENCES`, `ALL FUNCTIONS` and `ON SCHEMA … FROM <role>`; `grants.sql`; `REVOKE ALL ON <each audit_entries_archive_*> FROM <role>`, as "ALL TABLES" gave them; `REVOKE ALL ON DATABASE <db> FROM PUBLIC`; `REVOKE ALL ON SCHEMA public FROM PUBLIC`; `GRANT CONNECT ON DATABASE <db> TO <role>`. The database's name comes from `quote_ident(current_database())`.
+
+Command: `warden-server standalone prepare-database --service-role <role>`. Every `standalone` subcommand calls `check_offered()` first. This one refuses a `PGHOST` that is not an absolute path. On stdout it writes one line: `made` or `up to date`, with a sentence. The server's checks (version, encoding, collation, `fsync`, the role) are one query each before anything changes, and each refusal says what to do.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```rust
+#[test] fn a_release_does_not_have_the_mode_yet() {
+    // offered(false) is Err, offered(true) is Ok. (In standalone.rs: `offered` is private.)
+}
 #[test] fn a_role_name_that_needs_quoting_is_refused() {
     // Refused: "", "Warden", "a b", "a;b", "a\"b", "1a", 64 letters. Taken: "warden_service", "_warden".
 }
@@ -290,10 +225,13 @@ Command: `warden-server standalone prepare-database --service-role <role>`. It u
     // Again: "up to date", and the same d.
 }
 #[tokio::test] async fn the_service_role_can_do_its_work_and_no_more() {
-    // As the role: open the pool of d, AuditLog::open, append an entry: Ok.
-    // DELETE and UPDATE on audit_entries, UPDATE of broker_identity, CREATE TABLE in the state
-    // schema and in public, UPDATE of warden_standalone.deployments: each "permission denied".
-    // doctor::audit_table::probe reports no power and nothing missing.
+    // As the role: store::open_existing(d), AuditLog::open, append an entry: Ok.
+    // DELETE and UPDATE on audit_entries, DELETE on approver_devices, UPDATE of broker_identity,
+    // CREATE TABLE in the state schema and in public, UPDATE and DELETE on
+    // warden_standalone.deployments, DELETE on service_keys: each "permission denied".
+}
+#[tokio::test] async fn nobody_else_can_connect() {
+    // A login role with no grant cannot connect to the database. The service role can.
 }
 #[tokio::test] async fn a_right_given_by_hand_is_taken_back() {
     // GRANT DELETE ON audit_entries TO role; prepare again; the role is refused again.
@@ -301,14 +239,73 @@ Command: `warden-server standalone prepare-database --service-role <role>`. It u
     // change it.
 }
 #[tokio::test] async fn a_role_that_is_too_powerful_or_missing_is_refused() {
-    // SUPERUSER, CREATEROLE, a member of the owner, the owner itself, NOLOGIN, no such role.
-    // Each: exit 1, names the reason, and no schema was made. The missing one prints CREATE ROLE.
+    // SUPERUSER, CREATEROLE, a member of the owner, a member of pg_write_server_files, the owner
+    // itself, NOLOGIN, no such role. Each: exit 1, names the reason, and no schema was made. The
+    // missing one prints CREATE ROLE.
 }
-#[tokio::test] async fn the_database_of_a_hosted_deployment_is_refused() {
-    // After init-database: exit 1, and its tables and grants are unchanged.
+#[tokio::test] async fn a_database_that_is_not_this_modes_is_refused() {
+    // After init-database; with somebody's table in public; warden_standalone with no deployment in
+    // use, or with one whose schema is gone. Each: exit 1, and every table and grant is unchanged.
+}
+```
+
+- [ ] **Step 2: Run** `-E 'test(/standalone/)'`. Expected: does not compile.
+- [ ] **Step 3: Implement.** One transaction, first statement `SELECT pg_advisory_xact_lock(hashtextextended('warden_standalone', 0))`. A new database: the catalog's files (0002, 0013, 0024), `make_state`, `0001_layout.sql` with its row, the row in `deployments`, the grants.
+- [ ] **Step 4: Run them**, and once `cargo run --release -p warden-broker -- standalone prepare-database --service-role x`: it must say that this version does not have the mode. The pull request says that this was done.
+- [ ] **Step 5: Commit** `Prepare a new database for the standalone mode with one command (<bead>)`.
+
+---
+
+### Task 3: `standalone prepare-database`, for an update
+
+**Files:** Create `tests/it/standalone/update.rs`. Modify `store/migrations.rs`, `store/standalone.rs`, `store/standalone/prepare.rs`, `store/fixture.rs`, `main/standalone.rs`.
+
+**Interfaces, produced:**
+
+```rust
+// store/migrations.rs
+/// One file of `crates/broker/postgres`, after the baseline.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Migration {
+    /// "0028_agent_launch_credentials.sql", for the error when it fails.
+    pub(crate) name: &'static str,
+    pub(crate) sql: &'static str,
+    /// The state version it makes. `None` for 0013, which changes the policy catalog alone.
+    pub(crate) makes: Option<i64>,
+}
+/// What `make_state` applies, in its order. 0024 stays out: it always alters the catalog, which
+/// the owner of a hosted state schema may not own.
+pub(crate) const MIGRATIONS: [Migration; 25];
+/// The catalog's own series: 0002, 0013, 0024. `layout.catalog` counts those applied.
+pub(crate) const CATALOG: [&str; 3];
+
+// store/standalone.rs: `Found` gains
+Older(Deployment),
+Newer(Deployment),
+
+// store/standalone/prepare.rs: `Prepared` gains
+Migrated { from: i64, to: i64 },
+/// `prepare` with the list of migrations and the version it leads to.
+pub(crate) async fn prepare_with(role: &RoleName, migrations: &[Migration], to: i64) -> Result<Prepared>;
+
+// store/fixture.rs, behind the testkit feature
+/// `prepare` by a later program: `sql` is its one migration more, to STATE_VERSION + 1.
+pub async fn prepare_with_next(role: &RoleName, sql: &'static str) -> Result<Prepared>;
+```
+
+Migrations 0003 to 0008 make version 1: they run on a new database before it has a row, so `makes` is `Some(1)`. `Older` and `Newer` carry the deployment, so that a command that ends access still finds it during an update (Task 10).
+
+- [ ] **Step 1: Write the failing tests.** The test SQL that sets another version first drops the check `broker_identity_version_check`.
+
+```rust
+#[test]
+fn every_file_is_in_the_list_once_and_in_order() {       // in store/migrations.rs
+    // The files in crates/broker/postgres that match ^\d{4}_.*\.sql$, without 0001_state.sql, are
+    // those of MIGRATIONS and CATALOG together. Only 0013 is in both. MIGRATIONS is sorted.
+    // The Some(_) versions never go down, and the last is STATE_VERSION.
 }
 #[tokio::test] async fn a_failed_migration_changes_nothing() {
-    // prepare_with_next(adds a table, sets version 20, then RAISEs) -> Err.
+    // prepare_with_next(adds a table, sets version 20, then RAISEs) -> Err that names the file.
     // The version is still 19, the table is not there, look() is Current.
     // With a good one: Migrated { from: 19, to: 20 }.
 }
@@ -316,22 +313,21 @@ Command: `warden-server standalone prepare-database --service-role <role>`. It u
     // Hold BrokerLease: prepare() -> UpToDate. prepare_with_next(a good one) -> Err that says to stop it.
 }
 #[tokio::test] async fn look_tells_older_newer_and_damaged_apart() {
-    // No schema: NotPrepared. broker_identity.version 18 / 20 (drop its check first): Older / Newer.
-    // layout.version 2 or layout.catalog 4: Newer. layout.catalog 2: Older.
-    // No row in deployments, or a schema that is gone: Refused.
+    // broker_identity.version 18 / 20: Older(d) / Newer(d). layout.version 2 or layout.catalog 4:
+    // Newer(d). layout.catalog 2: Older(d). A schema that is gone: Refused.
+    // prepare() on a newer one: exit 1, nothing changed.
 }
 ```
 
-- [ ] **Step 2: Run** `-E 'test(/standalone::prepare/) | test(/store::standalone/)'`. Expected: does not compile.
-- [ ] **Step 3: Implement.** One transaction, first statement `SELECT pg_advisory_xact_lock(hashtextextended('warden_standalone', 0))`. A new database: all of `CATALOG`, `make_state`, `0001_layout.sql` with its row, the row in `deployments`, the grants. An existing one: set `search_path` to the state schema first, as the files ask, apply each of `MIGRATIONS` whose `makes` is above the database's version, then `CATALOG` from the stored count on, and store the new count. A change of the catalog alone also needs the service stopped: take the lease with `store::claim_stopped` before either.
-- [ ] **Step 4: Run them.** Expected: PASS, on macOS too.
-- [ ] **Step 5: Commit** `Prepare the database of the standalone mode with one command (<bead>)`. No `CHANGELOG.md` line: the command is hidden until Task 8.
+- [ ] **Step 2: Run** `-E 'test(/standalone::update/) | test(/store::migrations/)'`. Expected: does not compile.
+- [ ] **Step 3: Implement.** On an existing database: set `search_path` to the state schema first, as the files ask. If anything is missing, the catalog's files included, take the lease with `store::claim_stopped`. Apply each of `MIGRATIONS` whose `makes` is above the database's version, then `CATALOG` from the stored count on, and store the new count. The grants are set in every case.
+- [ ] **Step 4: Run, then commit** `Migrate the standalone database with the same command (<bead>)`.
 
 ---
 
 ### Task 4: `standalone start-over`
 
-**Files:** Create `store/standalone/start_over.rs`, `audit/moved.rs`, `audit/event/standalone.rs`, `tests/it/standalone/start_over.rs`. Modify `audit/event.rs` (one line per variant), `main/standalone.rs`.
+**Files:** Create `store/standalone/start_over.rs`, `audit/moved.rs`, `audit/event/standalone.rs`, `tests/it/standalone/start_over.rs`. Modify `audit.rs` (`mod moved;`), `audit/event.rs` (one line), `store/standalone/prepare.rs` (`set_grants` becomes `pub(super)`), `main/standalone.rs`.
 
 **Interfaces, produced:**
 
@@ -349,8 +345,9 @@ StartedOver(StartedOver)      // { deployment: Id, forgotten: Forgotten }, deplo
 
 // audit/moved.rs, which can reach the parts of the log that are private to `audit`
 /// Check the whole log of `from`, move it into the empty state schema of `to`, and add
-/// `event` there, all in the transaction on `conn`.
-pub(crate) async fn move_log(conn: &mut PgConnection, from: &Deployment, to: &Deployment, event: &AuditEvent) -> Result<(), AuditError>;
+/// `event` there, all in the transaction on `conn`. `pool` makes the `AuditLog` that appends, as
+/// `audit/accept.rs` does with `AuditLog::unverified`. The entry goes through `conn` alone.
+pub(crate) async fn move_log(pool: &PgPool, conn: &mut PgConnection, from: &Deployment, to: &Deployment, event: &AuditEvent) -> Result<(), AuditError>;
 ```
 
 Counted: approver devices not removed, agents not revoked, automatic rules not deleted, grants that are live now.
@@ -365,9 +362,9 @@ Counted: approver devices not removed, agents not revoked, automatic rules not d
     // EVERY table of the new state schema and of warden_catalog is empty, by listing them from
     // pg_class, except broker_identity, broker_run_time, audit_entries, audit_head, unwritten_audit.
     // The old schema is gone. deployments has two rows, one in use.
-    // `audit export` begins with the old export, byte for byte, then has started_over with the old
-    // ID and phones 1, agents 1, rules 1, grants 1. The entry that waited still waits.
-    // audit verify passes. look() as the service role is Current(new).
+    // The export of the new deployment begins with the old export, byte for byte, then has
+    // started_over with the old ID and phones 1, agents 1, rules 1, grants 1. The entry that waited
+    // still waits. audit::verify passes. look() as the service role is Current(new).
 }
 #[tokio::test] async fn the_same_phone_and_agent_name_can_come_again() {
     // After it, inserting the same public key and the same agent name succeeds.
@@ -378,26 +375,124 @@ Counted: approver devices not removed, agents not revoked, automatic rules not d
 #[tokio::test] async fn it_refuses_while_a_service_runs_or_when_the_log_is_broken() {
     // Lease held -> refused. An entry deleted -> refused, names `audit accept`. Nothing changed.
 }
+#[tokio::test] async fn a_start_over_that_is_cut_short_changed_nothing() {
+    // An event trigger of the test raises on DROP SCHEMA, the last large step: Err, look() is
+    // Current(old), and every table is as before.
+}
 #[tokio::test] async fn the_archives_of_a_broken_log_are_kept() {
-    // After `audit accept` made audit_entries_archive_<n>, that table is in the new schema.
+    // After `audit accept` made audit_entries_archive_<n>, that table is in the new schema, and the
+    // service role can neither read nor change it.
 }
 #[tokio::test] async fn the_service_role_cannot_start_over() { /* permission denied, unchanged */ }
 ```
 
 - [ ] **Step 2: Run** `-E 'test(/standalone::start_over/)'`. Expected: does not compile.
-- [ ] **Step 3: Implement**, in this order inside one transaction: the lock of `prepare`, `store::claim_stopped` on the old schema, count, drop the catalog's schema and apply all of `CATALOG`, `make_state`, `move_log`, mark the old deployment, add the new one, `DROP SCHEMA <old> CASCADE`, `set_grants`. `move_log`, with the search path on the old schema, reads the whole chain (`check::read_chain`), drops the new, empty `audit_entries`, moves the old one and each `audit_entries_archive_*` with `ALTER TABLE … SET SCHEMA`, copies `audit_head`, copies `unwritten_audit` without its ids in their order, then sets the search path to the new schema and appends the entry (`append_in`).
-- [ ] **Step 4: Output.** On success it says, on stderr: start the service now, as the old keys stay on the disk until then; certificates and tokens already handed out work until they end; revoke the 1Password token on 1Password's website if there was one.
+- [ ] **Step 3: Implement**, in this order inside one transaction: the lock of `prepare`, the search path on the old schema, `store::claim_stopped`, `requests::lock_writes`, count, drop the catalog's schema and apply all of `CATALOG`, `make_state`, `move_log`, mark the old deployment, add the new one, `DROP SCHEMA <old> CASCADE`, `set_grants`. `move_log`, with the search path on the old schema, reads the whole chain (`check::read_chain`), drops the new, empty `audit_entries`, moves the old one and each `audit_entries_archive_*` with `ALTER TABLE … SET SCHEMA`, copies `audit_head`, copies `unwritten_audit` without its ids in their order, then sets the search path to the new schema and appends the entry (`append_in`).- [ ] **Step 4: Output.** On success it says, on stderr: start the service now, as the old keys stay on the disk until then, and it is done once the service runs; certificates and tokens already handed out work until they end; revoke the 1Password token on 1Password's website if there was one.
 - [ ] **Step 5: Run, then commit** `Start a standalone warden over, keeping its audit log (<bead>)`.
 
 ---
 
-### Task 5: The control socket
+### Task 5: The administrator's word
 
-**Files:** Create `standalone.rs`, `standalone/{socket,control,setup}.rs`, `tests/it/standalone/control.rs`. Modify `serve.rs`, `lib.rs` (`pub mod standalone`), `policy/local.rs` and `policy/local/files.rs` (`pub(crate)` for the module, `open_directory` and `Refusal`).
+**Files:** Create `standalone/administrator.rs`, `tests/it/standalone/administrator.rs`. Modify `0001_layout.sql` (the column `administrator`, as in the spec), `store/standalone/{prepare,start_over}.rs`, `main/standalone.rs`, `audit/event/standalone.rs`, and the callers of `prepare` in the tests, which pass `Administrator::Root`.
+
+This task pins the spec's section "The administrator". The helper is the Mac app's part: a key pair made in the test stands in for it.
 
 **Interfaces, produced:**
 
 ```rust
+/// Who may start over and link a first phone, as stored when the database was prepared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Administrator {
+    /// Whoever is root, or the user of the owner role.
+    Root,
+    /// The root helper that signs with this key, once the system asked for a password.
+    Helper(HelperKey),
+}
+// FromStr and Display: "root", or the 65 bytes of the point in base64, as `DeviceKey`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperKey(CheckedDeviceKey);
+
+/// What the helper signed, as the caller brings it.
+#[derive(Debug, Clone)]
+pub struct Word { pub signed_at: i64, pub signature: String }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operation { StartOver }          // the phone's part adds LinkFirstPhone
+
+impl Administrator {
+    /// Whether `word` allows `operation` on `deployment`, about `about`, at `now`. For `Root`: no
+    /// word may be there, and the system decided who can call.
+    pub(crate) fn check(&self, word: Option<&Word>, operation: Operation, deployment: &Id, about: &Id, now: i64) -> Result<(), NotAllowed>;
+}
+/// The text that is signed: the five lines of the spec. A helper builds the same.
+pub fn text(operation: Operation, deployment: &Id, about: &Id, signed_at: i64) -> String;
+
+pub async fn prepare(role: &RoleName, administrator: Option<&Administrator>) -> Result<Prepared>;
+pub async fn start_over(confirmed: &Id, role: &RoleName, word: Option<&Word>) -> Result<(Deployment, Forgotten)>;
+```
+
+The curve and the signature are `approver::device_key::{CheckedDeviceKey, signature_in}` with `CheckedDeviceKey::verifies`, which hashes with SHA-256. `prepare_with` and the fixture gain the same argument as `prepare`.
+
+`prepare-database --administrator <root|KEY>`: required when the database is made, and optional later. Another value than the stored one is refused, and nothing changes. With `root` it says on stderr what that gives up, in the words of the spec. `start-over` gains `--signed-at <unix time>` and `--signature <base64>`, each requiring the other. `StartedOver` gains `by_helper: bool`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```rust
+#[test] fn the_text_is_the_documented_one() {
+    // text() byte for byte, with its last line feed, and a fixed signature of a fixed key verifies.
+}
+#[tokio::test] async fn root_alone_cannot_start_over() {
+    // Prepared with the stand-in's key. start-over with the right --confirm, as the schema's owner (all
+    // that a root shell has): exit 1, names the Warden app, nothing changed. Setting any WARDEN_*
+    // variable does not change that.
+}
+#[tokio::test] async fn the_helpers_word_starts_over_once() {
+    // A word of the stand-in: Ok, started_over has by_helper true. The same word again: refused, as the
+    // deployment is another. The key is still stored, and a new word works on the new deployment.
+}
+#[test] fn a_word_for_something_else_is_refused() {        // in administrator.rs: `check` is pub(crate)
+    // Another key; another deployment; another `about`; a changed time; 121 s old; 31 s ahead; an
+    // empty signature; 63 bytes. Each NotAllowed, with a text that has no signature in it.
+}
+#[tokio::test] async fn the_stored_choice_cannot_be_changed() {
+    // Prepared with a key: prepare again with `root`, and with another key: exit 1, unchanged. Without
+    // the option, and with the same key: "up to date". A new database without the option: exit 1.
+}
+#[tokio::test] async fn without_a_helper_a_word_is_refused_and_none_is_needed() {
+    // Prepared with root: start-over works as in Task 4 and by_helper is false. With --signature: exit 1.
+}
+```
+
+- [ ] **Step 2: Run** `-E 'test(/administrator/)'`. Expected: does not compile.
+- [ ] **Step 3: Implement.** `start_over` reads the stored choice and checks the word before it changes anything, inside its transaction. The time is `SystemClock`'s.
+- [ ] **Step 4: Run, then commit** `Ask for the administrator's word before starting over (<bead>)`.
+
+---
+
+### Task 6: The mode and its control socket
+
+**Files:** Create `config/standalone.rs`, `config/tests/standalone.rs`, `standalone/{state,socket,control,start}.rs`, `store/standalone/directory.rs`, `tests/it/standalone/serve.rs`. Modify `config.rs` (`pub use`, the first step of the two `from_…` functions), `config/warnings.rs` (the new names, the list of all settings), `config/tests.rs` (`mod standalone;`), `notify/channels.rs`, `serve.rs`, `main.rs`, `main/startup.rs` (the branch, `ServeLimits`), `policy/local.rs` and `policy/local/files.rs` (`pub(crate)` for the module, `open_directory` and `Refusal`), `store/standalone/prepare.rs`, `testkit.rs` (`settle_sooner`). Docs: `CHANGELOG.md`.
+
+**Interfaces, produced:**
+
+```rust
+// config/standalone.rs
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode { Hosted, Standalone }
+/// Which service `WARDEN_MODE` asks for. Refuses `standalone` where `check_offered` does.
+pub fn mode(lookup: &impl Fn(&str) -> Option<String>) -> Result<Mode, ConfigError>;
+#[derive(Debug, Clone)]
+pub struct Standalone {
+    pub control_socket: PathBuf,            // WARDEN_CONTROL_SOCKET
+    pub database_uid: u32,                  // WARDEN_DATABASE_UID
+    pub warnings: Vec<SettingWarning>,
+}
+impl Standalone {
+    pub fn from_env() -> Result<Self, ConfigError>;
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError>;
+}
+
 // serve.rs: what a listener accepts
 pub trait Accept: Send {
     type Io: AsyncRead + AsyncWrite + Unpin + Send + 'static;
@@ -415,120 +510,255 @@ pub async fn serve(name: &'static str, listener: impl Accept, router: Router, li
 // standalone/socket.rs
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Caller { Administrator, User }
-impl Caller { pub const fn of(uid: u32) -> Self; }   // 0 is Administrator
-#[derive(Debug, Clone, Copy)]
-pub struct Peer { pub uid: u32, pub caller: Caller }
+pub enum Caller { Root, User }
+impl Caller { pub const fn of(uid: u32) -> Self; }   // 0 is Root
 pub struct ControlListener { /* UnixListener, path, identity of the file */ }
 impl ControlListener { pub fn bind(path: &Path) -> Result<Self, SocketError>; }
-impl Accept for ControlListener { type Peer = Peer; /* … */ }
+impl Accept for ControlListener { type Peer = Caller; /* … */ }
 
-// standalone.rs
+// standalone/state.rs
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reason { DatabaseUnreachable, DatabaseNotPrepared, DatabaseOlder, AnotherService, AuditUnreadable,
-    ApiAddressTaken, DatabaseNewer, DatabaseRefused, KeysRefused, SecretStoreRefused }
+pub enum Reason { DatabaseUnreachable, DatabaseNotPrepared, DatabaseOlder, DatabaseNewer, DatabaseRefused }
 impl Reason { pub const fn code(self) -> &'static str; pub const fn says(self) -> &'static str; pub const fn can_pass(self) -> bool; }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceState { Waiting(Reason), Refused(Reason), Running }
 
-// standalone/setup.rs
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct Facts { pub owner: bool, pub secret_store: bool, pub agent: bool, pub granted: bool }
-pub enum SetupState { NoOwner, OwnerLinked, SecretStoreLinked, FirstAgent, Ready }
-impl Facts {
-    pub const fn state(self) -> SetupState;
-    pub const fn hands_out(self) -> bool;                 // owner && secret_store
-    pub async fn read(pool: &PgPool, receipt: &str, secret_store: bool) -> Result<Self, sqlx::Error>;
-}
-
 // standalone/control.rs
-#[async_trait] pub trait Reported: Send + Sync + 'static {
-    fn service(&self) -> ServiceState;
-    fn log_takes_entries(&self) -> bool;
-    /// `None` when it cannot be read.
-    async fn setup(&self) -> Option<Facts>;
-}
-pub fn router(reported: Arc<dyn Reported>) -> Router;   // /healthz and /v1/status
+/// `/healthz` and `/v1/status`. The start sequence sends the state.
+pub(crate) fn router(service: watch::Receiver<ServiceState>) -> Router;
+
+// standalone/start.rs
+/// The whole service: bind the socket, go through the steps, answer until `stop`.
+pub async fn run(settings: Standalone, stop: impl Future<Output = ()>) -> Result<()>;
+
+// store/standalone/directory.rs
+/// Whether only root and `owner` can have put a socket into `path`.
+pub(crate) fn check(path: &Path, owner: u32) -> Result<(), Refusal>;
 ```
 
-`bind`: the path is absolute and at most 103 bytes. The directory is opened with `policy::local::files::open_directory`, belongs to this user, has no bit of `0o027`. A file that is there: not a socket → refuse; something answers a connection → refuse; else remove it. After binding, `chmod 0660`, then `lstat`: this user, the directory's group, exactly `0660`. If the group is another, the error says to set the set-group-ID bit. Dropping the listener removes the file only if it is still the same inode.
+**Settings.** `mode` treats blank as unset. `Config::from_lookup` and `CatalogConfig::from_env` begin with it, and refuse `Standalone` with `Invalid { WARDEN_MODE, … }`. With `Hosted` they refuse a set `WARDEN_CONTROL_SOCKET` or `WARDEN_DATABASE_UID`. `Standalone::from_lookup` refuses every setting of the server that is set: `warnings.rs` gives one iterator over `LIMITS`, `OTHER_SETTINGS`, `ONE_PASSWORD_VARIABLES` and the names of every `ChannelKind`, their `_FILE` forms included, which `is_known` then uses too. The new names are in none of them but have a list of their own.
 
-- [ ] **Step 1: Write the failing tests**
+**Commands.** `run` in `main.rs` asks `config::mode` once, before the command. In the mode only `serve`, `standalone …`, `relay-key`, `receipt-key` and `seal-policy` go on. Every other command is refused, naming the mode, until Task 10. The match has no `_` arm.
+
+**`directory::check`** is `files::open_directory(path, owner)`, which takes each directory of root's or `owner`'s that is sticky or not writable by others and follows no link. Then the last one must belong to `owner` and have no bit of `0o022`. `prepare` calls it with its own effective user before it connects.
+
+**`bind`:** the path is absolute and at most 103 bytes. The directory is opened with `files::open_directory`, belongs to this user, has no bit of `0o027`. A file that is there: not a socket → refuse; something answers a connection → refuse; else remove it. After binding, `chmod 0660`, then `lstat`: this user, the directory's group, exactly `0660`. If the group is another, the error says to set the set-group-ID bit. Dropping the listener removes the file only if it is still the same inode. The caller is from Tokio's `UnixStream::peer_cred`. If that fails, close the connection and accept the next at once, without the pause of `accept_failed`.
+
+- [ ] **Step 1: Write the failing tests of the settings** (in `config/tests/standalone.rs`)
 
 ```rust
-#[test] fn only_root_is_the_administrator() { /* of(0), of(1), of(501), of(u32::MAX) */ }
-#[test] fn the_state_is_the_first_thing_missing() {
-    // All 16 combinations. hands_out only with owner and secret_store, whatever the others say.
+#[test] fn each_missing_hosted_setting_is_refused_as_before() {
+    // Write this one first and run it on the old code: it must pass before and after.
+    // From the full valid environment of these tests, remove one variable at a time:
+    // WARDEN_DEPLOYMENT, WARDEN_PUBLIC_URL, WARDEN_OWNER_LOGIN, WARDEN_OP_CONNECT_URL,
+    // WARDEN_OP_CONNECT_TOKEN -> ConfigError::Missing(that name). WARDEN_NOTIFY -> NoChannels.
+    // An empty environment -> Missing("WARDEN_PUBLIC_URL"), the first of today.
 }
+#[test] fn the_mode_needs_its_settings_and_a_socket_directory() {
+    // WARDEN_MODE=standalone, WARDEN_CONTROL_SOCKET, WARDEN_DATABASE_UID=70, PGHOST=/run/db -> Ok.
+    // Each missing -> Missing(name). PGHOST=db.example, a relative path, a UID of "postgres" -> Invalid.
+}
+#[test] fn every_other_setting_is_refused_in_the_mode() {
+    // Each name of the iterator, one at a time, with a value: Invalid { that name, "… WARDEN_MODE is
+    // standalone" }. The error never has the value. Blank: Ok. WARDEN_AGENT and WARDEN_URL: Ok.
+}
+#[test] fn standalone_settings_without_the_mode_are_refused() {
+    // The hosted environment + WARDEN_CONTROL_SOCKET, or + WARDEN_DATABASE_UID: Invalid.
+    // WARDEN_MODE of "Standalone", "hosted", "1": Invalid WARDEN_MODE. Blank: hosted.
+}
+#[test] fn hosted_settings_are_never_read_in_the_mode() {
+    // The full hosted environment + WARDEN_MODE=standalone: Config::from_lookup is Invalid WARDEN_MODE.
+}
+```
+
+- [ ] **Step 2: Write the failing unit tests** (beside the code)
+
+```rust
+#[test] fn only_uid_0_is_root() { /* of(0), of(1), of(501), of(u32::MAX) */ }
 #[test] fn every_reason_has_a_code_and_a_sentence_without_a_name() {
-    // Codes are those of the spec's table, unique. No sentence has '/', "WARDEN_" or "PG".
+    // Codes are among those of the spec's table, unique. No sentence has '/', "WARDEN_" or "PG".
+}
+#[test] fn a_socket_directory_of_another_user_is_refused() {
+    // check(own 0700 directory, own uid): Ok. check(the same, own uid + 1): refused, as neither it nor
+    // its parent is root's or that user's.
+}
+#[test] fn a_parent_that_others_can_write_is_refused() {
+    // A parent 0775 or 0777: refused. The last directory 0770, 0777 or 1777: refused. A sticky parent, as
+    // /tmp: taken. A symbolic link on the path: refused. No such path: Refusal::Missing.
 }
 #[tokio::test] async fn the_socket_has_the_directorys_group_and_mode_0660() {
     // Directory 2750 with a second group of this user, if it has one; else its own group.
 }
-#[tokio::test] async fn an_unsafe_directory_is_refused() {
+#[tokio::test] async fn an_unsafe_control_directory_is_refused() {
     // 0770, 0755, 0751, a symbolic link on the path, a path of 104 bytes, a relative path.
 }
 #[tokio::test] async fn a_socket_left_over_is_replaced_and_a_live_one_is_not() {
     // Also: a regular file at the path is refused and still there afterwards.
 }
-#[tokio::test] async fn status_reports_each_state() {
-    // The spec's JSON for running with no owner; waiting and refused with reason and says;
-    // setup null when Reported::setup is None; "you" is "user" for a uid other than 0.
-    // Cache-Control: no-store. An unknown path: 404 with {"error": …}. instance is 32 hex digits
-    // and the same in two answers.
-}
-#[tokio::test] async fn health_answers_while_setup_never_does() {
-    // Reported::setup waits for ever: /healthz answers "ok".
-}
-#[tokio::test] async fn users_cannot_take_the_administrators_places() {
-    // A fake Accept whose peers say who they are: 16 idle users, a 17th is closed, an
-    // administrator is served, a 5th administrator is closed.
+#[tokio::test] async fn users_cannot_take_roots_places() {
+    // A fake Accept whose peers say who they are: 16 idle users, a 17th is closed, root is served, a
+    // 5th root is closed.
 }
 ```
 
-- [ ] **Step 2: Run** `-E 'test(/standalone/)'`. Expected: does not compile.
-- [ ] **Step 3: Implement.** The reserved places are a second semaphore: an administrator takes a common place if one is free, and a reserved one otherwise.
-- [ ] **Step 4: Run them, and all of `test(/^serve::/) | test(/api_load/) | test(/shutdown/)`,** which stay unedited but for `reserved: 0`. Expected: PASS.
-- [ ] **Step 5: Commit** `Answer on a local control socket (<bead>)`.
+- [ ] **Step 3: Write the failing tests of the service** (`serve.rs`), with the real binary, a prepared database and the service role
+
+```rust
+#[tokio::test] async fn it_starts_with_nothing_and_says_so() {
+    // Status: the spec's JSON without audit_log_takes_entries and setup. running, "you" is "user",
+    // instance is 32 hex digits and the same twice, Cache-Control: no-store. An unknown path: 404 with
+    // {"error": …}. SIGTERM: exit 0, and the socket file is gone.
+}
+#[tokio::test] async fn nothing_listens_but_the_control_socket() {
+    // While it runs, the process has no TCP and no UDP socket: on Linux by /proc/<pid>/net and its
+    // descriptors, on macOS by `lsof -a -p <pid> -i`. A listener of the test on the default address of
+    // the agent API does not keep it from running, and hears nothing.
+}
+#[tokio::test] async fn forged_headers_change_nothing() {
+    // On the control socket, with a phone's row and an agent in the database: Tailscale-User-Login,
+    // Tailscale-App-Capabilities with an enrolled device, "Authorization: Bearer wdn_…" and
+    // "WardenDevice build-agent": the status is the same as without, "you" included, and
+    // GET /v1/grants and POST /v1/requests are 404.
+}
+#[tokio::test] async fn it_reports_while_the_database_is_away() {
+    // PGHOST names an empty directory: waiting database_unreachable, and /healthz is ok, which is not
+    // running. A database that is not prepared: database_not_prepared; prepare it: running, by itself.
+}
+#[tokio::test] async fn it_waits_for_an_older_schema_and_refuses_a_newer_one() {
+    // version 18: waiting database_older; set back to 19: running. Another process, version 20: refused
+    // database_newer, still so after it is set back, and the process is alive.
+}
+#[tokio::test] async fn a_database_directory_that_is_not_safe_is_refused() {
+    // PGHOST a 0777 directory, and WARDEN_DATABASE_UID of another user: refused database_refused,
+    // although a good database answers there.
+}
+#[tokio::test] async fn a_control_socket_that_is_held_ends_the_start() {
+    // Another process answers on the path: exit 1, stderr says that something answers there, and the
+    // other's socket is untouched.
+}
+#[tokio::test] async fn each_change_of_reason_is_logged_once() {
+    // Three tries with the same reason: one line. Then another reason: a second line.
+}
+```
+
+- [ ] **Step 4: Run all three.** Expected: do not compile, or FAIL.
+- [ ] **Step 5: Implement.** The steps are a loop: `directory::check` and `look()`, each giving a value, `Waiting(reason)` or `Refused(reason)`. The wait between tries is a `Limit` in `start.rs` of 5000 ms. `testkit::settle_sooner` lowers it too, to 50, so it returns `Option<[Lowered; 2]>`: its callers only hold it. The reserved places are a second semaphore: root takes a common place if one is free, and a reserved one otherwise. No handler reads a body, so there is no body limit yet. `serve --activation-file` is refused.
+- [ ] **Step 6: Run** the new tests and `test(/^serve::/) | test(/api_load/) | test(/shutdown/)`, which stay unedited but for `reserved: 0`. `CHANGELOG.md`, under Changed: `WARDEN_MODE`, `WARDEN_CONTROL_SOCKET` and `WARDEN_DATABASE_UID` were unknown names that gave a warning, and now stop the start.
+- [ ] **Step 7: Commit** `Answer on a local control socket in standalone mode (<bead>)`.
+
+If this grows past what one review can hold, split it after Step 1: the settings and the refusals first, with `serve` refusing the mode, then the socket and the start.
 
 ---
 
-### Task 6: Keys
+### Task 7: The lease and the audit log
 
-**Files:** Create `standalone/keys.rs`, `tests/it/standalone/keys.rs`. Modify `policy/local.rs` and `policy/local/files.rs` (visibility), `approver.rs` (a constructor of `ApproverState` from a loaded key), `audit/event.rs`, `audit/event/standalone.rs`.
+**Files:** Create `tests/it/standalone/lease.rs`. Modify `standalone/{start,state,control}.rs`, `lease.rs`, `doctor/mod.rs`, `doctor/audit_table.rs`, `main/startup.rs` (`lease_lost` becomes `pub(super)`).
 
 **Interfaces, produced:**
 
 ```rust
+// lease.rs: the error that `claim` gives when another broker holds the lock, with today's text, so
+// that the caller can tell it from a database that failed.
+#[derive(Debug, thiserror::Error)]
+#[error("another broker owns this deployment")]
+pub(crate) struct AnotherBroker;
+
+// doctor/audit_table.rs, re-exported by `doctor`
+/// What is wrong with the rights of the role that connects: a way to change the audit log, a role
+/// that it is a member of, or a right that the log needs and it lacks. Empty when all is well.
+pub(crate) async fn audit_log_rights(db: &Deployment) -> Result<Vec<String>, String>;
+
+// standalone/state.rs: `Reason` gains AnotherService, AuditUnreadable, AuditRefused
+
+// standalone/start.rs
+/// `lost` is called when the lease is lost. It must end the process.
+pub async fn run(settings: Standalone, lost: fn(), stop: impl Future<Output = ()>) -> Result<()>;
+/// Open the pool of `found`, take the lease, and look again: a migration may have run in between.
+/// `between` runs just before the lease is taken, for a test.
+async fn claim(found: &Deployment, lost: fn(), between: impl AsyncFnOnce()) -> Step<(PgPool, BrokerLease)>;
+```
+
+The query `POWERS` also looks at the schema `warden_standalone`. A hosted database has none, so nothing changes there. The status gains `audit_log_takes_entries`: false until the log is open, then whether `refuse_if_broken` is `Ok`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```rust
+#[tokio::test] async fn a_migration_just_before_the_lease_is_seen() {      // in start.rs
+    // A library test cannot see OwnDatabase: CREATE DATABASE through the shared one, then
+    // fixture::connect_with and prepare(). look() is Current; `between` sets version 20: claim() is
+    // Refused(DatabaseNewer), and the lock is free again.
+}
+#[tokio::test] async fn a_second_service_waits_for_the_first() {
+    // Its own control socket, the same database: another_service. Stop the first: running.
+}
+#[tokio::test] async fn a_role_that_could_change_the_log_is_refused() {
+    // Each on a database of its own: GRANT DELETE ON audit_entries; GRANT TRIGGER ON
+    // warden_standalone.deployments; membership of pg_write_server_files; PGUSER of the owner; no INSERT
+    // on audit_entries. Each: refused database_refused. A prepared one: running.
+}
+#[tokio::test] async fn a_log_that_does_not_verify_is_not_ready() {
+    // Delete an entry: refused audit_refused, audit_log_takes_entries false.
+}
+#[tokio::test] async fn losing_the_lease_ends_the_service() {
+    // pg_terminate_backend of the lock's session: the process ends with 1.
+}
+```
+
+- [ ] **Step 2: Run** `-E 'test(/standalone/)'`. Expected: does not compile.
+- [ ] **Step 3: Implement.** After `look()`: `claim`, with `store::open_serving` and `BrokerLease::claim`. Then `AuditLog::open` (an error is `AuditUnreadable`), `refuse_if_broken` (`AuditRefused`), `audit_log_rights` (`DatabaseRefused`). A step that waits closes the pool and drops the lease before the next try.
+- [ ] **Step 4: Run them, and `test(/doctor/) | test(/^lease::/)`,** unedited. Then commit `Hold the lease and the audit log in standalone mode (<bead>)`.
+
+---
+
+### Task 8: Keys
+
+**Files:** Create `standalone/keys.rs`, `tests/it/standalone/keys.rs`. Modify `config/standalone.rs` and `config/warnings.rs` (`WARDEN_STATE_DIR`), `standalone/{start,state}.rs`, `policy/local/files.rs` (`open_regular` and `read_limited` become `pub(crate)`), `approver.rs` (`ReceiptKey::new` becomes `pub(crate)`), `audit/event.rs`, `audit/event/standalone.rs`, `store/standalone/start_over.rs`, `main/standalone.rs`. Docs: the line of Task 6 in `CHANGELOG.md` names `WARDEN_STATE_DIR` too.
+
+**Interfaces, produced:**
+
+```rust
+// config::Standalone gains
+pub state_dir: PathBuf,                 // WARDEN_STATE_DIR
+
 /// The keys of this service. `Debug` shows the fingerprints alone.
 pub struct Keys { /* receipt: ReceiptKey, listener: ListenerKey */ }
 impl Keys {
     pub fn receipt_fingerprint(&self) -> &str;
     pub fn listener_fingerprint(&self) -> &str;
-    /// For `AppState.approver`. Takes the receipt key.
-    pub fn into_approver(self) -> (ApproverState, ListenerKey);
 }
 /// ECDSA P-256. Holds PKCS#8 in memory that is wiped.
 pub struct ListenerKey { /* … */ }
+impl ListenerKey {
+    /// For the TLS listener of the next part.
+    pub fn pkcs8(&self) -> &[u8];
+}
 
 /// Load the keys of `deployment`, or make them if the service never had any.
 pub async fn open(state_dir: &Path, deployment: &Deployment, pool: &PgPool, audit: &AuditLog) -> Result<Keys, KeysError>;
+/// Whether `state_dir` holds the keys of any deployment. No database is asked.
+pub(crate) fn has_any(state_dir: &Path) -> Result<bool, KeysError>;
 
-// AuditEvent gains:
-ServiceKeysMade(ServiceKeysMade)             // { receipt_key, listener_key }: fingerprints
-StartRefused(StartRefused)                   // { reason: String }, a code of `Reason`
-FormerSecretsRemoved(FormerSecretsRemoved)   // { deployment: Id }
+pub async fn start_over(confirmed: &Id, role: &RoleName, word: Option<&Word>, also_forget: Option<&Id>) -> Result<(Deployment, Forgotten)>;
+
+// `Reason` gains KeysRefused, DatabaseLost. AuditEvent gains:
+ServiceKeysMade(ServiceKeysMade)               // { receipt_key, listener_key }: fingerprints
+StartRefused(StartRefused)                     // { reason: String }, a code of `Reason`
+FormerSecretsRemoving(FormerSecretsRemoving)   // { deployment: Id }
 ```
 
-`KeysError` separates `Refused(&'static str)` from `Database(…)` and `Audit(…)`, which can pass. Its text never has a path or a file's content.
+`KeysError` separates `Refused(&'static str)` and `Unknown(Id)` from `Database(…)` and `Audit(…)`, which can pass. Its text never has a path or a file's content. `Unknown` names the ID, for the service's log.
+
+Read both files with `files::open_directory` and `open_regular`, and require this user and exactly `0600`. Do not use `ReceiptKey::load`: it follows links and takes `0640`. `ReceiptKey::new` takes the parsed key.
+
+`--also-forget <ID>` adds a row to `deployments` that is already started over. It is refused for an ID that is there. The word's `about` is that ID, and otherwise the deployment's own. `StartedOver` gains `also_forgotten: Option<Id>`.
 
 - [ ] **Step 1: Write the failing tests** (each prepares a database of its own)
 
 ```rust
 #[tokio::test] async fn the_first_start_makes_both_keys_once() {
     // Directory <id> 0700, files 0600, a row, one service_keys_made with both fingerprints.
-    // A second open: the same fingerprints, no new entry. The listener key parses as P-256.
+    // A second open: the same fingerprints, no new entry. pkcs8() parses as P-256, and its
+    // SubjectPublicKeyInfo gives listener_fingerprint().
 }
 #[tokio::test] async fn lost_keys_are_never_made_again() {
     // With the row there, each of: the directory gone; receipt.key gone; listener.key gone; a file
@@ -543,309 +773,186 @@ FormerSecretsRemoved(FormerSecretsRemoved)   // { deployment: Id }
     // break_audit_log: open -> Err, no row. Once it is repaired: open succeeds, with one entry.
 }
 #[tokio::test] async fn the_secrets_of_a_former_deployment_are_deleted() {
-    // open, put a file "token" into <old>, start_over, open: <old> is gone, former_secrets_removed
+    // open, put a file "token" into <old>, start_over, open: <old> is gone, former_secrets_removing
     // has the old ID, the new keys differ. Started over twice in a row: both are gone.
+    // With a log that takes no entry: <old> is still there, and open is Err.
 }
 #[tokio::test] async fn a_directory_of_an_unknown_deployment_is_refused() {
-    // A directory named by 32 other hex digits -> Refused, and it is still there.
+    // A directory named by 32 other hex digits -> Unknown(that ID), and it is still there.
     // A file .DS_Store or a directory "notes" is ignored.
 }
+#[tokio::test] async fn a_lost_database_is_started_over() {
+    // The real binary, once: keys of A. Another, empty database: database_lost. Prepare it: keys_refused,
+    // and the log names A. start-over --also-forget A with the helper's word about A: the next start is
+    // running and A's directory is gone. A word about the deployment itself: refused.
+}
+#[tokio::test] async fn a_dump_from_before_a_start_over_is_refused() {
+    // Keys of A; copy the database (CREATE DATABASE … TEMPLATE); start over to B and open: A's directory
+    // is gone. On the copy, where A is in use and B unknown: Unknown(B), and no key is made.
+}
+#[tokio::test] async fn lost_keys_leave_a_service_that_says_so() {
+    // The real binary: delete the key directory: refused keys_refused, one start_refused, no new
+    // directory. With a refusal of Task 7 that leaves the log open, the entry is there too.
+}
 #[test] fn debug_shows_no_key() {}
+#[test] fn the_state_directory_is_a_setting_of_the_mode() { /* missing, relative; without the mode: Invalid */ }
 ```
 
 - [ ] **Step 2: Run** `-E 'test(/standalone::keys/)'`. Expected: does not compile.
-- [ ] **Step 3: Implement.** The order: check the state directory (this user, `0700`), delete `.new-*`, delete the directories of deployments with `started_over_at` and add their entries, refuse an unknown one, then the spec's table of four cases. The row and its entry are one transaction (`requests::begin`, `append_in`). Write files with `create_new` and mode `0600`, `sync_all` each, sync the directory, `rename`, sync the parent. File work runs in `spawn_blocking`.
+- [ ] **Step 3: Implement.** The order in `open`: check the state directory (this user, `0700`, `files::open_directory`), delete `.new-*`, then for each directory of a deployment with `started_over_at` append its entry and delete it, refuse an unknown one, then the spec's table of four cases. The row and its entry are one transaction (`requests::begin`, `append_in`). Write files with `create_new` and mode `0600`, `sync_all` each, sync the directory, `rename`, sync the parent. File work runs in `spawn_blocking`. In `start.rs`, `NotPrepared` is `DatabaseLost` if `has_any`. A `Refused` step appends `start_refused` if the log is open and takes entries. The service keeps `Keys` until it ends.
 - [ ] **Step 4: Run, then commit** `Make and keep the keys of the standalone service (<bead>)`.
 
 ---
 
-### Task 7: Nobody by header, and the gate
+### Task 9: Setup states, and `standalone status`
 
-**Files:** Create `standalone/gate.rs`, `tests/it/standalone/gate.rs`. Modify `identity.rs`, `lib.rs`, `api.rs`, `approval/*.rs` (15 uses of `state.passkeys`), `testkit/broker.rs`, `testkit/broker/approval.rs`, `main/startup.rs`, `crates/demo/src/{lib,parts}.rs`, `scripts/check-demo-not-shipped.sh`.
-
-**Interfaces, produced:**
-
-```rust
-// identity.rs
-pub trait IdentitySource: Send + Sync + 'static {
-    fn caller(&self, headers: &HeaderMap) -> Option<String>;
-    /// The trusted device that the request comes from, if the source can tell.
-    fn device(&self, headers: &HeaderMap) -> Option<AgentName>;
-}
-/// Nobody: in standalone mode no header says who calls.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NoNetworkOwner;
-
-// lib.rs, AppState
-pub passkeys: Option<Arc<Passkeys>>,      // only the hosted service has one
-pub gate: Gate,
-
-// standalone/gate.rs
-#[derive(Clone)]
-pub enum Gate { Open, Standalone(Arc<dyn Reported>) }
-pub(crate) async fn hold(State(gate): State<Gate>, req: Request, next: Next) -> Response;
-/// The sentence for a caller of the agent API.
-pub fn why(service: ServiceState, setup: Option<Facts>) -> Option<&'static str>;
-```
-
-The tests that read `broker.state().passkeys` (about 12, in `tests/it`) use a new testkit accessor, `Broker::passkeys(&self) -> &Arc<Passkeys>`: one codemod, and nothing else in them changes.
-
-`TailscaleServeIdentity::device` is today's `device_of`, which is then private to it. Its callers, `identity.rs` and `api/launch/agent.rs`, ask `state.identity.device(headers)`. The demo's source answers `None`. `api::router` adds `hold` outside the authentication and inside `refuse_funnel` and `no_store`. `hold` lets through, by method and `MatchedPath`: `GET /healthz`, `GET /v1/info`, `POST /v1/requests/{id}/cancel`, `POST /v1/grants/{id}/revoke`. A request with no matched path is held. The approval router answers 500 without a passkey service, which cannot happen: only the hosted service builds that router.
-
-- [ ] **Step 1: Write the failing tests**
-
-```rust
-#[tokio::test] async fn no_header_makes_an_owner_or_a_device() {
-    // A broker with NoNetworkOwner, an enrolled device "build-agent" and a bearer agent.
-    // The owner's login + a valid bearer key: 403. "WardenDevice build-agent" with the capability
-    // header: 401. An agent's signature: accepted.
-    // The same three with TailscaleServeIdentity: as today.
-}
-#[tokio::test] async fn a_warden_that_is_not_set_up_hands_out_nothing() {
-    // Gate::Standalone with owner/secret_store false/false, true/false, false/true, unreadable:
-    // EVERY route of the API but the four answers 503 with why()'s sentence, signed or not.
-    // List the routes in the test, from api.rs, api/launch.rs and delegate/api.rs.
-    // With both: POST /v1/requests by a signed agent -> 201.
-}
-#[tokio::test] async fn ending_access_works_while_it_is_held() {
-    // A grant and a pending request from before; owner false: revoke 200, cancel 200, use of it 503.
-}
-#[tokio::test] async fn removing_the_last_phone_holds_the_next_call() {
-    // Facts::read on a real row of approver_devices; set removed_at; the next call is 503.
-    // A phone with another receipt key does not count.
-}
-#[test] fn there_is_a_sentence_for_each_case() { /* None only for Running with hands_out() */ }
-```
-
-- [ ] **Step 2: Run** `-E 'test(/standalone::gate/)'`. Expected: does not compile.
-- [ ] **Step 3: Implement.** In `check-demo-not-shipped.sh`, add `NoNetworkOwner` to the pattern of names and its lines (`impl IdentitySource for NoNetworkOwner {`, `pub struct NoNetworkOwner;`) to the expected list, sorted by `LC_ALL=C`.
-- [ ] **Step 4: Run** `scripts/gate.sh demo`, and `-E 'test(/^identity::/) | test(/trusted_apps/) | test(/^launcher/)'`. Expected: PASS, unedited.
-- [ ] **Step 5: Commit** `Hold the agent API until warden is set up (<bead>)`. The pull request says that the hosted service has `Gate::Open`.
-
----
-
-### Task 8: The mode
-
-**Files:** Create `config/standalone.rs`, `standalone/placeholders.rs`, `tests/it/standalone/serve.rs`. Modify `config.rs`, `config/warnings.rs` (three known names), `main.rs`, `main/{startup,standalone}.rs`, `scripts/check-demo-not-shipped.sh`. Docs: `configuration.md`, `postgres.md`, `threat-model.md`, `assurance-case.md`, `security-assessment.md`, `CHANGELOG.md`.
+**Files:** Create `standalone/setup.rs`, `standalone/client.rs`, `tests/it/standalone/status.rs`. Modify `standalone/{control,start}.rs`, `main/standalone.rs`.
 
 **Interfaces, produced:**
 
 ```rust
-pub enum Mode { Hosted(Hosted), Standalone(Standalone) }
-#[derive(Debug, Clone)]
-pub struct Standalone {
-    pub state_dir: PathBuf,                 // WARDEN_STATE_DIR
-    pub control_socket: PathBuf,            // WARDEN_CONTROL_SOCKET
-    pub local: Option<LocalSettings>,       // WARDEN_SECRET_BACKEND=local
+// standalone/setup.rs
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Facts { pub had_owner: bool, pub owner: bool, pub secret_store: bool, pub agent: bool, pub granted: bool }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupState { NoOwner, OwnerLost, OwnerLinked, SecretStoreLinked, FirstAgent, Ready }
+impl Facts {
+    pub const fn state(self) -> SetupState;
+    /// From `approver_devices`, `agent_identities` and `grants`. `secret_store` is false: nothing in
+    /// this version can link one.
+    pub async fn read(pool: &PgPool, receipt: &str) -> Result<Self, sqlx::Error>;
 }
-impl Config { pub const fn standalone(&self) -> Option<&Standalone>; }
 
-/// A secret backend that holds nothing: every answer is `PolicyError::Unavailable`.
-pub struct NoSecretStore;
-/// Tells nobody, and says so: `ring` is always `Err(NotifyError::NobodyToTell)`.
-pub struct NoNotifier;                      // NotifyError gains NobodyToTell
-
-/// What the control channel reports, fed by the start sequence.
-pub struct Progress { /* watch::Sender<ServiceState>, OnceLock of pool, audit, receipt, … */ }
-impl Reported for Progress { /* … */ }
-
-// main/standalone.rs
-pub(super) async fn serve(config: Arc<Config>, termination: Termination) -> Result<()>;
-```
-
-- [ ] **Step 1: Write the failing tests of the settings** (in `config/tests.rs`)
-
-```rust
-#[test] fn the_mode_needs_two_settings_and_a_socket_directory() {
-    // WARDEN_MODE=standalone, WARDEN_STATE_DIR, WARDEN_CONTROL_SOCKET, PGHOST=/run/db -> Ok.
-    // Each missing -> Missing(name). PGHOST=db.example -> Invalid PGHOST. A relative path -> Invalid.
-}
-#[test] fn every_setting_that_contradicts_the_mode_is_refused() {
-    // Each name of the spec's list, one at a time, with a value: Invalid { that name, "… WARDEN_MODE
-    // is standalone" }. WARDEN_SECRET_BACKEND=1password too. The error never has the value.
-    // Each of them blank: Ok, as Compose passes an unset variable.
-}
-#[test] fn standalone_settings_without_the_mode_are_refused() {
-    // The hosted environment + WARDEN_STATE_DIR, or + WARDEN_CONTROL_SOCKET: Invalid.
-    // WARDEN_MODE of "Standalone", "hosted", "1": Invalid WARDEN_MODE. Blank: hosted.
-    // An empty environment is still Missing("WARDEN_PUBLIC_URL").
-}
-#[test] fn the_api_listens_on_loopback_only() { /* 0.0.0.0, 192.0.2.1, [::]: refused. [::1]: taken */ }
-```
-
-- [ ] **Step 2: Write the failing tests of the service**, with the real binary, a prepared database and the service role
-
-```rust
-#[tokio::test] async fn it_starts_with_nothing_and_says_what_is_missing() {
-    // Status: running, no_owner, next link_phone. /v1/info 200. POST /v1/requests 503, "no phone is
-    // linked". The server's log names no approval UI and no relay.
-    // The log has service_keys_made. SIGTERM: exit 0, and the socket file is gone.
-}
-#[tokio::test] async fn it_reports_while_the_database_is_away() {
-    // PGHOST names an empty directory: waiting database_unreachable, /healthz ok, API 503.
-    // A database that is not prepared: database_not_prepared; prepare it: running, by itself.
-}
-#[tokio::test] async fn it_waits_for_an_older_schema_and_refuses_a_newer_one() {
-    // version 18: waiting database_older; set back to 19: running. version 20: refused
-    // database_newer, still so after it is set back, and the process is alive.
-}
-#[tokio::test] async fn a_role_that_could_change_the_log_is_refused() {
-    // GRANT DELETE ON audit_entries: refused database_refused, start_refused in the log, once.
-    // PGUSER of the owner: the same. No INSERT on `audit_entries`: refused too, and
-    // no entry can say so, only the server's log.
-}
-#[tokio::test] async fn a_migration_just_before_the_lease_is_seen() {
-    // Between look() and the lease (a test hook), set version 20: refused, and no request is served.
-}
-#[tokio::test] async fn lost_keys_leave_a_service_that_says_so() {
-    // Delete the key directory: refused keys_refused, start_refused, no new directory.
-}
-#[tokio::test] async fn a_second_service_waits_for_the_first() {
-    // Its own socket and API address, the same database: another_service. Stop the first: running.
-}
-#[tokio::test] async fn an_address_that_is_taken_is_waited_for() { /* api_address_taken, then running */ }
-#[tokio::test] async fn a_directory_that_others_can_write_is_no_place_for_the_database() {
-    // PGHOST a 0777 or 1777 directory: refused database_refused. A 2775 one, as Debian's: taken.
-}
-#[tokio::test] async fn with_local_files_an_owner_is_all_that_is_missing() {
-    // WARDEN_SECRET_BACKEND=local: secret_store true, state no_owner. A phone's row and a signed
-    // agent by SQL: POST /v1/requests 201, state first_agent. A broken policy file: refused
-    // secret_store_refused.
-}
-```
-
-- [ ] **Step 3: Run both.** Expected: FAIL, the mode is not known.
-- [ ] **Step 4: Implement the start sequence** as the spec's section "What runs, and when": a loop over the steps, each giving a value, `Waiting(reason)` or `Refused(reason)`. Call `look()` again once the lease is held. The check of the role is `doctor::audit_table::probe`, made `pub(crate)`: any power refuses, and so does any missing right it reports, which are those on the audit log's tables and on `proxy_launches`. It runs before the first entry is written, and the entry follows if the log takes it. Wait 5 seconds between tries, through a `Limit` that tests lower. Take what is shared with `build_app` out of `startup.rs` into functions that both call: making `Requests` with its limits, and making `AppState`. The relay is never built. Links are `warden://standalone/`. The API's front router answers from `Progress` until the inner router is there: 503 with `why()`, `/healthz` included. `serve --activation-file` is refused.
-- [ ] **Step 5: Unhide** the `standalone` subcommand. Update `check-demo-not-shipped.sh` with the wiring and import lines.
-- [ ] **Step 6: Docs.** `configuration.md`: "Standalone mode" with the table of the spec, the refused settings, the two commands. `postgres.md`: a paragraph at the top that the steps by hand are for the hosted service, and what `prepare-database` does. `threat-model.md`: the section "Standalone mode" with the nine points of the spec, and a line in "Deployment assumptions". `assurance-case.md`: the control socket under trust boundaries and input validation. `security-assessment.md`: an entry with the date of the merge. `CHANGELOG.md`: one line, saying that no phone can be linked yet.
-- [ ] **Step 7: Run** the new tests and `scripts/gate.sh`. Expected: PASS. Every hosted test is unedited.
-- [ ] **Step 8: Commit** `Run warden with nothing configured, in standalone mode (<bead>)`.
-
----
-
-### Task 9: Lists, and `standalone status`
-
-**Files:** Create `standalone/lists.rs`, `standalone/client.rs`. Modify `standalone/control.rs`, `main/standalone.rs`. Test: `tests/it/standalone/control.rs`. Docs: `interfaces.md`, `configuration.md`, a new `docs/standalone.md` with the section "The control channel".
-
-**Interfaces, produced:**
-
-```rust
-#[derive(Serialize)] pub struct AgentLine { name: String, created_at: i64, revoked_at: Option<i64>, key: Option<String> }
-#[derive(Serialize)] pub struct PhoneLine { id: String, label: String, key_sha256: String, linked_at: i64, removed_at: Option<i64> }
-/// A grant that cannot be read is listed with `readable: false` and what is known.
-#[derive(Serialize)] pub struct AccessLine { id: Option<String>, agent: Option<String>, subject: Option<String>, goal: Option<String>, ends_at: Option<i64>, readable: bool }
-// GET /v1/agents {"agents": […]}, /v1/phones {"phones": […]}, /v1/access {"access": […]}
-
-/// Prints the status. The code to exit with: 0 when the service runs, else 1.
+/// Prints the status. The code to exit with.
 pub async fn status(socket: &Path, json: bool) -> Result<u8>;
 ```
 
-`Reported` gains `fn serving(&self) -> Option<AppState>`, which is `None` until the service runs. The sources are `agents::list`, `approver::list` and `Requests::active_grants`. `subject` is the text of the notification's title for that request.
+Clippy refuses a struct of more than three `bool`s: `Facts` has `#[expect(clippy::struct_excessive_bools, reason = "…")]`, as its fields are the JSON of the status. The router now gets what the start sequence fills in: the state, the audit log, the pool and the receipt key's fingerprint. `setup` in the status is read at each question, within 2 seconds, and is `null` before `running` and when it cannot be read.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```rust
-#[tokio::test] async fn the_lists_show_what_the_database_holds() {
-    // Two agents, one revoked; a phone; a live grant and one with a damaged body (readable false).
+#[test] fn the_state_is_the_first_thing_missing() {
+    // All combinations but `owner` without `had_owner`, which no database can give, against the
+    // spec's table.
 }
-#[tokio::test] async fn the_lists_wait_for_the_service() { /* waiting: 503 with the reason's sentence */ }
-#[tokio::test] async fn no_answer_holds_a_secret() {
-    // Fill every table. The bodies of all five routes hold no key_hash, no approval token, no
-    // credential_hash, no enrollment code hash, no private key text.
+#[tokio::test] async fn after_the_last_phone_no_first_phone_can_be_linked() {
+    // A row in approver_devices with this receipt key: owner_linked. Set its removed_at: owner_lost, next
+    // recover_or_start_over. A row with another receipt key alone: owner_lost. As the service role,
+    // DELETE on the table: permission denied, and still owner_lost. After start_over: no_owner.
+}
+#[tokio::test] async fn each_later_state_is_reported() {
+    // By SQL: an agent and a grant change their facts. The facts are read again at each question.
+}
+#[tokio::test] async fn health_answers_while_setup_cannot() {
+    // Another session holds ACCESS EXCLUSIVE on approver_devices: /healthz answers "ok" at once, and the
+    // status has setup null.
+}
+#[tokio::test] async fn the_status_holds_no_secret() {
+    // With rows in every table that Facts reads: no key, label, name or fingerprint in the body.
 }
 #[test] fn status_exits_by_what_it_found() {
-    // The binary: running -> 0, and the text names the next step. waiting, refused -> 1.
-    // Nothing on the socket -> 1, "warden does not answer". --json prints the answer as it came.
-    // Only WARDEN_CONTROL_SOCKET is set. Control characters in an answer are not printed raw.
+    // The binary against a std UnixListener of the test that sends canned JSON: running -> 0, and the
+    // text names the state and the next step. running with audit_log_takes_entries false, waiting,
+    // refused -> 1, with the reason's sentence. Nothing on the socket -> 1, "warden does not answer".
+    // --json prints the answer as it came. Only WARDEN_CONTROL_SOCKET is set. Control characters in an
+    // answer are not printed raw. The rest of the wording is free.
 }
 ```
 
-- [ ] **Step 2: Run.** Expected: 404 for the lists, unknown subcommand.
-- [ ] **Step 3: Implement.** The client is `reqwest` with `unix_socket`, no proxy, no redirects, 3 seconds. Text goes through `doctor::sanitize`.
-- [ ] **Step 4: Docs**, with the JSON of each answer, the error form, the limits, and that a reader ignores unknown fields.
-- [ ] **Step 5: Run, then commit** `List agents, phones and access on the control socket (<bead>)`.
+- [ ] **Step 2: Run.** Expected: does not compile.
+- [ ] **Step 3: Implement.** The client is `reqwest` with `unix_socket`, no proxy, no redirects, 3 seconds. Text goes through `warden_broker_proto::doctor::sanitize`. `standalone status` does not need `WARDEN_MODE`.
+- [ ] **Step 4: Run, then commit** `Report what a standalone warden still needs (<bead>)`.
 
 ---
 
 ### Task 10: The other commands, and doctor
 
-**Files:** Create `doctor/standalone.rs`, `tests/it/standalone/{commands,doctor}.rs`. Modify `main.rs` (`deployment()` and its callers), `server_cli.rs`, `doctor/{mod,live}.rs`. Docs: `configuration.md`.
+**Files:** Create `doctor/standalone.rs`, `tests/it/standalone/{commands,doctor}.rs`. Modify `main.rs` (`deployment()` and its callers, the match of Task 6), `doctor/{mod,live}.rs`. The dispatch on the mode is in `doctor/live.rs`: `mod.rs` has no room.
 
 **Interfaces, produced:**
 
 ```rust
-/// The deployment for a command: `WARDEN_DEPLOYMENT`, or in standalone mode the one in use.
+/// The deployment for a command: `WARDEN_DEPLOYMENT`, or in standalone mode the one in use, also in an
+/// older or newer schema. `store::open_migrated` still stops what needs this program's.
 async fn deployment() -> Result<Deployment>;
-/// Refuses, in standalone mode, a command that gives access.
-fn refuse_in_standalone(command: &'static str) -> Result<()>;
 /// Doctor's report in standalone mode.
-pub(super) async fn report(config: &Config, standalone: &Standalone, asked: Asked) -> Report;
+pub(super) async fn report(asked: Asked) -> Report;
 ```
 
-Refused: the list of the spec's section "Commands in this mode". The match over `Command` that decides it has no `_` arm, so a new command must choose.
+Refused in the mode: the list of the spec's section "Commands in this mode", `launcher from-delegate` and `healthcheck` included. The match over `Command` that decides it has no `_` arm, down to the subcommands, so a new command must choose.
 
-Doctor's checks, by name: `config`, `settings`, `standalone.state_dir`, `standalone.keys`, `control.socket`, `control.answer`, `database`, `audit.log`, `audit.access`, `audit.size`, `listener.api`, `setup.owner`, `setup.secret_store`, `setup.agent`, `setup.first_request`. The database checks reuse `audit_log::probe` and `audit_table::probe`. With `local`, today's local backend checks follow. `--check-github` and `--send-test-notification` say that this mode has none.
+Doctor's checks, by name: `config`, `settings`, `standalone.state_dir`, `standalone.keys`, `control.socket`, `control.answer`, `database`, `database.directory`, `audit.log`, `audit.access`, `audit.size`, `administrator`, `setup.owner`, `setup.secret_store`, `setup.agent`, `setup.first_request`. The database checks reuse `audit_log::probe` and `audit_table::probe`. `database.directory` also fails when `WARDEN_DATABASE_UID` is the user that runs doctor. `administrator` passes with a helper, and with `root` passes with the text of what that gives up. `--check-github` and `--send-test-notification` say that this mode has none.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```rust
 #[tokio::test] async fn commands_that_give_access_are_refused_in_the_mode() {
-    // Each of the eleven in the spec's list: exit 1, names WARDEN_MODE, and the database is unchanged.
+    // Each in the spec's list: exit 1, names WARDEN_MODE, and the database is unchanged.
 }
 #[tokio::test] async fn commands_that_read_or_end_access_find_the_deployment() {
-    // agent list, agent revoke, approver-device list and remove, audit verify and export.
+    // agent list, agent revoke, approver-device list and remove, audit verify and export, also on
+    // version 18 and version 20. Removing the last phone says what is left to link another.
     // On a database that is not prepared: exit 1, names prepare-database.
 }
 #[tokio::test] async fn doctor_reports_a_new_warden_without_a_failure() {
     // Exit 0. The four setup checks: COULD NOT CHECK for what is not done, each with what to do.
-    // --strict: exit 7.
+    // --strict: exit 7. Prepared with root: the check `administrator` names sudo.
+    // (The test runs PostgreSQL and warden as one user: database.directory is the one FAIL allowed for.)
 }
 #[tokio::test] async fn doctor_names_what_is_wrong() {
-    // The state directory 0755; a key gone; the socket's directory 0770; the service stopped; a
-    // DELETE grant on the log; version 18: each FAIL under its name. Doctor changed nothing.
+    // The state directory 0755; a key gone; a directory of an unknown deployment, with its ID; the
+    // socket's directory 0770; the service stopped; a DELETE grant on the log; version 18; the
+    // database's directory 0777: each FAIL under its name. Doctor changed nothing.
 }
 #[tokio::test] async fn doctor_makes_no_key() { /* before the first start: no directory afterwards */ }
 ```
 
 - [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement, run, commit** `Let doctor and the commands know the standalone mode (<bead>)`.
+- [ ] **Step 3: Implement, run, commit** `Let doctor and the commands know the standalone mode (<bead>)`. `doctor/standalone.rs` takes the user that runs it as a parameter of a private function, so that the first test can pass another one and expect exit 0.
 
 ---
 
-### Task 11: The guide, and a whole walk
+### Task 11: The guide, a whole walk, and the mode in releases
 
-**Files:** Modify `docs/standalone.md`, `docs/deployment.md` and `README.md` (a pointer each), `CHANGELOG.md`. Create `tests/it/standalone/walk.rs`.
+**This task lifts the refusal of Task 2.** Merge it only when Tasks 1 to 10 are on `main`.
 
-The guide, for a person on Linux: what the mode is and is not yet (no phone can be linked), the two users and the control group, the three directories with their modes, PostgreSQL with peer authentication and `pg_ident.conf`, `prepare-database`, a systemd unit with the settings, `standalone status`, doctor, an update with the dump before it and the way back, starting over, backups (the database and the state directory together). Examples use generic names and `/var/lib/warden`, `/run/warden`.
+**Files:** Create `docs/standalone.md`, `tests/it/standalone/walk.rs`. Modify `standalone.rs` (delete `check_offered`, `offered` and `NotOffered`, and their calls and test), `main.rs` (unhide the subcommand), `config/warnings.rs` (`pub fn is_setting(name: &str) -> bool`, for the test below, which `unknown_settings` uses too), `docs/{configuration,postgres,deployment,interfaces,threat-model,assurance-case,security-assessment}.md`, `README.md`, `CHANGELOG.md`.
+
+The guide, for a person on Linux: what the mode is and is not yet (no phone can be linked, and nothing listens for agents), a host dedicated to warden and why `--administrator root` is acceptable only there, the two users and the control group, the three directories with their modes and owners, PostgreSQL with peer authentication and `pg_ident.conf`, `prepare-database`, a systemd unit with the settings, `standalone status`, doctor, an update with the dump before it and **the spec's rule for restoring it**, starting over, a lost database, backups (the database and the state directory together). Then "The control channel": the JSON of each answer, the error form, the limits, that `/healthz` does not mean ready, and that a reader ignores unknown fields. Examples use generic names and `/var/lib/warden`, `/run/warden`.
+
+The other documents: `configuration.md` has the table of the spec, the refused settings, the commands and doctor's checks. `postgres.md` says at the top that the steps by hand are for the hosted service, and what `prepare-database` does. `threat-model.md` has the section "Standalone mode" with the ten points of the spec, and a line in "Deployment assumptions". `assurance-case.md` and `interfaces.md` have the control socket. `security-assessment.md` has an entry with the date of the merge. `deployment.md` and `README.md` point to the guide. `CHANGELOG.md` has the mode under Added, saying that no phone can be linked yet.
 
 - [ ] **Step 1: Write the test**
 
 ```rust
 /// The guide's steps in order, with the real binary.
 #[tokio::test] async fn from_nothing_to_starting_over() {
-    // prepare-database; serve; status says no_owner; an update: a second prepare-database while it
-    // runs says up to date; a phone, an agent and a request by SQL and the API; stop; start-over
-    // without and with --confirm; serve; status says no_owner; the old agent's signature: 401 once
-    // a phone and local files are there again; audit verify passes with every entry since the start.
+    // prepare-database; serve; status says no_owner; a second prepare-database while it runs says up to
+    // date; a phone and an agent by SQL; status says owner_linked; remove the phone: owner_lost; stop;
+    // start-over without and with --confirm; serve; status says no_owner; the old directory is gone;
+    // audit verify passes, and the export has every entry since the start.
 }
 #[test] fn the_guide_names_real_commands_and_settings() {
-    // Every `warden-server …` in docs/standalone.md parses with --help appended, and every
-    // WARDEN_* name in it is one that the server knows.
+    // Every `warden-server …` in docs/standalone.md parses with --help appended, and every WARDEN_*
+    // name in it is_setting().
 }
 ```
 
 - [ ] **Step 2: Run.** The walk is expected to PASS if tasks 1 to 10 are right: a failure is a bug in one of them, to fix at its cause. The second test FAILS until the guide exists.
-- [ ] **Step 3: Write the guide**, run `scripts/gate.sh`, and try it once on a Linux machine or container with a real second user and peer authentication. The pull request says whether that was done.
-- [ ] **Step 4: Commit** `Document warden's standalone mode (<bead>)`.
+- [ ] **Step 3: Write the documents**, run `scripts/gate.sh`, and try the guide once on a Linux machine or container with a real second user and peer authentication, with a build without the `testkit` feature. The pull request says whether that was done.
+- [ ] **Step 4: Check the threat model against the tests.** Each claim of the new section names the test that pins it, in the pull request. A claim without one is reworded or gets its test here.
+- [ ] **Step 5: Commit** `Offer and document warden's standalone mode (<bead>)`.
 
 ---
 
 ## For the parts that follow
 
-- **The phone** adds rows to `approver_devices` and the first operation under `/v1/begin/`, with the code for the spec's eight rules. It uses `ListenerKey`, `Caller` and `Peer`, and replaces `NoNotifier`.
-- **Secrets** puts its token in the deployment's directory, replaces `NoSecretStore`, and changes what `Facts::read` is told of `secret_store`.
-- **The Mac app** follows the spec's section "What the installer has to do", makes the dump before each `prepare-database`, and polls `/healthz` as root.
+- **The phone** adds rows to `approver_devices` and the first operation under `/v1/begin/`, with the code for the spec's eight rules, `Operation::LinkFirstPhone` and its two statements. It brings the first listener, so it follows the spec's section "What the first listener must bring": the gate, the identity source with `device_of` behind it, and their tests with the real binary. It uses `ListenerKey`.
+- **Secrets** puts its token in the deployment's directory, and gives `Facts::read` the fact `secret_store`.
+- **The Mac app** builds the root helper of the spec's section "With a helper", and proves on a Mac that the system asks each time. It follows "What the installer has to do", the rule for restoring a dump, which no test here covers, and the rules for the watcher. It releases `warden-server` for macOS.
 
 ## Open questions for the owner
 
-None.
+None. The brief lists the calls that the owner can override.
