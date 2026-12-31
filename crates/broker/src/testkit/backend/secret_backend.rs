@@ -15,6 +15,18 @@ use crate::policy::{
 
 #[async_trait]
 impl SecretBackend for FakeBackend {
+    fn cloudflare_binding(
+        &self,
+        name: &TargetName,
+    ) -> Result<crate::policy::cloudflare::Binding, PolicyError> {
+        self.cloudflare
+            .lock()
+            .unwrap()
+            .get(name.as_str())
+            .map(|target| target.binding.clone())
+            .ok_or_else(|| PolicyError::NotFound(name.to_string()))
+    }
+
     async fn cloudflare(
         &self,
         name: &TargetName,
