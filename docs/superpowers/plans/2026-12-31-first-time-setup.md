@@ -1,0 +1,141 @@
+# First-time setup Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** A standalone mode of `warden-server` that a less technical person installs from a notarized Mac app, linking an iPhone by QR code before 1Password is set up.
+
+**Architecture:** One service with a mode asked for by name. It owns a private PostgreSQL, starts with nothing configured, takes its owner from a linked phone and reads 1Password through a service account. The Mac app and `warden-server setup` are two front ends over the same setup states.
+
+**Tech Stack:** Rust (existing workspace), PostgreSQL 16+, Swift for the Mac app, a root installer package, Tailscale's `libtailscale` (Go) if its prototype passes, 1Password's command-line tool.
+
+**Spec:** `docs/superpowers/specs/2026-12-31-first-time-setup-design.md`
+
+This is the plan of the whole effort. The spec says each part gets its own design and plan,
+so this document plans phase 1 task by task and fixes, for every later part, its bead, what
+it waits on, its acceptance, who builds it and how it is reviewed. A part's own plan is
+written by the bead that opens it, in this format.
+
+## Global Constraints
+
+- Existing deployments do not change: unset mode means today's behaviour, and nothing falls through to standalone mode.
+- Fail closed. When state is unreadable or ambiguous, refuse and audit.
+- No secret in a log, an error, a file in clear or a subagent's report. The 1Password token and the recovery key are never displayed.
+- The Mac app has no authority: every change that matters is confirmed on a linked phone, or by the Mac's administrator where the spec says so.
+- One storage engine (PostgreSQL), one broker. No embedded store, no second product.
+- Public repository: generic names only in code, tests, docs and commits. No AI attribution.
+- Every merged change passes `scripts/gate.sh`, is signed and signed off, and updates `CHANGELOG.md` and the docs it touches, the threat model included.
+- A recovery that no linked phone answers takes effect after 24 hours. A pairing code lives 10 minutes and is single use.
+
+## Review Focus
+
+- A process running as the owner on the Mac tries to link a phone of its own before the owner does: the service must refuse without the administrator.
+- The first phone is lost before the recovery key exists: starting over must leave an empty warden and keep the audit log.
+- The 1Password daily limit is reached mid-grant: warden refuses with the reason and hands out nothing stale.
+- The Mac joins an unknown network: the service must not listen there.
+- An update is interrupted half-way: the service comes back on the old or the new version, never neither, and never an older one.
+
+Each is pinned by a test in the part that owns the code (phone, phone, secrets, reach, Mac app).
+
+## How the work is run
+
+- The session that wrote this plan drives. It dispatches one fresh subagent per bead, in a worktree and branch of its own, and never reuses an agent for a second task.
+- Models: Opus for designs, prototypes, debugging and reviews; Sonnet for implementing a finished plan, CI and packaging chores, and scoped re-reviews.
+- Reviews: the core, the phone and the secrets parts change who may approve and what is handed out, so each pull request there gets two reviewers on two different models and at most two rounds. The other parts get one review per pull request. Prototypes get none: they are thrown away.
+- A part's design comes to the owner only when it holds a decision that is the owner's: a screen, a security trade-off the spec did not settle, money or an account. Otherwise the driver proceeds.
+- Shipped code is released by `docs/releasing.md`, with the owner's yes for each release.
+
+## Phase 1: prove, and build for macOS
+
+Prototypes are throwaway code on branches that never merge. Each ends with a findings file,
+`docs/design/standalone-prototypes/<name>.md`, merged as documentation: what was tried, what
+worked, the numbers, and what the spec must change.
+
+### Task 1 (`proto-service`): the service installed by a root installer, under its own user
+
+Opus. Runs in a macOS virtual machine (`tart`), where the agent is root, so nothing touches the owner's Mac.
+
+- [ ] Build `warden-demo` for macOS as the stand-in service.
+- [ ] Write an installer package whose script creates two users that cannot log in, copies the programs to a root-owned directory outside `/Applications`, and loads a launch daemon for each.
+- [ ] Check in the VM: the daemons start at boot; a process running as the logged-in user cannot read the data directory, write the programs or attach to the service.
+- [ ] Install a second version over the first with the service running, and an older one after it: the first succeeds, the second is refused, and an interrupted install leaves a working service.
+- [ ] Record what the user sees at install and at update (which prompts, how many).
+
+Passes when all four checks hold with ad-hoc signing. Notarization is checked in the Mac app part.
+
+### Task 2 (`proto-tailnet`): Tailscale's library inside the Rust service
+
+Opus.
+
+- [ ] Build `libtailscale` for macOS arm64 and link it into a small Rust program.
+- [ ] Join a tailnet with a throwaway key, with no Tailscale app running, and accept a TCP connection from another device of the tailnet.
+- [ ] Record binary size, build requirements (Go version), start time, and what a reproducible release build would need.
+- [ ] Remove the device from the tailnet.
+
+Passes when the connection works and the build fits the release workflow. A failure means the embedded option is dropped and the Mac's own Tailscale is the only way.
+
+### Task 3 (`proto-1password`): a service account on a personal plan
+
+Opus. Needs one 1Password unlock from the owner.
+
+- [ ] Read 1Password's terms and developer documentation: may an app download and run their command-line tool for its user?
+- [ ] With a copy of the tool downloaded and signature-checked by a script, create a vault named `Warden prototype`, a service account limited to it with read access only, and one item.
+- [ ] With the token, held only in a process's memory: list vaults (exactly one), read the item, try to write (refused), read item metadata as the Connect backend needs it (versions, field identifiers).
+- [ ] Count the requests an ordinary day costs: 3 agents, 40 grants, each used 5 times.
+- [ ] Delete the service account, the vault and the item.
+
+Passes when the count is 300 or fewer and the terms allow it. Otherwise it comes back to the owner as a decision.
+
+### Task 4 (`proto-postgres`): PostgreSQL carried in the app
+
+Sonnet.
+
+- [ ] Obtain or build PostgreSQL 16+ for macOS arm64 that runs from any directory.
+- [ ] Start a private cluster on a Unix socket under a second user, apply warden's migrations, run the demo against it.
+- [ ] Record size on disk, cold start time, and the steps a major version change needs.
+
+Passes when it starts in under 3 seconds and adds under 60 MB.
+
+### Task 5 (`macos-server`): build and test `warden-server` on macOS in CI
+
+Sonnet. Real code, merged.
+
+- [ ] Add a macOS arm64 job to `ci.yml` that builds `warden-server` and runs the broker's tests, with a time budget in `docs/ci-budgets.md`.
+- [ ] Fix what fails only on macOS, at its cause.
+- [ ] Not released yet: the release workflow is unchanged.
+
+### Task 6 (`findings`): revise the spec
+
+Opus, the driver. After tasks 1 to 4: fold the findings into the spec, and bring the owner any result that changes a decision.
+
+## Phase 2: the standalone service
+
+| Bead | What | Waits on | Model |
+|---|---|---|---|
+| `core-design` | Design and plan: the mode's name and settings, start with nothing, own database, setup states, control channel | `findings` | Opus |
+| `core-build` | Build it. `warden-server doctor` reports the states. | `core-design`, `macos-server` | Sonnet, two reviewers |
+| `phone-design` | Design and plan: pairing, check code, later phones by approval, recovery key, starting over, direct listener, statements for setup changes | `core-design` | Opus |
+| `phone-build` | Build it, tested with the software phone in `testkit` | `phone-design`, `core-build` | Sonnet, two reviewers |
+
+## Phase 3: secrets
+
+| Bead | What | Waits on | Model |
+|---|---|---|---|
+| `secrets-design` | Design and plan: the service-account backend, the daily share per agent, changes approved on a phone without a restart, where the approved digest lives | `findings`, `core-design` | Opus |
+| `secrets-build` | Build it | `secrets-design`, `phone-build` | Sonnet, two reviewers |
+
+## Phase 4: the Mac app, reach and agents
+
+| Bead | What | Waits on | Model |
+|---|---|---|---|
+| `app-design` | The Mac app's screens as mock-ups for the owner to choose, and the plan of the app, the installer and updates | `core-design` | Opus |
+| `app-build` | The app, the root installer, signing, notarization, updates, the app archive in the release manifest | `app-design`, `phone-build`, `secrets-build`, a Developer ID certificate | Sonnet, one review |
+| `reach` | Local discovery, the networks marked as home, Tailscale inside the service or the Mac's own | `phone-build`, `findings` | Opus design, Sonnet build |
+| `agents` | Pairing by code, `warden-server setup` with a machine-readable form, the owner's skill | `phone-build`, `secrets-build` | Sonnet, one review |
+| `release` | The threat model and assurance case complete, a release, and a first install on a clean Mac | all of the above, the iPhone app, the push relay | Driver |
+
+## Beads
+
+Epic `warden-t6ea`. `proto-service` .1, `proto-tailnet` .2, `proto-1password` .3,
+`proto-postgres` .4, `macos-server` .5, `findings` .6, `core-design` .7, `core-build` .8,
+`phone-design` .9, `phone-build` .10, `secrets-design` .11, `secrets-build` .12,
+`app-design` .13, `app-build` .14, `reach` .15, `agents` .16, `release` .17.
