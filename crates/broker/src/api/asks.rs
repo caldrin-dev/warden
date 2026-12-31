@@ -60,8 +60,9 @@ pub(super) async fn stream(
         Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why)
     })?;
     tracing::info!(app = %app.name, "an approval screen reads its asks");
-    // The first tick is at once, which is what has a new stream read what is open.
-    let mut ticks = tokio::time::interval(READ_EVERY);
+    // The initial snapshot is explicit. An immediate timer racing a notification
+    // can otherwise stay ready and trigger an extra read after that notification.
+    let mut ticks = tokio::time::interval_at(Instant::now() + READ_EVERY, READ_EVERY);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let asks = Asks {
         // Before the first read, so that it misses nothing after that.
@@ -174,6 +175,9 @@ impl Asks {
     /// Wait until there may be something to tell, and for a change until [`READ_AGAIN_AFTER`] the last
     /// read. `None` if the broker stops.
     async fn woken(&mut self) -> Option<Woken> {
+        if self.read_at.is_none() {
+            return Some(Woken::Tick);
+        }
         tokio::select! {
             () = stopped(self.stopping.as_mut()) => return None,
             _ = self.ticks.tick() => return Some(Woken::Tick),

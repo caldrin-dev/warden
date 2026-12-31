@@ -202,8 +202,36 @@ pub struct Request {
     pub transport: Transport,
     pub method: String,
     pub path_and_query: String,
+    #[serde(deserialize_with = "request_headers")]
     pub headers: Vec<(String, String)>,
     pub body_b64: String,
+}
+
+// Bound the allocation while reading even a large signed upload envelope.
+fn request_headers<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<(String, String)>, D::Error> {
+    struct Headers;
+    impl<'de> serde::de::Visitor<'de> for Headers {
+        type Value = Vec<(String, String)>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("at most 100 header pairs")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut headers = Vec::new();
+            while let Some(pair) = seq.next_element()? {
+                if headers.len() == 100 {
+                    return Err(serde::de::Error::invalid_length(101, &self));
+                }
+                headers.push(pair);
+            }
+            Ok(headers)
+        }
+    }
+    d.deserialize_seq(Headers)
 }
 
 #[derive(Clone, Serialize, Deserialize)]

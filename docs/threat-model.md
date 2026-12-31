@@ -1,5 +1,9 @@
 # Threat model
 
+Selecting a Wrangler project shares every visible file in that directory with the tool.
+Keep secrets outside it. Warden skips hidden entries and rejects links, bounds the copy,
+and grants write access only to the private staging directory. Build outputs there are discarded.
+
 Treat the Cloudflare token issuer as account administration. The trusted Node installation is readable by the tool. Wrangler can fork and run bundled esbuild under the same sandbox. The supervisor still checks socket ownership against the original process. See [Cloudflare](cloudflare.md).
 
 [Deployment approvals](proxy-operation.md#approved-deployments) rely on

@@ -61,6 +61,9 @@ pub(crate) struct Options {
     /// One readable regular file in the enrolled checkout. Use its absolute path in the command.
     #[arg(long)]
     input: Option<PathBuf>,
+    /// Private Wrangler project snapshot, with arguments relative to this directory.
+    #[arg(long, conflicts_with = "input")]
+    input_dir: Option<PathBuf>,
     /// Enrolled tool name followed by its ordinary arguments.
     #[arg(last = true, required = true, num_args = 1..)]
     command: Vec<String>,
@@ -208,6 +211,11 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
     let target = profile.target(options.target.as_ref())?;
     let (tool, args) = options.command.split_first().context("missing tool")?;
     let (client, input) = profile.paths(tool, options.input.as_deref())?;
+    let project = options
+        .input_dir
+        .as_deref()
+        .map(|dir| super::node::project_path(&profile.checkout, dir))
+        .transpose()?;
     let deployment = options
         .deployment
         .validate(tool, args, operation.is_some())?;
@@ -257,7 +265,7 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
         _ = termination.recv() => Err(anyhow::anyhow!("launch terminated")),
         _ = hangup.recv() => Err(anyhow::anyhow!("launch disconnected")),
         _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("launch interrupted")),
-        result = supervise(&broker, Tool { client,input,args,interactive:options.stdin,nomad:tool=="nomad" }, upfront, &sent,deployment) => result,
+        result = supervise(&broker, Tool { client,input,project,args,interactive:options.stdin,nomad:tool=="nomad" }, upfront, &sent,deployment) => result,
     };
     let closed = timeout(Duration::from_secs(5), broker.close())
         .await
@@ -358,6 +366,7 @@ struct Tool<'a> {
     nomad: bool,
     client: PathBuf,
     input: PathBuf,
+    project: Option<PathBuf>,
     args: &'a [String],
     interactive: bool,
 }
@@ -458,7 +467,15 @@ impl Session<'_> {
             self.broker.tailnet(),
             self.broker.cloudflare_account(),
         );
-        Launch::spawn(&self.tool.client, to, input, stdin, |_| argv).await
+        Launch::spawn(
+            &self.tool.client,
+            to,
+            input,
+            self.tool.project.as_deref(),
+            stdin,
+            |_| argv,
+        )
+        .await
     }
 
     async fn command(&self, args: &[String], step: Step<'_>) -> Result<()> {

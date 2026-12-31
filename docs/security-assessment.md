@@ -18,6 +18,11 @@ rule for the new destination without the passkey, which still needs the owner's 
 that holds that destination. It gains no access by any of this. A rule or a request that a damaged database holds keeps
 the app from its lists, and not the owner from theirs. No rating changes.
 
+**2026-12-30, Wrangler projects and uploads.** A selected project may include sensitive visible
+files. Staging checks opened paths and link counts and bounds depth, entries and bytes.
+The larger signed routes are restricted to Cloudflare uploads, share two processing slots,
+and retain the complete request for review under the existing approval memory budget.
+
 **2026-12-30, an approval of a launcher's call can cover the next identical one.** When the command behind a call stops
 waiting, an approval for one time becomes a pass: the same call from the same session goes through once, within 10
 minutes of the answer. Reviewed: that the pass is compared by a digest of all that the owner is shown of what the call

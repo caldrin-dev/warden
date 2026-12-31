@@ -42,10 +42,17 @@ steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgradi
   that it did not acknowledge within 10 seconds, and the audit log has `ask_acknowledged` for the others.
 - The page on which you trust an app now names the role that the app has already, when the approval gives it both, and
   says that with both it can stop warden notifying you of its own requests.
+- Wrangler can build a private copy of a project with `warden launch --input-dir`.
+  Cloudflare POST, PUT and PATCH now accept up to 5 MiB per request.
 
 ### Changed
 
 - For warden's own releases, `AGENTS.md` and `docs/releasing.md` accept a rule that the owner saved for the next releases of the repository as the maintainer's yes, for a release that the maintainer asked for.
+
+### Fixed
+
+- Opening an approval stream while notifications arrive no longer leaves an
+  immediate timer ready to bypass the delay between reads.
 
 ## [0.44.0] - 2026-12-30
 

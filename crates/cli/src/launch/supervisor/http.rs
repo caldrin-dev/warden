@@ -163,7 +163,13 @@ async fn capture(
         }
     }
     let method = req.method().to_string();
-    let body = Limited::new(req.into_body(), MAX)
+    let max =
+        if rules.auth == Auth::Cloudflare && matches!(method.as_str(), "POST" | "PUT" | "PATCH") {
+            warden_broker_proto::cloudflare::MAX_UPLOAD
+        } else {
+            MAX
+        };
+    let body = Limited::new(req.into_body(), max)
         .collect()
         .await
         .map_err(|_| anyhow::anyhow!("invalid client body"))?;
