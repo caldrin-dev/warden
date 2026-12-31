@@ -12,6 +12,16 @@ const DAY: i64 = 86_400;
 /// What one rule approves in a day, as `docs/configuration.md` says.
 const LIMIT: i64 = 100_000;
 
+/// Keep the small window used to measure the exact number of uncharged calls.
+pub(super) async fn limited_fixture() -> Fixture {
+    let f = Fixture::new().await;
+    sqlx::query("UPDATE request_limits SET max_new=10, window_secs=600")
+        .execute(&f.broker.state().pool)
+        .await
+        .unwrap();
+    f
+}
+
 /// A call that no rule of these tests covers.
 fn uncovered() -> Value {
     call("GET", "/v1/job/web", "")
@@ -72,7 +82,7 @@ pub(super) async fn leave(f: &Fixture, left: i64) {
 
 #[tokio::test]
 async fn calls_of_a_rule_take_no_place_among_the_requests() {
-    let f = Fixture::new().await;
+    let f = limited_fixture().await;
     let body = proposal(&f, &request());
     // The first asks the owner, so it is one of the ten.
     always(&f, "create", &body).await;
@@ -86,7 +96,7 @@ async fn calls_of_a_rule_take_no_place_among_the_requests() {
 
 #[tokio::test]
 async fn a_mixed_run_counts_only_the_calls_that_ask_the_owner() {
-    let f = Fixture::new().await;
+    let f = limited_fixture().await;
     let body = proposal(&f, &request());
     always(&f, "create", &body).await;
     for nth in 0..9 {
@@ -103,7 +113,7 @@ async fn a_mixed_run_counts_only_the_calls_that_ask_the_owner() {
 /// Neither do requests that wait, of which an agent can have five.
 #[tokio::test]
 async fn waiting_requests_do_not_stop_the_calls_of_a_rule() {
-    let f = Fixture::new().await;
+    let f = limited_fixture().await;
     let body = proposal(&f, &request());
     always(&f, "create", &body).await;
     let other = proposal(&f, &uncovered());
@@ -123,7 +133,7 @@ async fn waiting_requests_do_not_stop_the_calls_of_a_rule() {
 /// asks the owner, so it is one of the ten.
 #[tokio::test]
 async fn a_call_whose_rule_needs_review_counts_as_a_request() {
-    let mut f = Fixture::new().await;
+    let mut f = limited_fixture().await;
     always(&f, "create", &proposal(&f, &request())).await;
     let project = project(&f).await;
     sqlx::query(
@@ -146,7 +156,7 @@ async fn a_call_whose_rule_needs_review_counts_as_a_request() {
 /// The rule is paused once it was charged, so when the call is stored it stands no more.
 #[tokio::test]
 async fn a_call_whose_rule_stops_meanwhile_counts_as_a_request() {
-    let f = Fixture::new().await;
+    let f = limited_fixture().await;
     always(&f, "create", &proposal(&f, &request())).await;
     sqlx::raw_sql(
         "CREATE FUNCTION test_pause() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -165,7 +175,7 @@ async fn a_call_whose_rule_stops_meanwhile_counts_as_a_request() {
 
 #[tokio::test]
 async fn a_rule_at_its_daily_limit_refuses_until_the_next_day_and_tells_the_owner_once() {
-    let mut f = Fixture::new().await;
+    let mut f = limited_fixture().await;
     let body = proposal(&f, &request());
     let (rule, ..) = always(&f, "create", &body).await;
     leave(&f, 1).await;
@@ -219,7 +229,7 @@ async fn a_rule_at_its_daily_limit_refuses_until_the_next_day_and_tells_the_owne
 /// room, the owner's choice stands, and nobody is told of a limit.
 #[tokio::test]
 async fn a_rule_with_room_approves_what_a_used_up_one_covers_too() {
-    let mut f = Fixture::new().await;
+    let mut f = limited_fixture().await;
     let project = project(&f).await;
     for logs in [false, true] {
         always(&f, "deploy", &deployment(&f, "web:1", logs)).await;
@@ -261,7 +271,7 @@ async fn a_rule_with_room_approves_what_a_used_up_one_covers_too() {
 /// The tool gives up on a call that the rule approved, before it was sent.
 #[tokio::test]
 async fn a_call_of_a_rule_that_ends_as_a_caller_timeout_takes_no_place() {
-    let f = Fixture::new().await;
+    let f = limited_fixture().await;
     let body = proposal(&f, &request());
     always(&f, "create", &body).await;
     for nth in 0..10 {
@@ -276,7 +286,7 @@ async fn a_call_of_a_rule_that_ends_as_a_caller_timeout_takes_no_place() {
 
 #[tokio::test]
 async fn two_calls_at_once_cannot_share_the_last_one_of_the_day() {
-    let f = Fixture::new().await;
+    let f = limited_fixture().await;
     let body = proposal(&f, &request());
     always(&f, "create", &body).await;
     leave(&f, 1).await;
@@ -290,7 +300,7 @@ async fn two_calls_at_once_cannot_share_the_last_one_of_the_day() {
 /// A rule lets one agent hold as many calls as it has places for, and no more.
 #[tokio::test]
 async fn the_calls_of_a_rule_leave_room_for_other_agents() {
-    let mut f = Fixture::new().await;
+    let mut f = limited_fixture().await;
     let body = proposal(&f, &request());
     always(&f, "create", &body).await;
     for nth in 1..40 {
@@ -321,7 +331,7 @@ async fn the_calls_of_a_rule_leave_room_for_other_agents() {
 /// More calls than the broker has places for, one after another, as a tool makes them.
 #[tokio::test]
 async fn calls_that_are_over_free_their_places() {
-    let f = Fixture::new().await;
+    let f = limited_fixture().await;
     let body = proposal(&f, &request());
     let (.., first) = always(&f, "create", &body).await;
     let sent = execute(&f, &first["operation_b64"], &request(), json!([])).await;
@@ -341,7 +351,7 @@ async fn calls_that_are_over_free_their_places() {
 /// like one for which nobody has a rule.
 #[tokio::test]
 async fn an_agent_neither_uses_nor_charges_the_rule_of_another() {
-    let mut f = Fixture::new().await;
+    let mut f = limited_fixture().await;
     always(&f, "create", &proposal(&f, &request())).await;
     leave(&f, 0).await;
     let project = project(&f).await;

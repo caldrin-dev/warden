@@ -361,7 +361,7 @@ async fn the_limits_hold_before_a_registration_reads_an_unreadable_target() {
     let backend = &calls.broker.backend;
     backend.set_tailscale_outage(Some("connect down"));
     let mut refused = 0;
-    for _ in 0..12 {
+    for _ in 0..62 {
         let answer = calls.register().await;
         refused += usize::from(answer.status == StatusCode::TOO_MANY_REQUESTS);
     }
@@ -374,7 +374,7 @@ async fn the_limits_hold_before_an_unknown_target_is_read() {
     let calls = Calls::unread(SCOPES).await;
     calls.broker.backend.set_tailscale("tailnet-01", None);
     let mut refused = 0;
-    for _ in 0..12 {
+    for _ in 0..62 {
         let answer = calls.create(&devices()).await;
         refused += usize::from(answer.status == StatusCode::TOO_MANY_REQUESTS);
     }

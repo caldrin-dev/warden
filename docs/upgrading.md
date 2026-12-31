@@ -51,6 +51,9 @@ has not committed and you can restart 0.46.0. If already applied, verify the gra
    overrides `max_pending`. Explicit `WARDEN_REQUEST_MAX_NEW_PER_AGENT` and `WARDEN_REQUEST_LIMIT_WINDOW_SECS`
    override the corresponding fields for both ordinary requests and automatic GitHub token checks. To manage them
    in PostgreSQL, copy any custom values to the row, then remove those settings from the broker environment.
+   **Check partial overrides.** Setting only the count to 10 now allows 10 requests per minute instead
+   of 10 per ten minutes. To keep the old rate, set both the count and the window. Doctor shows the
+   effective values and names the environment variables that take precedence.
 4. Pin the new release and start with traffic closed. Check the broker, audit log and doctor as in steps 4 and 5
    of [Upgrading from 0.36.0](#upgrading-from-0360). Reopen traffic only after the checks pass.
 
