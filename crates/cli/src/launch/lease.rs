@@ -128,6 +128,7 @@ mod tests {
                 origin: "https://cluster.invalid".to_owned(),
                 end_before: now() + LEASE,
                 tailnet: None,
+                credential: None,
             })
         };
         let work = async {

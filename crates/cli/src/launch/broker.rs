@@ -14,15 +14,15 @@ use warden_broker_proto::{
     AgentName, Ended, InfoResponse,
     doctor::sanitize,
     launch::{
-        Close, Create, Deploy, Entry, Execute, LAUNCH_PROTOCOL, LIVE_SECS, Reference, Register,
-        Registered, Reply, Request, Status, Transport, not_sent, not_sent_call,
+        Close, Create, Deploy, Entry, Execute, LIVE_SECS, Reference, Register, Registered, Reply,
+        Request, Status, Transport, not_sent, not_sent_call,
     },
     operation::{self, Operation, Principal, Provider},
     signing::Audience,
 };
 use zeroize::Zeroizing;
 
-use super::{call::Call, provider::Rules, supervisor::controller::Channel};
+use super::{LAUNCH_PROTOCOL, call::Call, provider::Rules, supervisor::controller::Channel};
 use crate::{config::Config, sign::Signer, unix_now};
 mod refused;
 pub(super) mod stream;

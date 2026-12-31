@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-31, a launch of an agent can have a credential.** From launch protocol 3 on, an agent authenticates only the
+registration of its launch, and [the credential](agent-protocol.md#the-credential-of-an-agents-launch) that this gives makes the
+other calls. It can be replayed while the launch lives, which a signature cannot, and it makes the calls of one launch, where
+the key makes those of every launch and of the whole agent API. Each call reads the policy, the enrolment and the key
+again, and what the owner decides does not change. The record of the credential, never the caller, says whether it is of an agent or
+an app. It needs migration 0027 with the broker stopped. No rating changes.
+
 **2026-12-30, a launcher can read its own rules and requests, and stop its rules.** An app with the role `launcher` can
 list the rules that the owner saved for its calls and the requests of all its launches, and pause or remove such a rule, by
 its own key. Reviewed: that each read and each write goes by the ID of the app, so that nothing of an agent, of another app

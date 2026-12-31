@@ -9,9 +9,11 @@
 //! app. `/v1/launch/rules` and `/v1/launch/requests` take only the app, with the role
 //! `launcher`, and so do the two routes under a rule that pause and remove it: it reaches only
 //! what is its own, and none of these gives access.
-//! `/v1/launch/renew`, `/v1/launch/describe` and `/v1/launch/use/{operation}` take
-//! the credential of an app's launch (`launch::auth`), and
-//! `/v1/launch/{close,create,status,cancel}` take it as well as an agent. Every route refuses requests that came through Tailscale Funnel ([`refuse_funnel`]).
+//! `/v1/launch/describe` and `/v1/launch/use/{operation}` take the credential of an app's launch
+//! (`launch::auth`), and `/v1/launch/{close,create,status,cancel,abandon}` take it as well as an
+//! agent. `/v1/launch/renew` takes that or the credential of an agent's launch (`launch::agent`),
+//! which every route that an agent calls for its launch takes too, but not `/v1/launch/register`.
+//! Every route refuses requests that came through Tailscale Funnel ([`refuse_funnel`]).
 
 use std::time::Duration;
 
@@ -44,6 +46,7 @@ mod coded;
 mod commit_signing;
 mod github_token;
 pub(crate) mod launch;
+use launch::agent::{ByCredential, by_credential};
 mod offers;
 mod permissions;
 mod proxy_call;
@@ -60,6 +63,9 @@ const MANIFEST_BODY_LIMIT: usize = MAX_MANIFEST_BYTES * 2;
 /// Largest accepted body of a proxied call: a 1 MiB request body, base64
 /// encoded inside JSON with its headers.
 pub(crate) const PROXY_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+/// Largest accepted body of the upload of a launch, in the same form.
+const UPLOAD_LIMIT: usize = 7 * 1024 * 1024;
 
 /// What the agent is told when the secret's policy no longer matches its
 /// grant (or the secret is gone).
@@ -81,12 +87,15 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
         body_shares,
         lookups,
     } = load;
+    let signed = |limit: usize| {
+        signed::SignedRoute::new(state.clone(), limit, bodies.clone(), body_shares.clone())
+    };
     // An agent route with bodies of at most `limit` bytes that only ends access. The
     // signature check sits inside the body limit, which it applies when it reads the
     // body, and times the body by the same limit.
     let ending = |route: MethodRouter<AppState>, limit: usize| {
         let verified: MethodRouter<AppState> = route.layer(middleware::from_fn_with_state(
-            signed::SignedRoute::new(state.clone(), limit, bodies.clone(), body_shares.clone()),
+            signed(limit),
             signed::verify,
         ));
         verified.layer(DefaultBodyLimit::max(limit))
@@ -102,7 +111,7 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/info", get(info))
-        .merge(launch_routes(agent, ending, waits.clone(), lookups))
+        .merge(launch_routes(agent, ending, signed, waits.clone(), lookups))
         .merge(approver_routes(agent))
         .route(
             "/v1/requests",
@@ -175,9 +184,19 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
 fn launch_routes(
     agent: impl Fn(MethodRouter<AppState>, usize) -> MethodRouter<AppState>,
     ending: impl Fn(MethodRouter<AppState>, usize) -> MethodRouter<AppState>,
+    signed: impl Fn(usize) -> signed::SignedRoute,
     waits: WaitSlots,
     lookups: AppLookups,
 ) -> Router<AppState> {
+    // A route that takes the credential of an agent's launch too, with bodies of at most `limit`
+    // bytes. This sits right inside what authenticates the agent.
+    let shown = |route: MethodRouter<AppState>, by: ByCredential| -> MethodRouter<AppState> {
+        route.layer(middleware::from_fn_with_state(by, by_credential))
+    };
+    let held = |route, limit| shown(route, ByCredential::new(signed(limit)));
+    // One that only agents call for their launches, and one that the launch of an app calls too.
+    let agents = |route, limit| agent(held(route, limit), limit);
+    let shared = |route, limit| ending(held(route, limit), limit);
     // Apart, so that an app which reads its lists can still stop a rule.
     let (reads, stops) = (OwnPlaces::default(), OwnPlaces::default());
     // The signed-body budget still applies. Share two slots across both phases
@@ -185,7 +204,7 @@ fn launch_routes(
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
     let upload = |route: MethodRouter<AppState>| {
         let layer = middleware::from_fn_with_state(slots.clone(), upload_slot);
-        agent(route.layer(layer), 7 * 1024 * 1024)
+        agents(route.layer(layer), UPLOAD_LIMIT)
     };
     Router::new()
         .route("/v1/launch/cloudflare/create", upload(post(launch::upload)))
@@ -224,9 +243,12 @@ fn launch_routes(
         .route(
             "/v1/launch/renew",
             // The check of the credential needs a usable clock, and says so with a code.
-            ending(post(launch::app::renew), BODY_LIMIT),
+            shared(post(launch::renew), BODY_LIMIT),
         )
-        .route("/v1/launch/close", ending(post(launch::close), BODY_LIMIT))
+        .route("/v1/launch/close", {
+            let by = ByCredential::closing(signed(BODY_LIMIT));
+            ending(shown(post(launch::close), by), BODY_LIMIT)
+        })
         .route(
             "/v1/launch/describe",
             // As for a renewal. The route reads its body itself, within this room.
@@ -237,7 +259,7 @@ fn launch_routes(
             "/v1/launch/create",
             // An app's body is read within this room, once its credential is checked. The route
             // checks the clock itself, to tell an app of it with a code.
-            ending(post(launch::call::create), PROXY_BODY_LIMIT)
+            shared(post(launch::call::create), PROXY_BODY_LIMIT)
                 .layer(Extension(launch::call::asked_bodies())),
         )
         .route(
@@ -248,28 +270,28 @@ fn launch_routes(
         )
         .route(
             "/v1/launch/deploy",
-            agent(post(launch::deploy), PROXY_BODY_LIMIT * 2),
+            agents(post(launch::deploy), PROXY_BODY_LIMIT * 2),
         )
         .route(
             "/v1/launch/status",
             // As for asking for a call.
-            ending(post(launch::call::status), BODY_LIMIT).layer(Extension(waits.clone())),
+            shared(post(launch::call::status), BODY_LIMIT).layer(Extension(waits.clone())),
         )
         .route(
             "/v1/launch/stream/{digest}",
-            agent(get(launch::stream), BODY_LIMIT).layer(Extension(waits)),
+            agents(get(launch::stream), BODY_LIMIT).layer(Extension(waits)),
         )
         .route(
             "/v1/launch/cancel",
-            ending(post(launch::call::cancel), BODY_LIMIT),
+            shared(post(launch::call::cancel), BODY_LIMIT),
         )
         .route(
             "/v1/launch/abandon",
-            ending(post(launch::call::abandon), BODY_LIMIT),
+            shared(post(launch::call::abandon), BODY_LIMIT),
         )
         .route(
             "/v1/launch/use",
-            agent(post(launch::execute::<false>), PROXY_BODY_LIMIT),
+            agents(post(launch::execute::<false>), PROXY_BODY_LIMIT),
         )
         .layer(Extension(lookups))
         .layer(Extension(LaunchWaits::default()))

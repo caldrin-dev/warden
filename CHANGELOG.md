@@ -6,7 +6,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**Schedule a stopped upgrade, and upgrade the broker before the CLIs.** Stop the broker, back up the database, apply the
+migration 0027, then start the new version. Follow [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0450) in order. The migration takes
+the state version from 17 to 18, and 0.45.0 and earlier refuse the database once it is applied. **The backup made before is
+the only way back.**
+
 ### Added
+
+- The broker accepts launch protocol 3, in which a launch of an agent has [a credential of its
+  own](https://github.com/caldrin-dev/warden/blob/main/docs/agent-protocol.md#the-credential-of-an-agents-launch): the agent's
+  key signs the registration, and nothing after it. The credential makes the calls of that launch only, and ends with the
+  agent's enrolment, key or policy. Launchers of the protocols 1 and 2 work as before.
 
 - A trusted app with the role `launcher` can [read its own rules and
   requests](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#reading-rules-and-requests-back), to show

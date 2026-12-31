@@ -18,7 +18,9 @@ use warden_broker_proto::{
 use zeroize::Zeroizing;
 
 use super::{
-    Failure, Identity, Ledger, denied,
+    Failure, Ledger,
+    agent::Caller,
+    denied,
     operation::{Launch, Step, Workflow, current},
 };
 use crate::{
@@ -474,18 +476,20 @@ impl Reviews {
             .cloned()
     }
 
-    /// The call that `signer` made as `encoded`.
+    /// The call that `caller` made as `encoded`, or whoever has the same launch or key.
     pub(super) fn authenticated(
         &self,
-        signer: &Identity,
+        caller: &Caller,
         encoded: &str,
     ) -> Result<Arc<Review>, Failure> {
         self.lock()
             .values()
             .filter_map(Kind::agents)
             .find(|review| {
-                signer.agent() == review.agent()
-                    && signer.key_fingerprint() == review.launch.fingerprint
+                let launch = &review.launch;
+                caller.agent() == review.agent()
+                    && caller.key_fingerprint() == launch.fingerprint
+                    && caller.may_act(&review.op.scope().generation, launch.has_credential)
                     && encoded == review.encoded
             })
             .cloned()

@@ -18,14 +18,14 @@ use serde::Deserialize;
 use tokio::{net::TcpStream, sync::watch, time::timeout};
 use warden_broker_proto::{
     Goal, Id, TargetName,
-    launch::{LAUNCH_PROTOCOL, Reference, Register, Request},
+    launch::{Reference, Register, Request},
     release::RepoName,
 };
 
 use crate::{config, needs::Launches, unix_now};
 
 use super::{
-    Launch,
+    LAUNCH_PROTOCOL, Launch,
     broker::{Broker, USE},
     caller::{Caller, Gone, Sent},
     lease::{self, Periods},

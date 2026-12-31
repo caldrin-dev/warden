@@ -625,6 +625,27 @@ Fresh installations and offline SQLite imports apply it themselves. For an exist
 stop as 0025, right after it, as [Upgrading from 0.44.0](upgrading.md#upgrading-from-0440) says. Without it, the new release
 refuses what it refuses [without 0010](#migration-0010), and names this file.
 
+### Migration 0027
+
+[0027_agent_launch_credentials.sql](../crates/broker/postgres/0027_agent_launch_credentials.sql) lets a launch of
+`warden launch` have [a credential](agent-protocol.md#launch-routes), as one of a trusted app has. The row of such a
+launch in `proxy_launches`, which has 3 or more in `protocol`, holds two values more:
+
+- `credential_hash`: the SHA-256 of the credential, never the credential.
+- `key_fingerprint`, a new column: the signing key or device that registered the launch, as `agent_identities` has it.
+  The credential is refused once the agent has another key.
+
+The constraint `proxy_launches_kind` now requires both for an agent's launch of protocol 3 or later, and refuses either
+for an earlier one, so the rows that are there keep null in both. Those of trusted apps stay as they are, and never have
+`key_fingerprint`.
+
+It deletes nothing, and the service role needs no new privilege.
+
+Last, it changes `broker_identity.version` from 17, which 0026 sets, to 18, the only value that the table then takes.
+Fresh installations and offline SQLite imports apply it themselves. For an existing installation, apply it as
+[Upgrading from 0.45.0](upgrading.md#upgrading-from-0450) says. Without it, the new release refuses what it refuses
+[without 0010](#migration-0010), and names this file.
+
 ## Proxy operation records
 
 Fresh installations and offline SQLite imports create the operation tables.

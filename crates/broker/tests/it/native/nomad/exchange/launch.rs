@@ -18,6 +18,7 @@ mod ahead;
 mod asked_ahead;
 pub(crate) mod by_device;
 mod causes;
+mod credential;
 mod deploy;
 mod device;
 mod endings;
@@ -54,6 +55,8 @@ pub(crate) struct Fixture {
     registration: Value,
     /// Whether the launcher is a trusted device, not an agent with a key.
     is_device: bool,
+    /// What the calls of a launch of protocol 3 show, in place of a signature.
+    credential: Option<String>,
 }
 
 impl Fixture {
@@ -79,7 +82,7 @@ impl Fixture {
     }
 
     pub(crate) async fn new() -> Self {
-        Self::speaking(Some(2)).await
+        Box::pin(Self::speaking(Some(2))).await
     }
 
     /// The launch of an agent with a key whose launcher speaks `protocol`.
@@ -99,7 +102,7 @@ impl Fixture {
         if let Some(protocol) = protocol {
             registration["protocol"] = json!(protocol);
         }
-        let fixture = Self {
+        let mut fixture = Self {
             catalog,
             item,
             upstream,
@@ -108,13 +111,23 @@ impl Fixture {
             generation: scope.generation,
             registration,
             is_device: false,
+            credential: None,
         };
-        fixture.renew().await;
+        if protocol == Some(3) {
+            Box::pin(credential::register(&mut fixture)).await;
+        } else {
+            fixture.renew().await;
+        }
         fixture
     }
 
     /// Register the launch, or renew its lease.
     pub(crate) async fn renew(&self) {
+        if self.credential.is_some() {
+            let renewed = self.post("renew", &json!({})).await;
+            assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
+            return;
+        }
         let registered = self.post("register", &self.registration).await;
         assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
     }
@@ -133,6 +146,16 @@ impl Fixture {
     }
 
     async fn post(&self, action: &str, body: &Value) -> TestResponse {
+        if let Some(shown) = &self.credential {
+            let path = format!("/v1/launch/{action}");
+            let call = credential::call(shown, "POST", &path, body);
+            return self.broker.api_send(call).await;
+        }
+        Box::pin(self.authenticated(action, body)).await
+    }
+
+    /// A call that the agent authenticates itself.
+    async fn authenticated(&self, action: &str, body: &Value) -> TestResponse {
         if self.is_device {
             return device::post(self, action, body).await;
         }

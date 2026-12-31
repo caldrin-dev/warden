@@ -649,6 +649,16 @@ The lease conveys no authority to approve a provider operation. A launcher renew
 as its tool runs, so a launch has no fixed end. An operation is sent only while the lease is
 live: when renewals stop, everything the launch asked for ends within 15 minutes.
 
+From launch protocol 3 on, an agent's launch is called with [a credential of its
+own](agent-protocol.md#the-credential-of-an-agents-launch). Whoever holds it acts as that launch and as nothing else: they
+ask for calls under its policy, which the owner or a rule decides as before, send the approved ones, and renew
+the lease for as long as the policy, the agent's enrolment and its key stay as they were. They cannot register a launch,
+call another one of the same agent, or use a grant. Unlike a signature, the credential is not bound to one request, so one
+that leaks can be used again until the launch is closed: only the launcher holds it, in memory, outside the tool's sandbox.
+Warden stores only its SHA-256, with the fingerprint of the key that registered the launch, and never logs, audits or shows
+the credential or that hash. To end one, close the launch, revoke the agent or give it a new key. An agent's own
+signature cannot make a call for such a launch or close it, so the key can stay where the registration is signed.
+
 A [launcher stream](agent-protocol.md#launcher-streams) requires an
 empty authenticated GET bound to the exact opening message. Each upgraded
 socket retains a listener slot and a per-agent wait slot, including

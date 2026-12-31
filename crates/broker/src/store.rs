@@ -116,10 +116,10 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
                 // Migration 0009 makes version 2 of version 1, 0010 version 3 of that, 0011
                 // version 4, 0012 version 5, 0014 version 6, 0015 version 7, 0016 version 8, 0017
                 // version 9, 0018 version 10, 0019 version 11, 0020 version 12, 0021 version 13,
-                // 0022 version 14, 0023 version 15, 0025 version 16 and 0026 version 17. Some
-                // commands run before them: `missing_migration` stops the others.
+                // 0022 version 14, 0023 version 15, 0025 version 16, 0026 version 17 and 0027
+                // version 18. Some commands run before them: `missing_migration` stops the others.
                 let ours = exists && sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17) AND deployment=$1)")
+                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18) AND deployment=$1)")
                     .bind(expected.id().as_str()).fetch_one(&mut *conn).await?;
                 if !ours {
                     // An unrecognized connection must never resolve a broker table, even
@@ -246,10 +246,15 @@ pub async fn initialize() -> Result<(PgPool, Deployment)> {
     sqlx::raw_sql(include_str!("../postgres/0026_launch_asks.sql"))
         .execute(&mut *tx)
         .await?;
+    sqlx::raw_sql(include_str!(
+        "../postgres/0027_agent_launch_credentials.sql"
+    ))
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(17,$1,$2)")
+    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(18,$1,$2)")
         .bind(deployment.id().as_str())
         .bind(Audience::random().as_str())
         .execute(&mut *tx)
@@ -488,6 +493,14 @@ pub enum MissingMigration {
         self.upgrade_section()
     )]
     LaunchAsks,
+    /// The launch of an agent cannot have a credential.
+    #[error(
+        "the database lacks migration 0027. With warden stopped, apply \
+         crates/broker/postgres/0027_agent_launch_credentials.sql as the owner of the schema: see \
+         \"{}\" in docs/upgrading.md",
+        self.upgrade_section()
+    )]
+    AgentLaunchCredentials,
 }
 
 impl MissingMigration {
@@ -509,6 +522,7 @@ impl MissingMigration {
             Self::LaunchCallUses => "Upgrading from 0.39.0",
             Self::LauncherRules | Self::CloudflareTokens => "Upgrading from 0.41.0",
             Self::LeftCalls | Self::LaunchAsks => "Upgrading from 0.44.0",
+            Self::AgentLaunchCredentials => "Upgrading from 0.45.0",
         }
     }
 }
@@ -556,7 +570,8 @@ pub(crate) async fn missing_migration(
             Some(14) => Some(MissingMigration::CloudflareTokens),
             Some(15) => Some(MissingMigration::LeftCalls),
             Some(16) => Some(MissingMigration::LaunchAsks),
-            Some(17..) => None,
+            Some(17) => Some(MissingMigration::AgentLaunchCredentials),
+            Some(18..) => None,
         }
     })
 }
@@ -659,7 +674,8 @@ pub async fn open_audit_log(deployment: &Deployment, read_only: bool) -> Result<
             | MissingMigration::LauncherRules
             | MissingMigration::CloudflareTokens
             | MissingMigration::LeftCalls
-            | MissingMigration::LaunchAsks,
+            | MissingMigration::LaunchAsks
+            | MissingMigration::AgentLaunchCredentials,
         ) => Ok(pool),
     }
 }
