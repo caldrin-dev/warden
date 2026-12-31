@@ -45,6 +45,11 @@ pub struct Service {
     pub cbor_name: Option<&'static str>,
     /// The host that is signed for `us-east-1` whatever the region of the tool.
     pub global_host: Option<&'static str>,
+    /// It has no endpoints of regions, so its global host is the one for all of them.
+    /// The global host of any other service is one of `us-east-1`.
+    pub global: bool,
+    /// It takes a bearer token instead of a signature.
+    pub bearer: bool,
     operations: &'static [Operation],
 }
 
@@ -64,6 +69,16 @@ pub struct Operation {
     /// Empty when the name has one entry, which all of
     /// [`Service::target_prefixes`] mean, and when no target means this one.
     pub target_prefixes: &'static [&'static str],
+    /// It has routes, and a query API of the same prefix has it too.
+    pub form: bool,
+}
+
+impl Operation {
+    /// Whether a form can name it, where the service reads forms.
+    #[must_use]
+    pub const fn is_in_form(&self) -> bool {
+        self.form || self.routes.is_empty()
+    }
 }
 
 /// An IAM action and what AWS says about it.
@@ -132,8 +147,33 @@ pub(super) fn parse(text: &'static str) -> Option<Vec<Service>> {
                 }
                 services.last_mut()?.1.push(operation);
             }
-            [prefix, signing_name, iam, protocols, targets, cbor, host] => services.push((
+            ["", name, routes, actions, targets, "form"] => {
+                let targets = list(targets, ' ', token)?;
+                let mut operation = operation(name, routes, actions, targets)?;
+                // Without routes, it goes without saying.
+                if operation.routes.is_empty() {
+                    return None;
+                }
+                operation.form = true;
+                services.last_mut()?.1.push(operation);
+            }
+            [
+                prefix,
+                signing_name,
+                iam,
+                protocols,
+                targets,
+                cbor,
+                host,
+                properties,
+            ] => services.push((
                 Service {
+                    global: match properties {
+                        "global" if host != "-" => true,
+                        "bearer" | "-" => false,
+                        _ => return None,
+                    },
+                    bearer: properties == "bearer",
                     prefix: token(prefix)?,
                     signing_name: token(signing_name)?,
                     iam: token(iam)?,
@@ -187,7 +227,7 @@ fn told_apart(service: &Service, operations: &[Operation]) -> bool {
 /// Whether two entries of one name differ in actions and in what a request shows.
 fn distinct(a: &Operation, b: &Operation) -> bool {
     // A query call shows neither a route nor a target, so one entry can be for it.
-    let bare = |o: &Operation| o.routes.is_empty() && o.target_prefixes.is_empty();
+    let bare = |o: &Operation| o.is_in_form() && o.target_prefixes.is_empty();
     let route = a.routes.iter().any(|route| b.routes.contains(route));
     let target = a
         .target_prefixes
@@ -209,6 +249,7 @@ fn operation(
         actions: list(actions, ' ', action)
             .filter(|actions| ascending(actions, |action| &action.name))?,
         target_prefixes,
+        form: false,
     })
 }
 
