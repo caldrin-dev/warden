@@ -310,7 +310,7 @@ pub async fn open_database_or_tell(
             let pool = store::open_serving(&config.deployment).await?;
             if let Err(error) = config.requests.check(&pool).await {
                 return Err(match error {
-                    crate::requests::RequestError::Db(e) => e.into(),
+                    requests::RequestError::Db(e) => e.into(),
                     other => other.into(),
                 });
             }
