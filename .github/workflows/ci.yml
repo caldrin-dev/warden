@@ -10,6 +10,9 @@ on:
   # day, for the README badge and report-red-main.
   schedule:
     - cron: "11 4 * * *"
+  # Runs what the daily run does, on any branch, so that a change to it can be tried
+  # before it merges.
+  workflow_dispatch:
   workflow_call:
 
 permissions:
@@ -252,9 +255,10 @@ jobs:
       (github.ref_type != 'tag' || needs.main-ci.outputs.checked != 'true')
     name: server tests (macos-arm64)
     runs-on: macos-15
-    # The whole suite takes the hosted runner over half an hour, so the daily run has all of
-    # it and every other run a part. The budgets are listed in docs/ci-budgets.md.
-    timeout-minutes: ${{ github.event_name == 'schedule' && 55 || 18 }}
+    # The whole suite takes the hosted runner over half an hour, so the daily run and one
+    # started by hand have all of it, and every other run a part. The budgets are listed in
+    # docs/ci-budgets.md.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 55 || 18 }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
@@ -287,17 +291,22 @@ jobs:
             grep -HnE '(LANG|LC_[A-Z_]+)=' "$file" || continue
             sed -i '' -E '/^[[:space:]]*(export[[:space:]]+)?(LANG|LC_[A-Z_]+)=/d' "$file"
           done
-      # The modules left out of all but the daily run are the longest ones, which work
-      # through the broker's HTTP interface and PostgreSQL alone. What a new module tests
-      # runs until it is named here.
+      # `slow` names the longest modules, which only the daily run and one started by hand
+      # have. Nearly all of their tests work through the broker's HTTP interface and
+      # PostgreSQL alone. `host` names those that depend on the machine as well, which every
+      # run has: they start a real sshd, ssh-keygen or warden-server, or read a policy file
+      # again. Only missing_migrations, which starts warden-server too, is left out whole: it
+      # takes longer than all of `host`. What a new module tests runs until it is named here.
       - name: Run the broker's tests
         env:
           NEXTEST_TEST_THREADS: "10"
-          FULL: ${{ github.event_name == 'schedule' }}
+          FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         run: |
           slow='approval|github_token|launcher|missing_migrations|native|permission_set_page'
           slow+='|proxy|release|requests|tailscale|trusted_apps'
-          filter="not (binary(it) & test(/^($slow)::/))"
+          host='github_token::automatic::(earlier_reach|file|plain_token)|launcher::launches::removed'
+          host+='|launcher::rules::found|launcher::ssh|native::ssh|release::manifest'
+          filter="not (binary(it) & test(/^($slow)::/)) | (binary(it) & test(/^($host)::/))"
           [[ $FULL == true ]] && filter='all()'
           bash scripts/postgres-test.sh cargo nextest run -p warden-broker --all-features --locked \
             -E "$filter"
