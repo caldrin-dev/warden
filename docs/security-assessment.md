@@ -12,8 +12,11 @@ under way at once. New points: **whoever steals a launcher's key can read** what
 every session of the app asked for, with the labels, repositories, paths, targets and users, and how each call was
 decided; it can stop the app's enabled rules, which cuts the calls that they approved and has the owner asked again; and
 it can remove an enabled rule before the owner pauses it, which an approver device can then save again with the owner's
-approval of a call. It gains no access by any of this. A rule or a request that a damaged database holds keeps the
-app from its lists, and not the owner from theirs. No rating changes.
+approval of a call. Warden marks a rule as needing review only at the next call that the rule covers, so after a
+changed destination or enrolment the app can remove the still enabled rule first; an approver device can then save a
+rule for the new destination without the passkey, which still needs the owner's own device signature on a statement
+that holds that destination. It gains no access by any of this. A rule or a request that a damaged database holds keeps
+the app from its lists, and not the owner from theirs. No rating changes.
 
 **2026-12-30, an approval of a launcher's call can cover the next identical one.** When the command behind a call stops
 waiting, an approval for one time becomes a pass: the same call from the same session goes through once, within 10

@@ -591,7 +591,7 @@ wait included. Both parameters can be left out, and `limit` is then 100. To read
 | `pending` | It waits for your answer |
 | `approved` | It was approved, and the approval did not end unused. The [status of the call](#watching-and-withdrawing-a-call) says what became of it |
 | `denied` | It was denied |
-| `cancelled` | The launcher withdrew it, its launch was closed or warden restarted, before an answer |
+| `cancelled` | Before an answer: the launcher withdrew it, its launch was closed or its lease was not renewed, warden restarted, or another app's call with the same nonce was approved |
 | `caller_timeout` | Its command stopped waiting for an answer, which ended a call in 0.44.0 and earlier. Now [the request waits on](#when-the-command-stops-waiting) |
 | `expired` | Nobody answered in time, or the approved call was not sent in time |
 | `revoked` | It was approved, and the approval was ended before the call was done |

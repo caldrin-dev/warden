@@ -167,6 +167,10 @@ review out of your sight: only you remove a stopped rule, so it goes on keeping 
 the same calls](approver-devices.md#rules-that-share-a-call). Whoever holds the app's key can use this to stop its rules
 and cut the calls that they approved, so that it must ask you again. It can also remove an enabled rule before you pause
 it. An approver device can then save that rule again, with your approval of a call, as after a removal of yours.
+Warden marks a rule as needing review only at the next call that the rule covers. So after the destination or the
+enrolment that a rule was saved for has changed, the app can remove the still enabled rule first, and an approver
+device can then save a rule for the new destination without the passkey. That still needs your own device's signature
+on a statement that holds that destination.
 
 The broker can store one **call** of such an app among the requests: a method, path and permissions on one
 repository, for one launch. The owner sees it on Pending, Access and History
