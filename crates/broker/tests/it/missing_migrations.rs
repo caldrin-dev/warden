@@ -404,6 +404,7 @@ impl Server {
     fn run(&self, args: &[&str]) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_warden-server"))
             .args(args)
+            .envs(warden_broker::testkit::postgres_env())
             .env(
                 "WARDEN_DEPLOYMENT",
                 warden_broker::store::fixture::setting(self.db()),
