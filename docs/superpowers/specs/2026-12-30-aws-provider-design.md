@@ -484,6 +484,31 @@ warden check aws build ec2:DescribeInstances --region eu-west-1 --for 8h
 warden request aws build ec2:StartInstances --region eu-west-1 --for 8h --goal '…'
 ```
 
+**Which target (added 2026-12-31, the owner's idea).** A session uses `aws` as it
+would anywhere, and `--target` is optional. An AWS request does not name its account:
+the host has only the service and the region, and the account comes from the
+credential. So the launcher takes the target from the CLI's own way of naming one:
+
+1. `--target <name>`, when given.
+2. Otherwise the profile of the command: `--profile <name>` in its arguments, or
+   `AWS_PROFILE` in the session's environment. The target is the AWS target of that
+   name among those that `launch.toml` lists.
+3. Otherwise the only AWS target that `launch.toml` lists.
+
+The launcher exits 64 and names the AWS targets when the profile names none of them,
+when there are several and nothing names one, or when `--target` and the profile
+differ. It removes `--profile` and `AWS_PROFILE` before the tool starts, because the
+config file it writes has one profile only. The owner sees the chosen target on every
+approval, as today: the choice is shown, never trusted.
+
+**Plain `aws` [call].** `warden` started under the name of an enrolled tool, through a
+link named `aws`, runs `warden launch -- aws <arguments>`. The goal that the owner
+reads comes from `WARDEN_GOAL` in the session's environment, and the launcher exits 64
+with that name when it is not set: a call without a reason is not sent. `warden setup
+launch-links <folder>` writes one link for each enrolled tool, and the session puts
+that folder first on its `PATH`. Scripts and other tools still cannot be started by
+the tool itself, as today.
+
 The tool is the stock AWS CLI v2, enrolled by its path in `launch.toml`. The launcher:
 
 - sets `HTTPS_PROXY`, `AWS_CA_BUNDLE`, `AWS_DEFAULT_REGION` to the target's first
