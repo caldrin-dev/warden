@@ -21,7 +21,8 @@ clap.workspace = true
 dirs.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
-reqwest.workspace = true
+reqwest = {workspace=true,features=["stream"]}
+aws-lc-rs.workspace = true
 rpassword.workspace = true
 rustix.workspace = true
 serde.workspace = true

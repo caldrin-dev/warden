@@ -25,8 +25,10 @@ use crate::launch::broker::{Refused, Use, stream};
 use crate::launch::call::Call;
 use crate::launch::caller::{Caller, Gone};
 use crate::launch::provider::{Auth, PLACEHOLDER, Rules};
+use crate::launch::upload;
 use tokio::process::ChildStdin;
 use tokio::sync::oneshot;
+use warden_broker_proto::cloudflare::upload::{MARKER, VERSION};
 #[cfg(test)]
 mod tests;
 mod transfer;
@@ -92,6 +94,16 @@ fn kept(headers: &HeaderMap, ws: bool, rules: &Rules) -> Result<Vec<(String, Str
         match name.as_str() {
             "upgrade" | "connection" | "sec-websocket-version" | "sec-websocket-key" if ws => {}
             "host" | "content-length" => {}
+            // Hyper handles the continue handshake and decodes the chunks locally.
+            // Neither hop-by-hop field describes the reconstructed Cloudflare call.
+            "expect"
+                if rules.auth == Auth::Cloudflare
+                    && value.as_bytes().eq_ignore_ascii_case(b"100-continue") => {}
+            "transfer-encoding"
+                if rules.auth == Auth::Cloudflare
+                    && !headers.contains_key("content-length")
+                    && headers.get_all("transfer-encoding").iter().count() == 1
+                    && value.as_bytes().eq_ignore_ascii_case(b"chunked") => {}
             "accept-encoding" => {
                 let offered = value.to_str()?;
                 // Stock Nomad offers gzip. Only accept simple lists that
@@ -110,7 +122,8 @@ fn kept(headers: &HeaderMap, ws: bool, rules: &Rules) -> Result<Vec<(String, Str
             "connection"
                 if value.as_bytes().eq_ignore_ascii_case(b"close")
                     || value.as_bytes().eq_ignore_ascii_case(b"keep-alive") => {}
-            "authorization"
+            MARKER
+            | "authorization"
             | "cookie"
             | "connection"
             | "transfer-encoding"
@@ -144,7 +157,7 @@ async fn capture(
     to: Destination<'_>,
     (ws, interactive): (bool, bool),
     rules: &Rules,
-) -> Result<launch::Request> {
+) -> Result<(launch::Request, Option<upload::Upload>)> {
     let path = target(&req, to.expected)?;
     let mut headers = kept(req.headers(), ws, rules)?;
     if path.starts_with("/r2-s3/") && rules.auth == Auth::Cloudflare {
@@ -173,29 +186,35 @@ async fn capture(
         }
     }
     let method = req.method().to_string();
-    let max =
+    let (body, upload) =
         if rules.auth == Auth::Cloudflare && matches!(method.as_str(), "POST" | "PUT" | "PATCH") {
-            warden_broker_proto::cloudflare::MAX_UPLOAD
+            upload::capture(req.into_body()).await?
         } else {
-            MAX
+            let body = Limited::new(req.into_body(), MAX)
+                .collect()
+                .await
+                .map_err(|_| anyhow::anyhow!("invalid client body"))?;
+            ensure!(body.trailers().is_none(), "unexpected trailers");
+            (body.to_bytes().to_vec(), None)
         };
-    let body = Limited::new(req.into_body(), max)
-        .collect()
-        .await
-        .map_err(|_| anyhow::anyhow!("invalid client body"))?;
-    ensure!(body.trailers().is_none(), "unexpected trailers");
-    canonical(launch::Request {
-        transport: if ws {
-            Transport::WebSocket
-        } else {
-            Transport::Http
-        },
-        method,
-        host: to.host.map(str::to_owned),
-        path_and_query,
-        headers,
-        body_b64: STANDARD.encode(body.to_bytes()),
-    })
+    if upload.is_some() {
+        headers.push((MARKER.into(), STANDARD.encode(VERSION)));
+    }
+    Ok((
+        canonical(launch::Request {
+            transport: if ws {
+                Transport::WebSocket
+            } else {
+                Transport::Http
+            },
+            method,
+            host: to.host.map(str::to_owned),
+            path_and_query,
+            headers,
+            body_b64: STANDARD.encode(body),
+        })?,
+        upload,
+    ))
 }
 
 pub(super) async fn preview(channel: Channel) -> Result<launch::Request> {
@@ -213,7 +232,7 @@ pub(super) async fn preview(channel: Channel) -> Result<launch::Request> {
                     expected: &channel.expected_host,
                     host: channel.host.as_deref(),
                 };
-                let request = capture(req, to, (false, false), rules).await?;
+                let (request, _) = capture(req, to, (false, false), rules).await?;
                 let tx = sender
                     .lock()
                     .ok()
@@ -291,6 +310,22 @@ async fn approved(
 enum Ready {
     Call(Use),
     Stream(stream::Opening),
+}
+
+impl Ready {
+    fn prepare(
+        broker: &super::Broker,
+        body: &launch::Execute,
+        upload: Option<upload::Upload>,
+        streaming: bool,
+    ) -> Result<Self> {
+        match (upload, streaming) {
+            (Some(upload), false) => broker.ready_upload(body, upload).map(Self::Call),
+            (None, true) => broker.ready_stream(body).map(Self::Stream),
+            (None, false) => broker.ready_use(body).map(Self::Call),
+            (Some(_), true) => anyhow::bail!("unexpected streaming upgrade"),
+        }
+    }
 }
 
 /// Send the `ready` call of `caller` and return its answer. It is waited for even if the tool
@@ -411,7 +446,7 @@ async fn dispatch(
         None => None,
     };
     let stream = (upgrade.is_some(), input.is_some());
-    let request = capture(req, to, stream, generation.broker.rules()).await?;
+    let (request, upload) = capture(req, to, stream, generation.broker.rules()).await?;
     let _ = caller.call.set(Call::of(&request));
     // It can be the same call again, which must not be done twice.
     if generation.sent.look().await {
@@ -471,11 +506,7 @@ async fn dispatch(
     }
     let reference = approved(&request, previous, caller, generation).await?;
     let body = super::Broker::prepare(reference.clone(), request)?;
-    let ready = if streaming {
-        Ready::Stream(generation.broker.ready_stream(&body)?)
-    } else {
-        Ready::Call(generation.broker.ready_use(&body)?)
-    };
+    let ready = Ready::prepare(generation.broker, &body, upload, streaming)?;
     // The tool can have left while the approval arrived. Nothing but the send may follow this
     // look.
     if caller.left().await? {

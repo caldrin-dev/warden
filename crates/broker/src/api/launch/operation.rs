@@ -31,6 +31,8 @@ mod bytes;
 mod current;
 mod provider;
 mod streaming;
+mod upload;
+pub(in crate::api) use upload::stream_upload;
 mod workflow;
 use bytes::Bytes;
 pub(super) use current::{current, current_at};
@@ -587,23 +589,42 @@ pub(in crate::api) async fn execute<const UPLOAD: bool>(
     caller: Caller,
     body: Body<Execute>,
 ) -> Result<Json<Reply>, Failure> {
-    let Json(Execute {
+    let Json(body) = body.map_err(|_| denied())?;
+    deliver(state, caller, body, UPLOAD, None).await
+}
+
+async fn deliver(
+    state: AppState,
+    caller: Caller,
+    body: Execute,
+    large: bool,
+    stream: Option<upload::Payload>,
+) -> Result<Json<Reply>, Failure> {
+    let Execute {
         operation_b64,
         request,
-    }) = body.map_err(|_| denied())?;
+    } = body;
     let review = state
         .requests
         .reviews
         .authenticated(&caller, &operation_b64)?;
-    let bytes = review.launch.decode(&request, UPLOAD)?;
+    let bytes = review.launch.decode(&request, large)?;
     drop(request);
     let mut headers = vec![];
     let request = bytes.request(&mut headers);
+    let manifest = crate::operation::cloudflare::manifest(request).map_err(|_| denied())?;
+    let payload = match (stream, manifest) {
+        (None, None) => None,
+        (Some(input), Some(info)) if review.launch.origin == crate::policy::cloudflare::ORIGIN => {
+            Some(input.verified(info)?)
+        }
+        _ => return Err(denied()),
+    };
     let dispatch = consume(&state, &review, request, false).await?;
     let sent = dispatch
         .run(
             || review.live(&state),
-            async |guard| provider::send(guard, request).await,
+            async |guard| provider::send(guard, request, payload).await,
         )
         .await;
     release(&state, &review);

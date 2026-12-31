@@ -274,6 +274,45 @@ async fn a_launch_uploads_with_its_credential() {
         sent.body
     );
     assert_eq!(api.received().len(), 1);
+    let mut manifest = vec![0; 40 + 6 * 32];
+    let size = 5 * 1024 * 1024 + 1u64;
+    manifest[..8].copy_from_slice(&size.to_be_bytes());
+    let mut raw = raw;
+    raw["path_and_query"] = json!(format!(
+        "/client/v4/accounts/{ACCOUNT}/workers/scripts/large"
+    ));
+    raw["headers"] = json!([
+        ["accept", "Ki8q"],
+        ["warden-cloudflare-upload", STANDARD.encode("sha256-v1")]
+    ]);
+    raw["body_b64"] = json!(STANDARD.encode(&manifest[..manifest.len() - 1]));
+    let invalid = post("create", json!({"generation":generation,"request":raw})).await;
+    assert!(invalid.status.is_client_error());
+    raw["body_b64"] = json!(STANDARD.encode(manifest));
+    let created = post("create", json!({"generation":generation,"request":raw})).await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let call = json!({"operation_b64":created.json()["operation_b64"],"request":raw});
+    let stream = async |payload_size: u64| {
+        let data = serde_json::to_vec(&call).unwrap();
+        let mut wire = u32::try_from(data.len()).unwrap().to_be_bytes().to_vec();
+        wire.extend(data);
+        let request = http::Request::post("/v1/launch/cloudflare/stream")
+            .header("authorization", format!("WardenLaunch {shown}"))
+            .header("content-type", "application/octet-stream")
+            .header("content-length", wire.len() as u64 + payload_size)
+            .body(axum::body::Body::from(wire))
+            .unwrap();
+        broker.api_send(request).await
+    };
+    assert!(stream(size).await.status.is_client_error());
+    let link = CapturingNotifier::token(&broker.capture.next().await);
+    assert_eq!(
+        broker.approve(&link, Window::M15).await.status,
+        StatusCode::OK
+    );
+    assert!(post("use", call.clone()).await.status.is_client_error());
+    assert!(stream(size - 1).await.status.is_client_error());
+    assert_eq!(api.received().len(), 1);
 }
 
 #[tokio::test]

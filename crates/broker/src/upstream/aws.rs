@@ -84,11 +84,22 @@ fn client(grant: &DelegateUse<'_>, key: &AwsKey) -> Result<Client, Failure> {
 }
 
 pub(crate) fn signed(
+    req: Request,
+    region: &str,
+    service: &str,
+    credentials: Credentials,
+    now: i64,
+) -> Result<Request, Failure> {
+    signed_payload(req, region, service, credentials, now, None)
+}
+
+pub(crate) fn signed_payload(
     mut req: Request,
     region: &str,
     service: &str,
     credentials: Credentials,
     now: i64,
+    hash: Option<String>,
 ) -> Result<Request, Failure> {
     let identity = credentials.into();
     let time = UNIX_EPOCH
@@ -121,11 +132,14 @@ pub(crate) fn signed(
         req.method().as_str(),
         req.url().as_str(),
         headers.into_iter(),
-        SignableBody::Bytes(
-            req.body()
-                .and_then(reqwest::Body::as_bytes)
-                .ok_or(Failure::Invalid)?,
-        ),
+        match hash {
+            Some(digest) => SignableBody::Precomputed(digest),
+            None => SignableBody::Bytes(
+                req.body()
+                    .and_then(reqwest::Body::as_bytes)
+                    .ok_or(Failure::Invalid)?,
+            ),
+        },
     )
     .map_err(unavailable)?;
     let (instructions, _) = sign(input, &params).map_err(unavailable)?.into_parts();

@@ -54,10 +54,11 @@ pub(super) fn sign(
     id: &str,
     value: &str,
     now: i64,
+    hash: Option<String>,
 ) -> Option<reqwest::Request> {
     let secret = Zeroizing::new(hex::encode(Sha256::digest(value.as_bytes())));
     let credentials = Credentials::new(id, secret.as_str(), None, None, "Cloudflare R2");
-    aws::signed(call, "auto", "s3", credentials, now).ok()
+    aws::signed_payload(call, "auto", "s3", credentials, now, hash).ok()
 }
 
 #[cfg(test)]

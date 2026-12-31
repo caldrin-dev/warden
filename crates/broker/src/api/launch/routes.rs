@@ -51,7 +51,16 @@ pub(in crate::api) fn routes(
         let layer = middleware::from_fn_with_state(slots.clone(), upload_slot);
         agents(route.layer(layer), UPLOAD_LIMIT)
     };
+    let streamed = shown(
+        post(super::operation::stream_upload)
+            .layer(middleware::from_fn_with_state(slots.clone(), upload_slot)),
+        ByCredential::upload(signed(BODY_LIMIT)),
+    );
     Router::new()
+        .route(
+            warden_broker_proto::cloudflare::upload::PATH,
+            agent(streamed, BODY_LIMIT),
+        )
         .route("/v1/launch/cloudflare/create", uploads(post(upload)))
         .route("/v1/launch/cloudflare/use", uploads(post(execute::<true>)))
         .route(
