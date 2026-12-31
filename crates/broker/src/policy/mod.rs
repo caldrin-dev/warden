@@ -354,6 +354,9 @@ pub trait SecretBackend: Send + Sync + 'static {
     }
 
     /// Public Cloudflare catalog bindings. Never fetch issuer credentials to list them.
+    ///
+    /// # Errors
+    /// Returns a policy error for an invalid or ambiguous account binding.
     fn list_cloudflare(
         &self,
     ) -> Result<Vec<warden_broker_proto::offers::CloudflareOffer>, PolicyError> {
