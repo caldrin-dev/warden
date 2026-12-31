@@ -88,6 +88,144 @@ account. The first task of the plan is a live test of the points marked **(test)
   `preferred_transfer_client = classic`. Since 2.23 uploads carry a checksum in a
   chunked trailer unless `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`. **(test)**
 
+## Tested on 2026-12-31, without an AWS account
+
+aws-cli 2.43.7 (the official macOS build, arm64, macOS 27.3) against
+`scripts/aws-live-test.py cli`: a local TLS-intercepting proxy with canned answers, one
+request per connection, and a certificate shaped as the launcher's `tls.rs` makes it. The
+environment and the config file are those of
+[What the session does](#what-the-session-does), region `eu-west-1`, and no other
+variable but the launcher's shared ones. Nothing here was seen from AWS itself. The
+points under [Not observed](#not-observed) are open.
+
+### What contradicts the design
+
+- **Observed: after a read timeout, `aws s3 cp` and `aws s3 rm` exit 0 and print no
+  error,** although no answer came. Seen for an upload from standard input and from a
+  file, a download and a delete. The CLI's debug log shows its own failure
+  handler crash (`'NoneType' object has no attribute 'get'`). `aws s3api`, `aws s3 ls` and
+  `aws ec2` exit 255 with `Read timeout on endpoint URL`. A closed connection, a refused
+  `CONNECT` and an HTTP 500 are reported properly (exit 1 or 255). The design says "Without
+  it the CLI gives up after a minute and the request ends as a caller timeout". It should
+  say that `--cli-read-timeout 0` is required for `aws`, not advice, and that the launcher
+  itself exits with an error when a call of the launch ended as a caller timeout.
+- **Observed: the last `--cli-read-timeout` wins.** `aws --cli-read-timeout 0 ec2
+  describe-regions --cli-read-timeout 5` gives up after 5 seconds. Fixed arguments that
+  come before the session's own do not hold against it. The design should have the launcher
+  refuse the flag in the session's arguments, or rely on its own exit status as above.
+- **Observed: the CLI does not start with only its installation folder added to the
+  sandbox** (exit 255, no output). It also needs `file-read-metadata` on each folder above
+  the installation folder, as `node.rs` gives Wrangler's runtime. The design should say so.
+- **Observed: the CLI ignores a config file that it may not read, without an error,** and
+  then puts the bucket in the host name. The profile allows only the certificate and the
+  input by name, so the config file needs a rule of its own. The design should say so.
+- **Observed: `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` does not stop every chunked
+  body.** `--checksum-algorithm`, on `aws s3 cp` or `aws s3api put-object`, brings
+  `Transfer-Encoding: chunked` and `Content-Encoding: aws-chunked` with a trailer back. The
+  launcher refuses `transfer-encoding` as a reserved header today (read in
+  `supervisor/http.rs`, not run), before it could undo the body. The design's "undoes a
+  chunked upload body, or refuses one" stands, but needs a change there.
+- **Observed: `aws s3 cp s3://bucket/key -` fails (`'ContentLength'`, exit 1) when the
+  answer to its `HEAD` has only the headers that the launcher passes on today**
+  (`content-type`, `etag`, `retry-after`). With the object's real `Content-Length` added it
+  works, and it needs neither `ETag` nor `Last-Modified`. The design should have the broker
+  and the launcher pass on `content-length` for a `HEAD`.
+- **Observed: one `aws s3 cp` is several calls.** A download is `HeadObject` then
+  `GetObject`. Over 8 MiB, a download is one `GetObject` per 8 MiB (`Range`, `If-Match`), and
+  an upload is `CreateMultipartUpload`, one `UploadPart` per 8 MiB, sent at the same time and
+  not in order, then `CompleteMultipartUpload`. The design should say that each is a call to
+  approve, and what that means for an approval once.
+- **Observed: a 2 MiB upload is one `PutObject` with the whole body.** The launcher's limit
+  for a body is 1 MiB (`MAX` in `launch/broker.rs`, read, not run), so it would refuse this
+  and every full multipart part. The design should state the limit for S3, or raise it.
+- **Observed: a command that writes its result to a path fails after its call was sent.**
+  `aws lambda invoke … out.json` sent `POST /2015-03-31/functions/x/invocations`, then
+  exited 255 with `Operation not permitted`. The design says that such commands "fail". It
+  should say that the call has been made by then, and that a retry makes it twice.
+
+### What holds
+
+- Observed: with the placeholder credentials, every command sent its request. All accepted
+  the canned answer but `route53` and `cloudfront`, for which the proxy had none. Without a credential it exits 253 (`NoCredentials`) and sends nothing. The
+  CLI accepts the launcher's certificate shape, without an authority key identifier, over
+  TLS 1.3.
+- Observed: `CONNECT <host>:443` carries one header, `Host: <host>:443`. The request inside
+  has `Host: <host>`.
+- Observed: the region and the service are in the signature's scope, as
+  `Credential=<key id>/<date>/<region>/<service>/aws4_request`:
+
+  | Command | Host | Scope | Named on the wire by |
+  |---|---|---|---|
+  | `ec2 describe-regions` | `ec2.eu-west-1.amazonaws.com` | `eu-west-1/ec2` | `Action=DescribeRegions&Version=2016-11-15` |
+  | `sts get-caller-identity` | `sts.eu-west-1.amazonaws.com` | `eu-west-1/sts` | form body |
+  | `iam list-users` | `iam.amazonaws.com` | `us-east-1/iam` | form body |
+  | `route53 list-hosted-zones` | `route53.amazonaws.com` | `us-east-1/route53` | `GET /2013-04-01/hostedzone` |
+  | `cloudfront list-distributions` | `cloudfront.amazonaws.com` | `us-east-1/cloudfront` | `GET /2020-05-31/distribution` |
+  | `dynamodb list-tables` | `dynamodb.eu-west-1.amazonaws.com` | `eu-west-1/dynamodb` | `X-Amz-Target: DynamoDB_20120810.ListTables` |
+  | `cloudwatch list-metrics` | `monitoring.eu-west-1.amazonaws.com` | `eu-west-1/monitoring` | `X-Amz-Target: GraniteServiceVersion20100801.ListMetrics` |
+  | `lambda list-functions` | `lambda.eu-west-1.amazonaws.com` | `eu-west-1/lambda` | `GET /2015-03-31/functions` |
+  | `s3api list-buckets` | `s3.eu-west-1.amazonaws.com` | `eu-west-1/s3` | `GET /` |
+
+- Observed: the CLI takes `AWS_DEFAULT_REGION` as given, for the host and the scope, and
+  `--region` overrides it. A global service (IAM, Route 53, CloudFront) is signed for
+  `us-east-1` whatever the region: the check of the signature against the host must expect
+  that. Without a region, `ec2` exits 253 (`NoRegion`) and `s3api list-buckets` goes to
+  `s3.amazonaws.com`, signed for `us-east-1`.
+- Observed: the headers of every request are `Host`, `Accept-Encoding: identity`,
+  `User-Agent`, `X-Amz-Date`, `Authorization`, `amz-sdk-invocation-id` and
+  `amz-sdk-request: attempt=1; max=1`. A form or JSON body adds `Content-Type` and
+  `Content-Length`. S3 adds `X-Amz-Content-SHA256`, which the other services here do not send, a
+  `PUT` with a body adds `Expect: 100-continue`, and a `GetObject` adds
+  `x-amz-checksum-mode: ENABLED`. `cloudwatch` adds `x-amzn-query-mode: true`. There is no
+  `X-Amz-Security-Token`. The `User-Agent` names the command (`md/command#ec2.describe-regions`)
+  and the machine's OS version.
+- Observed: with `when_required`, the uploads of 5 bytes, 2 MiB and 9 MiB are plain bodies
+  with a `Content-Length` and the body's own SHA-256. Without it each has
+  `Transfer-Encoding: chunked`, `Content-Encoding: aws-chunked`,
+  `X-Amz-Content-SHA256: STREAMING-UNSIGNED-PAYLOAD-TRAILER`,
+  `x-amz-decoded-content-length` and a trailer inside the body
+  (`x-amz-checksum-crc64nvme:<value>`), not an HTTP trailer. `s3api delete-objects` sends
+  its checksum as a plain header, with `when_required` too.
+- Observed: both settings take effect from `AWS_CONFIG_FILE`, each on its own.
+  `addressing_style = path` gives `s3.<region>.amazonaws.com/<bucket>/<key>`, and without it
+  the host is `<bucket>.s3.<region>.amazonaws.com`. Without
+  `preferred_transfer_client = classic` a download used the CRT client, which obeyed the
+  proxy and the certificate here. Under the sandbox it used the classic one without being
+  told to.
+- Observed: with an answer after 70 seconds and no flag, `ec2` gives up after 61 seconds,
+  with one request sent. `--cli-read-timeout 0` waits it out, before or after the
+  subcommand, for `ec2` and `s3 cp`. `cli_read_timeout` and `read_timeout` in the config file
+  do nothing. With `AWS_MAX_ATTEMPTS` unset the CLI sends the call three times.
+- Observed: under the launcher's `PROFILE` plus read access to the installation folder, to
+  the config file and to the metadata of the folders above the installation folder, every
+  command tested works: the table's `ec2`, `sts`, `iam`, `dynamodb`, `cloudwatch`, `lambda`
+  and `s3api list-buckets`, `s3 cp` both ways up to 9 MiB, `s3 rm` and `s3api put-object`. A
+  file named as the launcher's input can be uploaded with `s3 cp <file>` and with `--body`.
+- Observed: what that profile still denies, with no effect on those commands. The process
+  is `sandbox-exec` and then `aws`, so some lines may be of the first:
+  - `file-read-metadata`: `/etc`, `/var`, `/System/Volumes/Data`,
+    `/System/Cryptexes/OS`, `/System/Cryptexes/Rosetta`
+  - `file-read-data`: `/dev/dtracehelper`,
+    `/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld`
+  - `mach-lookup`: `com.apple.system.notification_center`,
+    `com.apple.system.opendirectoryd.libinfo`
+  - `network-bind` `local:*:0`, `system-info` `vfs.disk-space`
+
+  `/tmp` joins them only without the classic client. The log shows no `process-fork` and no
+  file under `HOME`. With
+  `HOME=/dev/null` its cache folder fails to open, which only the debug log mentions.
+
+### Not observed
+
+- Everything that needs an AWS account: the four `https://aws.amazon.com/` claims, the
+  refusals of STS, its latency, a pass of 60 seconds, CloudTrail. `scripts/aws-live-test.py
+  run` and `cloudtrail` are ready for it. They were run only against a fake.
+- The launcher and the broker themselves with `aws`: the profile was read from `launch.rs`
+  and applied with `sandbox-exec`, without the launcher's own start.
+- An Intel Mac, another version of the CLI, or one installed another way, such as Homebrew's,
+  which is a Python program with its files elsewhere.
+- Commands that stream (`logs tail`, `s3api select-object-content`), `s3 sync` and `s3 mv`.
+
 ## Approaches
 
 1. **Warden makes each call itself** (chosen for now). The launcher takes the tool's
