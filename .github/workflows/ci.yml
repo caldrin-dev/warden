@@ -258,7 +258,7 @@ jobs:
     # The whole suite takes the hosted runner over half an hour, so the daily run and one
     # started by hand have all of it, and every other run a part. The budgets are listed in
     # docs/ci-budgets.md.
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 55 || 19 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 55 || 25 }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
