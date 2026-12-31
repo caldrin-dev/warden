@@ -70,6 +70,32 @@ fn each_fact_of_a_call_changes_what_its_approval_is_bound_to() {
 }
 
 #[test]
+fn an_approval_is_bound_to_the_facts_of_the_call_and_of_the_target() {
+    // A service that signs by another name than its host has.
+    let host = "email.eu-west-1.amazonaws.com";
+    let found = super::call("GET", host, "/v2/email/contact-lists", ("ses", "eu-west-1")).found();
+    let approved = Approved {
+        provider: &provider("123456789012", "warden-build", "eu-west-1"),
+        role: "arn:aws:iam::123456789012:role/warden-build",
+        signed_for: "ses",
+        permission: &Permission {
+            action: Action::Aws {
+                service: "email".to_owned(),
+                operation: "ListContactLists".to_owned(),
+            },
+            resource: None,
+        },
+        whole: None,
+        actions: &["ses:ListContactLists"],
+        effects: "The credential of this call allows only ses:ListContactLists, on anything the \
+                  role warden-build can reach.",
+        danger: &[Warning::from(Group::Read)],
+        version: None,
+    };
+    assert_eq!(found.authority, approved.authority().unwrap());
+}
+
+#[test]
 fn an_approval_is_bound_to_the_region_of_the_call() {
     let regions = target_in("eu-north-1 eu-west-1", "");
     let here = ec2("Action=DescribeInstances");

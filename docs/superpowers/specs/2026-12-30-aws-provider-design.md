@@ -386,7 +386,8 @@ The broker names the call from four things:
    protocol that the service's model lists is accepted. The `Version` of a query call
    is part of what is approved, because another version can do something else by the
    same name. A path with an escaped slash is refused if it would name another known
-   operation with the slash as a separator.
+   operation with the slash as a separator. The slash of an ARN is none, where the
+   template asks for an ARN.
 3. **The actions,** from the Service Reference: every action in the operation's
    `AuthorizedActions`, including the conditional ones such as `iam:PassRole` for
    `ec2:RunInstances`.
@@ -401,7 +402,7 @@ operation, and says that it covers any resource the role can reach.
 `routes.tsv` is: for each service its prefix, signing name, protocols, the host that is
 signed for `us-east-1`, whether it is global and whether it takes a bearer token, and
 for each operation its wire name or method and template, its actions and their
-properties. `scripts/` gains the generator, which reads a botocore release and a dated
+properties, and whether its answer has anything that botocore marks as sensitive. `scripts/` gains the generator, which reads a botocore release and a dated
 copy of the Service Reference, both named by version and SHA-256 in the script. A test
 fails when the file is not what the generator writes from the pinned inputs. It covers
 every service from the first release.
@@ -462,20 +463,25 @@ For each approved call, inside the supervised dispatch that the other providers 
 
 The page names the account, the role, the region, the service and the operation, lists
 the actions that the credential allows, and shows the request's fields, as for
-Cloudflare. The warning comes from the Service Reference's properties and from one
-curated list, in this order:
+Cloudflare. The warning comes from the Service Reference's properties, from what
+botocore's models mark as sensitive, and from one curated list, in this order:
 
 | Group | From | Warning |
 |---|---|---|
 | Sent with the whole role | the three kinds above | Red, the strongest: AWS limits this call only by the role |
 | Permissions and credentials | `IsPermissionManagement`, `iam:PassRole`, every operation of `iam`, `sts`, `sso`, `organizations` that writes, and curated: grants of access that AWS marks only as writes, such as `eks:AssociateAccessPolicy` | Red: it can create access that lives outside warden |
-| Returns a secret | curated: reading a secret or parameter, decrypting, creating a key pair or access key, registry and repository tokens, `sts:AssumeRole*` | Red: the session receives it |
+| Returns a secret | AWS's own models first: any field of the answer that they mark as sensitive. Then curated: reading a secret or parameter, decrypting, creating a key pair or access key, registry and repository tokens, `sts:AssumeRole*` | Red: the session receives it |
 | Runs code | curated: `ssm:SendCommand`, Lambda code and invocation, starting instances or tasks, CodeBuild | Red: it can run anything the target machine or function may do |
 | Changes | `IsWrite`, or a name that starts with a verb that changes or runs something, such as `Create` or `Execute` | Marked as a change. Red when the operation deletes |
-| Reads | the rest | Marked Read-only. Object and log reads say that they return data |
+| Reads | the rest | Marked as a read that returns data from the account to the session |
 
-The curated list is one file with its reason per line. A call in two groups shows
-both warnings. A test fails for an operation whose name looks like it returns a
+The group of secrets is derived from AWS's models first and from the list second.
+Neither is complete: AWS leaves many fields unmarked that can hold a secret, such as
+the arguments of a job, and the list is written by hand. Therefore **a read is never
+worded as harmless: it returns data from the account to the session**.
+
+The curated list is one file with its reason per line. Where an operation is also
+marked, the reason of the list is shown. A call in two groups shows both warnings. A test fails for an operation whose name looks like it returns a
 credential and that is neither in the list nor in a second file, which says why it
 returns none. So a new catalog cannot add one unseen.
 

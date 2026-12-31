@@ -19,7 +19,10 @@ airflow:UpdateEnvironment	code	It sets the code that a workflow environment runs
 amplify:CreateApp	code	It sets the commands of a build.
 amplify:CreateBranch	code	It sets the commands of a build.
 amplify:CreateDeployment	code	It prepares a deployment of code and returns where to upload it.
+amplify:CreateDeployment	secret	It returns signed links that work for whoever has them.
 amplify:CreateWebhook	secret	It returns a link that starts a build for whoever has it.
+amplify:DeleteApp	secret	Its answer includes environment variables, which can hold secrets.
+amplify:DeleteBranch	secret	Its answer includes environment variables, which can hold secrets.
 amplify:GetApp	secret	Its answer includes environment variables, which can hold secrets.
 amplify:GetArtifactUrl	secret	It returns a signed link that works for whoever has it.
 amplify:GetBranch	secret	Its answer includes environment variables, which can hold secrets.
@@ -38,10 +41,12 @@ amplifybackend:CreateToken	secret	It returns a token that logs in to the admin s
 amplifybackend:GetBackendAuth	secret	It can return the client secrets of login providers.
 amplifybackend:GetToken	secret	It returns a token that logs in to the admin site of an app.
 amplifygen3:CreateDeployment	code	It puts code on machines or functions.
+amplifygen3:CreateSourceUpload	secret	It returns a signed link that works for whoever has it.
 amplifygen3:GetApiKey	secret	It returns an API key.
 amplifygen3:GetDomainConnectUrl	secret	It can return a signed link that sets up a domain.
 amplifygen3:GetIdentityProviderConfig	secret	It can return a client secret.
 amplifygen3:ListApiKeys	secret	It returns an API key.
+amplifygen3:ListEnvironmentVariables	secret	Its answer includes environment variables, which can hold secrets.
 amplifygen3:RotateIdentityProviderSecret	secret	It can return a client secret.
 amplifyuibuilder:ExchangeCodeForToken	secret	It returns access tokens for a design tool.
 amplifyuibuilder:RefreshToken	secret	It returns an access token for a design tool.
@@ -79,10 +84,13 @@ api.sagemaker:CreateStudioLifecycleConfig	code	It sets a script that notebooks r
 api.sagemaker:CreateTrainingJob	code	It runs code in a notebook, a training job or a processing job.
 api.sagemaker:CreateTransformJob	code	It runs the containers of a model.
 api.sagemaker:DescribeModel	secret	Its answer includes environment variables, which can hold secrets.
+api.sagemaker:DescribeModelPackage	secret	Its answer includes environment variables, which can hold secrets.
 api.sagemaker:DescribeProcessingJob	secret	Its answer includes environment variables, which can hold secrets.
 api.sagemaker:DescribeTrainingJob	secret	Its answer includes environment variables, which can hold secrets.
+api.sagemaker:DescribeTransformJob	secret	Its answer includes environment variables, which can hold secrets.
 api.sagemaker:PutModelPackageGroupPolicy	permissions	It sets who may use a resource.
 api.sagemaker:RetryPipelineExecution	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:Search	secret	Its answer includes environment variables, which can hold secrets.
 api.sagemaker:StartMonitoringSchedule	code	It runs code in a notebook, a training job or a processing job.
 api.sagemaker:StartNotebookInstance	code	It runs code in a notebook, a training job or a processing job.
 api.sagemaker:StartPipelineExecution	code	It runs code in a notebook, a training job or a processing job.
@@ -99,9 +107,14 @@ api.tunneling.iot:OpenTunnel	secret	It returns tokens that open a tunnel to a de
 api.tunneling.iot:RotateTunnelAccessToken	secret	It returns tokens that open a tunnel to a device.
 apigateway:CreateApiKey	secret	It returns an API key.
 apigateway:CreateIntegration	code	It sets what a call to an API runs.
+apigateway:CreateStage	secret	Its answer includes the variables of a stage, which can hold secrets.
 apigateway:CreateUsagePlanKey	secret	It can return an API key.
 apigateway:GetApiKey	secret	It returns an API key.
 apigateway:GetApiKeys	secret	It returns an API key.
+apigateway:GetExport	secret	It returns the definition of an API, which can hold secrets.
+apigateway:GetIntegration	secret	Its answer includes values that an API sends on, which can hold secrets.
+apigateway:GetMethod	secret	Its answer includes values that an API sends on, which can hold secrets.
+apigateway:GetResources	secret	Its answer can include values that an API sends on, which can hold secrets.
 apigateway:GetStage	secret	Its answer includes the variables of a stage, which can hold secrets.
 apigateway:GetStages	secret	Its answer includes the variables of a stage, which can hold secrets.
 apigateway:GetUsagePlanKey	secret	It can return an API key.
@@ -109,13 +122,17 @@ apigateway:GetUsagePlanKeys	secret	It can return an API key.
 apigateway:PutIntegration	code	It sets what a call to an API runs.
 apigateway:TestInvokeAuthorizer	code	It can run the function that decides on calls to an API.
 apigateway:TestInvokeMethod	code	It runs whatever is behind a method of an API.
-apigateway:UpdateApiKey	secret	It returns an API key.
+apigateway:UpdateApiKey	secret	It can return an API key.
 apigateway:UpdateIntegration	code	It sets what a call to an API runs.
+apigateway:UpdateStage	secret	Its answer includes the variables of a stage, which can hold secrets.
 appconfig:GetConfiguration	secret	It returns a stored configuration, which can hold secrets.
 appconfig:GetHostedConfigurationVersion	secret	It returns a stored configuration, which can hold secrets.
 appconfigdata:GetLatestConfiguration	secret	It returns a stored configuration, which can hold secrets.
 apprunner:CreateService	code	It runs containers.
+apprunner:DeleteService	secret	Its answer includes environment variables, which can hold secrets.
 apprunner:DescribeService	secret	Its answer includes environment variables, which can hold secrets.
+apprunner:PauseService	secret	Its answer includes environment variables, which can hold secrets.
+apprunner:ResumeService	secret	Its answer includes environment variables, which can hold secrets.
 apprunner:StartDeployment	code	It runs containers.
 apprunner:UpdateService	code	It runs containers.
 apprunner:UpdateService	secret	Its answer includes environment variables, which can hold secrets.
@@ -130,6 +147,7 @@ appsync:CreateFunction	code	It sets the code that an API runs.
 appsync:CreateResolver	code	It sets the code that an API runs.
 appsync:GetGraphqlApiEnvironmentVariables	secret	Its answer includes environment variables, which can hold secrets.
 appsync:ListApiKeys	secret	It returns an API key.
+appsync:PutGraphqlApiEnvironmentVariables	secret	Its answer includes environment variables, which can hold secrets.
 appsync:UpdateApiKey	secret	It returns an API key.
 appsync:UpdateFunction	code	It sets the code that an API runs.
 appsync:UpdateResolver	code	It sets the code that an API runs.
@@ -144,6 +162,7 @@ assurance:UpdatePermissionSet	permissions	It sets what a set of permissions allo
 athena:CreatePresignedNotebookUrl	secret	It returns a link that logs in whoever has it.
 athena:GetSessionEndpoint	secret	It returns a login to a session that runs code.
 athena:StartCalculationExecution	code	It runs a script or a job.
+athena:StartQueryExecution	code	It can run the functions that its query names.
 athena:StartSession	code	It starts a session that runs code.
 auditmanager:GetAssessmentReportUrl	secret	It returns a signed link that works for whoever has it.
 auditmanager:GetEvidenceFileUploadUrl	secret	It returns a signed link that works for whoever has it.
@@ -214,11 +233,14 @@ cloudformation:CreateStack	code	It creates or changes whatever its template says
 cloudformation:CreateStackInstances	code	It creates or changes whatever its template says, which can run code.
 cloudformation:CreateStackSet	code	It stores a template, which can run code once stacks are made from it.
 cloudformation:DescribeChangeSet	secret	Its answer includes the parameters of a stack, which can hold secrets.
+cloudformation:DescribeEvents	secret	Its answer includes the settings of resources, which can hold secrets.
+cloudformation:DescribeStackEvents	secret	Its answer includes the settings of resources, which can hold secrets.
 cloudformation:DescribeStackSet	secret	Its answer includes a template and its parameters, which can hold secrets.
 cloudformation:DescribeStacks	secret	Its answer includes the parameters and outputs of stacks, which can hold secrets.
 cloudformation:ExecuteChangeSet	code	It creates or changes whatever its template says, which can run code.
 cloudformation:ExecuteStackRefactor	code	It creates or changes whatever its template says, which can run code.
 cloudformation:GetTemplate	secret	It returns a template, which can hold secrets.
+cloudformation:ListExports	secret	Its answer includes the outputs of stacks, which can hold secrets.
 cloudformation:RegisterType	code	It registers code that stacks run.
 cloudformation:RollbackStack	code	It creates or changes whatever an earlier template says, which can run code.
 cloudformation:TestType	code	It runs the code of an extension.
@@ -261,7 +283,7 @@ codebuild:StartBuildBatch	code	It runs a build, whose commands the call can set.
 codebuild:StartBuildBatch	secret	Its answer includes environment variables, which can hold secrets.
 codebuild:StartCommandExecution	code	It runs a build, whose commands the call can set.
 codebuild:StartSandbox	code	It runs a build, whose commands the call can set.
-codebuild:StartSandboxConnection	code	It runs a build, whose commands the call can set.
+codebuild:StartSandboxConnection	code	It opens a connection to a sandbox, which can run commands.
 codebuild:StartSandboxConnection	secret	It returns a token that opens a session on a machine.
 codebuild:StopBuild	secret	Its answer includes environment variables, which can hold secrets.
 codebuild:StopBuildBatch	secret	Its answer includes environment variables, which can hold secrets.
@@ -285,6 +307,7 @@ codepipeline:OverrideStageCondition	code	It can let a pipeline run its next step
 codepipeline:PollForJobs	secret	It returns credentials for the files of a pipeline.
 codepipeline:PutActionRevision	code	It can start a pipeline, whose steps can run code.
 codepipeline:PutApprovalResult	code	It can let a pipeline run its next steps.
+codepipeline:PutWebhook	secret	It can return the secret of a webhook.
 codepipeline:RetryStageExecution	code	It runs or sets the steps of a pipeline.
 codepipeline:RollbackStage	code	It runs or sets the steps of a pipeline.
 codepipeline:StartPipelineExecution	code	It runs or sets the steps of a pipeline.
@@ -325,9 +348,15 @@ cognito-idp:UpdateUserPool	code	It can set the functions that a login runs.
 cognito-idp:UpdateUserPoolClient	secret	It returns a client secret.
 cognito-idp:VerifySoftwareToken	secret	It can return a session that continues a login.
 comprehend:PutResourcePolicy	permissions	It sets who may use a resource.
+config:BatchGetAggregateResourceConfig	secret	It returns the recorded settings of resources, which can hold secrets.
+config:BatchGetResourceConfig	secret	It returns the recorded settings of resources, which can hold secrets.
+config:GetAggregateResourceConfig	secret	It returns the recorded settings of a resource, which can hold secrets.
+config:GetResourceConfigHistory	secret	It returns the recorded settings of a resource, which can hold secrets.
 config:PutAggregationAuthorization	permissions	It lets another account collect the configuration of this one.
 config:PutConfigRule	code	It can set a function that runs when a resource changes.
 config:PutRemediationConfigurations	code	It sets the document that runs to correct a resource.
+config:SelectAggregateResourceConfig	secret	It returns the recorded settings of resources, which can hold secrets.
+config:SelectResourceConfig	secret	It returns the recorded settings of resources, which can hold secrets.
 config:StartRemediationExecution	code	It runs documents, which can hold scripts and commands.
 connect:CreateAuthCode	secret	It returns a code that logs in whoever has it.
 connect:CreateParticipant	secret	It returns a token that joins a chat.
@@ -390,10 +419,12 @@ devicefarm:ScheduleRun	code	It runs an app and its tests on devices.
 directconnect:AllocatePrivateVirtualInterface	secret	It returns the key that authenticates a network connection.
 directconnect:AllocatePublicVirtualInterface	secret	It returns the key that authenticates a network connection.
 directconnect:AllocateTransitVirtualInterface	secret	It returns the key that authenticates a network connection.
+directconnect:AssociateVirtualInterface	secret	It returns the key that authenticates a network connection.
 directconnect:CreateBGPPeer	secret	It returns the key that authenticates a network connection.
 directconnect:CreatePrivateVirtualInterface	secret	It returns the key that authenticates a network connection.
 directconnect:CreatePublicVirtualInterface	secret	It returns the key that authenticates a network connection.
 directconnect:CreateTransitVirtualInterface	secret	It returns the key that authenticates a network connection.
+directconnect:DeleteBGPPeer	secret	It returns the key that authenticates a network connection.
 directconnect:DescribeRouterConfiguration	secret	It returns the key that authenticates a network connection.
 directconnect:DescribeVirtualInterfaces	secret	It returns the key that authenticates a network connection.
 directconnect:UpdateVirtualInterfaceAttributes	secret	It returns the key that authenticates a network connection.
@@ -421,6 +452,7 @@ ec2:CreateVpnConnection	secret	It returns the shared keys of a VPN connection.
 ec2:DescribeInstanceAttribute	secret	It can return the start-up script of a machine, which can hold secrets.
 ec2:DescribeLaunchTemplateVersions	secret	Its answer includes start-up scripts of machines, which can hold secrets.
 ec2:DescribeSpotFleetRequests	secret	Its answer includes start-up scripts of machines, which can hold secrets.
+ec2:DescribeSpotInstanceRequests	secret	Its answer includes start-up scripts of machines, which can hold secrets.
 ec2:DescribeVerifiedAccessTrustProviders	secret	It can return a client secret.
 ec2:DescribeVpnConnections	secret	It returns the shared keys of VPN connections.
 ec2:EnableSerialConsoleAccess	permissions	It opens the serial consoles of all machines to those who may use them.
@@ -441,6 +473,7 @@ ec2:ModifyVpnConnection	secret	It returns the shared keys of a VPN connection.
 ec2:ModifyVpnConnectionOptions	secret	It returns the shared keys of a VPN connection.
 ec2:ModifyVpnTunnelCertificate	secret	It returns the shared keys of a VPN connection.
 ec2:ModifyVpnTunnelOptions	secret	It returns the shared keys of a VPN connection.
+ec2:RebootInstances	code	It restarts machines, which run what they hold.
 ec2:RequestSpotFleet	code	It starts machines, which run their start-up scripts.
 ec2:RequestSpotInstances	code	It starts machines, which run their start-up scripts.
 ec2:RunInstances	code	It starts machines, which run their start-up scripts.
@@ -450,6 +483,10 @@ ecs:CreateDaemon	code	It runs containers.
 ecs:CreateExpressGatewayService	code	It runs containers.
 ecs:CreateService	code	It runs containers.
 ecs:CreateTaskSet	code	It runs containers.
+ecs:DeleteTaskDefinitions	secret	Its answer includes environment variables, which can hold secrets.
+ecs:DeregisterTaskDefinition	secret	Its answer includes environment variables, which can hold secrets.
+ecs:DescribeDaemonTaskDefinition	secret	Its answer includes environment variables, which can hold secrets.
+ecs:DescribeExpressGatewayService	secret	Its answer includes environment variables, which can hold secrets.
 ecs:DescribeTaskDefinition	secret	Its answer includes environment variables, which can hold secrets.
 ecs:DescribeTasks	secret	Its answer includes environment variables, which can hold secrets.
 ecs:ExecuteCommand	code	It runs a command in a container.
@@ -482,10 +519,13 @@ elasticbeanstalk:RetrieveEnvironmentInfo	secret	It returns signed links that wor
 elasticbeanstalk:UpdateEnvironment	code	It puts code on machines or functions.
 elasticfilesystem:CreateMountSession	secret	It can return a login to a file system.
 elasticmapreduce:AddJobFlowSteps	code	It runs a script or a job.
+elasticmapreduce:DescribeCluster	secret	Its answer includes the settings of a cluster, which can hold secrets.
+elasticmapreduce:DescribeStep	secret	Its answer includes the arguments of a step, which can hold secrets.
 elasticmapreduce:GetClusterSessionCredentials	secret	It returns a login to the cluster.
 elasticmapreduce:GetOnClusterAppUIPresignedURL	secret	It returns a link that logs in whoever has it.
 elasticmapreduce:GetPersistentAppUIPresignedURL	secret	It returns a link that logs in whoever has it.
 elasticmapreduce:GetSessionEndpoint	secret	It returns a login to a session that runs code.
+elasticmapreduce:ListSteps	secret	Its answer includes the arguments of steps, which can hold secrets.
 elasticmapreduce:RunJobFlow	code	It runs a script or a job.
 elasticmapreduce:StartNotebookExecution	code	It runs a script or a job.
 elasticmapreduce:StartSession	code	It starts a session that runs code.
@@ -493,13 +533,16 @@ email:CreateDnsSetupUrl	secret	It can return a signed link that sets up a domain
 email:CreateReceiptRule	code	It can make an incoming message run a function.
 email:GetExportJob	secret	It returns a signed link that works for whoever has it.
 email:UpdateReceiptRule	code	It can make an incoming message run a function.
+emr-containers:DescribeJobRun	secret	Its answer includes the arguments and settings of a job, which can hold secrets.
 emr-containers:GetManagedEndpointSessionCredentials	secret	It returns a login to the cluster.
 emr-containers:StartJobRun	code	It runs a script or a job.
 emr-serverless:GetDashboardForJobRun	secret	It returns a link that logs in whoever has it.
+emr-serverless:GetJobRun	secret	Its answer includes the arguments and settings of a job, which can hold secrets.
 emr-serverless:GetSessionEndpoint	secret	It returns a login to a session that runs code.
 emr-serverless:StartJobRun	code	It runs a script or a job.
 emr-serverless:StartSession	code	It starts a session that runs code.
 es:AuthorizeVpcEndpointAccess	permissions	It lets another account reach a domain.
+events:ListTargetsByRule	secret	Its answer includes what a rule sends to its targets, which can hold secrets.
 events:PutTargets	code	It sets what an event or a schedule runs.
 eventsv2:RotateWebhookCredentials	secret	It returns the credentials of a webhook.
 evs:GetDepotUrl	secret	It can return a link that works for whoever has it.
@@ -532,7 +575,11 @@ glue:CreateUserDefinedFunction	code	It registers code that queries run.
 glue:GetConnection	secret	It can return the password of a database.
 glue:GetConnections	secret	It can return the passwords of databases.
 glue:GetDashboardUrl	secret	It returns a link that logs in whoever has it.
+glue:GetDevEndpoint	secret	Its answer includes the arguments of a development machine, which can hold secrets.
+glue:GetDevEndpoints	secret	Its answer includes the arguments of development machines, which can hold secrets.
 glue:GetJob	secret	Its answer includes the arguments of a job, which can hold secrets.
+glue:GetJobRun	secret	Its answer includes the arguments of a job, which can hold secrets.
+glue:GetJobRuns	secret	Its answer includes the arguments of jobs, which can hold secrets.
 glue:GetJobs	secret	Its answer includes the arguments of jobs, which can hold secrets.
 glue:GetSessionEndpoint	secret	It returns a login to a session that runs code.
 glue:PutResourcePolicy	permissions	It sets who may use a resource.
@@ -595,6 +642,7 @@ iot:TestInvokeAuthorizer	code	It runs the function that decides who may connect.
 iot:UpdateAuthorizer	permissions	It sets the function that decides who may connect.
 iot:UpdateCertificate	permissions	It can let a certificate connect as a device.
 iotsitewise:CreateAccessPolicy	permissions	It sets who may use a resource.
+iotsitewise:ExecuteAction	code	It runs an action, which can run code.
 iotsitewise:UpdateAccessPolicy	permissions	It sets who may use a resource.
 ivs:BatchGetStreamKey	secret	It returns keys that let whoever has them stream.
 ivs:CreateChannel	secret	It returns a key that lets whoever has it stream.
@@ -661,6 +709,7 @@ lambda:InvokeWithResponseStream	code	It runs a function.
 lambda:ListFunctions	secret	Its answer includes environment variables, which can hold secrets.
 lambda:ListVersionsByFunction	secret	Its answer includes environment variables, which can hold secrets.
 lambda:PublishLayerVersion	code	It sets the code that a function runs, or what runs it.
+lambda:PublishLayerVersion	secret	It returns a signed link that works for whoever has it.
 lambda:PublishVersion	secret	Its answer includes environment variables, which can hold secrets.
 lambda:ResumeDurableExecution	code	It runs a function.
 lambda:ResumeMicrovm	code	It starts a virtual machine, which runs what it holds.
@@ -675,8 +724,8 @@ lambda:UpdateFunctionUrlConfig	permissions	It can open a function to the interne
 lambda:UpdateMicrovmImage	code	It sets the code that virtual machines run.
 lambda:UpdateRuntime	code	It sets the code that a function runs, or what runs it.
 lambda:UpdateWebFunctionEndpoint	permissions	It can open a function to the internet.
-license-manager:CheckoutBorrowLicense	secret	It returns a token that proves an identity.
-license-manager:CheckoutLicense	secret	It returns a token that proves an identity.
+license-manager:CheckoutBorrowLicense	secret	It returns a signed token that proves the right to use a license.
+license-manager:CheckoutLicense	secret	It returns a signed token that proves the right to use a license.
 license-manager:CreateToken	secret	It returns a lasting token that can get access tokens.
 license-manager:GetAccessToken	secret	It returns a token that proves an identity.
 lightsail:CreateBucketAccessKey	secret	It returns a lasting access key.
@@ -732,6 +781,7 @@ memory-db:UpdateUser	permissions	It can change the password of a user and what t
 mgn:PutSourceServerAction	code	It sets a document that runs on machines when they are migrated.
 mgn:PutTemplateAction	code	It sets a document that runs on machines when they are migrated.
 mgn:StartCutover	code	It starts machines, which run what they hold.
+mgn:StartRemoteSourceActionJob	code	It runs an action on servers, which can run code.
 mgn:StartTest	code	It starts machines, which run what they hold.
 migrationhub-orchestrator:RetryWorkflowStep	code	It runs a workflow, whose steps can run code.
 migrationhub-orchestrator:StartWorkflow	code	It runs a workflow, whose steps can run code.
@@ -847,6 +897,7 @@ s3:PutBucketNotificationConfiguration	code	It can make a change in a bucket run 
 s3files:CreateMountSession	secret	It can return a login to a file system.
 s3vectors:PutVectorBucketPolicy	permissions	It sets who may use a resource.
 scheduler:CreateSchedule	code	It sets what an event or a schedule runs.
+scheduler:GetSchedule	secret	Its answer includes what a schedule sends to its target, which can hold secrets.
 scheduler:UpdateSchedule	code	It sets what an event or a schedule runs.
 schemas:PutResourcePolicy	permissions	It sets who may use a resource.
 secretsmanager:BatchGetSecretValue	secret	It returns stored secrets.
@@ -887,10 +938,15 @@ ssm:CreateAssociation	code	It runs documents, which can hold scripts and command
 ssm:CreateAssociationBatch	code	It runs documents, which can hold scripts and commands.
 ssm:CreateDocument	code	It sets a document, which can hold scripts and commands.
 ssm:GetAccessToken	secret	It returns a token for just-in-time access to machines.
+ssm:GetAutomationExecution	secret	Its answer includes the inputs and outputs of a document, which can hold secrets.
+ssm:GetCommandInvocation	secret	Its answer includes what a command printed, which can hold secrets.
+ssm:GetDeployablePatchSnapshotForInstance	secret	It returns a signed link that works for whoever has it.
 ssm:GetParameter	secret	It can return the values of secret parameters.
 ssm:GetParameterHistory	secret	It can return the values of secret parameters.
 ssm:GetParameters	secret	It can return the values of secret parameters.
 ssm:GetParametersByPath	secret	It can return the values of secret parameters.
+ssm:ListCommandInvocations	secret	Its answer includes what commands printed, which can hold secrets.
+ssm:ListCommands	secret	Its answer includes the parameters of commands, which can hold secrets.
 ssm:RegisterTargetWithMaintenanceWindow	code	It sets the machines that scheduled commands run on.
 ssm:RegisterTaskWithMaintenanceWindow	code	It runs documents, which can hold scripts and commands.
 ssm:ResumeSession	code	It opens a shell or a tunnel to a machine.

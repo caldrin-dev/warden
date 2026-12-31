@@ -219,14 +219,16 @@ fn by_route(service: &'static Service, request: Request<'_>, forms: bool) -> Res
             return Err(two_ways());
         }
     }
-    if forms {
-        let media = header(request, "content-type")?.map(media_type);
-        if media.is_some_and(|media| FORM.iter().any(|form| media.eq_ignore_ascii_case(form))) {
+    if forms && !request.body.is_empty() {
+        let value = header(request, "content-type")?.unwrap_or_default();
+        let media = media_type(value);
+        if FORM.iter().any(|form| media.eq_ignore_ascii_case(form)) {
             return Err(two_ways());
         }
-        if !request.body.is_empty() && media.is_none_or(str::is_empty) {
+        // A list of types, which has a comma, could be read as any of them.
+        if !media.eq_ignore_ascii_case("application/json") || value.contains(',') {
             return Err(format!(
-                "a call to {} with a body must say its content-type",
+                "a call to a path of {} with a body must have the content-type application/json",
                 service.prefix
             ));
         }

@@ -18,11 +18,16 @@ fn calls<'a>(service: &Service, name: &str, routes: &'a str) -> Vec<(Option<&'a 
     for route in routes.split('|').filter(|route| *route != "-") {
         let (method, template) = route.split_once(' ').unwrap();
         let (path, query) = template.split_once('?').unwrap_or((template, ""));
-        let label = |part| {
-            if str::starts_with(part, '{') {
-                "x-1"
+        let label = |part: &'a str| {
+            let Some(label) = part.strip_prefix('{') else {
+                return part;
+            };
+            // Most ARNs have a slash, which tools escape.
+            let name = label.trim_end_matches(['}', '+']).to_ascii_lowercase();
+            if name.ends_with("arn") {
+                "arn%3Aaws%3Ax%3Aeu-west-1%3A123456789012%3Atype%2Fname"
             } else {
-                part
+                "x-1"
             }
         };
         let path: Vec<_> = path.split('/').map(label).collect();

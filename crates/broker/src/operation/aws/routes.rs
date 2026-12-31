@@ -20,19 +20,49 @@ enum Kind {
     Literal,
 }
 
+/// What a template has in the place of one part of a path.
+#[derive(Clone, Copy)]
+struct Part {
+    kind: Kind,
+    /// As the template writes it, such as `{resourceArn}`.
+    text: &'static str,
+}
+
+impl Part {
+    /// Whether `value`, which is in its place, is the ARN that its name asks for.
+    fn is_arn(self, value: &[u8]) -> bool {
+        let name = self.text.trim_end_matches(['}', '+']);
+        self.kind != Kind::Literal
+            && name.to_ascii_lowercase().ends_with("arn")
+            && value.starts_with(b"arn:")
+            && value.split(|byte| *byte == b':').count() >= 6
+    }
+}
+
 /// A template that matches, with how exactly it does.
+#[derive(Clone)]
 struct Match {
     entry: &'static Operation,
-    parts: Vec<Kind>,
+    parts: Vec<Part>,
     query: Vec<&'static str>,
 }
 
 impl Match {
     /// Whether it is at least as exact as `other` everywhere. Both are of one path.
     fn covers(&self, other: &Self) -> bool {
-        self.parts.iter().zip(&other.parts).all(|(a, b)| a >= b)
+        let mut parts = self.parts.iter().zip(&other.parts);
+        parts.all(|(a, b)| a.kind >= b.kind)
             && other.query.iter().all(|field| self.query.contains(field))
     }
+}
+
+/// Which parts of a path count.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Parts {
+    /// All of them.
+    All,
+    /// Those that are not empty, of the path and of a template.
+    Filled,
 }
 
 /// The operation of `service` that `method` and `uri` mean, or `None` if the catalog has none.
@@ -57,17 +87,25 @@ pub(super) fn find(
         let of_method = entry.routes.iter().filter(move |route| route.0 == method);
         of_method.map(move |route| (entry, route.1))
     });
-    choose(given, uri)
+    // An empty part can be in the key of an object.
+    let split = if service.prefix == "s3" {
+        Parts::All
+    } else {
+        Parts::Filled
+    };
+    choose(given, uri, split)
 }
 
 /// [`find`] among the `given` operations, each with its template.
 ///
-/// AWS keeps an escaped slash inside its part of the path, and so do labels that hold ARNs. A
-/// server that splits the path there would read another one, so a call that would then mean another
-/// known operation is refused. If it would mean none, nothing else can run.
+/// AWS keeps an escaped slash inside its part of the path. A server that splits the path there
+/// would read another one, so a call that would then mean another known operation is refused. If it
+/// would mean none, nothing else can run. `split` says which parts such a server reads. An ARN has
+/// a slash of its own, so one is not split where the template asks for an ARN.
 pub(super) fn choose(
     given: impl Iterator<Item = (&'static Operation, &'static str)>,
     uri: &PathAndQuery,
+    split: Parts,
 ) -> Result<Option<&'static Operation>, String> {
     let path = uri.path().strip_prefix('/').unwrap_or_default();
     let parts = path
@@ -78,17 +116,27 @@ pub(super) fn choose(
     let query = uri.query().unwrap_or_default();
     let fields: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
     let given: Vec<_> = given.collect();
-    let meant = best(&given, &parts, &fields)?;
+    let meant = best(&given, &parts, &fields, Parts::All)?;
 
-    let split: Vec<_> = parts
-        .iter()
-        .flat_map(|part| part.split(|byte| *byte == b'/'))
-        .map(<[u8]>::to_vec)
-        .collect();
-    if split.len() == parts.len() {
+    let mut pieces: Vec<Vec<u8>> = Vec::new();
+    let mut is_split = false;
+    for (index, part) in parts.iter().enumerate() {
+        let template = meant.as_ref().and_then(|meant| meant.parts.get(index));
+        if !part.contains(&b'/') || template.is_some_and(|template| template.is_arn(part)) {
+            pieces.push(part.clone());
+        } else {
+            is_split = true;
+            pieces.extend(part.split(|byte| *byte == b'/').map(<[u8]>::to_vec));
+        }
+    }
+    let meant = meant.map(|meant| meant.entry);
+    if !is_split {
         return Ok(meant);
     }
-    match best(&given, &split, &fields)? {
+    if split == Parts::Filled {
+        pieces.retain(|piece| !piece.is_empty());
+    }
+    match best(&given, &pieces, &fields, split)?.map(|other| other.entry) {
         Some(other) if !meant.is_some_and(|meant| std::ptr::eq(meant, other)) => Err(format!(
             "the path has an escaped slash that could make this call {}",
             other.name
@@ -97,16 +145,18 @@ pub(super) fn choose(
     }
 }
 
-/// The one of `given` that a path of `parts` and a query of `fields` mean most exactly.
+/// The one of `given` that a path of `parts` and a query of `fields` mean most exactly. `counted`
+/// says which parts of a template count.
 fn best(
     given: &[(&'static Operation, &'static str)],
     parts: &[Vec<u8>],
     fields: &[(Cow<'_, str>, Cow<'_, str>)],
-) -> Result<Option<&'static Operation>, String> {
+    counted: Parts,
+) -> Result<Option<Match>, String> {
     let mut found: Vec<Match> = Vec::new();
     for &(entry, template) in given {
         let (path, literal) = template.split_once('?').unwrap_or((template, ""));
-        let Some(parts) = matched(path, parts) else {
+        let Some(parts) = matched(path, parts, counted) else {
             continue;
         };
         let query: Vec<_> = literal
@@ -144,7 +194,7 @@ fn best(
         return Ok(None);
     };
     match best.find(|other| !std::ptr::eq(other.entry, first.entry)) {
-        None => Ok(Some(first.entry)),
+        None => Ok(Some(first.clone())),
         Some(other) => Err(format!(
             "warden cannot tell whether this call is {} or {}",
             first.entry.name, other.entry.name
@@ -153,13 +203,17 @@ fn best(
 }
 
 /// How `template` matches each of `parts`, or `None` if it does not.
-fn matched(template: &str, parts: &[Vec<u8>]) -> Option<Vec<Kind>> {
-    let template: Vec<_> = template.strip_prefix('/')?.split('/').collect();
+fn matched(template: &'static str, parts: &[Vec<u8>], counted: Parts) -> Option<Vec<Part>> {
+    let template: Vec<_> = template
+        .strip_prefix('/')?
+        .split('/')
+        .filter(|part| counted == Parts::All || !part.is_empty())
+        .collect();
     let Some(greedy) = template.iter().position(|part| part.ends_with("+}")) else {
         return exact(&template, parts);
     };
     let (before, rest) = template.split_at_checked(greedy)?;
-    let (_, after) = rest.split_first()?;
+    let (label, after) = rest.split_first()?;
     let covered = parts.len().checked_sub(before.len() + after.len())?;
     let (start, rest) = parts.split_at_checked(before.len())?;
     let (middle, end) = rest.split_at_checked(covered)?;
@@ -167,26 +221,31 @@ fn matched(template: &str, parts: &[Vec<u8>]) -> Option<Vec<Kind>> {
     if middle.iter().all(Vec::is_empty) {
         return None;
     }
-    let mut kinds = exact(before, start)?;
-    kinds.extend(middle.iter().map(|_| Kind::Greedy));
+    let mut found = exact(before, start)?;
+    let greedy = Part {
+        kind: Kind::Greedy,
+        text: label,
+    };
+    found.extend(middle.iter().map(|_| greedy));
     // No template of the catalog has a second greedy label. One would match a single part.
-    kinds.extend(exact(after, end)?);
-    Some(kinds)
+    found.extend(exact(after, end)?);
+    Some(found)
 }
 
 /// How each of `template` matches the one of `parts` in its place.
-fn exact(template: &[&str], parts: &[Vec<u8>]) -> Option<Vec<Kind>> {
+fn exact(template: &[&'static str], parts: &[Vec<u8>]) -> Option<Vec<Part>> {
     if template.len() != parts.len() {
         return None;
     }
-    let kind = |(template, part): (&&str, &Vec<u8>)| {
-        if template.starts_with('{') {
-            (!part.is_empty()).then_some(Kind::Label)
+    let one = |(&text, part): (&&'static str, &Vec<u8>)| {
+        let (kind, is_match) = if text.starts_with('{') {
+            (Kind::Label, !part.is_empty())
         } else {
-            (template.as_bytes() == part.as_slice()).then_some(Kind::Literal)
-        }
+            (Kind::Literal, text.as_bytes() == part.as_slice())
+        };
+        is_match.then_some(Part { kind, text })
     };
-    template.iter().zip(parts).map(kind).collect()
+    template.iter().zip(parts).map(one).collect()
 }
 
 /// `part` of a path or a query without its percent escapes, or `None` if one is broken.

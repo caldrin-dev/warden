@@ -1,0 +1,4 @@
+GET s3tables.eu-west-1.amazonaws.com /namespaces/arn%3Aaws%3As3tables%3Aeu-west-1%3A123456789012%3Abucket%2Fbuild
+x-warden-aws-service: s3tables
+x-warden-aws-region: eu-west-1
+

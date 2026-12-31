@@ -1,4 +1,5 @@
-//! How dangerous an operation is, from what AWS says of its actions and from a curated list.
+//! How dangerous an operation is, from what AWS says of its actions and its answer, and from a
+//! curated list. Neither is complete, so an operation in no other group is not thereby harmless.
 
 use std::sync::LazyLock;
 
@@ -10,6 +11,10 @@ use warden_broker_proto::aws::catalog::{self, Action};
 /// one fails for an operation whose name looks like it returns a credential, unless it is here or
 /// in `danger-waived.tsv`.
 pub(super) const LIST: &str = include_str!("danger.tsv");
+
+/// Why an operation is in the group `secret` if the list does not say it. `danger-waived.tsv` is
+/// only about names, so it does not take this away.
+const MARKED: &str = "Its answer has fields that AWS marks as sensitive.";
 
 static CURATED: LazyLock<Vec<(&str, Warning)>> =
     LazyLock::new(|| LIST.lines().filter_map(line).collect());
@@ -31,7 +36,8 @@ pub enum Group {
         /// By its name.
         deletes: bool,
     },
-    /// It only reads, and is in no other group.
+    /// It is in no other group: it returns data from the account to the session. That can still
+    /// be a secret.
     Read,
 }
 
@@ -39,7 +45,7 @@ pub enum Group {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Warning {
     pub group: Group,
-    /// What the curated list says of the operation, if the group is from there.
+    /// What the curated list says of the operation, or that AWS marks its answer.
     pub reason: Option<&'static str>,
 }
 
@@ -71,6 +77,13 @@ pub(super) fn of(prefix: &str, operation: &str, whole: bool) -> Vec<Warning> {
     let is_listed = found.iter().any(|w| w.group == Group::Permissions);
     if !is_listed && ((writes && of_access) || actions().any(gives_access)) {
         found.push(Group::Permissions.into());
+    }
+    let is_listed = found.iter().any(|w| w.group == Group::Secret);
+    if !is_listed && entries.iter().any(|entry| entry.sensitive_output) {
+        found.push(Warning {
+            group: Group::Secret,
+            reason: Some(MARKED),
+        });
     }
     if whole {
         found.push(Group::WholeRole.into());
@@ -148,7 +161,15 @@ fn deletes(operation: &str) -> bool {
         .find_map(|before| operation.strip_prefix(before))
         .unwrap_or(operation);
     let verbs = ["Delete", "Terminate", "Remove", "Deregister", "Purge"];
+    // `StartRemoteDelete` and `DetachAndDeleteS3AccessPoint` delete. Other names with the word are
+    // about deleting: `UpdateFirewallDeleteProtection`.
+    let has_word = |word: &str| {
+        let mut after = operation.split(word).skip(1);
+        after.any(|rest| !rest.starts_with(|c: char| c.is_ascii_lowercase()))
+    };
     verbs.iter().any(|verb| name.starts_with(verb))
+        || (operation.starts_with("Start") && has_word("Delete"))
+        || has_word("AndDelete")
         || operation.starts_with("DELETE ")
         || (operation.starts_with("Schedule") && operation.ends_with("Deletion"))
 }

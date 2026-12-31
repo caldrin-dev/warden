@@ -367,6 +367,7 @@ fn is_of_signature(name: &str) -> bool {
             | "x-amz-signedheaders"
             | "x-amz-signature"
             | "x-amz-security-token"
+            | "x-amz-s3session-token"
             | "awsaccesskeyid"
             | "signature"
             | "signatureversion"

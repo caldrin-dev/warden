@@ -514,6 +514,7 @@ fn route(name: &'static str, template: &'static str) -> (&'static Operation, &'s
         actions: &[],
         target_prefixes: &[],
         form: false,
+        sensitive_output: false,
     };
     (Box::leak(Box::new(operation)), template)
 }
@@ -521,7 +522,7 @@ fn route(name: &'static str, template: &'static str) -> (&'static Operation, &'s
 /// The operation of `uri` among `templates`, each named by itself.
 fn chosen(templates: &[&'static str], uri: &str) -> Result<Option<&'static str>, String> {
     let given = templates.iter().map(|template| route(template, template));
-    let found = routes::choose(given, &uri.parse().unwrap())?;
+    let found = routes::choose(given, &uri.parse().unwrap(), routes::Parts::Filled)?;
     Ok(found.map(|operation| operation.name))
 }
 

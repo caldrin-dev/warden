@@ -19,15 +19,20 @@ aws = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(aws)
 
 
-def model(prefix, spoken, operations, **metadata):
-    """A botocore service model. An operation is a name, or a name and its route."""
+def model(prefix, spoken, operations, shapes=None, **metadata):
+    """A botocore service model. An operation is a name, or a name and its route. The shape
+    `Answer` is the answer of each operation, and `Question` its input, where there is one."""
+    shapes = shapes or {}
+    parts = {"output": "Answer", "input": "Question"}
+    said = {part: {"shape": name} for part, name in parts.items() if name in shapes}
     routes = {}
     for operation in operations:
         name, method, uri = operation if isinstance(operation, tuple) else (operation, "POST", "/")
-        routes[name] = {"name": name, "http": {"method": method, "requestUri": uri}}
+        routes[name] = {"name": name, "http": {"method": method, "requestUri": uri}, **said}
     return {
         "metadata": {"endpointPrefix": prefix, "protocol": spoken[0], **metadata},
         "operations": routes,
+        "shapes": shapes,
     }
 
 
@@ -347,6 +352,71 @@ class Catalog(unittest.TestCase):
             with self.subTest((first, second)):
                 with self.assertRaisesRegex(ValueError, "a and b .* x Get"):
                     self.generate_pair(first, second)
+
+    def test_marks_an_operation_whose_answer_has_something_sensitive(self):
+        def holds(**members):
+            return {"type": "structure", "members": members}
+
+        plain, secret = {"type": "string"}, {"type": "string", "sensitive": True}
+        for name, shapes, marked in [
+            ("nothing", {"Answer": holds(A={"shape": "S"}), "S": plain}, False),
+            ("no answer", {}, False),
+            ("the input", {"Question": holds(A={"shape": "S"}), "S": secret}, False),
+            ("not in the answer", {"Answer": holds(), "S": secret}, False),
+            ("the answer", {"Answer": {**holds(), "sensitive": True}}, True),
+            ("a shape", {"Answer": holds(A={"shape": "S"}), "S": secret}, True),
+            (
+                "a member",
+                {"Answer": holds(A={"shape": "S", "sensitive": True}), "S": plain},
+                True,
+            ),
+            (
+                "an item of a list",
+                {
+                    "Answer": holds(A={"shape": "L"}),
+                    "L": {"type": "list", "member": {"shape": "S"}},
+                    "S": secret,
+                },
+                True,
+            ),
+            *(
+                (
+                    f"the {part} of a map",
+                    {
+                        "Answer": holds(A={"shape": "M"}),
+                        "M": {"type": "map", "key": {"shape": "P"}, "value": {"shape": "P"}}
+                        | {part: {"shape": "S"}},
+                        "P": plain,
+                        "S": secret,
+                    },
+                    True,
+                )
+                for part in ["key", "value"]
+            ),
+            ("a loop", {"Answer": holds(A={"shape": "Answer"})}, False),
+            (
+                "beside a loop",
+                {"Answer": holds(A={"shape": "S"}, B={"shape": "Answer"}), "S": secret},
+                True,
+            ),
+        ]:
+            with self.subTest(name):
+                service = model("x", ["query"], ["Get"], shapes)
+                text, errors = self.generate({"x/2020-01-01": service}, {})
+                line = "\tGet\t-\t-\t-\tsensitive" if marked else "\tGet\t-\t-"
+                self.assertEqual(text.splitlines()[1], line)
+                self.assertIn(f"{int(marked)} operations have an answer", errors)
+
+    def test_an_operation_can_have_both_markers(self):
+        secret = {"Answer": {"type": "structure", "members": {}, "sensitive": True}}
+        text, _ = self.generate(
+            {
+                "a/2020-01-01": model("x", ["query"], ["Get"]),
+                "b/2020-01-01": model("x", ["rest-json"], [("Get", "GET", "/a")], secret),
+            },
+            {},
+        )
+        self.assertEqual(text.splitlines()[1], "\tGet\tGET /a\t-\t-\tform sensitive")
 
     def test_a_service_without_a_form_of_sigv4_takes_a_token(self):
         for flag, metadata in [

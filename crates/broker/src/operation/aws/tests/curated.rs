@@ -122,19 +122,45 @@ fn a_listed_grant_of_access_is_permissions() {
 }
 
 #[test]
+fn an_answer_with_something_that_aws_marks_as_sensitive_is_a_secret() {
+    let secret = |prefix, operation| {
+        let found = danger::of(prefix, operation, false);
+        let of_secret: Vec<_> = found.iter().filter(|w| w.group == Group::Secret).collect();
+        let [warning] = *of_secret else {
+            panic!("{prefix}:{operation}: {found:?}")
+        };
+        warning.reason.unwrap()
+    };
+    let marked = "Its answer has fields that AWS marks as sensitive.";
+    // Neither the list nor its name says anything of the first. The second is waived, which
+    // answers only for the name.
+    for (prefix, operation) in [
+        ("cloudcontrolapi", "GetResourceRequestStatus"),
+        ("voice-chime", "ListVoiceConnectorTerminationCredentials"),
+    ] {
+        assert_eq!(groups(prefix, operation), [Group::Secret]);
+        assert_eq!(secret(prefix, operation), marked);
+    }
+    // What the list says of it comes first.
+    assert_eq!(
+        secret("amplify", "GetApp"),
+        "Its answer includes environment variables, which can hold secrets."
+    );
+    // Listed for another group only.
+    assert_eq!(secret("cloudcontrolapi", "CreateResource"), marked);
+    assert_eq!(groups("ec2", "DescribeRegions"), [Group::Read]);
+}
+
+#[test]
 fn a_verb_that_changes_something_is_no_read_whatever_aws_says() {
-    assert_eq!(groups("context", "ExecuteSql"), [CHANGE]);
+    assert_eq!(groups("context", "ExecuteSql"), [Group::Secret, CHANGE]);
     for (prefix, operation) in [
         ("airflow-serverless", "CreateAirflowUiUrl"),
         ("kinesisanalytics", "CreateApplicationPresignedUrl"),
     ] {
         assert_eq!(groups(prefix, operation), [Group::Secret, CHANGE]);
     }
-    for (prefix, operation) in [
-        ("ec2", "DescribeInstances"),
-        ("s3", "GetObject"),
-        ("iam", "ListRoles"),
-    ] {
+    for (prefix, operation) in [("ec2", "DescribeInstances"), ("iam", "ListRoles")] {
         assert_eq!(groups(prefix, operation), [Group::Read]);
     }
 
@@ -164,10 +190,26 @@ fn an_operation_that_deletes_is_a_deleting_change() {
         ("cognito-idp", "AdminDeleteUser"),
         ("kms", "ScheduleKeyDeletion"),
         ("lambda", "DELETE /2015-03-31/unlisted"),
+        // The verb comes later in the name.
+        ("discovery", "StartBatchDeleteConfigurationTask"),
+        ("fsx", "DetachAndDeleteS3AccessPoint"),
+        ("medialive", "StartDeleteMonitorDeployment"),
+        ("transfer", "StartRemoteDelete"),
     ] {
         assert_eq!(groups(prefix, operation), [DELETES], "{prefix}:{operation}");
     }
-    for (prefix, operation) in [("kms", "CancelKeyDeletion"), ("ec2", "ScheduleThing")] {
+    for (prefix, operation) in [
+        ("kms", "CancelKeyDeletion"),
+        ("ec2", "ScheduleThing"),
+        ("ec2", "StartDeletedThing"),
+        ("network-firewall", "UpdateFirewallDeleteProtection"),
+    ] {
         assert_eq!(groups(prefix, operation), [CHANGE], "{prefix}:{operation}");
+    }
+    for (prefix, operation) in [
+        ("discovery", "DescribeBatchDeleteConfigurationTask"),
+        ("frauddetector", "GetDeleteEventsByEventTypeStatus"),
+    ] {
+        assert_eq!(groups(prefix, operation), [Group::Read]);
     }
 }

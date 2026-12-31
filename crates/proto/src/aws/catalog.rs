@@ -71,6 +71,9 @@ pub struct Operation {
     pub target_prefixes: &'static [&'static str],
     /// It has routes, and a query API of the same prefix has it too.
     pub form: bool,
+    /// AWS marks something in its answer as sensitive. An answer without the mark can
+    /// still hold a secret.
+    pub sensitive_output: bool,
 }
 
 impl Operation {
@@ -147,14 +150,19 @@ pub(super) fn parse(text: &'static str) -> Option<Vec<Service>> {
                 }
                 services.last_mut()?.1.push(operation);
             }
-            ["", name, routes, actions, targets, "form"] => {
+            ["", name, routes, actions, targets, markers] => {
                 let targets = list(targets, ' ', token)?;
                 let mut operation = operation(name, routes, actions, targets)?;
+                (operation.form, operation.sensitive_output) = match markers {
+                    "form" => (true, false),
+                    "form sensitive" => (true, true),
+                    "sensitive" => (false, true),
+                    _ => return None,
+                };
                 // Without routes, it goes without saying.
-                if operation.routes.is_empty() {
+                if operation.form && operation.routes.is_empty() {
                     return None;
                 }
-                operation.form = true;
                 services.last_mut()?.1.push(operation);
             }
             [
@@ -250,6 +258,7 @@ fn operation(
             .filter(|actions| ascending(actions, |action| &action.name))?,
         target_prefixes,
         form: false,
+        sensitive_output: false,
     })
 }
 

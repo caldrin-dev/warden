@@ -115,6 +115,12 @@ fn an_operation_of_a_query_and_a_rest_api_says_so() {
 }
 
 #[test]
+fn an_operation_with_something_sensitive_in_its_answer_says_so() {
+    assert!(only("secretsmanager", "GetSecretValue").sensitive_output);
+    assert!(!only("ec2", "DescribeRegions").sensitive_output);
+}
+
+#[test]
 fn dynamodb_has_its_target_prefix() {
     let dynamodb = service("dynamodb").unwrap();
     assert_eq!(dynamodb.protocols, [Protocol::Json]);
@@ -250,6 +256,9 @@ fn a_file_as_the_generator_writes_it_parses() {
         "\tGet\t-\tx:Get\n\tGet\tGET /x\tx:List\n\tPut\t-\t-\n",
         "\tGet\t-\tx:Get\tX_1\n\tGet\t-\tx:List\tX_2\n",
         "\tGet\tGET /x\tx:Get\t-\tform\n",
+        "\tGet\tGET /x\tx:Get\t-\tform sensitive\n",
+        "\tGet\t-\tx:Get\t-\tsensitive\n",
+        "\tGet\t-\tx:Get\tX_1\tsensitive\n\tGet\t-\tx:List\tX_2\n",
     ] {
         assert_eq!(read(good), Some(1), "{good:?}");
     }
@@ -264,6 +273,15 @@ fn a_line_that_does_not_parse_leaves_no_catalog() {
         "\tGet\t-\tx:Get=z\n",
         "\tGet\tGET /x\tx:Get\t-\tforms\n",
         "\tGet\t-\tx:Get\t-\tform\n",
+        "\tGet\t-\tx:Get\t-\tform sensitive\n",
+        "\tGet\tGET /x\tx:Get\t-\tsensitive form\n",
+        "\tGet\tGET /x\tx:Get\t-\tsensitive sensitive\n",
+        "\tGet\tGET /x\tx:Get\t-\tsensitive \n",
+        "\tGet\tGET /x\tx:Get\t-\tsecret\n",
+        "\tGet\tGET /x\tx:Get\t-\t-\n",
+        "\tGet\tGET /x\tx:Get\t-\t\n",
+        "\tGet\tGET /x\tx:Get\tsensitive\n",
+        "\tGet\tGET /x\tx:Get\t-\tform\tsensitive\n",
     ] {
         assert!(read(bad).is_none(), "{bad:?}");
     }

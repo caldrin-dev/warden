@@ -60,6 +60,24 @@ fn a_form_to_a_route_is_refused_however_it_is_said() {
         email("POST", "/v2/email/outbound-emails").body("Action=SendRawEmail&RawMessage.Data=x");
     let good = send.clone().with("content-type", "application/json");
     assert_eq!(operation(&good.found()), "email:SendEmail");
+    let utf8 = send
+        .clone()
+        .with("content-type", "Application/JSON; charset=utf-8");
+    assert_eq!(operation(&utf8.found()), "email:SendEmail");
+    // Each could be read as a form by a server that is not strict about the type.
+    for media in [
+        "application/x-www-form-urlencoded, application/json",
+        "application/json, application/x-www-form-urlencoded",
+        "application/json; charset=utf-8, application/x-www-form-urlencoded",
+        "application/x-www-form-urlencoded charset=utf-8",
+        "application/x-www-form-urlencoded,",
+        "text/plain",
+        "multipart/form-data",
+        "application/json5",
+    ] {
+        let why = send.clone().with("content-type", media).refused();
+        assert!(why.contains("application/json"), "{media}: {why}");
+    }
     for call in [
         send.clone().with(
             "content-type",
@@ -166,6 +184,13 @@ fn an_escaped_slash_that_could_mean_another_operation_is_refused() {
         (gateway("/v2/apis/a1%2fcors"), "DeleteCorsConfiguration"),
         // The catalog has no operation with this many parts.
         (gateway("/v2%2Fapis/a1"), "DeleteApi"),
+        // A server can ignore the parts that are empty.
+        (gateway("/v2/apis/a1%2Fcors%2F"), "DeleteCorsConfiguration"),
+        (gateway("/v2/apis/a1%2F%2Fcors"), "DeleteCorsConfiguration"),
+        (gateway("/v2/apis/%2Fa1%2Fcors"), "DeleteCorsConfiguration"),
+        (gateway("/v2/apis/a1%2Fcors/"), "DeleteCorsConfiguration"),
+        (wickr("/networks/n1%2Fsettings%2F"), "UpdateNetworkSettings"),
+        (wickr("/networks/n1%2F%2Fsettings"), "UpdateNetworkSettings"),
     ] {
         let why = call.refused();
         assert!(
@@ -184,6 +209,11 @@ fn an_escaped_slash_that_could_mean_another_operation_is_refused() {
     // Which of the two it would be cannot be told.
     let templates = ["/a/{x}", "/a/{x}/{y+}", "/a/{z+}/c"];
     chosen(&templates, "/a/b%2Fc").unwrap_err();
+    // Some templates end with a slash.
+    chosen(&["/a/{x}", "/a/{x}/c/"], "/a/b%2Fc").unwrap_err();
+    // One part and an empty one are the same call in both readings.
+    let same = chosen(&["/a/{x}", "/a/{x}/c"], "/a/b%2F");
+    assert_eq!(same, Ok(Some("/a/{x}")));
 
     // Read as a separator, the slash of an ARN makes a path that no operation has.
     let arn = "arn%3Aaws%3Akafka%3Aeu-west-1%3A123456789012%3Acluster%2Fbuild%2F1";
@@ -204,6 +234,41 @@ fn an_escaped_slash_that_could_mean_another_operation_is_refused() {
 }
 
 #[test]
+fn the_slash_of_an_arn_is_no_separator_where_the_route_has_an_arn() {
+    let namespaces = |value: &str| {
+        let host = "s3tables.eu-west-1.amazonaws.com";
+        let uri = format!("/namespaces/{value}");
+        call("GET", host, &uri, ("s3tables", "eu-west-1"))
+    };
+    // Split at the slash, it has the parts of GetNamespace.
+    let found = namespaces("arn%3Aaws%3As3tables%3Aeu-west-1%3A123456789012%3Abucket%2Fbuild");
+    assert_eq!(operation(&found.found()), "s3tables:ListNamespaces");
+    for value in [
+        "build%2Fname",
+        "arn%3Aaws%3As3tables%3Abucket%2Fbuild",
+        "xarn%3Aaws%3As3tables%3Aeu-west-1%3A123456789012%3Abucket%2Fbuild",
+    ] {
+        let why = namespaces(value).refused();
+        assert!(why.contains("GetNamespace"), "{why}");
+    }
+
+    let arn = "/a/arn:aws:x:eu-west-1:123456789012:type%2Fc";
+    for name in ["{Arn}", "{tableARN}", "{resource-arn}", "{x_aRn}"] {
+        let templates = [format!("/a/{name}"), format!("/a/{name}/c")];
+        let [one, two] = templates.map(|template| &*template.leak());
+        assert_eq!(chosen(&[one, two], arn), Ok(Some(one)));
+    }
+    // The slash of another part still counts.
+    let templates = ["/a/{x}/{Arn}", "/a/{x}/b/{Arn}"];
+    chosen(&templates, "/a/x%2Fb/arn:a:b:c:d:e%2Ff").unwrap_err();
+    for name in ["{x}", "{ArnId}"] {
+        let templates = [format!("/a/{name}"), format!("/a/{name}/c")];
+        let [one, two] = templates.map(|template| &*template.leak());
+        chosen(&[one, two], arn).unwrap_err();
+    }
+}
+
+#[test]
 fn only_the_query_fields_of_a_signature_are_refused() {
     let signin = |uri: &str| {
         let host = "signin.eu-west-1.amazonaws.com";
@@ -219,6 +284,7 @@ fn only_the_query_fields_of_a_signature_are_refused() {
         "X-Amz-SignedHeaders",
         "X-Amz-Signature",
         "X-Amz-Security-Token",
+        "X-Amz-S3session-Token",
         "AWSAccessKeyId",
         "Signature",
         "SignatureVersion",
