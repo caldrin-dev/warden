@@ -589,6 +589,23 @@ impl Broker {
         })
     }
 
+    pub(super) fn ready_upload(
+        &self,
+        body: &Execute,
+        upload: super::upload::Upload,
+    ) -> Result<Use> {
+        let (length, bytes) = upload.body(serde_json::to_vec(body)?)?;
+        let path = warden_broker_proto::cloudflare::upload::PATH;
+        let request = self
+            .http
+            .post(self.server.join(path)?)
+            .header("content-type", "application/octet-stream")
+            .header("content-length", length)
+            .body(bytes)
+            .timeout(USE);
+        Ok(Use(self.show(request)?))
+    }
+
     /// The request that has the broker send the operation of `body`.
     pub(super) fn ready_use(&self, body: &Execute) -> Result<Use> {
         let path = if large(&body.request) {

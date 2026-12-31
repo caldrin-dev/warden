@@ -25,6 +25,7 @@ mod node;
 mod provider;
 mod supervisor;
 mod tls;
+mod upload;
 pub(super) use supervisor::{Options, enrolled, run};
 
 // Re-exec before the runtime opens descriptors. Running this entry point

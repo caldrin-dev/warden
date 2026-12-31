@@ -64,6 +64,11 @@ impl Bytes {
         }
         let mut headers = Vec::new();
         for (name, value) in &raw.headers {
+            if name == warden_broker_proto::cloudflare::upload::MARKER
+                && origin != crate::policy::cloudflare::ORIGIN
+            {
+                return Err(denied());
+            }
             if name == "accept-encoding" || name.starts_with("sec-websocket-") {
                 return Err(denied());
             }
@@ -111,11 +116,26 @@ impl Bytes {
 
     pub(super) fn details(&self) -> Zeroizing<String> {
         let mut details = Zeroizing::new(String::new());
+        let manifest = crate::operation::cloudflare::manifest(self.request(&mut Vec::new()))
+            .ok()
+            .flatten();
+        if let Some(info) = &manifest {
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                details,
+                "Large upload: {} bytes. Contents not displayed. SHA-256 {}",
+                info.size,
+                hex::encode(info.hash)
+            );
+        }
         for (name, value) in &self.headers {
             details.push_str(name.as_str());
             details.push_str(": ");
             details.extend(value.as_bytes().escape_ascii().map(char::from));
             details.push('\n');
+        }
+        if manifest.is_some() {
+            return details;
         }
         if self.body.len() > 1024 * 1024
             && self.body.escape_ascii().take(8 * 1024 * 1024 + 1).count() > 8 * 1024 * 1024

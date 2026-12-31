@@ -14,6 +14,10 @@ before is the only way back.**
 
 ### Added
 
+- Cloudflare uploads over 5 MiB through 5 GiB stream after approval. Review shows
+  the byte count and SHA-256. The broker verifies each block before forwarding.
+  Reverse proxies need to allow the new [stream route](https://github.com/caldrin-dev/warden/blob/main/docs/deployment.md).
+
 - The broker accepts launch protocol 3, in which a launch of an agent has [a credential of its
   own](https://github.com/caldrin-dev/warden/blob/main/docs/agent-protocol.md#the-credential-of-an-agents-launch): the agent's
   key signs the registration, and after it at most the end of the launch. The credential makes the calls of that launch
