@@ -1,46 +1,184 @@
 account-access-runtime:GetRoleCredentials	secret	It returns credentials for a role or an account.
+acm-pca:IssueCertificate	permissions	It issues a certificate, which can prove an identity to whatever trusts the authority.
 acm:ExportCertificate	secret	It returns a private key.
+acm:GetAcmeExternalAccountBindingCredentials	secret	It returns a key that can request certificates.
+admin.wickr:BatchCreateUser	permissions	It creates users who can log in.
+admin.wickr:CreateDataRetentionBotChallenge	secret	It returns a password for the data retention bot.
+admin.wickr:GetOidcInfo	secret	It can return a client secret and tokens.
+admin.wickr:RegisterOidcConfig	secret	It can return a client secret.
+aiops:PutInvestigationGroupPolicy	permissions	It sets who may use a resource.
+airflow-serverless:CreateAirflowUiUrl	secret	It returns a link that logs in whoever has it.
+airflow-serverless:CreateWorkflow	code	It sets the steps of a workflow.
+airflow-serverless:StartWorkflowRun	code	It runs a workflow, whose steps can run code.
+airflow-serverless:UpdateWorkflow	code	It sets the steps of a workflow.
 airflow:CreateCliToken	secret	It returns a login token for the workflow environment.
+airflow:CreateEnvironment	code	It sets the code that a workflow environment runs.
 airflow:CreateWebLoginToken	secret	It returns a login token for the workflow environment.
+airflow:InvokeRestApi	code	It calls the workflow environment, which can start workflows.
+airflow:UpdateEnvironment	code	It sets the code that a workflow environment runs.
+amplify:CreateApp	code	It sets the commands of a build.
+amplify:CreateBranch	code	It sets the commands of a build.
+amplify:CreateDeployment	code	It prepares a deployment of code and returns where to upload it.
+amplify:CreateWebhook	secret	It returns a link that starts a build for whoever has it.
+amplify:GetApp	secret	Its answer includes environment variables, which can hold secrets.
+amplify:GetArtifactUrl	secret	It returns a signed link that works for whoever has it.
+amplify:GetBranch	secret	Its answer includes environment variables, which can hold secrets.
+amplify:GetWebhook	secret	It returns a link that starts a build for whoever has it.
+amplify:ListApps	secret	Its answer includes environment variables, which can hold secrets.
+amplify:ListBranches	secret	Its answer includes environment variables, which can hold secrets.
+amplify:ListWebhooks	secret	It returns links that start a build for whoever has them.
 amplify:StartDeployment	code	It puts code on machines or functions.
 amplify:StartJob	code	It puts code on machines or functions.
+amplify:UpdateApp	code	It sets the commands of a build.
+amplify:UpdateApp	secret	Its answer includes environment variables, which can hold secrets.
+amplify:UpdateBranch	code	It sets the commands of a build.
+amplify:UpdateBranch	secret	Its answer includes environment variables, which can hold secrets.
+amplify:UpdateWebhook	secret	It returns a link that starts a build for whoever has it.
+amplifybackend:CreateToken	secret	It returns a token that logs in to the admin site of an app.
+amplifybackend:GetBackendAuth	secret	It can return the client secrets of login providers.
+amplifybackend:GetToken	secret	It returns a token that logs in to the admin site of an app.
+amplifygen3:CreateDeployment	code	It puts code on machines or functions.
+amplifygen3:GetApiKey	secret	It returns an API key.
+amplifygen3:GetDomainConnectUrl	secret	It can return a signed link that sets up a domain.
+amplifygen3:GetIdentityProviderConfig	secret	It can return a client secret.
+amplifygen3:ListApiKeys	secret	It returns an API key.
+amplifygen3:RotateIdentityProviderSecret	secret	It can return a client secret.
+amplifyuibuilder:ExchangeCodeForToken	secret	It returns access tokens for a design tool.
+amplifyuibuilder:RefreshToken	secret	It returns an access token for a design tool.
+aoss:CreateAccessPolicy	permissions	It sets who may use a resource.
+aoss:CreateSecurityPolicy	permissions	It can open a collection to the internet.
+aoss:UpdateAccessPolicy	permissions	It sets who may use a resource.
+aoss:UpdateSecurityPolicy	permissions	It can open a collection to the internet.
 api.ecr-public:GetAuthorizationToken	secret	It returns a login to the container registry.
+api.ecr-public:GetDownloadUrlForPublisherReport	secret	It returns a signed link that works for whoever has it.
 api.ecr:GetAuthorizationToken	secret	It returns a login to the container registry.
+api.ecr:GetDownloadUrlForLayer	secret	It returns a signed link that works for whoever has it.
+api.iotmanagedintegrations:SendManagedThingCommand	code	It sends a command to a device.
+api.iotwireless:GetWirelessDevice	secret	It can return the keys of a device.
+api.sagemaker:CreateApp	code	It starts a notebook or another app that runs code.
+api.sagemaker:CreateAutoMLJob	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:CreateAutoMLJobV2	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:CreateCluster	code	It starts machines, which run their start-up scripts.
+api.sagemaker:CreateEndpoint	code	It runs the containers of a model.
+api.sagemaker:CreateHubContentPresignedUrls	secret	It returns a signed link that works for whoever has it.
+api.sagemaker:CreateHyperParameterTuningJob	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:CreateInferenceComponent	code	It runs the containers of a model.
+api.sagemaker:CreateLabelingJob	code	It runs a labeling job, which calls functions.
+api.sagemaker:CreateModel	code	It sets the containers that a model runs in.
+api.sagemaker:CreateMonitoringSchedule	code	It runs code in a notebook, a training job or a processing job.
 api.sagemaker:CreateNotebookInstance	code	It runs code in a notebook, a training job or a processing job.
 api.sagemaker:CreateNotebookInstanceLifecycleConfig	code	It runs code in a notebook, a training job or a processing job.
 api.sagemaker:CreatePartnerAppPresignedUrl	secret	It returns a link that logs in whoever has it.
+api.sagemaker:CreatePipeline	code	It runs or sets the steps of a pipeline.
 api.sagemaker:CreatePresignedDomainUrl	secret	It returns a link that logs in whoever has it.
 api.sagemaker:CreatePresignedMlflowAppUrl	secret	It returns a link that logs in whoever has it.
 api.sagemaker:CreatePresignedMlflowTrackingServerUrl	secret	It returns a link that logs in whoever has it.
 api.sagemaker:CreatePresignedNotebookInstanceUrl	secret	It returns a link that logs in whoever has it.
 api.sagemaker:CreateProcessingJob	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:CreateStudioLifecycleConfig	code	It sets a script that notebooks run when they start.
 api.sagemaker:CreateTrainingJob	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:CreateTransformJob	code	It runs the containers of a model.
+api.sagemaker:DescribeModel	secret	Its answer includes environment variables, which can hold secrets.
+api.sagemaker:DescribeProcessingJob	secret	Its answer includes environment variables, which can hold secrets.
+api.sagemaker:DescribeTrainingJob	secret	Its answer includes environment variables, which can hold secrets.
+api.sagemaker:PutModelPackageGroupPolicy	permissions	It sets who may use a resource.
+api.sagemaker:RetryPipelineExecution	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:StartMonitoringSchedule	code	It runs code in a notebook, a training job or a processing job.
 api.sagemaker:StartNotebookInstance	code	It runs code in a notebook, a training job or a processing job.
 api.sagemaker:StartPipelineExecution	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:StartSession	code	It opens a shell or a tunnel to a machine.
+api.sagemaker:StartSession	secret	It returns a token that opens a session on a machine.
+api.sagemaker:UpdateCluster	code	It starts machines, which run their start-up scripts.
+api.sagemaker:UpdateEndpoint	code	It runs the containers of a model.
+api.sagemaker:UpdateInferenceComponent	code	It runs the containers of a model.
+api.sagemaker:UpdateMonitoringSchedule	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:UpdateNotebookInstance	code	It can change the scripts that a notebook runs when it starts.
 api.sagemaker:UpdateNotebookInstanceLifecycleConfig	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:UpdatePipeline	code	It runs or sets the steps of a pipeline.
 api.tunneling.iot:OpenTunnel	secret	It returns tokens that open a tunnel to a device.
 api.tunneling.iot:RotateTunnelAccessToken	secret	It returns tokens that open a tunnel to a device.
 apigateway:CreateApiKey	secret	It returns an API key.
+apigateway:CreateIntegration	code	It sets what a call to an API runs.
+apigateway:CreateUsagePlanKey	secret	It can return an API key.
 apigateway:GetApiKey	secret	It returns an API key.
 apigateway:GetApiKeys	secret	It returns an API key.
+apigateway:GetStage	secret	Its answer includes the variables of a stage, which can hold secrets.
+apigateway:GetStages	secret	Its answer includes the variables of a stage, which can hold secrets.
+apigateway:GetUsagePlanKey	secret	It can return an API key.
+apigateway:GetUsagePlanKeys	secret	It can return an API key.
+apigateway:PutIntegration	code	It sets what a call to an API runs.
+apigateway:TestInvokeAuthorizer	code	It can run the function that decides on calls to an API.
+apigateway:TestInvokeMethod	code	It runs whatever is behind a method of an API.
 apigateway:UpdateApiKey	secret	It returns an API key.
+apigateway:UpdateIntegration	code	It sets what a call to an API runs.
+appconfig:GetConfiguration	secret	It returns a stored configuration, which can hold secrets.
+appconfig:GetHostedConfigurationVersion	secret	It returns a stored configuration, which can hold secrets.
+appconfigdata:GetLatestConfiguration	secret	It returns a stored configuration, which can hold secrets.
 apprunner:CreateService	code	It runs containers.
+apprunner:DescribeService	secret	Its answer includes environment variables, which can hold secrets.
 apprunner:StartDeployment	code	It runs containers.
 apprunner:UpdateService	code	It runs containers.
+apprunner:UpdateService	secret	Its answer includes environment variables, which can hold secrets.
+appstream2:CreateAppBlock	code	It can set a script that streaming machines run.
+appstream2:CreateAppBlockBuilderStreamingURL	secret	It returns a link that logs in whoever has it.
+appstream2:CreateImageBuilderStreamingURL	secret	It returns a link that logs in whoever has it.
+appstream2:CreateStreamingURL	secret	It returns a link that logs in whoever has it.
+appstream2:CreateUser	permissions	It creates users who can log in.
+appstream2:UpdateImagePermissions	permissions	It shares a resource with another account.
 appsync:CreateApiKey	secret	It returns an API key.
+appsync:CreateFunction	code	It sets the code that an API runs.
+appsync:CreateResolver	code	It sets the code that an API runs.
+appsync:GetGraphqlApiEnvironmentVariables	secret	Its answer includes environment variables, which can hold secrets.
 appsync:ListApiKeys	secret	It returns an API key.
+appsync:UpdateApiKey	secret	It returns an API key.
+appsync:UpdateFunction	code	It sets the code that an API runs.
+appsync:UpdateResolver	code	It sets the code that an API runs.
+aps:PutResourcePolicy	permissions	It sets who may use a resource.
+arc-region-switch:CreatePlan	code	It sets the steps of a plan, which can run functions.
+arc-region-switch:StartPlanExecution	code	It runs the steps of a plan, which can run functions.
+arc-region-switch:UpdatePlan	code	It sets the steps of a plan, which can run functions.
+artifact:GetReport	secret	It returns a signed link that works for whoever has it.
+assurance:AssignPermissionSet	permissions	It gives someone a set of permissions.
+assurance:CreatePermissionSet	permissions	It sets what a set of permissions allows.
+assurance:UpdatePermissionSet	permissions	It sets what a set of permissions allows.
 athena:CreatePresignedNotebookUrl	secret	It returns a link that logs in whoever has it.
+athena:GetSessionEndpoint	secret	It returns a login to a session that runs code.
 athena:StartCalculationExecution	code	It runs a script or a job.
+athena:StartSession	code	It starts a session that runs code.
+auditmanager:GetAssessmentReportUrl	secret	It returns a signed link that works for whoever has it.
+auditmanager:GetEvidenceFileUploadUrl	secret	It returns a signed link that works for whoever has it.
 autoscaling:CreateAutoScalingGroup	code	It sets what new machines run.
 autoscaling:CreateLaunchConfiguration	code	It sets what new machines run.
+autoscaling:DescribeLaunchConfigurations	secret	Its answer includes start-up scripts of machines, which can hold secrets.
+autoscaling:ExecutePolicy	code	It can start machines, which run their start-up scripts.
+autoscaling:LaunchInstances	code	It starts machines, which run their start-up scripts.
+autoscaling:SetDesiredCapacity	code	It can start machines, which run their start-up scripts.
 autoscaling:StartInstanceRefresh	code	It sets what new machines run.
 autoscaling:UpdateAutoScalingGroup	code	It sets what new machines run.
+backup-external:GetActivationCredentials	secret	It returns credentials that activate an agent.
+batch:DescribeJobDefinitions	secret	Its answer includes environment variables, which can hold secrets.
+batch:DescribeJobs	secret	Its answer includes environment variables, which can hold secrets.
 batch:RegisterJobDefinition	code	It sets what containers run.
 batch:SubmitJob	code	It runs containers.
 batch:SubmitServiceJob	code	It runs containers.
 bedrock-agent-runtime:InvokeAgent	code	It runs an agent or its commands.
 bedrock-agent-runtime:InvokeFlow	code	It runs an agent or its commands.
 bedrock-agent-runtime:InvokeInlineAgent	code	It runs an agent or its commands.
+bedrock-agent-runtime:StartFlowExecution	code	It runs an agent or its commands.
+bedrock-agent:CreateAgentActionGroup	code	It sets the functions that an agent can run.
+bedrock-agent:CreateFlow	code	It sets the steps of a workflow.
+bedrock-agent:PutResourcePolicy	permissions	It sets who may use a resource.
+bedrock-agent:UpdateAgentActionGroup	code	It sets the functions that an agent can run.
+bedrock-agent:UpdateFlow	code	It sets the steps of a workflow.
+bedrock-agentcore-control:CreateAgentRuntime	code	It sets the code that an agent runs.
+bedrock-agentcore-control:CreateGatewayTarget	code	It sets the functions that an agent can run.
+bedrock-agentcore-control:CreateHarness	code	It sets the code that an agent runs.
+bedrock-agentcore-control:GetAgentRuntime	secret	Its answer includes environment variables, which can hold secrets.
+bedrock-agentcore-control:PutResourcePolicy	permissions	It sets who may use a resource.
+bedrock-agentcore-control:UpdateAgentRuntime	code	It sets the code that an agent runs.
+bedrock-agentcore-control:UpdateGatewayTarget	code	It sets the functions that an agent can run.
+bedrock-agentcore-control:UpdateHarness	code	It sets the code that an agent runs.
+bedrock-agentcore:CreateBuyerApprovalUrl	secret	It can return a link that approves a payment for whoever has it.
 bedrock-agentcore:GetResourceApiKey	secret	It returns a key or token that the vault holds for an agent.
 bedrock-agentcore:GetResourceOauth2Token	secret	It returns a key or token that the vault holds for an agent.
 bedrock-agentcore:GetResourcePaymentToken	secret	It returns a key or token that the vault holds for an agent.
@@ -49,161 +187,724 @@ bedrock-agentcore:GetWorkloadAccessTokenForJWT	secret	It returns a key or token 
 bedrock-agentcore:GetWorkloadAccessTokenForUserId	secret	It returns a key or token that the vault holds for an agent.
 bedrock-agentcore:InvokeAgentRuntime	code	It runs an agent or its commands.
 bedrock-agentcore:InvokeAgentRuntimeCommand	code	It runs an agent or its commands.
+bedrock-agentcore:InvokeBrowser	code	It controls a browser session.
 bedrock-agentcore:InvokeCodeInterpreter	code	It runs an agent or its commands.
 bedrock-agentcore:InvokeHarness	code	It runs an agent or its commands.
+bedrock:PutResourcePolicy	permissions	It sets who may use a resource.
 braket:CreateJob	code	It runs a script or a job.
+budgets:CreateBudgetAction	permissions	It can attach a policy to a user, a group or a role.
+budgets:ExecuteBudgetAction	permissions	It can attach a policy to a user, a group or a role.
+budgets:UpdateBudgetAction	permissions	It can attach a policy to a user, a group or a role.
+chatbot:CreateCustomAction	code	It sets a command that can be run from a chat.
+chatbot:UpdateCustomAction	code	It sets a command that can be run from a chat.
+chime:CreateBot	secret	It returns the security token of a bot.
+chime:GetBot	secret	It returns the security token of a bot.
+chime:ListBots	secret	It returns the security token of a bot.
+chime:RegenerateSecurityToken	secret	It returns the security token of a bot.
+chime:UpdateBot	secret	It returns the security token of a bot.
+cleanrooms:StartProtectedJob	code	It runs a script or a job.
+cloud9:CreateEnvironmentMembership	permissions	It lets someone into a development environment.
+cloud9:UpdateEnvironmentMembership	permissions	It lets someone into a development environment.
 cloudcontrolapi:CreateResource	code	It creates or changes whatever its template says, which can run code.
 cloudcontrolapi:UpdateResource	code	It creates or changes whatever its template says, which can run code.
-cloudformation:CreateChangeSet	code	It creates or changes whatever its template says, which can run code.
+cloudformation:ActivateType	code	It registers code that stacks run.
+cloudformation:ContinueUpdateRollback	code	It creates or changes whatever an earlier template says, which can run code.
+cloudformation:CreateChangeSet	code	It prepares changes from a template, which can run code once they are executed.
 cloudformation:CreateStack	code	It creates or changes whatever its template says, which can run code.
 cloudformation:CreateStackInstances	code	It creates or changes whatever its template says, which can run code.
-cloudformation:CreateStackSet	code	It creates or changes whatever its template says, which can run code.
+cloudformation:CreateStackSet	code	It stores a template, which can run code once stacks are made from it.
+cloudformation:DescribeChangeSet	secret	Its answer includes the parameters of a stack, which can hold secrets.
+cloudformation:DescribeStackSet	secret	Its answer includes a template and its parameters, which can hold secrets.
+cloudformation:DescribeStacks	secret	Its answer includes the parameters and outputs of stacks, which can hold secrets.
 cloudformation:ExecuteChangeSet	code	It creates or changes whatever its template says, which can run code.
+cloudformation:ExecuteStackRefactor	code	It creates or changes whatever its template says, which can run code.
+cloudformation:GetTemplate	secret	It returns a template, which can hold secrets.
+cloudformation:RegisterType	code	It registers code that stacks run.
+cloudformation:RollbackStack	code	It creates or changes whatever an earlier template says, which can run code.
+cloudformation:TestType	code	It runs the code of an extension.
 cloudformation:UpdateStack	code	It creates or changes whatever its template says, which can run code.
 cloudformation:UpdateStackInstances	code	It creates or changes whatever its template says, which can run code.
 cloudformation:UpdateStackSet	code	It creates or changes whatever its template says, which can run code.
+cloudfront:CreateConnectionFunction	code	It sets the code that runs on connections to a distribution.
+cloudfront:CreateFunction	code	It sets the code that runs on requests to a distribution.
+cloudfront:GetDistribution	secret	Its answer includes the headers that are sent to an origin, which can hold secrets.
+cloudfront:GetDistributionConfig	secret	Its answer includes the headers that are sent to an origin, which can hold secrets.
+cloudfront:ListDistributions	secret	Its answer includes the headers that are sent to an origin, which can hold secrets.
+cloudfront:PublishConnectionFunction	code	It sets the code that runs on connections to a distribution.
+cloudfront:PublishFunction	code	It sets the code that runs on requests to a distribution.
+cloudfront:PutResourcePolicy	permissions	It sets who may use a resource.
+cloudfront:UpdateConnectionFunction	code	It sets the code that runs on connections to a distribution.
+cloudfront:UpdateDistribution	secret	Its answer includes the headers that are sent to an origin, which can hold secrets.
+cloudfront:UpdateFunction	code	It sets the code that runs on requests to a distribution.
+cloudtrail:PutResourcePolicy	permissions	It sets who may use a resource.
+cloudwatch-omni:CreateOneTimeDeepLinkCode	secret	It can return a code that logs in whoever has it.
+cloudwatch-omni:CreateProvisioningRolesForOrganization	permissions	It creates roles in the accounts of the organization.
+cloudwatch-omni:GetSpaceCredentialsForOrganization	secret	It returns credentials for a role or an account.
+cloudwatch-omni:GetSpaceDataAccess	secret	It can return credentials for the data of a space.
 codeartifact:GetAuthorizationToken	secret	It returns a login to the package repositories.
+codeartifact:PutDomainPermissionsPolicy	permissions	It sets who may use a resource.
+codeartifact:PutRepositoryPermissionsPolicy	permissions	It sets who may use a resource.
+codebuild:BatchGetBuildBatches	secret	Its answer includes environment variables, which can hold secrets.
+codebuild:BatchGetBuilds	secret	Its answer includes environment variables, which can hold secrets.
+codebuild:BatchGetProjects	secret	Its answer includes environment variables, which can hold secrets.
+codebuild:BatchGetSandboxes	secret	Its answer includes environment variables, which can hold secrets.
 codebuild:CreateProject	code	It sets the commands of a build.
+codebuild:CreateWebhook	code	It sets what starts a build.
+codebuild:CreateWebhook	secret	It can return the secret of a webhook.
 codebuild:RetryBuild	code	It runs a build, whose commands the call can set.
+codebuild:RetryBuild	secret	Its answer includes environment variables, which can hold secrets.
 codebuild:RetryBuildBatch	code	It runs a build, whose commands the call can set.
+codebuild:RetryBuildBatch	secret	Its answer includes environment variables, which can hold secrets.
 codebuild:StartBuild	code	It runs a build, whose commands the call can set.
+codebuild:StartBuild	secret	Its answer includes environment variables, which can hold secrets.
 codebuild:StartBuildBatch	code	It runs a build, whose commands the call can set.
+codebuild:StartBuildBatch	secret	Its answer includes environment variables, which can hold secrets.
 codebuild:StartCommandExecution	code	It runs a build, whose commands the call can set.
 codebuild:StartSandbox	code	It runs a build, whose commands the call can set.
 codebuild:StartSandboxConnection	code	It runs a build, whose commands the call can set.
+codebuild:StartSandboxConnection	secret	It returns a token that opens a session on a machine.
+codebuild:StopBuild	secret	Its answer includes environment variables, which can hold secrets.
+codebuild:StopBuildBatch	secret	Its answer includes environment variables, which can hold secrets.
 codebuild:UpdateProject	code	It sets the commands of a build.
+codebuild:UpdateProject	secret	Its answer includes environment variables, which can hold secrets.
+codebuild:UpdateWebhook	code	It sets what starts a build.
+codebuild:UpdateWebhook	secret	It can return the secret of a webhook.
+codecatalyst:CreateAccessToken	secret	It returns a lasting access token.
+codecatalyst:StartDevEnvironmentSession	code	It opens a shell or a tunnel to a machine.
+codecatalyst:StartDevEnvironmentSession	secret	It returns a token that opens a session on a machine.
+codecatalyst:StartWorkflowRun	code	It runs a workflow, whose steps can run code.
+codecommit:PutRepositoryTriggers	code	It can make a change in a repository run a function.
+codecommit:TestRepositoryTriggers	code	It can run the functions that a change in a repository runs.
 codedeploy:CreateDeployment	code	It puts code on machines or functions.
+codeguru-security:CreateUploadUrl	secret	It returns a signed link that works for whoever has it.
 codepipeline:CreatePipeline	code	It runs or sets the steps of a pipeline.
+codepipeline:GetJobDetails	secret	It returns credentials for the files of a pipeline.
+codepipeline:GetThirdPartyJobDetails	secret	It returns credentials for the files of a pipeline.
+codepipeline:ListWebhooks	secret	It can return the secrets of webhooks.
+codepipeline:OverrideStageCondition	code	It can let a pipeline run its next steps.
+codepipeline:PollForJobs	secret	It returns credentials for the files of a pipeline.
+codepipeline:PutActionRevision	code	It can start a pipeline, whose steps can run code.
+codepipeline:PutApprovalResult	code	It can let a pipeline run its next steps.
+codepipeline:RetryStageExecution	code	It runs or sets the steps of a pipeline.
+codepipeline:RollbackStage	code	It runs or sets the steps of a pipeline.
 codepipeline:StartPipelineExecution	code	It runs or sets the steps of a pipeline.
 codepipeline:UpdatePipeline	code	It runs or sets the steps of a pipeline.
+cognito-identity:CreateIdentityPool	permissions	It sets who can get credentials from an identity pool.
 cognito-identity:GetCredentialsForIdentity	secret	It returns credentials for a role or an account.
 cognito-identity:GetOpenIdToken	secret	It returns a token that proves an identity.
 cognito-identity:GetOpenIdTokenForDeveloperIdentity	secret	It returns a token that proves an identity.
+cognito-identity:SetPrincipalTagAttributeMap	permissions	It sets the tags of users, which policies can decide by.
+cognito-identity:UpdateIdentityPool	permissions	It sets who can get credentials from an identity pool.
 cognito-idp:AddUserPoolClientSecret	secret	It returns a client secret.
+cognito-idp:AdminAddUserToGroup	permissions	It gives a user what a group may do.
+cognito-idp:AdminConfirmSignUp	permissions	It lets a user log in.
+cognito-idp:AdminCreateUser	permissions	It creates users who can log in.
+cognito-idp:AdminEnableUser	permissions	It lets a user log in.
 cognito-idp:AdminInitiateAuth	secret	It returns a token that proves an identity.
+cognito-idp:AdminLinkProviderForUser	permissions	It lets a login of another provider in as an existing user.
 cognito-idp:AdminRespondToAuthChallenge	secret	It returns a token that proves an identity.
+cognito-idp:AdminSetUserPassword	permissions	It sets a password that a user can log in with.
+cognito-idp:AdminUpdateUserAttributes	permissions	It changes facts about a user that an application can decide access by.
+cognito-idp:AssociateSoftwareToken	secret	It returns the key of a second login factor.
+cognito-idp:CreateIdentityProvider	permissions	It lets the users of another login provider in.
+cognito-idp:CreateIdentityProvider	secret	It can return a client secret.
+cognito-idp:CreateUserPool	code	It can set the functions that a login runs.
 cognito-idp:CreateUserPoolClient	secret	It returns a client secret.
+cognito-idp:DescribeIdentityProvider	secret	It can return a client secret.
 cognito-idp:DescribeUserPoolClient	secret	It returns a client secret.
+cognito-idp:GetClientToken	secret	It returns a token that proves an identity.
+cognito-idp:GetDerivedToken	secret	It returns a token that proves an identity.
+cognito-idp:GetIdentityProviderByIdentifier	secret	It can return a client secret.
 cognito-idp:GetTokensFromRefreshToken	secret	It returns a token that proves an identity.
 cognito-idp:InitiateAuth	secret	It returns a token that proves an identity.
+cognito-idp:ListUserPoolClientSecrets	secret	It can return a client secret.
 cognito-idp:RespondToAuthChallenge	secret	It returns a token that proves an identity.
+cognito-idp:UpdateIdentityProvider	permissions	It lets the users of another login provider in.
+cognito-idp:UpdateIdentityProvider	secret	It can return a client secret.
+cognito-idp:UpdateUserPool	code	It can set the functions that a login runs.
 cognito-idp:UpdateUserPoolClient	secret	It returns a client secret.
+cognito-idp:VerifySoftwareToken	secret	It can return a session that continues a login.
+comprehend:PutResourcePolicy	permissions	It sets who may use a resource.
+config:PutAggregationAuthorization	permissions	It lets another account collect the configuration of this one.
+config:PutConfigRule	code	It can set a function that runs when a resource changes.
+config:PutRemediationConfigurations	code	It sets the document that runs to correct a resource.
+config:StartRemediationExecution	code	It runs documents, which can hold scripts and commands.
+connect:CreateAuthCode	secret	It returns a code that logs in whoever has it.
+connect:CreateParticipant	secret	It returns a token that joins a chat.
+connect:CreateSecurityProfile	permissions	It sets what users of the contact center may do.
+connect:CreateUser	permissions	It creates users who can log in.
+connect:GetAttachedFile	secret	It returns a signed link that works for whoever has it.
+connect:GetFederationToken	secret	It returns a token that logs in to the contact center.
+connect:StartAttachedFileUpload	secret	It returns a signed link that works for whoever has it.
+connect:StartChatContact	secret	It returns a token that joins a chat.
+connect:StartWebRTCContact	secret	It returns a token that joins a call.
+connect:UpdateSecurityProfile	permissions	It sets what users of the contact center may do.
+connect:UpdateUserSecurityProfiles	permissions	It sets what users of the contact center may do.
+continuum:PutResourcePolicy	permissions	It sets who may use a resource.
+controlplane.payment-cryptography:ExportKey	secret	It returns a key, encrypted for another key.
+credentialbroker-control:CreateCredentialProvider	secret	It can return the secret of a credential provider.
+credentialbroker-control:GetCredentialProvider	secret	It can return the secret of a credential provider.
+credentialbroker-control:UpdateCredentialProvider	secret	It can return the secret of a credential provider.
 credentialbroker:GetApiKey	secret	It returns a key or token that the vault holds for an agent.
 credentialbroker:GetOAuthToken	secret	It returns a key or token that the vault holds for an agent.
+data.jobs.iot:StartCommandExecution	code	It runs a command on a device.
+data.qapps:CreatePresignedUrl	secret	It returns a signed link that works for whoever has it.
+data.qapps:UpdateQAppPermissions	permissions	It sets who may use a resource.
+databrew:StartJobRun	code	It runs a script or a job.
+dataexchange:CreateDataGrant	permissions	It shares data with another account.
+dataexchange:CreateJob	secret	It can return a signed link that works for whoever has it.
+dataexchange:GetJob	secret	It can return a signed link that works for whoever has it.
+dataexchange:ListJobs	secret	It can return signed links that work for whoever has them.
+datapipeline:ActivatePipeline	code	It runs or sets the steps of a pipeline.
+datapipeline:PutPipelineDefinition	code	It runs or sets the steps of a pipeline.
 dataplane.payment-cryptography:DecryptData	secret	It returns decrypted data.
+dataplane.payment-cryptography:GenerateCardValidationData	secret	It returns the security code of a payment card.
+dataplane.payment-cryptography:TranslateKeyMaterial	secret	It returns a key, encrypted for another key.
+datazone:AcceptSubscriptionRequest	permissions	It gives a project access to data.
+datazone:AddEntityOwner	permissions	It gives a user or a group control of a resource.
+datazone:CreateProjectMembership	permissions	It gives a user or a group access to a project.
+datazone:CreateSubscriptionGrant	permissions	It gives a project access to data.
+datazone:GetConnection	secret	It can return the credentials of a connection.
 datazone:GetEnvironmentCredentials	secret	It returns credentials for a role or an account.
+datazone:GetIamPortalLoginUrl	secret	It returns a link that logs in whoever has it.
+datazone:StartNotebookRun	code	It runs a script or a job.
 deadline:AssumeFleetRoleForRead	secret	It returns credentials for a role or an account.
 deadline:AssumeFleetRoleForWorker	secret	It returns credentials for a role or an account.
 deadline:AssumeQueueRoleForRead	secret	It returns credentials for a role or an account.
 deadline:AssumeQueueRoleForUser	secret	It returns credentials for a role or an account.
 deadline:AssumeQueueRoleForWorker	secret	It returns credentials for a role or an account.
+deadline:CreateFleet	code	It can set a script that machines run when they start.
+deadline:CreateJob	code	It runs a script or a job.
+deadline:CreateQueueEnvironment	code	It sets the scripts that run around each job.
+deadline:UpdateFleet	code	It can set a script that machines run when they start.
+deadline:UpdateQueueEnvironment	code	It sets the scripts that run around each job.
+devicefarm:CreateRemoteAccessSession	secret	It returns a link that controls a device.
+devicefarm:CreateTestGridUrl	secret	It returns a link that controls a browser for whoever has it.
+devicefarm:CreateUpload	secret	It returns a signed link that works for whoever has it.
+devicefarm:GetRemoteAccessSession	secret	It returns a link that controls a device.
+devicefarm:GetUpload	secret	It returns a signed link that works for whoever has it.
+devicefarm:ListArtifacts	secret	It returns signed links that work for whoever has them.
+devicefarm:ListTestGridSessionArtifacts	secret	It returns signed links that work for whoever has them.
+devicefarm:ListUploads	secret	It returns signed links that work for whoever has them.
+devicefarm:ScheduleRun	code	It runs an app and its tests on devices.
+directconnect:AllocatePrivateVirtualInterface	secret	It returns the key that authenticates a network connection.
+directconnect:AllocatePublicVirtualInterface	secret	It returns the key that authenticates a network connection.
+directconnect:AllocateTransitVirtualInterface	secret	It returns the key that authenticates a network connection.
+directconnect:CreateBGPPeer	secret	It returns the key that authenticates a network connection.
+directconnect:CreatePrivateVirtualInterface	secret	It returns the key that authenticates a network connection.
+directconnect:CreatePublicVirtualInterface	secret	It returns the key that authenticates a network connection.
+directconnect:CreateTransitVirtualInterface	secret	It returns the key that authenticates a network connection.
+directconnect:DescribeRouterConfiguration	secret	It returns the key that authenticates a network connection.
+directconnect:DescribeVirtualInterfaces	secret	It returns the key that authenticates a network connection.
+directconnect:UpdateVirtualInterfaceAttributes	secret	It returns the key that authenticates a network connection.
+discovery:DescribeExportConfigurations	secret	It returns signed links that work for whoever has them.
+discovery:DescribeExportTasks	secret	It returns signed links that work for whoever has them.
+docdb-elastic:UpdateCluster	permissions	It can set the administrator password of a database.
+drs:PutLaunchAction	code	It sets a document that runs on machines when they are recovered.
+drs:StartRecovery	code	It starts machines, which run what they hold.
+ds:CreateTrust	permissions	It can let the users of another directory in.
+ds:ResetUserPassword	permissions	It sets a password that a user can log in with.
+ds:ShareDirectory	permissions	It shares a resource with another account.
+ds:UpdateTrust	permissions	It can let the users of another directory in.
+dsql:PutClusterPolicy	permissions	It sets who may use a resource.
 ec2-instance-connect:SendSSHPublicKey	code	It lets a key log in to a machine.
 ec2-instance-connect:SendSerialConsoleSSHPublicKey	code	It lets a key log in to a machine.
+ec2:AssociateEnclaveCertificateIamRole	permissions	It lets a role use the private key of a certificate.
+ec2:AuthorizeClientVpnIngress	permissions	It lets VPN users reach a network.
+ec2:AuthorizeSecurityGroupIngress	permissions	It opens machines to more of the network, which can be the whole internet.
 ec2:CreateFleet	code	It starts machines, which run their start-up scripts.
 ec2:CreateKeyPair	secret	It returns a private key.
 ec2:CreateLaunchTemplate	code	It sets what new machines run.
 ec2:CreateLaunchTemplateVersion	code	It sets what new machines run.
+ec2:CreateReplaceRootVolumeTask	code	It replaces the system disk of a machine, which then runs what the new one holds.
+ec2:CreateVpnConnection	secret	It returns the shared keys of a VPN connection.
+ec2:DescribeInstanceAttribute	secret	It can return the start-up script of a machine, which can hold secrets.
+ec2:DescribeLaunchTemplateVersions	secret	Its answer includes start-up scripts of machines, which can hold secrets.
+ec2:DescribeSpotFleetRequests	secret	Its answer includes start-up scripts of machines, which can hold secrets.
+ec2:DescribeVerifiedAccessTrustProviders	secret	It can return a client secret.
+ec2:DescribeVpnConnections	secret	It returns the shared keys of VPN connections.
+ec2:EnableSerialConsoleAccess	permissions	It opens the serial consoles of all machines to those who may use them.
+ec2:GetConsoleOutput	secret	It returns what a machine printed when it started, which can hold secrets.
+ec2:GetLaunchTemplateData	secret	Its answer includes the start-up script of a machine, which can hold secrets.
 ec2:GetPasswordData	secret	It returns the administrator password of a machine, encrypted for its key pair.
+ec2:GetVpnConnectionDeviceSampleConfiguration	secret	It returns the shared keys of a VPN connection.
+ec2:ImportKeyPair	permissions	It adds a key that can log in to new machines.
+ec2:ModifyFleet	code	It can start machines, which run their start-up scripts.
+ec2:ModifyFpgaImageAttribute	permissions	It can share an image with other accounts or everyone.
+ec2:ModifyImageAttribute	permissions	It can share an image with other accounts or everyone.
 ec2:ModifyInstanceAttribute	code	It can change the start-up script of a machine.
+ec2:ModifyLaunchTemplate	code	It sets what new machines run.
+ec2:ModifySpotFleetRequest	code	It can start machines, which run their start-up scripts.
+ec2:ModifyVerifiedAccessEndpointPolicy	permissions	It sets who may use a resource.
+ec2:ModifyVerifiedAccessGroupPolicy	permissions	It sets who may use a resource.
+ec2:ModifyVpnConnection	secret	It returns the shared keys of a VPN connection.
+ec2:ModifyVpnConnectionOptions	secret	It returns the shared keys of a VPN connection.
+ec2:ModifyVpnTunnelCertificate	secret	It returns the shared keys of a VPN connection.
+ec2:ModifyVpnTunnelOptions	secret	It returns the shared keys of a VPN connection.
 ec2:RequestSpotFleet	code	It starts machines, which run their start-up scripts.
 ec2:RequestSpotInstances	code	It starts machines, which run their start-up scripts.
 ec2:RunInstances	code	It starts machines, which run their start-up scripts.
 ec2:RunScheduledInstances	code	It starts machines, which run their start-up scripts.
-ec2:StartInstances	code	It starts machines, which run their start-up scripts.
+ec2:StartInstances	code	It starts machines, which run what they hold.
+ecs:CreateDaemon	code	It runs containers.
+ecs:CreateExpressGatewayService	code	It runs containers.
 ecs:CreateService	code	It runs containers.
 ecs:CreateTaskSet	code	It runs containers.
+ecs:DescribeTaskDefinition	secret	Its answer includes environment variables, which can hold secrets.
+ecs:DescribeTasks	secret	Its answer includes environment variables, which can hold secrets.
 ecs:ExecuteCommand	code	It runs a command in a container.
+ecs:ExecuteCommand	secret	It returns a token that opens a session in a container.
+ecs:RegisterDaemonTaskDefinition	code	It sets what containers run.
 ecs:RegisterTaskDefinition	code	It sets what containers run.
 ecs:RunTask	code	It runs containers.
 ecs:StartTask	code	It runs containers.
+ecs:UpdateDaemon	code	It runs containers.
+ecs:UpdateExpressGatewayService	code	It runs containers.
 ecs:UpdateService	code	It runs containers.
 eks-auth:AssumeRoleForPodIdentity	secret	It returns credentials for a role or an account.
+eks:AssociateAccessPolicy	permissions	It gives a user or a role access to a cluster, up to administrator.
+eks:AssociateIdentityProviderConfig	permissions	It lets the users of another login provider in.
+eks:CreateAddon	code	It installs software that runs in a cluster.
+eks:CreateNodegroup	code	It starts machines, which run their start-up scripts.
+eks:RegisterCluster	secret	It returns a code that connects a cluster.
+eks:UpdateAccessEntry	permissions	It sets the groups that a user or a role has in a cluster.
+eks:UpdateAddon	code	It installs software that runs in a cluster.
+elasticache:AuthorizeCacheSecurityGroupIngress	permissions	It opens a cache to more of the network.
+elasticache:CreateUser	permissions	It creates users who can log in.
+elasticache:CreateUserGroup	permissions	It sets which users can log in.
+elasticache:ModifyUser	permissions	It can change the password of a user and what the user may do.
+elasticache:ModifyUserGroup	permissions	It sets which users can log in.
 elasticbeanstalk:CreateEnvironment	code	It puts code on machines or functions.
+elasticbeanstalk:CreatePlatformVersion	code	It runs a script that builds a machine image.
+elasticbeanstalk:DescribeConfigurationSettings	secret	Its answer includes environment variables, which can hold secrets.
+elasticbeanstalk:RebuildEnvironment	code	It puts code on machines or functions.
+elasticbeanstalk:RetrieveEnvironmentInfo	secret	It returns signed links that work for whoever has them.
 elasticbeanstalk:UpdateEnvironment	code	It puts code on machines or functions.
+elasticfilesystem:CreateMountSession	secret	It can return a login to a file system.
 elasticmapreduce:AddJobFlowSteps	code	It runs a script or a job.
 elasticmapreduce:GetClusterSessionCredentials	secret	It returns a login to the cluster.
+elasticmapreduce:GetOnClusterAppUIPresignedURL	secret	It returns a link that logs in whoever has it.
+elasticmapreduce:GetPersistentAppUIPresignedURL	secret	It returns a link that logs in whoever has it.
+elasticmapreduce:GetSessionEndpoint	secret	It returns a login to a session that runs code.
 elasticmapreduce:RunJobFlow	code	It runs a script or a job.
 elasticmapreduce:StartNotebookExecution	code	It runs a script or a job.
+elasticmapreduce:StartSession	code	It starts a session that runs code.
+email:CreateDnsSetupUrl	secret	It can return a signed link that sets up a domain.
+email:CreateReceiptRule	code	It can make an incoming message run a function.
+email:GetExportJob	secret	It returns a signed link that works for whoever has it.
+email:UpdateReceiptRule	code	It can make an incoming message run a function.
 emr-containers:GetManagedEndpointSessionCredentials	secret	It returns a login to the cluster.
 emr-containers:StartJobRun	code	It runs a script or a job.
+emr-serverless:GetDashboardForJobRun	secret	It returns a link that logs in whoever has it.
+emr-serverless:GetSessionEndpoint	secret	It returns a login to a session that runs code.
 emr-serverless:StartJobRun	code	It runs a script or a job.
+emr-serverless:StartSession	code	It starts a session that runs code.
+es:AuthorizeVpcEndpointAccess	permissions	It lets another account reach a domain.
 events:PutTargets	code	It sets what an event or a schedule runs.
+eventsv2:RotateWebhookCredentials	secret	It returns the credentials of a webhook.
+evs:GetDepotUrl	secret	It can return a link that works for whoever has it.
+fis:CreateExperimentTemplate	code	It sets the faults that an experiment causes, which can be commands on machines.
+fis:StartExperiment	code	It causes faults, which can be commands on machines.
+fis:UpdateExperimentTemplate	code	It sets the faults that an experiment causes, which can be commands on machines.
+gamelift:CreateBuild	secret	It returns credentials for the build files or a game server.
+gamelift:CreateContainerFleet	code	It runs containers.
+gamelift:CreateFleet	code	It starts machines, which run a build or a script.
+gamelift:CreateScript	code	It sets a script that game servers run.
 gamelift:GetComputeAccess	code	It opens a shell in a game server or a stream.
 gamelift:GetComputeAccess	secret	It returns credentials for the build files or a game server.
+gamelift:GetComputeAuthToken	secret	It returns a token that lets a machine host games.
+gamelift:GetGameSessionLogUrl	secret	It returns a signed link that works for whoever has it.
+gamelift:GetInstanceAccess	secret	It returns credentials for the build files or a game server.
+gamelift:GetPlayerConnectionDetails	secret	It can return a token that joins a game.
 gamelift:RequestUploadCredentials	secret	It returns credentials for the build files or a game server.
+gamelift:UpdateScript	code	It sets a script that game servers run.
 gameliftstreams:CreateStreamSessionAdminShell	code	It opens a shell in a game server or a stream.
+gameliftstreams:CreateStreamUrl	secret	It returns a link that opens a stream for whoever has it.
+gameliftstreams:GetStreamUrl	secret	It returns a link that opens a stream for whoever has it.
+geo:CreateKey	secret	It returns an API key.
+geo:DescribeKey	secret	It returns an API key.
+glue:BatchGetJobs	secret	Its answer includes the arguments of jobs, which can hold secrets.
+glue:CreateDevEndpoint	code	It starts a machine that runs scripts and that a key can log in to.
 glue:CreateJob	code	It sets the script of a job.
+glue:CreateSession	code	It starts a session that runs code.
+glue:CreateTrigger	code	It sets what starts a job.
+glue:CreateUserDefinedFunction	code	It registers code that queries run.
+glue:GetConnection	secret	It can return the password of a database.
+glue:GetConnections	secret	It can return the passwords of databases.
+glue:GetDashboardUrl	secret	It returns a link that logs in whoever has it.
+glue:GetJob	secret	Its answer includes the arguments of a job, which can hold secrets.
+glue:GetJobs	secret	Its answer includes the arguments of jobs, which can hold secrets.
+glue:GetSessionEndpoint	secret	It returns a login to a session that runs code.
+glue:PutResourcePolicy	permissions	It sets who may use a resource.
+glue:ResumeWorkflowRun	code	It runs a workflow, whose steps can run code.
 glue:RunStatement	code	It runs a script or a job.
+glue:StartBlueprintRun	code	It runs a script that creates jobs.
 glue:StartJobRun	code	It runs a script or a job.
+glue:StartTrigger	code	It can start a job.
 glue:StartWorkflowRun	code	It runs a workflow, whose steps can run code.
+glue:UpdateDevEndpoint	code	It can change the libraries that a machine runs and the keys that can log in to it.
 glue:UpdateJob	code	It sets the script of a job.
+glue:UpdateJobFromSourceControl	code	It sets the script of a job.
+glue:UpdateTrigger	code	It sets what starts a job.
+glue:UpdateUserDefinedFunction	code	It registers code that queries run.
 grafana:CreateWorkspaceApiKey	secret	It returns an API key.
 grafana:CreateWorkspaceServiceAccountToken	secret	It returns a login token of a service account.
+grafana:UpdateWorkspaceAuthentication	permissions	It sets who can log in.
+greengrass:CreateComponentVersion	code	It sets the code that devices run.
 greengrass:CreateDeployment	code	It puts code on machines or functions.
+greengrass:CreateFunctionDefinition	code	It sets the code that devices run.
+greengrass:CreateFunctionDefinitionVersion	code	It sets the code that devices run.
+greengrass:CreateSoftwareUpdateJob	code	It updates the software of devices.
+greengrass:GetComponentVersionArtifact	secret	It returns a signed link that works for whoever has it.
+greengrass:StartBulkDeployment	code	It puts code on machines or functions.
+groundstation:GetAgentTaskResponseUrl	secret	It returns a signed link that works for whoever has it.
 iam:CreateAccessKey	secret	It returns a lasting access key.
 iam:CreateServiceSpecificCredential	secret	It returns a lasting password or key for one service.
+iam:CreateVirtualMFADevice	secret	It returns the key of a second login factor.
 iam:ResetServiceSpecificCredential	secret	It returns a lasting password or key for one service.
+identitystore:CreateGroupMembership	permissions	It gives a user what a group may do.
+identitystore:CreateUser	permissions	It creates a user, who can be given access to accounts.
+identitystore:UpdateUser	permissions	It changes facts about a user that policies can decide by.
+imagebuilder:CreateComponent	code	It sets a script that builds a machine image.
+imagebuilder:CreateImage	code	It runs the scripts that build a machine image.
+imagebuilder:CreateImagePipeline	code	It sets when the scripts that build a machine image run.
+imagebuilder:CreateWorkflow	code	It sets the steps that build a machine image.
+imagebuilder:ImportComponent	code	It sets a script that builds a machine image.
+imagebuilder:StartImagePipelineExecution	code	It runs the scripts that build a machine image.
+imagebuilder:UpdateImagePipeline	code	It sets when the scripts that build a machine image run.
+inspector2:GetCisScanReport	secret	It returns a signed link that works for whoever has it.
+inspector:GetAssessmentReport	secret	It returns a signed link that works for whoever has it.
+invoicing:GetEinvoiceDocument	secret	It can return a signed link that works for whoever has it.
+invoicing:GetInvoicePDF	secret	It returns a signed link that works for whoever has it.
+iot:AcceptCertificateTransfer	permissions	It lets a certificate of another account connect as a device.
+iot:AttachThingPrincipal	permissions	It lets a certificate connect as a device.
+iot:CreateAuthorizer	permissions	It sets the function that decides who may connect.
+iot:CreateCertificateFromCsr	permissions	It creates a certificate that can connect as a device.
+iot:CreateCommand	code	It sets a command that devices run.
+iot:CreateJob	code	It sends devices a job, which can run code.
+iot:CreateJobTemplate	code	It sets a job that devices can run.
+iot:CreateKeysAndCertificate	permissions	It creates a certificate that can connect as a device.
+iot:CreateKeysAndCertificate	secret	It returns a private key.
+iot:CreateOTAUpdate	code	It updates the software of devices.
+iot:CreateProvisioningClaim	secret	It returns a private key.
+iot:CreateTopicRule	code	It sets what a message of a device runs.
+iot:RegisterCertificate	permissions	It lets a certificate connect as a device.
+iot:RegisterCertificateWithoutCA	permissions	It lets a certificate connect as a device.
+iot:ReplaceTopicRule	code	It sets what a message of a device runs.
+iot:TestInvokeAuthorizer	code	It runs the function that decides who may connect.
+iot:UpdateAuthorizer	permissions	It sets the function that decides who may connect.
+iot:UpdateCertificate	permissions	It can let a certificate connect as a device.
+iotsitewise:CreateAccessPolicy	permissions	It sets who may use a resource.
+iotsitewise:UpdateAccessPolicy	permissions	It sets who may use a resource.
+ivs:BatchGetStreamKey	secret	It returns keys that let whoever has them stream.
+ivs:CreateChannel	secret	It returns a key that lets whoever has it stream.
+ivs:CreateStreamKey	secret	It returns a key that lets whoever has it stream.
+ivs:GetStreamKey	secret	It returns a key that lets whoever has it stream.
+ivs:ImportPlaybackKeyPair	permissions	It adds a key that can let viewers in.
+ivschat:CreateChatToken	secret	It returns a token that joins a chat.
+ivsrealtime:CreateIngestConfiguration	secret	It returns a key that lets whoever has it stream.
+ivsrealtime:CreateParticipantToken	secret	It returns a token that joins a stream.
+ivsrealtime:CreateStage	secret	It can return tokens that join a stream.
+ivsrealtime:GetIngestConfiguration	secret	It returns a key that lets whoever has it stream.
+ivsrealtime:ImportPublicKey	permissions	It adds a key that can let viewers in.
+ivsrealtime:UpdateIngestConfiguration	secret	It returns a key that lets whoever has it stream.
+kafka:BatchAssociateScramSecret	permissions	It adds passwords that can log in to a cluster.
+kafka:PutClusterPolicy	permissions	It sets who may use a resource.
+kafkaconnect:CreateConnector	code	It runs the code of a connector.
+kafkaconnect:CreateCustomPlugin	code	It registers code that connectors run.
+kafkaconnect:DescribeConnector	secret	It returns the settings of a connector, which can hold secrets.
+kafkaconnect:DescribeWorkerConfiguration	secret	It returns the settings of a connector, which can hold secrets.
+kafkaconnect:UpdateConnector	code	It runs the code of a connector.
+kinesis:PutResourcePolicy	permissions	It sets who may use a resource.
+kinesisanalytics:CreateApplication	code	It sets the code that an application runs.
+kinesisanalytics:CreateApplicationPresignedUrl	secret	It returns a link that logs in whoever has it.
+kinesisanalytics:DescribeApplication	secret	It returns the settings of an application, which can hold secrets.
+kinesisanalytics:DescribeApplicationVersion	secret	It returns the settings of an application, which can hold secrets.
+kinesisanalytics:RollbackApplication	code	It runs an earlier version of the code of an application.
+kinesisanalytics:StartApplication	code	It runs the code of an application.
+kinesisanalytics:UpdateApplication	code	It sets the code that an application runs.
+kinesisvideo:GetDASHStreamingSessionURL	secret	It returns a link that shows a video to whoever has it.
+kinesisvideo:GetHLSStreamingSessionURL	secret	It returns a link that shows a video to whoever has it.
+kinesisvideo:GetIceServerConfig	secret	It returns a password for a relay server.
 kms:Decrypt	secret	It returns decrypted data.
 kms:DeriveSharedSecret	secret	It returns a key in clear.
 kms:GenerateDataKey	secret	It returns a key in clear.
 kms:GenerateDataKeyPair	secret	It returns a key in clear.
+kms:GenerateRandom	secret	It returns random bytes, which can be meant as a key.
+lakeformation:AddLFTagsToResource	permissions	It sets tags that decide who may read data.
+lakeformation:AssumeDecoratedRoleWithSAML	secret	It returns credentials for a role or an account.
+lakeformation:CreateLakeFormationOptIn	permissions	It changes which permissions decide who may read data.
 lakeformation:GetTemporaryDataLocationCredentials	secret	It returns credentials for data in the data lake.
+lakeformation:GetTemporaryGlueFunctionCredentials	secret	It returns credentials for data in the data lake.
 lakeformation:GetTemporaryGluePartitionCredentials	secret	It returns credentials for data in the data lake.
 lakeformation:GetTemporaryGlueTableCredentials	secret	It returns credentials for data in the data lake.
+lakeformation:GrantPermissions	permissions	It gives a user or a role access to data in the data lake.
+lambda:CreateAlias	code	It sets the code that a function runs, or what runs it.
 lambda:CreateEventSourceMapping	code	It sets the code that a function runs, or what runs it.
 lambda:CreateFunction	code	It sets the code that a function runs, or what runs it.
+lambda:CreateFunctionUrlConfig	permissions	It can open a function to the internet.
+lambda:CreateMicrovmAuthToken	secret	It returns a token that logs in to a virtual machine.
+lambda:CreateMicrovmImage	code	It sets the code that virtual machines run.
+lambda:CreateMicrovmShellAuthToken	code	It returns a token that opens a shell in a virtual machine.
+lambda:CreateMicrovmShellAuthToken	secret	It returns a token that opens a shell in a virtual machine.
+lambda:CreateRuntime	code	It sets the code that a function runs, or what runs it.
+lambda:CreateRuntimeVersion	code	It sets the code that a function runs, or what runs it.
+lambda:CreateWebFunction	code	It sets the code that a function runs, or what runs it.
+lambda:CreateWebFunctionEndpoint	permissions	It can open a function to the internet.
+lambda:GetFunction	secret	It returns environment variables, which can hold secrets, and a signed link to the code.
+lambda:GetFunctionConfiguration	secret	Its answer includes environment variables, which can hold secrets.
+lambda:GetLayerVersion	secret	It returns a signed link that works for whoever has it.
+lambda:GetLayerVersionByArn	secret	It returns a signed link that works for whoever has it.
 lambda:Invoke	code	It runs a function.
 lambda:InvokeAsync	code	It runs a function.
 lambda:InvokeWithResponseStream	code	It runs a function.
+lambda:ListFunctions	secret	Its answer includes environment variables, which can hold secrets.
+lambda:ListVersionsByFunction	secret	Its answer includes environment variables, which can hold secrets.
 lambda:PublishLayerVersion	code	It sets the code that a function runs, or what runs it.
+lambda:PublishVersion	secret	Its answer includes environment variables, which can hold secrets.
+lambda:ResumeDurableExecution	code	It runs a function.
+lambda:ResumeMicrovm	code	It starts a virtual machine, which runs what it holds.
+lambda:RunMicrovm	code	It starts a virtual machine, which runs what it holds.
+lambda:UpdateAlias	code	It sets the code that a function runs, or what runs it.
 lambda:UpdateEventSourceMapping	code	It sets the code that a function runs, or what runs it.
 lambda:UpdateFunctionCode	code	It sets the code that a function runs, or what runs it.
+lambda:UpdateFunctionCode	secret	Its answer includes environment variables, which can hold secrets.
 lambda:UpdateFunctionConfiguration	code	It sets the code that a function runs, or what runs it.
+lambda:UpdateFunctionConfiguration	secret	Its answer includes environment variables, which can hold secrets.
+lambda:UpdateFunctionUrlConfig	permissions	It can open a function to the internet.
+lambda:UpdateMicrovmImage	code	It sets the code that virtual machines run.
+lambda:UpdateRuntime	code	It sets the code that a function runs, or what runs it.
+lambda:UpdateWebFunctionEndpoint	permissions	It can open a function to the internet.
+license-manager:CheckoutBorrowLicense	secret	It returns a token that proves an identity.
+license-manager:CheckoutLicense	secret	It returns a token that proves an identity.
+license-manager:CreateToken	secret	It returns a lasting token that can get access tokens.
 license-manager:GetAccessToken	secret	It returns a token that proves an identity.
 lightsail:CreateBucketAccessKey	secret	It returns a lasting access key.
+lightsail:CreateCloudFormationStack	code	It starts machines, which run their start-up scripts.
+lightsail:CreateContainerService	code	It runs containers.
 lightsail:CreateContainerServiceDeployment	code	It runs containers.
+lightsail:CreateContainerServiceRegistryLogin	secret	It returns a login to the container registry.
+lightsail:CreateGUISessionAccessDetails	secret	It returns a link that logs in whoever has it.
 lightsail:CreateInstances	code	It starts machines, which run their start-up scripts.
 lightsail:CreateInstancesFromSnapshot	code	It starts machines, which run their start-up scripts.
 lightsail:CreateKeyPair	secret	It returns a private key.
 lightsail:DownloadDefaultKeyPair	secret	It returns a private key.
+lightsail:GetContainerServiceDeployments	secret	Its answer includes environment variables, which can hold secrets.
+lightsail:GetContainerServices	secret	Its answer includes environment variables, which can hold secrets.
 lightsail:GetInstanceAccessDetails	secret	It returns how to log in to a machine.
 lightsail:GetRelationalDatabaseMasterUserPassword	secret	It returns a database password.
-lightsail:StartInstance	code	It starts machines, which run their start-up scripts.
+lightsail:ImportKeyPair	permissions	It adds a key that can log in to new machines.
+lightsail:OpenInstancePublicPorts	permissions	It opens machines to more of the network, which can be the whole internet.
+lightsail:PutInstancePublicPorts	permissions	It opens machines to more of the network, which can be the whole internet.
+lightsail:SetResourceAccessForBucket	permissions	It lets a machine use a bucket.
+lightsail:StartInstance	code	It starts a machine, which runs what it holds.
+lightsail:UpdateBucket	permissions	It can open a bucket to other accounts or everyone.
+logs:PutDeliveryDestinationPolicy	permissions	It sets who may use a resource.
+logs:PutDestinationPolicy	permissions	It sets who may use a resource.
+logs:PutSubscriptionFilter	code	It can make log entries run a function.
+lookoutequipment:PutResourcePolicy	permissions	It sets who may use a resource.
+m2:CreateDeployment	code	It puts code on machines or functions.
+m2:GetSignedBluinsightsUrl	secret	It returns a link that logs in whoever has it.
+m2:StartApplication	code	It runs the code of an application.
+m2:StartBatchJob	code	It runs a script or a job.
+macie2:GetSensitiveDataOccurrences	secret	It returns samples of sensitive data, which can be credentials.
+mail-manager:GetArchiveMessage	secret	It returns a signed link that works for whoever has it.
+managedblockchain:CreateAccessor	secret	It returns a token that gives access to a network.
+managedblockchain:GetAccessor	secret	It returns a token that gives access to a network.
+medialive:CreateNodeRegistrationScript	secret	It returns a script that can register a machine.
+mediapackage:ConfigureLogs	secret	It returns the user name and password of a video input.
+mediapackage:CreateChannel	secret	It returns the user name and password of a video input.
+mediapackage:DescribeChannel	secret	It returns the user name and password of a video input.
+mediapackage:ListChannels	secret	It returns the user names and passwords of video inputs.
+mediapackage:RotateChannelCredentials	secret	It returns the user name and password of a video input.
+mediapackage:RotateIngestEndpointCredentials	secret	It returns the user name and password of a video input.
+mediapackage:UpdateChannel	secret	It returns the user name and password of a video input.
+mediapackagev2:PutChannelPolicy	permissions	It sets who may use a resource.
+meetings-chime:BatchCreateAttendee	secret	It returns tokens that join a meeting.
+meetings-chime:CreateAttendee	secret	It returns a token that joins a meeting.
+meetings-chime:CreateMeetingWithAttendees	secret	It returns tokens that join a meeting.
+meetings-chime:GetAttendee	secret	It returns a token that joins a meeting.
+meetings-chime:ListAttendees	secret	It returns tokens that join a meeting.
+memory-db:CreateACL	permissions	It sets which users can log in.
+memory-db:CreateUser	permissions	It creates users who can log in.
+memory-db:UpdateACL	permissions	It sets which users can log in.
+memory-db:UpdateUser	permissions	It can change the password of a user and what the user may do.
+mgn:PutSourceServerAction	code	It sets a document that runs on machines when they are migrated.
+mgn:PutTemplateAction	code	It sets a document that runs on machines when they are migrated.
+mgn:StartCutover	code	It starts machines, which run what they hold.
+mgn:StartTest	code	It starts machines, which run what they hold.
+migrationhub-orchestrator:RetryWorkflowStep	code	It runs a workflow, whose steps can run code.
+migrationhub-orchestrator:StartWorkflow	code	It runs a workflow, whose steps can run code.
+models-v2-lex:CreateResourcePolicy	permissions	It sets who may use a resource.
+models-v2-lex:CreateResourcePolicyStatement	permissions	It sets who may use a resource.
+models-v2-lex:CreateUploadUrl	secret	It returns a signed link that works for whoever has it.
+models-v2-lex:DescribeExport	secret	It returns a signed link that works for whoever has it.
+models-v2-lex:GetTestExecutionArtifactsUrl	secret	It returns a signed link that works for whoever has it.
+models-v2-lex:UpdateResourcePolicy	permissions	It sets who may use a resource.
+models.lex:GetExport	secret	It returns a signed link that works for whoever has it.
+monitoring:PutMetricAlarm	code	It can set a function that runs when an alarm goes off.
+mq:CreateUser	permissions	It creates users who can log in.
+mq:UpdateUser	permissions	It can change the password of a user and what the user may do.
+mturk-requester:GetFileUploadURL	secret	It returns a signed link that works for whoever has it.
+network-firewall:PutResourcePolicy	permissions	It sets who may use a resource.
+nova-act:InvokeActStep	code	It runs an agent or its commands.
+oam:PutSinkPolicy	permissions	It sets who may use a resource.
 oidc:CreateToken	secret	It returns a token that proves an identity.
 oidc:CreateTokenWithIAM	secret	It returns a token that proves an identity.
+oidc:RegisterClient	secret	It returns a client secret.
+oidc:StartDeviceAuthorization	secret	It returns a code that becomes a login once a person confirms it.
+omics:CreateShare	permissions	It shares a resource with another account.
+omics:CreateWorkflow	code	It sets the steps of a workflow.
+omics:CreateWorkflowVersion	code	It sets the steps of a workflow.
+omics:StartRun	code	It runs a workflow, whose steps can run code.
+omics:StartRunBatch	code	It runs a workflow, whose steps can run code.
+osis:PutResourcePolicy	permissions	It sets who may use a resource.
+participant.connect:CreateParticipantConnection	secret	It returns a token that joins a chat.
+participant.connect:GetAttachment	secret	It returns a signed link that works for whoever has it.
+participant.connect:GetAuthenticationUrl	secret	It returns a link that starts the login of a customer.
+participant.connect:StartAttachmentUpload	secret	It returns a signed link that works for whoever has it.
+partnercentral-marketing:CreateSocialConnectionAuthorizationUrl	secret	It can return a link that connects an account for whoever has it.
+partnercentral-selling:GetCustomerAccountBulkJobReportUrl	secret	It returns a signed link that works for whoever has it.
+partnercentral-selling:GetOpportunityBulkJobReportUrl	secret	It returns a signed link that works for whoever has it.
+pca-connector-ad:CreateTemplateGroupAccessControlEntry	permissions	It sets who may get certificates.
+pca-connector-ad:UpdateTemplateGroupAccessControlEntry	permissions	It sets who may get certificates.
+pca-connector-scep:GetChallengePassword	secret	It returns a password that can request certificates.
 pipes:CreatePipe	code	It sets what an event or a schedule runs.
 pipes:UpdatePipe	code	It sets what an event or a schedule runs.
 portal.sso:GetRoleCredentials	secret	It returns credentials for a role or an account.
+proton:CreateComponent	code	It creates or changes whatever its template says, which can run code.
+proton:CreateEnvironment	code	It creates or changes whatever its template says, which can run code.
+proton:CreateService	code	It creates or changes whatever its template says, which can run code.
+proton:CreateServiceInstance	code	It creates or changes whatever its template says, which can run code.
+proton:UpdateComponent	code	It creates or changes whatever its template says, which can run code.
+proton:UpdateEnvironment	code	It creates or changes whatever its template says, which can run code.
+proton:UpdateService	code	It creates or changes whatever its template says, which can run code.
+proton:UpdateServiceInstance	code	It creates or changes whatever its template says, which can run code.
+proton:UpdateServicePipeline	code	It creates or changes whatever its template says, which can run code.
+qbusiness:AssociatePermission	permissions	It sets who may use a resource.
+qbusiness:CreateAnonymousWebExperienceUrl	secret	It returns a link that logs in whoever has it.
+qbusiness:CreateDataAccessor	permissions	It lets another company's application read indexed data.
+quicksight:CreateAccessControlApplicationSecret	secret	It can return a client secret.
+quicksight:CreateGroupMembership	permissions	It gives a user what a group may do.
+quicksight:CreateIAMPolicyAssignment	permissions	It gives users or groups the access of a policy.
+quicksight:CreateRoleMembership	permissions	It gives a group a role.
+quicksight:DescribeAssetBundleExportJob	secret	It returns a signed link that works for whoever has it.
+quicksight:DescribeDashboardSnapshotJobResult	secret	It can return a signed link that works for whoever has it.
+quicksight:GenerateEmbedUrlForAnonymousUser	secret	It returns a link that logs in whoever has it.
+quicksight:GenerateEmbedUrlForRegisteredUser	secret	It returns a link that logs in whoever has it.
+quicksight:GenerateEmbedUrlForRegisteredUserWithIdentity	secret	It returns a link that logs in whoever has it.
+quicksight:GetDashboardEmbedUrl	secret	It returns a link that logs in whoever has it.
+quicksight:GetIdentityContext	secret	It can return a token that proves an identity.
+quicksight:GetSessionEmbedUrl	secret	It returns a link that logs in whoever has it.
+quicksight:RegisterUser	permissions	It creates users who can log in.
+quicksight:UpdateAccessControlApplicationSecret	secret	It can return a client secret.
+quicksight:UpdateIAMPolicyAssignment	permissions	It gives users or groups the access of a policy.
+quicksight:UpdatePublicSharingSettings	permissions	It can let dashboards be opened to everyone.
+quicksight:UpdateUser	permissions	It can give a user another role.
+ram:AssociateResourceShare	permissions	It shares a resource with another account.
+ram:AssociateResourceSharePermission	permissions	It sets what other accounts may do with a shared resource.
+ram:CreatePermissionVersion	permissions	It sets what other accounts may do with a shared resource.
+ram:CreateResourceShare	permissions	It shares a resource with another account.
+ram:ReplacePermissionAssociations	permissions	It sets what other accounts may do with a shared resource.
+ram:SetDefaultPermissionVersion	permissions	It sets what other accounts may do with a shared resource.
+ram:UpdateResourceShare	permissions	It can let a resource be shared outside the organization.
+rds-data:BatchExecuteStatement	code	It runs any SQL that the database login may run.
+rds-data:ExecuteSql	code	It runs any SQL that the database login may run.
+rds-data:ExecuteStatement	code	It runs any SQL that the database login may run.
+rds:ModifyDBClusterSnapshotAttribute	permissions	It can share a copy of a database with other accounts or everyone.
+rds:ModifyDBSnapshotAttribute	permissions	It can share a copy of a database with other accounts or everyone.
+redshift-data:BatchExecuteStatement	code	It runs any SQL that the database login may run.
+redshift-data:ExecuteStatement	code	It runs any SQL that the database login may run.
 redshift-serverless:GetCredentials	secret	It returns a login to the database.
 redshift-serverless:GetIdentityCenterAuthToken	secret	It returns a login to the database.
+redshift-serverless:PutResourcePolicy	permissions	It sets who may use a resource.
+redshift:AssociateDataShareConsumer	permissions	It gives an account or a database access to shared data.
+redshift:AuthorizeClusterSecurityGroupIngress	permissions	It opens a database to more of the network.
 redshift:GetClusterCredentials	secret	It returns a login to the database.
 redshift:GetClusterCredentialsWithIAM	secret	It returns a login to the database.
 redshift:GetIdentityCenterAuthToken	secret	It returns a login to the database.
+redshift:ModifyCluster	permissions	It can set the administrator password of a database or open it to the internet.
+refactor-spaces:PutResourcePolicy	permissions	It sets who may use a resource.
+rekognition:PutProjectPolicy	permissions	It sets who may use a resource.
+rolesanywhere:CreateTrustAnchor	permissions	It lets the certificates of an authority log in to roles.
+rolesanywhere:EnableTrustAnchor	permissions	It lets the certificates of an authority log in to roles.
+rolesanywhere:UpdateTrustAnchor	permissions	It lets the certificates of an authority log in to roles.
+route53domains:RetrieveDomainAuthCode	secret	It returns a code that can move a domain to another registrar.
+route53domains:TransferDomainToAnotherAwsAccount	secret	It returns a password that accepts the transfer of a domain.
+route53globalresolver:CreateAccessToken	secret	It returns an access token.
+route53globalresolver:GetAccessToken	secret	It returns an access token.
+route53globalresolver:ListAccessTokens	secret	It can return access tokens.
+route53globalresolver:UpdateAccessToken	secret	It can return an access token.
+rum:PutResourcePolicy	permissions	It sets who may use a resource.
+s3-control:CreateAccessPoint	permissions	It can open a bucket through another address.
+s3-control:CreateAccessPointForObjectLambda	code	It sets a function that runs when objects are read.
+s3-control:CreateJob	code	It changes many objects at once and can run a function on each.
 s3-control:GetDataAccess	secret	It returns credentials for objects.
+s3-control:PutAccessPointConfigurationForObjectLambda	code	It sets a function that runs when objects are read.
 s3:CreateSession	secret	It returns credentials for objects.
+s3:PutBucketNotification	code	It can make a change in a bucket run a function.
+s3:PutBucketNotificationConfiguration	code	It can make a change in a bucket run a function.
+s3files:CreateMountSession	secret	It can return a login to a file system.
+s3vectors:PutVectorBucketPolicy	permissions	It sets who may use a resource.
 scheduler:CreateSchedule	code	It sets what an event or a schedule runs.
 scheduler:UpdateSchedule	code	It sets what an event or a schedule runs.
+schemas:PutResourcePolicy	permissions	It sets who may use a resource.
 secretsmanager:BatchGetSecretValue	secret	It returns stored secrets.
+secretsmanager:GetRandomPassword	secret	It returns a new random password.
 secretsmanager:GetSecretValue	secret	It returns stored secrets.
+secretsmanager:RotateSecret	code	It can run a function that changes the secret.
+security-ir:GetCaseAttachmentDownloadUrl	secret	It returns a signed link that works for whoever has it.
+security-ir:GetCaseAttachmentUploadUrl	secret	It returns a signed link that works for whoever has it.
+serverlessrepo:CreateCloudFormationChangeSet	code	It prepares changes from a template, which can run code once they are executed.
+serverlessrepo:CreateCloudFormationTemplate	secret	It returns a signed link that works for whoever has it.
+serverlessrepo:GetCloudFormationTemplate	secret	It returns a signed link that works for whoever has it.
+serverlessrepo:PutApplicationPolicy	permissions	It sets who may use a resource.
+servicecatalog:AssociatePrincipalWithPortfolio	permissions	It lets a user or a role launch the products of a portfolio.
+servicecatalog:CreateProvisioningArtifact	code	It stores a template, which can run code once a product is made from it.
+servicecatalog:CreateServiceAction	code	It sets a document that can run on a product.
+servicecatalog:DescribeRecord	secret	Its answer includes the outputs of a product, which can hold secrets.
+servicecatalog:ExecuteProvisionedProductPlan	code	It creates or changes whatever its template says, which can run code.
+servicecatalog:ExecuteProvisionedProductServiceAction	code	It runs documents, which can hold scripts and commands.
+servicecatalog:GetProvisionedProductOutputs	secret	Its answer includes the outputs of a product, which can hold secrets.
+servicecatalog:ProvisionProduct	code	It creates or changes whatever its template says, which can run code.
+servicecatalog:UpdateProvisionedProduct	code	It creates or changes whatever its template says, which can run code.
+servicecatalog:UpdateServiceAction	code	It sets a document that can run on a product.
 signin:CreateBearerToken	secret	It returns a token that proves an identity.
 signin:CreateOAuth2Token	secret	It returns a token that proves an identity.
 signin:CreateOAuth2TokenWithIAM	secret	It returns a token that proves an identity.
 signin:CreateOAuth2TokenWithTokenExchange	secret	It returns a token that proves an identity.
+signin:PutResourcePermissionStatement	permissions	It sets who may use a resource.
+snowball:GetJobManifest	secret	It returns a signed link to the file that unlocks a device with its code.
+snowball:GetJobUnlockCode	secret	It returns a code that unlocks a device.
+snowball:GetSoftwareUpdates	secret	It returns a signed link that works for whoever has it.
+sns:Subscribe	code	It can make messages run a function or send them elsewhere.
+ssm-contacts:PutContactPolicy	permissions	It sets who may use a resource.
+ssm-incidents:CreateResponsePlan	code	It can set a document that runs when an incident starts.
+ssm-incidents:StartIncident	code	It can run documents, which can hold scripts and commands.
+ssm-incidents:UpdateResponsePlan	code	It can set a document that runs when an incident starts.
+ssm:CreateActivation	secret	It returns a code that registers machines.
 ssm:CreateAssociation	code	It runs documents, which can hold scripts and commands.
 ssm:CreateAssociationBatch	code	It runs documents, which can hold scripts and commands.
+ssm:CreateDocument	code	It sets a document, which can hold scripts and commands.
 ssm:GetAccessToken	secret	It returns a token for just-in-time access to machines.
 ssm:GetParameter	secret	It can return the values of secret parameters.
 ssm:GetParameterHistory	secret	It can return the values of secret parameters.
 ssm:GetParameters	secret	It can return the values of secret parameters.
 ssm:GetParametersByPath	secret	It can return the values of secret parameters.
+ssm:RegisterTargetWithMaintenanceWindow	code	It sets the machines that scheduled commands run on.
 ssm:RegisterTaskWithMaintenanceWindow	code	It runs documents, which can hold scripts and commands.
 ssm:ResumeSession	code	It opens a shell or a tunnel to a machine.
+ssm:ResumeSession	secret	It returns a token that opens a session on a machine.
+ssm:SendAutomationSignal	code	It can let a document run its next steps.
 ssm:SendCommand	code	It runs commands on machines.
 ssm:StartAssociationsOnce	code	It runs documents, which can hold scripts and commands.
 ssm:StartAutomationExecution	code	It runs documents, which can hold scripts and commands.
 ssm:StartChangeRequestExecution	code	It runs documents, which can hold scripts and commands.
 ssm:StartSession	code	It opens a shell or a tunnel to a machine.
+ssm:StartSession	secret	It returns a token that opens a session on a machine.
 ssm:UpdateAssociation	code	It runs documents, which can hold scripts and commands.
+ssm:UpdateDocument	code	It sets a document, which can hold scripts and commands.
+ssm:UpdateDocumentDefaultVersion	code	It sets which version of a document runs.
 ssm:UpdateMaintenanceWindowTask	code	It runs documents, which can hold scripts and commands.
 states:CreateStateMachine	code	It sets the steps of a workflow.
 states:RedriveExecution	code	It runs a workflow, whose steps can run code.
@@ -211,6 +912,10 @@ states:StartExecution	code	It runs a workflow, whose steps can run code.
 states:StartSyncExecution	code	It runs a workflow, whose steps can run code.
 states:TestState	code	It runs a workflow, whose steps can run code.
 states:UpdateStateMachine	code	It sets the steps of a workflow.
+storagegateway:DescribeChapCredentials	secret	It returns the passwords of storage volumes.
+storagegateway:SetLocalConsolePassword	permissions	It sets a password that a user can log in with.
+storagegateway:SetSMBGuestPassword	permissions	It sets a password that a user can log in with.
+storagegateway:UpdateChapCredentials	permissions	It sets a password that a user can log in with.
 sts:AssumeRole	secret	It returns credentials for a role or an account.
 sts:AssumeRoleWithSAML	secret	It returns credentials for a role or an account.
 sts:AssumeRoleWithWebIdentity	secret	It returns credentials for a role or an account.
@@ -220,8 +925,59 @@ sts:GetFederationToken	secret	It returns credentials for a role or an account.
 sts:GetScopedCredentials	secret	It returns credentials for a role or an account.
 sts:GetSessionToken	secret	It returns credentials for a role or an account.
 sts:GetWebIdentityToken	secret	It returns a token that proves an identity.
+sts:IssueWorkloadIdentityContext	secret	It can return a token that proves an identity.
+support:GetAttachmentDownloadLink	secret	It returns a signed link that works for whoever has it.
 synthetics:CreateCanary	code	It sets or runs a scripted browser check.
 synthetics:StartCanary	code	It sets or runs a scripted browser check.
 synthetics:StartCanaryDryRun	code	It sets or runs a scripted browser check.
 synthetics:UpdateCanary	code	It sets or runs a scripted browser check.
+tax:GetTaxRegistrationDocument	secret	It can return a signed link that works for whoever has it.
+thinclient:CreateEnvironment	secret	It returns a code that registers devices.
+thinclient:GetEnvironment	secret	It returns a code that registers devices.
+thinclient:ListEnvironments	secret	It returns codes that register devices.
+thinclient:UpdateEnvironment	secret	It returns a code that registers devices.
+transcribe:GetMedicalTranscriptionJob	secret	It can return a signed link that works for whoever has it.
+transcribe:GetMedicalVocabulary	secret	It returns a signed link that works for whoever has it.
+transcribe:GetTranscriptionJob	secret	It can return a signed link that works for whoever has it.
+transcribe:GetVocabulary	secret	It returns a signed link that works for whoever has it.
+transcribe:GetVocabularyFilter	secret	It returns a signed link that works for whoever has it.
+transfer:ImportSshPublicKey	permissions	It adds a key that can log in as a user.
+translate:GetParallelData	secret	It returns a signed link that works for whoever has it.
+translate:GetTerminology	secret	It returns a signed link that works for whoever has it.
+translate:ImportTerminology	secret	It can return a signed link that works for whoever has it.
+verifiedpermissions:CreateIdentitySource	permissions	It changes who an application lets in.
+verifiedpermissions:CreatePolicy	permissions	It changes who an application lets in.
+verifiedpermissions:CreatePolicyTemplate	permissions	It changes who an application lets in.
+verifiedpermissions:UpdateIdentitySource	permissions	It changes who an application lets in.
+verifiedpermissions:UpdatePolicy	permissions	It changes who an application lets in.
+verifiedpermissions:UpdatePolicyTemplate	permissions	It changes who an application lets in.
+voice-chime:PutVoiceConnectorTerminationCredentials	permissions	It sets the passwords that can place calls.
+vpc-lattice:PutResourcePolicy	permissions	It sets who may use a resource.
+wafv2:CreateAPIKey	secret	It returns an API key.
+wafv2:GenerateMobileSdkReleaseUrl	secret	It returns a signed link that works for whoever has it.
 wafv2:GetDecryptedAPIKey	secret	It returns an API key.
+wafv2:ListAPIKeys	secret	It returns an API key.
+wisdom:GetContent	secret	It returns a signed link that works for whoever has it.
+wisdom:StartContentUpload	secret	It returns a signed link that works for whoever has it.
+workdocs:ActivateUser	permissions	It lets a user log in.
+workdocs:AddResourcePermissions	permissions	It shares documents with other people.
+workdocs:CreateUser	permissions	It creates users who can log in.
+workdocs:GetDocumentVersion	secret	It can return a signed link that works for whoever has it.
+workdocs:InitiateDocumentVersionUpload	secret	It returns a signed link that works for whoever has it.
+workmail:AssociateDelegateToResource	permissions	It lets someone act for a shared mailbox.
+workmail:AssociateMemberToGroup	permissions	It gives a user what a group may do.
+workmail:AssumeImpersonationRole	secret	It returns a token that acts as other users of the mail service.
+workmail:CreateImpersonationRole	permissions	It lets an application act as other users of the mail service.
+workmail:CreateUser	permissions	It creates users who can log in.
+workmail:PutAccessControlRule	permissions	It sets who can reach mailboxes, and how.
+workmail:PutMailboxPermissions	permissions	It lets someone use the mailbox of another user.
+workmail:RegisterToWorkMail	permissions	It gives a user or a group a mailbox.
+workmail:ResetPassword	permissions	It sets a password that a user can log in with.
+workmail:UpdateImpersonationRole	permissions	It lets an application act as other users of the mail service.
+workspaces-instances:CreateWorkspaceInstance	code	It starts machines, which run their start-up scripts.
+workspaces-web:CreateIdentityProvider	permissions	It lets the users of another login provider in.
+workspaces-web:UpdateIdentityProvider	permissions	It lets the users of another login provider in.
+workspaces:AuthorizeIpRules	permissions	It opens desktops to more of the network.
+workspaces:ModifySamlProperties	permissions	It can let the users of another login provider in.
+workspaces:ModifyWorkspaceAccessProperties	permissions	It sets which devices can reach desktops.
+xray:PutResourcePolicy	permissions	It sets who may use a resource.

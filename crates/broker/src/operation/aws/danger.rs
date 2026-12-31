@@ -6,7 +6,9 @@ use serde::Serialize;
 use warden_broker_proto::aws::catalog::{self, Action};
 
 /// `service:Operation`, group and reason on each line, sorted. The service is the endpoint
-/// prefix. A test checks every line.
+/// prefix, and the group is `permissions`, `secret` or `code`. A test checks every line. Another
+/// one fails for an operation whose name looks like it returns a credential, unless it is here or
+/// in `danger-waived.tsv`.
 pub(super) const LIST: &str = include_str!("danger.tsv");
 
 static CURATED: LazyLock<Vec<(&str, Warning)>> =
@@ -59,22 +61,23 @@ pub(super) fn of(prefix: &str, operation: &str, whole: bool) -> Vec<Warning> {
     let actions = || entries.iter().flat_map(|entry| entry.actions);
     let is_known = !entries.is_empty() && entries.iter().all(|entry| !entry.actions.is_empty());
     let deletes = deletes(operation);
-    let writes = !is_known || deletes || actions().any(|action| action.write);
+    let writes = !is_known || deletes || changes(operation) || actions().any(|action| action.write);
     let of_access = service.is_some_and(|service| decides_access(service.iam));
 
-    let mut found = Vec::new();
+    let name = format!("{prefix}:{operation}");
+    let listed = CURATED.iter().filter(|(listed, _)| *listed == name);
+    let mut found: Vec<Warning> = listed.map(|(_, warning)| *warning).collect();
+    // The list has a reason for it, so it says more than the actions do.
+    let is_listed = found.iter().any(|w| w.group == Group::Permissions);
+    if !is_listed && ((writes && of_access) || actions().any(gives_access)) {
+        found.push(Group::Permissions.into());
+    }
     if whole {
         found.push(Group::WholeRole.into());
-    }
-    if (writes && of_access) || actions().any(gives_access) {
-        found.push(Group::Permissions.into());
     }
     if writes {
         found.push(Group::Change { deletes }.into());
     }
-    let name = format!("{prefix}:{operation}");
-    let listed = CURATED.iter().filter(|(listed, _)| *listed == name);
-    found.extend(listed.map(|(_, warning)| *warning));
     if found.is_empty() {
         found.push(Group::Read.into());
     }
@@ -95,17 +98,59 @@ fn decides_access(iam: &str) -> bool {
     matches!(iam, "iam" | "sts" | "sso" | "organizations")
 }
 
+/// Whether the name `operation` says that it changes or runs something. AWS marks some of these as
+/// reads.
+pub(super) fn changes(operation: &str) -> bool {
+    let verbs = [
+        "Accept",
+        "Add",
+        "Apply",
+        "Associate",
+        "Attach",
+        "Cancel",
+        "Create",
+        "Delete",
+        "Deregister",
+        "Detach",
+        "Disable",
+        "Disassociate",
+        "Enable",
+        "Execute",
+        "Grant",
+        "Import",
+        "Invoke",
+        "Modify",
+        "Publish",
+        "Put",
+        "Reboot",
+        "Register",
+        "Reject",
+        "Remove",
+        "Reset",
+        "Restore",
+        "Revoke",
+        "Rotate",
+        "Run",
+        "Send",
+        "Set",
+        "Start",
+        "Stop",
+        "Terminate",
+        "Update",
+    ];
+    verbs.iter().any(|verb| operation.starts_with(verb))
+}
+
 /// Whether `operation`, a name or a method and path, says that it deletes.
 fn deletes(operation: &str) -> bool {
-    let starts = [
-        "Delete",
-        "Terminate",
-        "Remove",
-        "Deregister",
-        "Purge",
-        "DELETE ",
-    ];
-    starts.iter().any(|start| operation.starts_with(start))
+    let name = ["Batch", "Admin"]
+        .iter()
+        .find_map(|before| operation.strip_prefix(before))
+        .unwrap_or(operation);
+    let verbs = ["Delete", "Terminate", "Remove", "Deregister", "Purge"];
+    verbs.iter().any(|verb| name.starts_with(verb))
+        || operation.starts_with("DELETE ")
+        || (operation.starts_with("Schedule") && operation.ends_with("Deletion"))
 }
 
 /// The operation of a line of the list, and its warning.
@@ -113,6 +158,7 @@ pub(super) fn line(text: &'static str) -> Option<(&'static str, Warning)> {
     let (name, rest) = text.split_once('\t')?;
     let (group, reason) = rest.split_once('\t')?;
     let group = match group {
+        "permissions" => Group::Permissions,
         "secret" => Group::Secret,
         "code" => Group::Code,
         _ => return None,

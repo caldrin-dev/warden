@@ -6,7 +6,7 @@ use super::super::danger::{self, Group};
 use super::super::{Whole, narrowed, policy};
 use super::{Call, FORM, actions, call, cbor, ec2, target_with};
 
-fn groups(prefix: &str, operation: &str) -> Vec<Group> {
+pub(super) fn groups(prefix: &str, operation: &str) -> Vec<Group> {
     let found = danger::of(prefix, operation, false);
     found.iter().map(|warning| warning.group).collect()
 }
@@ -139,6 +139,9 @@ fn whatever_gives_access_is_permissions() {
     for (prefix, operation) in [
         // Only `iam:PassRole` among its actions says so.
         ("glue", "CreateCrawler"),
+        // Only a write of `iam` or `organizations` among its actions says so.
+        ("account", "PutAccountName"),
+        ("api.detective", "EnableOrganizationAdminAccount"),
         // AWS marks these as writes only, or does not say.
         ("organizations", "CreateAccount"),
         ("sts", "AssumeRoleWithSAML"),
@@ -148,18 +151,6 @@ fn whatever_gives_access_is_permissions() {
         assert!(groups.contains(&Group::Permissions), "{prefix}:{operation}");
     }
     assert_eq!(groups("iam", "ListRoles"), [Group::Read]);
-}
-
-#[test]
-fn terminate_instances_is_a_deleting_change() {
-    let deletes = [Group::Change { deletes: true }];
-    assert_eq!(groups("ec2", "TerminateInstances"), deletes);
-    assert_eq!(groups("lambda", "DELETE /2015-03-31/unlisted"), deletes);
-}
-
-#[test]
-fn describe_instances_is_read_only() {
-    assert_eq!(groups("ec2", "DescribeInstances"), [Group::Read]);
 }
 
 #[test]
@@ -173,15 +164,4 @@ fn an_operation_in_two_groups_has_both() {
         groups("ec2", "RunInstances"),
         [Group::Permissions, Group::Code, change]
     );
-}
-
-#[test]
-fn every_line_of_the_curated_list_names_a_catalog_operation() {
-    for text in danger::LIST.lines() {
-        let (operation, _) = danger::line(text).unwrap_or_else(|| panic!("{text}"));
-        let (prefix, name) = operation.split_once(':').unwrap();
-        let service = catalog::service(prefix).unwrap_or_else(|| panic!("{text}"));
-        assert!(!catalog::operations(service, name).is_empty(), "{text}");
-    }
-    assert!(danger::LIST.lines().is_sorted_by(|a, b| a < b));
 }

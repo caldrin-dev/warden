@@ -7,7 +7,7 @@ use warden_broker_proto::aws::catalog::{self, Service};
 use super::super::Whole;
 use super::{Call, FORM, JSON, actions, call, operation, target_in};
 
-const CATALOG: &str = include_str!("../../../../../proto/src/aws/catalog.tsv");
+pub(super) const CATALOG: &str = include_str!("../../../../../proto/src/aws/catalog.tsv");
 
 /// The calls of the operation `name` of `service`, which has these `routes`. Each comes with its
 /// route, if it has one.

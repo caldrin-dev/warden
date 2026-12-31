@@ -321,3 +321,6 @@ pub(super) async fn send(
         Some((_, Provider::Aws { .. })) | None => Sent::Never(None),
     }
 }
+
+#[cfg(test)]
+mod tests;

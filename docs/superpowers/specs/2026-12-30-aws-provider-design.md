@@ -468,14 +468,16 @@ curated list, in this order:
 | Group | From | Warning |
 |---|---|---|
 | Sent with the whole role | the three kinds above | Red, the strongest: AWS limits this call only by the role |
-| Permissions and credentials | `IsPermissionManagement`, and every operation of `iam`, `sts`, `sso`, `organizations` that writes | Red: it can create access that lives outside warden |
+| Permissions and credentials | `IsPermissionManagement`, `iam:PassRole`, every operation of `iam`, `sts`, `sso`, `organizations` that writes, and curated: grants of access that AWS marks only as writes, such as `eks:AssociateAccessPolicy` | Red: it can create access that lives outside warden |
 | Returns a secret | curated: reading a secret or parameter, decrypting, creating a key pair or access key, registry and repository tokens, `sts:AssumeRole*` | Red: the session receives it |
 | Runs code | curated: `ssm:SendCommand`, Lambda code and invocation, starting instances or tasks, CodeBuild | Red: it can run anything the target machine or function may do |
-| Changes | `IsWrite` | Marked as a change. Red when the operation deletes |
+| Changes | `IsWrite`, or a name that starts with a verb that changes or runs something, such as `Create` or `Execute` | Marked as a change. Red when the operation deletes |
 | Reads | the rest | Marked Read-only. Object and log reads say that they return data |
 
 The curated list is one file with its reason per line. A call in two groups shows
-both warnings.
+both warnings. A test fails for an operation whose name looks like it returns a
+credential and that is neither in the list nor in a second file, which says why it
+returns none. So a new catalog cannot add one unseen.
 
 ### Answers
 

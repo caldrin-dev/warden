@@ -13,6 +13,8 @@ use crate::operation::permission::{Action, Permission};
 use crate::policy::AwsTarget;
 use crate::testkit::github_app::RSA2048_PKCS8;
 
+mod approval;
+mod curated;
 mod misread;
 mod narrowing;
 mod whole_catalog;
@@ -705,11 +707,11 @@ fn no_permission_for_aws_can_be_asked_for_ahead() {
     let describe = serde_json::json!({
         "aws": {"service": "ec2", "operation": "DescribeInstances"}
     });
-    for action in [
-        describe,
-        serde_json::json!({"aws": "x"}),
-        serde_json::json!({"nomad": "list_jobs"}),
-    ] {
-        assert!(wanted(action).is_err());
+    assert!(wanted(serde_json::json!({"nomad": "list_jobs"})).is_err());
+    for action in [describe, serde_json::json!({"aws": "x"})] {
+        assert_eq!(
+            wanted(action).err(),
+            Some("warden takes no permission for calls to AWS yet")
+        );
     }
 }

@@ -128,6 +128,30 @@ pub struct Classification {
     pub danger: Vec<Warning>,
 }
 
+/// All that an approval of a call is bound to, besides its bytes.
+#[derive(Clone, Copy, Serialize)]
+struct Approved<'a> {
+    provider: &'a Provider,
+    /// The whole ARN: the provider has only the name.
+    role: &'a str,
+    signed_for: &'a str,
+    permission: &'a Permission,
+    /// Why the call has the whole role, if it does.
+    whole: Option<Whole>,
+    actions: &'a [&'static str],
+    effects: &'a str,
+    danger: &'a [Warning],
+    /// Of the API, if the call says one.
+    version: Option<&'a str>,
+}
+
+impl Approved<'_> {
+    fn authority(&self) -> Option<Digest> {
+        let does = serde_json::to_string(self).ok()?;
+        digest(&format!("aws-v1/{does}")).ok()
+    }
+}
+
 /// What [`classify`] reads of a target.
 #[derive(Clone, Copy)]
 struct Limits<'a> {
@@ -206,18 +230,21 @@ fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, St
     let effects = effects(&narrowing, target.role);
     let (whole, actions) = match &narrowing {
         Narrowing::Actions(narrowed) => (None, narrowed.actions()),
-        Narrowing::WholeRole(why) => (Some(why), [].as_slice()),
+        Narrowing::WholeRole(why) => (Some(*why), [].as_slice()),
     };
-    let role = target.role.as_str();
-    let signed_for = service.signing_name;
-    let does = serde_json::to_string(&(
-        (&provider, role, signed_for, &permission),
-        (whole, actions, &effects, &danger),
-        found.version,
-    ))
-    .map_err(|_| invalid())?;
+    let approved = Approved {
+        provider: &provider,
+        role: target.role.as_str(),
+        signed_for: service.signing_name,
+        permission: &permission,
+        whole,
+        actions,
+        effects: &effects,
+        danger: &danger,
+        version: found.version.as_deref(),
+    };
     Ok(Classification {
-        authority: digest(&format!("aws-v1/{does}")).map_err(|_| invalid())?,
+        authority: approved.authority().ok_or_else(invalid)?,
         output: digest(&format!("aws-response-v1/{DISCLOSURE}")).map_err(|_| invalid())?,
         provider,
         permission,
