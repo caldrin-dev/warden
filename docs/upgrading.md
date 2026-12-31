@@ -17,7 +17,7 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## Upgrading from 0.45.0
 
-**The next release needs the migrations [0027](postgres.md#migration-0027) and [0028](postgres.md#migration-0028),
+**0.46.0 needs the migrations [0027](postgres.md#migration-0027) and [0028](postgres.md#migration-0028),
 applied while the broker is stopped.** Without them the new broker does not start, and says so. They delete nothing, and
 change the state version from 17 to 19. **0.45.0 and earlier then refuse the database**, so the way back is the backup
 that you make in step 1. From 0.37.0 to 0.44.0, follow the steps for your version below first, then these. Or do it in
@@ -81,7 +81,7 @@ and read 0.45.0 for 0.36.0 there. In its step 2, the restored database prints `1
 backup**, as that section says. Downgrade the CLIs first if they speak launch protocol 3. If you came from 0.44.0 or
 earlier in the same stop, follow the way back in the steps for that version instead.
 
-### Launches across 0.45.0 and the next release
+### Launches across 0.45.0 and 0.46.0
 
 The new broker serves `warden launch` of 0.45.0 as before: the calls for Nomad, Tailscale and Cloudflare are written and
 hashed as they were. `warden launch` of the new release needs a broker of the new release: with an older one it stops at
@@ -225,9 +225,9 @@ pull it, or with systemd [install the new binary](deployment-systemd.md#9-upgrad
 one without moving the link. Get the migrations at the new release tag, before you stop anything:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.45.0/crates/broker/postgres/0022_launcher_rules.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.45.0/crates/broker/postgres/0023_cloudflare_tokens.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.45.0/crates/broker/postgres/0024_cloudflare_catalog.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.46.0/crates/broker/postgres/0022_launcher_rules.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.46.0/crates/broker/postgres/0023_cloudflare_tokens.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.46.0/crates/broker/postgres/0024_cloudflare_catalog.sql"
 ```
 
 **1. Stop the broker, check the log and back up**, as in steps 1 and 2 of [Upgrading from
@@ -303,10 +303,10 @@ and functions, `runtime` included. There, `broker_identity` must show `12|` inst
 0.39.0 for 0.36.0. [Verify the new image](verifying-releases.md) and pull it, or with systemd [install the
 new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Stop the
 broker and back up, as in steps 1 and 2 there. Review [the new launcher
-permissions](#upgrading-from-0400). Get the migration at the tag of 0.45.0, where it is the same file as in 0.40.0:
+permissions](#upgrading-from-0400). Get the migration at the tag of 0.46.0, where it is the same file as in 0.40.0:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.45.0/crates/broker/postgres/0021_launch_call_uses.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.46.0/crates/broker/postgres/0021_launch_call_uses.sql"
 ```
 
 Apply it, once, as the schema owner, with the grant that [the documents of 0.39.0

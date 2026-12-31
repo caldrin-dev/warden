@@ -1,6 +1,6 @@
 # Security assessment
 
-**2026-12-31, Cloudflare streaming.** A live agent launch credential is required.
+**2026-12-31, release 0.46.0, Cloudflare streaming.** A live agent launch credential is required.
 Only a bounded manifest enters approval. It binds the length, whole digest and
 ordered block digests to the destination and operation. The broker consumes the
 approval before sending any data and withholds an invalid block. This protects

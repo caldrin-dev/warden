@@ -629,8 +629,8 @@ original publisher when verifying those images.
 Verify it, and pin the digest you verified:
 
 ```sh
-gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.45.0 --owner caldrin-dev
-docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.45.0
+gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.46.0 --owner caldrin-dev
+docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.46.0
 ```
 
 The second command prints the digest.
@@ -673,7 +673,7 @@ name: warden
 
 services:
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.45.0@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.46.0@sha256:<digest>
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -1280,7 +1280,7 @@ at once, including database session limits and support for concurrent Connect in
 
 ### Upgrades
 
-The release after 0.45.0 needs the migrations 0027 and 0028, applied while the broker is stopped, and the broker
+0.46.0 needs the migrations 0027 and 0028, applied while the broker is stopped, and the broker
 upgraded before the CLIs: follow [Upgrading from 0.45.0](upgrading.md#upgrading-from-0450), which also has the way back.
 
 0.45.0 needs the migrations 0025 and 0026, applied while the broker is stopped: follow
@@ -1471,7 +1471,7 @@ services:
         ipv4_address: 172.31.251.10
 
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.45.0@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.46.0@sha256:<digest>
     restart: unless-stopped
     # warden's network is the sidecar's: no networks of its own, and the
     # listeners stay on their loopback defaults (127.0.0.1:8080, :8081,
