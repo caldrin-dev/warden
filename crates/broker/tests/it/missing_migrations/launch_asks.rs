@@ -90,7 +90,7 @@ async fn waiting_requests_of_version_16_do_not_break_the_start() {
     let waiting = waiting.await.unwrap().request;
     let pool = broker.operator();
     sqlx::raw_sql(UNDO_LAUNCH_ASKS).execute(pool).await.unwrap();
-    super::apply_last(pool).await;
+    super::upgrade_from(pool, LAUNCH_ASKS).await;
 
     let broker = broker.restart().await;
     let ended: (String, String) =
