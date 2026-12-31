@@ -35,6 +35,7 @@ mod upload;
 pub(in crate::api) use upload::stream_upload;
 mod workflow;
 use bytes::Bytes;
+pub(crate) use bytes::Shown;
 pub(super) use current::{current, current_at};
 use provider::Policy;
 pub(super) use provider::tailnet_name;
@@ -99,6 +100,10 @@ impl Launch {
     #[cfg(test)]
     pub(super) fn fixture(op: &Operation, agent: AgentName, goal: Goal, device: bool) -> Self {
         let scope = op.scope();
+        let origin = match scope.provider {
+            Some(Provider::Aws { .. }) => warden_broker_proto::aws::ORIGIN,
+            _ => "https://cluster.example:4646",
+        };
         Self {
             agent,
             fingerprint: if device {
@@ -112,7 +117,7 @@ impl Launch {
             repository: scope.repository.clone(),
             target: scope.on_target().unwrap().0.clone(),
             goal,
-            origin: "https://cluster.example:4646".to_owned(),
+            origin: origin.to_owned(),
             revision: 0,
             protocol: 2,
             has_credential: false,
@@ -232,10 +237,9 @@ async fn propose(
     let request = bytes.request(&mut headers);
     let (mut policy, place) = Policy::proposed(state, &launch, request).await?;
     let issued = state.clock.usable_now().ok_or_else(unavailable)?;
-    let line = bytes.line();
-    let mut details = bytes.details();
+    let mut shown = Shown::of(request, &policy.permission.action);
     let workflow = deploy
-        .map(|d| Workflow::new(d, request, &launch, &mut policy, &mut details))
+        .map(|d| Workflow::new(d, request, &launch, &mut policy, &mut shown.details))
         .transpose()?;
     let reviews = &state.requests.reviews;
     let parent = reviews.workflow(caller.agent(), &generation, issued);
@@ -248,7 +252,7 @@ async fn propose(
         _ => launch.times(state, issued, lease),
     };
     let capacity = reviews
-        .reserve(caller.agent(), issued, line.len() + details.len())
+        .reserve(caller.agent(), issued, shown.size())
         .map_err(no_room)?;
     // Before the backend is read. A step of an approved deployment asks nobody.
     let admission = match &step {
@@ -315,8 +319,9 @@ async fn propose(
         job: policy.job,
         effects: policy.effects,
         disclosure: policy.disclosure,
-        line,
-        details,
+        line: shown.line,
+        details: shown.details,
+        sent: shown.sent,
     };
     let operation_b64 = review.encoded.clone();
     let status = match admission {

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 use warden_broker_proto::operation::{OperationAccess, Provider, Transport};
 use warden_broker_proto::{Access, CreateRequest};
@@ -21,7 +22,7 @@ use crate::requests::{ActiveOperations, OperationState};
 const UNKNOWN: &str = "Unknown to warden: can run code, keep access or replace the broker.";
 
 /// The pages that list calls, each with one that stores `kept`.
-fn lists(kept: &OperationAccess) -> [(&'static str, String); 3] {
+pub(super) fn lists(kept: &OperationAccess) -> [(&'static str, String); 3] {
     let hosts = LinkHosts::default();
     let calls = ActiveOperations {
         readable: vec![active(11, kept.clone(), "why", OperationState::Ready)],
@@ -106,9 +107,12 @@ pub(super) fn assert_all_say_the_same(line: &str, shown: &Shown) {
     let action = &permission.action;
     let words = action.words();
     let (said, job) = action.does(kept.job.as_deref());
-    assert_eq!(job, kept.job.as_deref(), "{line}");
+    assert_eq!(job.as_deref(), kept.job.as_deref(), "{line}");
+    let warnings = action.warnings(&action.place(&kept.provider));
     let (first, rest) = said.split_at(1);
-    let named = job.map_or_else(String::new, |job| format!(" <bdi>{job}</bdi>"));
+    let named = job
+        .as_ref()
+        .map_or_else(String::new, |job| format!(" <bdi>{job}</bdi>"));
     let does = format!("<span>{}{rest}{named}</span>", first.to_uppercase());
     for (name, page) in pages {
         assert_eq!(page.matches(&does).count(), 1, "{line} {name}: {page}");
@@ -123,17 +127,21 @@ pub(super) fn assert_all_say_the_same(line: &str, shown: &Shown) {
     for (name, page) in pages.iter().map(|(name, page)| (*name, page)).chain(rule) {
         assert_eq!(
             page.contains("Read-only"),
-            action.danger().is_none(),
+            warnings.is_empty(),
             "{line} {name}: {page}"
         );
         // History has the same words, and no red as nothing can be decided there.
-        let red = action.danger().is_some() && name != "history";
+        let red = !warnings.is_empty() && name != "history";
         assert_eq!(
             page.contains(r#"class="danger-note""#),
             red,
             "{line} {name}"
         );
-        for said in [action.danger(), action.note()].into_iter().flatten() {
+        for said in warnings
+            .iter()
+            .map(|w| w.text.as_ref())
+            .chain(action.note())
+        {
             assert!(page.contains(said), "{line} {name}: {page}");
         }
     }
@@ -213,10 +221,11 @@ fn a_registration_names_its_job_wherever_it_is_listed() {
         }
         // A request that was stored without the name.
         kept.job = None;
-        let danger = Action::of(&kept).danger().expect("a warning");
+        let action = Action::of(&kept);
+        let danger = action.warnings(&action.place(&kept.provider)).remove(0);
         for (name, page) in lists(&kept) {
             assert!(!page.contains(does), "{line} {name}: {page}");
-            assert!(page.contains(danger), "{line} {name}: {page}");
+            assert!(page.contains(&*danger.text), "{line} {name}: {page}");
         }
     }
 }
@@ -306,6 +315,44 @@ fn a_stored_action_that_cannot_be_read_is_unknown() {
             assert!(!page.contains("Read-only"), "{damaged:?} {name}: {page}");
         }
         assert!(summary(&kept).contains("to send a call that warden does not know: GET /v1/jobs"));
+    }
+}
+
+/// An action says what a call of its own provider does, and nothing of a call to another one.
+#[test]
+fn a_stored_action_of_another_provider_has_the_strongest_warning() {
+    let id = || "123".to_owned();
+    let cloudflare = Action::Cloudflare {
+        method: "GET".to_owned(),
+        path: "/zones".to_owned(),
+        account: id(),
+        group: "Zone Read".to_owned(),
+    };
+    let nomad = json!({"nomad": "list_jobs"});
+    let tailscale = json!({"tailscale": "list_devices"});
+    let of_nomad = stored(&READ).provider;
+    let of_tailscale = Provider::Tailscale {
+        tailnet: "tailnet-01".to_owned(),
+    };
+    let of_cloudflare = Provider::Cloudflare { account: id() };
+    let unknown = "Unknown to warden: sent with all that warden can give in this tailnet";
+    let any = "The client receives the response, including any secrets.";
+    for (provider, others, warning) in [
+        (of_nomad, [&cloudflare.stored(), &tailscale], UNKNOWN),
+        (of_tailscale, [&cloudflare.stored(), &nomad], unknown),
+        (of_cloudflare, [&nomad, &tailscale], any),
+    ] {
+        for other in others {
+            // It is one that warden reads, so that only the provider is wrong.
+            assert!(Action::deserialize(other).is_ok(), "{other}");
+            let mut kept = stored(&READ);
+            kept.provider = provider.clone();
+            kept.action = other.clone();
+            for (name, page) in lists(&kept) {
+                assert!(page.contains(warning), "{other} {name}: {page}");
+                assert!(!page.contains("Read-only"), "{other} {name}: {page}");
+            }
+        }
     }
 }
 

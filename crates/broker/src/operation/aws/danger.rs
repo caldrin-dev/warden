@@ -3,7 +3,7 @@
 
 use std::sync::LazyLock;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use warden_broker_proto::aws::catalog::{self, Action};
 
 /// `service:Operation`, group and reason on each line, sorted. The service is the endpoint
@@ -19,10 +19,12 @@ const MARKED: &str = "Its answer has fields that AWS marks as sensitive.";
 static CURATED: LazyLock<Vec<(&str, Warning)>> =
     LazyLock::new(|| LIST.lines().filter_map(line).collect());
 
-/// What the owner is warned of, the worst first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+/// What the owner is warned of, the worst first. A saved rule holds these by their serialized names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Group {
+    /// AWS takes the call without a signature, so nothing of the target limits it.
+    Unsigned,
     /// AWS limits the call only by the role.
     WholeRole,
     /// It can create access that lives outside warden.
@@ -59,15 +61,16 @@ impl From<Group> for Warning {
 }
 
 /// Every group of `operation` of the service with the endpoint prefix `prefix`, in order. `whole`
-/// says that it is sent with the whole role. If the APIs of the prefix differ on the operation, it
-/// is as dangerous as all of them together.
+/// says that it is sent with the whole role, which means nothing for one that AWS takes without a
+/// signature. If the APIs of the prefix differ on the operation, it is as dangerous as all of them
+/// together.
 pub(super) fn of(prefix: &str, operation: &str, whole: bool) -> Vec<Warning> {
     let service = catalog::service(prefix);
     let entries = service.map_or(&[][..], |service| catalog::operations(service, operation));
     let actions = || entries.iter().flat_map(|entry| entry.actions);
     let is_known = !entries.is_empty() && entries.iter().all(|entry| !entry.actions.is_empty());
     let deletes = deletes(operation);
-    let writes = !is_known || deletes || changes(operation) || actions().any(|action| action.write);
+    let writes = !is_known || surely_changes(prefix, operation);
     let of_access = service.is_some_and(|service| decides_access(service.iam));
 
     let name = format!("{prefix}:{operation}");
@@ -85,7 +88,9 @@ pub(super) fn of(prefix: &str, operation: &str, whole: bool) -> Vec<Warning> {
             reason: Some(MARKED),
         });
     }
-    if whole {
+    if entries.iter().any(|entry| entry.unsigned) {
+        found.push(Group::Unsigned.into());
+    } else if whole {
         found.push(Group::WholeRole.into());
     }
     if writes {
@@ -96,6 +101,15 @@ pub(super) fn of(prefix: &str, operation: &str, whole: bool) -> Vec<Warning> {
     }
     found.sort_unstable();
     found
+}
+
+/// Whether the name or an action of `operation` says that it changes something. Any other can be in
+/// the group of changes only because warden cannot tell.
+pub(super) fn surely_changes(prefix: &str, operation: &str) -> bool {
+    let entries =
+        catalog::service(prefix).map_or(&[][..], |service| catalog::operations(service, operation));
+    let mut actions = entries.iter().flat_map(|entry| entry.actions);
+    deletes(operation) || changes(operation) || actions.any(|action| action.write)
 }
 
 /// Whether `action` can give someone access. AWS marks `iam:PassRole` only as a write.

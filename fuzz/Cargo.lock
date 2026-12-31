@@ -4352,6 +4352,7 @@ dependencies = [
  "maud",
  "memchr",
  "p256",
+ "percent-encoding",
  "quick-xml",
  "reqwest",
  "russh",

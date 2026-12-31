@@ -310,6 +310,11 @@ fn named(
     })
 }
 
+/// Whether the body is a form that warden reads.
+pub(super) fn is_form(request: Request<'_>) -> bool {
+    is_media(request, FORM) == Ok(true)
+}
+
 /// The media type in a content-type header, without its parameters.
 fn media_type(value: &str) -> &str {
     value.split(';').next().unwrap_or_default().trim()

@@ -205,7 +205,9 @@ pub(crate) const fn unchecked(reach: Reach) -> Option<&'static str> {
         }
         Reach::OfCredential => Some(OTHER_TAILNET),
         Reach::Unknown => Some("Warden cannot tell whether that limits it."),
-        Reach::Namespace | Reach::EveryRegion | Reach::Cluster | Reach::Tailnet => None,
+        Reach::Namespace | Reach::EveryRegion | Reach::Cluster | Reach::Role | Reach::Tailnet => {
+            None
+        }
     }
 }
 

@@ -75,6 +75,8 @@ pub struct Operation {
     /// AWS marks something in its answer as sensitive. An answer without the mark can
     /// still hold a secret.
     pub sensitive_output: bool,
+    /// AWS takes it without a signature, so no role limits it.
+    pub unsigned: bool,
 }
 
 impl Operation {
@@ -154,12 +156,20 @@ pub(super) fn parse(text: &'static str) -> Option<Vec<Service>> {
             ["", name, routes, actions, targets, markers] => {
                 let targets = list(targets, ' ', token)?;
                 let mut operation = operation(name, routes, actions, targets)?;
-                (operation.form, operation.sensitive_output) = match markers {
-                    "form" => (true, false),
-                    "form sensitive" => (true, true),
-                    "sensitive" => (false, true),
-                    _ => return None,
-                };
+                let markers: Vec<_> = markers.split(' ').collect();
+                for marker in &markers {
+                    let is_marked = match *marker {
+                        "form" => &mut operation.form,
+                        "sensitive" => &mut operation.sensitive_output,
+                        "unsigned" => &mut operation.unsigned,
+                        _ => return None,
+                    };
+                    *is_marked = true;
+                }
+                // Each at most once, as the generator writes them.
+                if !ascending(&markers, |marker| marker) {
+                    return None;
+                }
                 // Without routes, it goes without saying.
                 if operation.form && operation.routes.is_empty() {
                     return None;
@@ -260,6 +270,7 @@ fn operation(
         target_prefixes,
         form: false,
         sensitive_output: false,
+        unsigned: false,
     })
 }
 

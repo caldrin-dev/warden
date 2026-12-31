@@ -2,7 +2,7 @@
 //! names, which IAM actions its credential is narrowed to, and how dangerous it is. All of it comes
 //! from an untrusted request, so what cannot be told for sure is refused.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use warden_broker_proto::aws::catalog::{self, Service};
 use warden_broker_proto::aws::{DOMAIN, RoleArn};
 use warden_broker_proto::aws_policy::PolicyDocument;
@@ -16,10 +16,14 @@ use crate::upstream::aws::only;
 
 mod danger;
 mod routes;
+mod sent;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod wire;
+mod words;
 pub use danger::{Group, Warning};
+pub(crate) use sent::{Body, Excerpt, Sent};
+pub use words::{Call, Limit};
 
 /// The header in which the launcher says the region that the tool signed for. Like
 /// [`SCOPE_SERVICE`], it is only for [`classify`] and must never be forwarded.
@@ -83,7 +87,7 @@ impl std::fmt::Debug for Narrowed {
 }
 
 /// Why a call is sent with the whole role.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Whole {
     /// The catalog does not have the operation.
@@ -116,7 +120,8 @@ pub struct Classification {
     /// one for the whole role.
     pub authority: Digest,
     pub output: Digest,
-    /// What limits the credential, in words.
+    /// What the credential allows, in words. Empty for the whole role and for a call that needs no
+    /// credential, which a warning says.
     pub effects: String,
     /// What the session gets back.
     pub disclosure: &'static str,
@@ -220,14 +225,13 @@ fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, St
         role: target.role.name().to_owned(),
         region: region.to_owned(),
     };
+    let limit = Limit::from(&narrowing);
     let permission = Permission {
-        action: Action::Aws {
-            service: service.prefix.to_owned(),
-            operation: found.operation,
-        },
+        action: Action::Aws(Call::new(service.prefix, found.operation, limit, &danger)),
         resource: None,
     };
-    let effects = effects(&narrowing, target.role);
+    let at = permission.action.place(&provider);
+    let effects = permission.action.more(&at, None).unwrap_or_default();
     let (whole, actions) = match &narrowing {
         Narrowing::Actions(narrowed) => (None, narrowed.actions()),
         Narrowing::WholeRole(why) => (Some(*why), [].as_slice()),
@@ -324,10 +328,15 @@ fn header<'a>(request: Request<'a>, name: &str) -> Result<Option<&'a str>, Strin
         .ok_or_else(|| format!("the {name} header is too long or not printable"))
 }
 
-/// Refuse what would change how AWS reads the call, or who AWS takes the caller for.
+/// Refuse what would change how AWS reads the call, or who AWS takes the caller for, and what only
+/// warden has a meaning for.
 fn check_headers(request: Request<'_>) -> Result<(), String> {
     for (name, _) in request.headers {
         let name = name.as_str();
+        let is_of_warden = name
+            .strip_prefix("x-")
+            .unwrap_or(name)
+            .starts_with("warden-");
         if matches!(
             name,
             "x-amz-security-token"
@@ -337,7 +346,7 @@ fn check_headers(request: Request<'_>) -> Result<(), String> {
                 | "x-http-method-override"
                 | "x-method-override"
                 | "x-amz-s3session-token"
-        ) || (name.starts_with("x-warden-") && !matches!(name, SCOPE_REGION | SCOPE_SERVICE))
+        ) || (is_of_warden && !matches!(name, SCOPE_REGION | SCOPE_SERVICE))
         {
             return Err(format!("warden does not send the header {name} to AWS"));
         }
@@ -439,20 +448,6 @@ fn narrowed(actions: &[catalog::Action]) -> Result<Narrowing, String> {
     }
     let narrowed = Narrowed::new(actions.iter().map(|action| action.name).collect())?;
     Ok(narrowed.map_or(Narrowing::WholeRole(Whole::TooLarge), Narrowing::Actions))
-}
-
-fn effects(narrowing: &Narrowing, role: &RoleArn) -> String {
-    let role = role.name();
-    match narrowing {
-        Narrowing::Actions(narrowed) => format!(
-            "The credential of this call allows only {}, on anything the role {role} can reach.",
-            narrowed.actions.join(", ")
-        ),
-        Narrowing::WholeRole(why) => format!(
-            "AWS limits this call only by the role {role}: {}.",
-            why.reason()
-        ),
-    }
 }
 
 /// What the fuzz target checks of a call: its authority, and its session policy if it has one.

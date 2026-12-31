@@ -31,6 +31,8 @@ use axum::{
     http::{StatusCode, header::AUTHORIZATION, request::Parts},
     response::Response,
 };
+#[cfg(test)]
+pub(crate) use operation::Shown;
 pub(crate) use operation::Step;
 use operation::{deploy, execute, stream, upload};
 pub(crate) use reviews::{APP_COUNT, AppCall, Review, Reviews};

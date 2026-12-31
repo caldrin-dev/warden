@@ -94,6 +94,47 @@ For any other failure, the check says which step it was and the status that AWS 
 to the login without a usable credential, or a refusal to say whose session it is. If the targets cannot be read, it
 names the item to correct, which can be another one with a key: the issuer's key is compared with those.
 
+## What you are told of a call
+
+This is what an approval page and a rule will say once `warden launch` can call AWS.
+
+**The page of a call** names the operation, such as `ec2:StopInstances`, the account, the role and the
+region, or "every region" for a global service such as IAM. It shows the request and the actions that the credential for the
+call allows. Above all that, it says what the call can do. Each line that applies is there, the worst first:
+
+| The call | What the page says |
+| --- | --- |
+| Needs no signature, such as `sts:AssumeRoleWithWebIdentity` or most sign-in calls of Cognito user pools | In red: AWS takes this call without a credential. Neither the role nor warden limits it, so the page names no allowed actions |
+| Is sent with the whole role | In red: AWS limits this call only by the role, and why |
+| Can give access | In red: what it gives, or that it can give access that lives outside warden and that warden cannot end |
+| Returns a secret | In red: what it returns, or that its answer has fields that AWS marks as sensitive |
+| Runs code | In red: what it runs |
+| Changes something | That it changes something in the account. In red if it deletes. If warden cannot tell, that it can change something |
+| Does none of these | That it reads data from the account and returns it to the session |
+
+- **The body is there to read, marked as the agent's.** A form is one line for each field, such as `UserName = nightly`, and
+  other text is as it was sent. Of a body that is compressed or no text, the page gives only the size. It shows the first
+  1,000 bytes and says when there are more. Headers that tools do not send with every call are above the body. Technical
+  details has all of the request.
+- **A read is never called harmless.** Which answers hold a secret comes from what AWS marks and from a list that is
+  written by hand. Neither is complete.
+- **A call is sent with the whole role** when warden does not know the operation, when AWS does not say which actions it
+  needs or these do not fit in a session policy, or when the target lists it in `whole_role`. Then only the role's own
+  permissions limit it.
+- **The allowed actions apply to anything that the role can reach.** The session policy names no instance or bucket. What the
+  call names is in its body or path, and an approval once is for exactly those bytes.
+- **A call that warden does not know** has the name that the tool sent. Without one, it has the method, the path and the
+  names of the query's fields, such as `PUT /bucket/?acl`.
+
+**A rule** covers one operation, in one region, with one target, and so one account and role. For a global service it covers
+the whole account. It covers every such call, whatever else the call says: on any instance, with any values. Where a service
+has several versions or generations of an operation, as EC2, IAM and API Gateway have, it covers all of them, and its page
+says so. A rule for a call that warden does not know covers that exact name only.
+
+A rule also holds what limits the credential, which is the exact list of actions or the reason for the whole role, and the
+kinds of warning that the call had. If one of these differs for a later call, for example because a new version of warden knows
+more about the operation or because you changed `whole_role`, the rule does not cover it and warden asks you.
+
 ## What CloudTrail shows
 
 | | A native controller's operation | Doctor |
