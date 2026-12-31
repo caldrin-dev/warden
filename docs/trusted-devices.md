@@ -112,8 +112,9 @@ URL restrictions. Removing a passkey rule leaves those GETs in place.
 Revoking a grant ends only that grant.
 To end all standing access, revoke the agent on the broker with
 `warden-server agent revoke build-agent` and remove its tailnet grant.
-Without the tailnet grant alone, the next call of a `warden launch` is refused too, but a stream that
-runs goes on and the launch stays open: [what ends a launch](threat-model.md#approval-binding).
+Without the tailnet grant alone, a `warden launch` can ask for and send nothing more, and cannot renew its
+lease: it lapses within 15 minutes and is then closed for good. Removing the grant does not cut a stream that
+is running: [what ends a launch](threat-model.md#approval-binding).
 To change the fixed GET list, revoke and enrol under a fresh name.
 Revocation cannot recall an issued GitHub token. SSH, commit signing,
 release signing and API writes still require their usual grants.

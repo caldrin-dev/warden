@@ -748,7 +748,8 @@ the answers are those of protocol 2, and so are the limits on them.
 - **`status` works also once the launch is over** or its policy is gone, to tell what became of a call of that launch. It
   still needs a usable clock, the agent enrolled with the same key, and the capability of a device.
 - **`close`, `cancel` and `abandon` need nothing but the credential**: they work also when the agent is revoked, the lease
-  is over or the broker's clock is unusable, and without the capability of a device. They only end access. As with
+  is over or the broker's clock is unusable, and without the capability of a device. They give no access, but the answer
+  of `abandon`, and of a `cancel` that is accepted, names what became of the call also where `status` is refused. As with
   protocol 2, `cancel` answers 403 for a call that is over already.
 
 A credential that is unknown or malformed answers 401. Otherwise a refusal is a 403, and 503 means that nothing was
