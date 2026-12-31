@@ -25,8 +25,25 @@ macro_rules! read {
     }};
 }
 
+fn r2_metadata(data: &[u8]) {
+    use warden_broker_proto::cloudflare::r2;
+    let Ok(value) = std::str::from_utf8(data) else {
+        return;
+    };
+    if r2::valid("HEAD", 200, value, 0) {
+        assert!(value.bytes().all(|b| b.is_ascii_digit()));
+        assert!(value.parse::<u64>().is_ok());
+    }
+    if r2::valid("GET", 206, value, 1) {
+        assert!(value.is_ascii());
+        assert!(!r2::valid("GET", 206, value, 0));
+        assert!(!r2::valid("GET", 416, value, 1));
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let data = data.strip_suffix(b"\n").unwrap_or(data);
+    r2_metadata(data);
     shown(data);
     host(data);
     call(data);

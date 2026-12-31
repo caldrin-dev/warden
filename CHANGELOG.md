@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Cloudflare R2 S3 clients under `warden launch` receive object length on HEAD
+  and byte range information on partial GET responses.
+
 ## [0.46.0] - 2026-12-31
 
 **Schedule a stopped upgrade, and upgrade the broker before the CLIs.** Stop the broker, back up the database, apply the

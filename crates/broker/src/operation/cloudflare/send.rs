@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use warden_broker_proto::{
     TargetName,
+    cloudflare::r2 as metadata,
     operation::{Operation, Request},
 };
 use zeroize::Zeroizing;
@@ -73,6 +74,14 @@ async fn prepare(
         super::r2::destination(request, &target.account)?
     } else {
         address(&target.origin, request.path_and_query.as_str()).ok()?
+    };
+    // The scripted HTTPS upstream serves both the control and object APIs.
+    #[cfg(feature = "testkit")]
+    let url = match request.path_and_query.as_str().strip_prefix("/r2-s3/") {
+        Some(path) if target.origin != super::ORIGIN => {
+            address(&target.origin, &format!("/{path}")).ok()?
+        }
+        _ => url,
     };
     let mut call = target.client.request(request.method.clone(), url);
     for &(name, value) in request.headers {
@@ -306,6 +315,11 @@ async fn dispatch(
     };
     read(
         response,
+        request
+            .path_and_query
+            .path()
+            .starts_with("/r2-s3/")
+            .then_some(request.method.as_str()),
         state.config.proxy.max_response_bytes,
         &child.value,
         &target.issuer,
@@ -316,6 +330,7 @@ async fn dispatch(
 
 async fn read(
     response: reqwest::Response,
+    r2_method: Option<&str>,
     limit: usize,
     child: &str,
     issuer: &str,
@@ -330,7 +345,11 @@ async fn read(
     };
     let status = response.status().as_u16();
     let mut headers = Vec::new();
-    for name in [CONTENT_TYPE, ETAG, RETRY_AFTER] {
+    let extra = r2_method.and_then(|method| metadata::field(method, status));
+    for name in [CONTENT_TYPE, ETAG, RETRY_AFTER]
+        .into_iter()
+        .chain(extra.map(http::HeaderName::from_static))
+    {
         let mut values = response.headers().get_all(&name).iter();
         let Some(value) = values.next() else { continue };
         if values.next().is_some() || repeats(value.as_bytes()) {
@@ -339,6 +358,13 @@ async fn read(
         headers.push((name.to_string(), value.to_str().ok()?.to_owned()));
     }
     let body = github_http::read_answer(response, limit).await.ok()?;
+    if let Some(method) = r2_method
+        && let Some(name) = extra
+        && let Some((_, value)) = headers.iter().find(|(key, _)| key == name)
+        && !metadata::valid(method, status, value, body.len())
+    {
+        return None;
+    }
     if repeats(&body) {
         return None;
     }

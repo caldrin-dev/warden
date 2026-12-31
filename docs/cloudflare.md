@@ -88,7 +88,10 @@ goes to the client. Review the actual target, payload and scope before approving
 * For [R2 S3](https://developers.cloudflare.com/r2/api/tokens/), the launcher supplies
   `AWS_ENDPOINT_URL_S3` and placeholders. Path-style object requests use the local
   `/r2-s3/<bucket>/<key>` prefix. The broker constructs the account's default-jurisdiction
-  endpoint and signs with bucket-scoped credentials. Keys with escaped path components,
+  endpoint and signs with bucket-scoped credentials. A successful HEAD can report
+  the full object length even above the response limit. A ranged GET preserves
+  `Content-Range`. Each returned body still has to fit within the response limit.
+  Keys with escaped path components,
   presigned requests and streaming signatures are outside this adapter.
 * The broker records an intent before issuance. The child expires after three minutes.
   Cloudflare can report a token as active before its data APIs accept it. The broker
