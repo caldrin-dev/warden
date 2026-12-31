@@ -8,6 +8,9 @@ use anyhow::Result;
 use sqlx::PgPool;
 use sqlx::postgres::PgConnectOptions;
 
+use super::migrations::{MIGRATIONS, Migration, STATE_VERSION};
+use super::standalone::RoleName;
+use super::standalone::prepare::{Prepared, prepare_with};
 use super::{Deployment, open_existing};
 
 static CHOSEN: Mutex<Option<PgConnectOptions>> = Mutex::new(None);
@@ -24,6 +27,22 @@ pub(super) fn chosen() -> Option<PgConnectOptions> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
+}
+
+/// `standalone prepare-database` by a later program: `sql` is its one migration more, to the
+/// version after this program's.
+///
+/// # Errors
+/// As [`prepare`](super::standalone::prepare::prepare).
+pub async fn prepare_with_next(role: &RoleName, sql: &'static str) -> Result<Prepared> {
+    let to = STATE_VERSION + 1;
+    let mut migrations = MIGRATIONS.to_vec();
+    migrations.push(Migration {
+        name: "the_next_migration.sql",
+        sql,
+        makes: Some(to),
+    });
+    prepare_with(role, &migrations, to).await
 }
 
 /// Initialize a database and write its deployment to `path`.

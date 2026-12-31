@@ -1,5 +1,6 @@
-//! `standalone prepare-database`: the one command that makes a database of this mode and sets
-//! the grants of the service's role, as the owner of the database, in one transaction.
+//! `standalone prepare-database`: the one command that makes a database of this mode, or
+//! updates one, and sets the grants of the service's role, as the owner of the database, in one
+//! transaction.
 
 use anyhow::{Context as _, Result, bail, ensure};
 use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
@@ -7,8 +8,10 @@ use warden_broker_proto::Id;
 
 use super::{Found, LAYOUT_VERSION, RoleName, found};
 use crate::requests::{Clock as _, SystemClock};
-use crate::store::migrations::{CATALOG, make_state};
-use crate::store::{Deployment, connection_options};
+use crate::store::migrations::{
+    CATALOG, MIGRATIONS, Migration, STATE_VERSION, make_state, use_schema,
+};
+use crate::store::{Deployment, claim_stopped, connection_options};
 
 const LAYOUT: &str = include_str!("../../../postgres/standalone/0001_layout.sql");
 
@@ -31,15 +34,28 @@ pub enum Prepared {
     Made,
     /// The database was made already. Its grants were set again.
     UpToDate,
+    /// An earlier program made it. It got what it lacked, and its grants were set again. Both
+    /// are the same where only the policy catalog was behind.
+    Migrated { from: i64, to: i64 },
 }
 
-/// Make the database of this mode if it is empty, and set the grants of `role`. All of it is
-/// one transaction.
+/// Make the database of this mode if it is empty, or update it if an earlier program made it,
+/// and set the grants of `role`. All of it is one transaction.
 ///
 /// # Errors
-/// The server or `role` does not meet what the mode needs, the database holds something else,
-/// or it cannot be changed. Then nothing was changed.
+/// The server or `role` does not meet what the mode needs, the database holds something else or
+/// was made by a later program, it needs an update while the service runs on it, or it cannot
+/// be changed. Then nothing was changed.
 pub async fn prepare(role: &RoleName) -> Result<Prepared> {
+    prepare_with(role, &MIGRATIONS, STATE_VERSION).await
+}
+
+/// [`prepare`] with the list of migrations and the version it leads to.
+pub(crate) async fn prepare_with(
+    role: &RoleName,
+    migrations: &[Migration],
+    to: i64,
+) -> Result<Prepared> {
     let mut conn = connection_options().await?.connect().await?;
     // Read committed, so that what follows the lock sees what an earlier run committed.
     let mut tx = conn
@@ -54,9 +70,17 @@ pub async fn prepare(role: &RoleName) -> Result<Prepared> {
         .await?;
     check_server(&mut tx).await?;
     check_role(&mut tx, role).await?;
-    let (deployment, prepared) = match found(&mut tx).await? {
-        Found::NotPrepared => (make(&mut tx).await?, Prepared::Made),
+    let (deployment, prepared) = match found(&mut tx, to).await? {
+        Found::NotPrepared => (make(&mut tx, migrations, to).await?, Prepared::Made),
         Found::Current(deployment) => (deployment, Prepared::UpToDate),
+        Found::Older(deployment) => {
+            let prepared = update(&mut tx, &deployment, migrations, to).await?;
+            (deployment, prepared)
+        }
+        Found::Newer => bail!(
+            "nothing was changed, as a later version of warden made this database: run this \
+             with that version, or with a newer one"
+        ),
         Found::Refused(why) => bail!(
             "nothing was changed, as the database cannot be prepared: {why}. Name an empty \
              database, which holds nothing else, with PGHOST and PGDATABASE"
@@ -167,13 +191,68 @@ async fn check_role(conn: &mut PgConnection, role: &RoleName) -> Result<()> {
     )
 }
 
+/// Give the database of `deployment`, which an earlier program made, what it lacks: the
+/// migrations up to the state version `to`, and the files of the policy catalog. No service may
+/// run on it meanwhile.
+async fn update(
+    conn: &mut PgConnection,
+    deployment: &Deployment,
+    migrations: &[Migration],
+    to: i64,
+) -> Result<Prepared> {
+    use_schema(&mut *conn, deployment).await?;
+    ensure!(
+        claim_stopped(&mut *conn).await?,
+        "nothing was changed, as the database needs an update and the service is running on \
+         it: stop it, then run this again"
+    );
+    // Read once the lease is held, so that no service and no migration by hand changes it.
+    let (from, catalog_files): (i64, i32) = sqlx::query_as(
+        "SELECT i.version, l.catalog FROM broker_identity i, warden_standalone.layout l",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    migrate(&mut *conn, migrations, from).await?;
+    let applied = usize::try_from(catalog_files)?;
+    for (number, file) in (1..).zip(CATALOG).skip(applied) {
+        sqlx::raw_sql(file)
+            .execute(&mut *conn)
+            .await
+            .with_context(|| format!("applying file {number} of the policy catalog"))?;
+    }
+    sqlx::query("UPDATE warden_standalone.layout SET catalog = $1")
+        .bind(CATALOG_COUNT)
+        .execute(&mut *conn)
+        .await?;
+    // A migration that does not bring the version it says is not one to commit.
+    ensure!(
+        found(conn, to).await? == Found::Current(deployment.clone()),
+        "nothing was changed, as the migrations did not bring the database to version {to}"
+    );
+    Ok(Prepared::Migrated { from, to })
+}
+
+/// Apply to the state schema, which is at version `from` and on the search path, each of
+/// `migrations` that makes a later one.
+async fn migrate(conn: &mut PgConnection, migrations: &[Migration], from: i64) -> Result<()> {
+    for migration in migrations {
+        if migration.makes.is_some_and(|version| version > from) {
+            sqlx::raw_sql(migration.sql)
+                .execute(&mut *conn)
+                .await
+                .with_context(|| format!("applying {}", migration.name))?;
+        }
+    }
+    Ok(())
+}
+
 /// The catalog's schema, the state schema of a new deployment, and the schema of this mode.
-async fn make(conn: &mut PgConnection) -> Result<Deployment> {
-    for migration in CATALOG {
-        sqlx::raw_sql(migration).execute(&mut *conn).await?;
+async fn make(conn: &mut PgConnection, migrations: &[Migration], to: i64) -> Result<Deployment> {
+    for file in CATALOG {
+        sqlx::raw_sql(file).execute(&mut *conn).await?;
     }
     let deployment = Deployment::standalone(Id::random());
-    make_state(&mut *conn, &deployment).await?;
+    make_state(&mut *conn, &deployment, migrations, to).await?;
     sqlx::raw_sql(LAYOUT).execute(&mut *conn).await?;
     sqlx::query("INSERT INTO warden_standalone.layout (version, catalog) VALUES ($1, $2)")
         .bind(LAYOUT_VERSION)
@@ -336,6 +415,37 @@ async fn check_audit_log(conn: &mut PgConnection, schema: &str, role: &RoleName)
 #[cfg(test)]
 mod tests {
     use super::GRANTS;
+
+    /// On a schema that has its row, as an update finds one. It is rolled back.
+    #[cfg(feature = "testkit")]
+    #[tokio::test]
+    async fn later_migrations_apply_to_a_schema_in_use_in_one_transaction() {
+        use sqlx::{ConnectOptions as _, Connection as _};
+        use warden_broker_proto::Id;
+
+        use super::migrate;
+        use crate::store::migrations::{MIGRATIONS, Migration, STATE_VERSION, make_state};
+        use crate::store::{Deployment, connection_options};
+
+        let from = STATE_VERSION - 2;
+        let earlier: Vec<Migration> = MIGRATIONS
+            .into_iter()
+            .filter(|migration| migration.makes.is_none_or(|version| version <= from))
+            .collect();
+        let mut conn = connection_options().await.unwrap().connect().await.unwrap();
+        let mut tx = conn.begin().await.unwrap();
+        let deployment = Deployment::standalone(Id::random());
+        make_state(&mut tx, &deployment, &earlier, from)
+            .await
+            .unwrap();
+        migrate(&mut tx, &MIGRATIONS, from).await.unwrap();
+        let version: i64 = sqlx::query_scalar("SELECT version FROM broker_identity")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(version, STATE_VERSION);
+        tx.rollback().await.unwrap();
+    }
 
     #[test]
     fn the_grants_are_those_of_the_document() {

@@ -54,6 +54,12 @@ pub enum Found {
     Refused(&'static str),
     /// A database of this mode and of this program's version.
     Current(Deployment),
+    /// A database of this mode that an earlier program made: [`prepare`](prepare::prepare)
+    /// updates it.
+    Older(Deployment),
+    /// A database of this mode that a later program made. Nothing opens it with this program,
+    /// so there is no deployment to give.
+    Newer,
 }
 
 /// Look at what is in the database, on a connection of its own that can change nothing and is
@@ -67,7 +73,7 @@ pub async fn look() -> Result<Found> {
     let mut tx = conn
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    let found = found(&mut tx).await?;
+    let found = found(&mut tx, STATE_VERSION).await?;
     tx.rollback().await?;
     conn.close().await?;
     Ok(found)
@@ -83,8 +89,8 @@ pub(crate) async fn is_standalone(conn: &mut PgConnection) -> Result<bool, sqlx:
     .await
 }
 
-/// [`look`], on `conn`.
-async fn found(conn: &mut PgConnection) -> Result<Found, sqlx::Error> {
+/// [`look`], on `conn`, for a program whose state version is `current`.
+async fn found(conn: &mut PgConnection, current: i64) -> Result<Found, sqlx::Error> {
     if !is_standalone(&mut *conn).await? {
         let is_used: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT FROM pg_catalog.pg_namespace \
@@ -121,9 +127,17 @@ async fn found(conn: &mut PgConnection) -> Result<Found, sqlx::Error> {
         sqlx::query_as("SELECT version, catalog FROM warden_standalone.layout")
             .fetch_all(&mut *conn)
             .await?;
-    if layouts != [(LAYOUT_VERSION, prepare::CATALOG_COUNT)] {
+    let [(layout, catalog_files)] = layouts[..] else {
+        return Ok(Found::Refused("it does not say what its layout is"));
+    };
+    // Before anything else is read: a later program may keep it another way.
+    if layout > LAYOUT_VERSION || catalog_files > prepare::CATALOG_COUNT {
+        return Ok(Found::Newer);
+    }
+    // The first file makes the catalog's schema, so a database of this mode has it.
+    if layout != LAYOUT_VERSION || catalog_files < 1 {
         return Ok(Found::Refused(
-            "its layout is not the one of this version of warden",
+            "its layout is not one that a version of warden made",
         ));
     }
     let in_use: Vec<String> = sqlx::query_scalar(
@@ -153,11 +167,17 @@ async fn found(conn: &mut PgConnection) -> Result<Found, sqlx::Error> {
     .fetch_all(conn)
     .await?;
     Ok(match identities.as_slice() {
-        [(STATE_VERSION, stored)] if stored == deployment.id().as_str() => {
-            Found::Current(deployment)
+        [(version, stored)] if stored == deployment.id().as_str() && *version >= 1 => {
+            if *version > current {
+                Found::Newer
+            } else if *version < current || catalog_files < prepare::CATALOG_COUNT {
+                Found::Older(deployment)
+            } else {
+                Found::Current(deployment)
+            }
         }
         _ => Found::Refused(
-            "the schema of its deployment holds another one, or another version of warden's",
+            "the schema of its deployment holds another one, or no version of warden's",
         ),
     })
 }
