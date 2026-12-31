@@ -36,7 +36,15 @@ advisory with no fixed release yet fails no check.
    workflow has pushed the image, before step 3. The agent then asks for the release grant:
    `warden request release caldrin-dev/warden vx.y.z --commit <sha> --goal "[release x.y.z] Release x.y.z: ..."`,
    with the merge commit on `main`. The owner approves it on the phone, which is the yes
-   for that version and commit. The agent then runs
+   for that version and commit. When a rule that the owner saved for
+   [the next releases](agent-usage.md#asking-for-releases-ahead) of the repository covers
+   the request, it is approved at once instead, the owner is notified, and that rule is the
+   yes. A rule covers only a commit on the default branch, a tag that is not in place yet,
+   and a tag and commit that this agent never had a release grant for. It gives one grant for
+   each release, so after a failed step the owner is asked as before. Beforehand,
+   `warden check release caldrin-dev/warden --next <n> --for <window>` says whether a rule
+   allows that many releases for all of that time. It cannot see a changed release setup,
+   with which the owner is asked. The agent then runs
    `warden release tag caldrin-dev/warden vx.y.z`, and the broker creates the signed
    annotated tag with its release key, which `docs/release-signers` lists for
    `warden-release`. A tag cannot be replaced afterwards, and step 3 refuses one
@@ -113,5 +121,6 @@ advisory with no fixed release yet fails no check.
    `TEMPLATE` in the tap's `scripts/formula.py`. A release that moves or adds a path there
    needs the tap changed before this step.
 
-An agent needs the maintainer's yes for that specific version and commit before it
-creates a tag or a release: [`AGENTS.md`](../AGENTS.md#releases) has the rule.
+An agent creates a tag or a release only if the maintainer asked for that release and
+said yes to it, by approving its grant or with a saved rule that covers it:
+[`AGENTS.md`](../AGENTS.md#releases) has the rule.

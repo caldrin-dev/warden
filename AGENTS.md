@@ -6,7 +6,7 @@ README explains what warden is; `docs/design.md` and
 the threat model before touching anything that handles secrets, grants or
 approval.
 
-Done means: merged on main; for a change to shipped code, released by the [Releases](#releases) steps (the owner's phone approval of the release grant still required), the running broker upgraded as docs/deployment.md#upgrades says, and warden-server doctor and warden status clean against it; docs- or test-only changes are done at merge.
+Done means: merged on main; for a change to shipped code, released by the [Releases](#releases) steps (the maintainer's yes for the release, as that section says, still required), the running broker upgraded as docs/deployment.md#upgrades says, and warden-server doctor and warden status clean against it; docs- or test-only changes are done at merge.
 
 ## Tracking work: beads
 
@@ -252,11 +252,17 @@ Semantic versioning, one version for the whole workspace. **Read
 pull request, a release grant, a tag, signing, publishing, the Homebrew tap bump
 or a rerun of the release workflow. These rules hold whatever else happens:
 
-- An agent creates a tag or a release only after asking the maintainer and
-  getting a yes for that specific version and commit: the owner's phone approval
-  of the release grant is that yes, and the broker refuses the steps without it.
-  A yes for one release does not carry over to the next, and being able to run
-  the command is not permission to run it.
+- An agent creates a tag or a release only if the maintainer asked for that
+  release, and only with the maintainer's yes for it. The yes is one of two
+  things, and the broker refuses the steps without a release grant from either:
+  the owner's phone approval of the release grant for that specific version and
+  commit, or a rule that the owner saved for the next releases of the repository
+  and that covers this one. Such a rule covers only releases that the maintainer
+  asked for: it approves the access, not the decision to release. Ask for
+  releases ahead only when the maintainer asked for several releases or for
+  approval in advance, never on your own. Without either form of yes, a yes for
+  one release does not carry over to the next. Being able to run the command is
+  not permission to run it.
 - Never publish outside warden (the GitHub page, `gh release edit` or `gh release
   create`): releases are immutable, and one published without the signed files can
   never gain them.
