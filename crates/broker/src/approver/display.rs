@@ -63,7 +63,8 @@ pub(crate) enum NeedsPasskey {
     TrustedApp,
     #[error("a sensitive GitHub permission is approved only with the passkey")]
     SensitiveGithub,
-    /// The owner paused the rule for the same calls, or warden stopped it for a review.
+    /// The owner, or the app whose calls it is for, paused the rule for the same calls, or warden
+    /// stopped it for a review.
     #[error("a rule that was stopped is enabled again only with the passkey")]
     StoppedRule,
     /// The launcher gave only the size and the hash of the body of a call of GitHub's API, and what

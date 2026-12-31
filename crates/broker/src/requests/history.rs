@@ -285,6 +285,9 @@ macro_rules! in_repository {
     };
 }
 
+// After the macros, whose textual scope it needs.
+mod app;
+
 /// The statement for `filter`. They differ only in where they look, for speed: a condition that
 /// is not needed would keep PostgreSQL from starting with the few requests that can match.
 fn history_statement(filter: &Filter, in_repository: bool) -> &'static str {

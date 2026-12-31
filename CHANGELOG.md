@@ -6,6 +6,17 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A trusted app with the role `launcher` can [read its own rules and
+  requests](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#reading-rules-and-requests-back), to show
+  them in its own interface: `GET /v1/launch/rules` and `GET /v1/launch/requests`. They give no access and hold no
+  query, header, body or command.
+- Such a launcher can [pause or remove one of its own
+  rules](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#a-launcher-stops-its-own-rule) that is
+  enabled, with `POST /v1/launch/rules/{id}/pause` and `/remove`. This only ends access, and the audit log names the
+  app. Only you remove a rule that is paused or needs review.
+
 ## [0.45.0] - 2026-12-31
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply the migrations 0025 and 0026, then start

@@ -6,7 +6,9 @@
 //! take a trusted app instead, and only that (`identity::TrustedApp`), the
 //! second with a role (`identity::WithRole`). `/v1/launch/register` and
 //! `/v1/launch/close` take an agent, or such an app with a role, and `/v1/launch/check` only the
-//! app.
+//! app. `/v1/launch/rules` and `/v1/launch/requests` take only the app, with the role
+//! `launcher`, and so do the two routes under a rule that pause and remove it: it reaches only
+//! what is its own, and none of these gives access.
 //! `/v1/launch/renew`, `/v1/launch/describe` and `/v1/launch/use/{operation}` take
 //! the credential of an app's launch (`launch::auth`), and
 //! `/v1/launch/{close,create,status,cancel}` take it as well as an agent. Every route refuses requests that came through Tailscale Funnel ([`refuse_funnel`]).
@@ -30,7 +32,7 @@ use warden_broker_proto::release::MAX_MANIFEST_BYTES;
 
 use crate::AppState;
 use crate::identity::{AuthRejection, AuthedAgent, refuse_funnel, require_usable_clock};
-use crate::load::{ApiLoad, AppChecks, AppLookups, LaunchWaits, WaitSlots};
+use crate::load::{ApiLoad, AppChecks, AppLookups, LaunchWaits, OwnPlaces, WaitSlots};
 use crate::proxy::CallEnd;
 use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, KnownKinds, RequestError};
 use crate::signed;
@@ -176,6 +178,8 @@ fn launch_routes(
     waits: WaitSlots,
     lookups: AppLookups,
 ) -> Router<AppState> {
+    // Apart, so that an app which reads its lists can still stop a rule.
+    let (reads, stops) = (OwnPlaces::default(), OwnPlaces::default());
     // The signed-body budget still applies. Share two slots across both phases
     // to bound the decoded requests, including requests from enrolled devices.
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
@@ -200,6 +204,22 @@ fn launch_routes(
         .route(
             "/v1/launch/register",
             agent(post(launch::register), BODY_LIMIT),
+        )
+        .route(
+            "/v1/launch/rules",
+            agent(get(launch::read::rules), BODY_LIMIT).layer(Extension(reads.clone())),
+        )
+        .route(
+            "/v1/launch/rules/{id}/pause",
+            ending(post(launch::read::pause), BODY_LIMIT).layer(Extension(stops.clone())),
+        )
+        .route(
+            "/v1/launch/rules/{id}/remove",
+            ending(post(launch::read::remove), BODY_LIMIT).layer(Extension(stops)),
+        )
+        .route(
+            "/v1/launch/requests",
+            agent(get(launch::read::requests), BODY_LIMIT).layer(Extension(reads)),
         )
         .route(
             "/v1/launch/renew",
@@ -370,6 +390,7 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         | RequestError::KeyInUse
         | RequestError::ReplacedChanged
         | RequestError::PasskeyOnly
+        | RequestError::OwnerRemoves
         | RequestError::PasskeyEachTime => Some(StatusCode::CONFLICT),
         RequestError::AgentRevoked => Some(StatusCode::UNAUTHORIZED),
         RequestError::Limited(_) | RequestError::CallLimited(_) => {
