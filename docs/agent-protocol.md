@@ -1033,7 +1033,8 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   `X-Warden-R2-Metadata: 1` on the broker's `use` request. The broker can then
   return `content-length` for HEAD (200 or 206, empty body) and `content-range`
   for GET (206 or 416). Both ends check the decimal length or byte range.
-  A 206 range must span exactly the returned bytes. A 416 range is `bytes */size`.
+  A 206 GET requires a single byte range spanning exactly the returned bytes.
+  A 416 range, if supplied, is `bytes */size`.
   Older launchers omit the header and receive the original projection.
 
 An operation [waits like any other request](proxy-operation.md#how-long-a-call-lives), and must be

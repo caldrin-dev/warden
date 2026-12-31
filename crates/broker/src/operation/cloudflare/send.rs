@@ -351,7 +351,13 @@ async fn read(
         .chain(extra.map(http::HeaderName::from_static))
     {
         let mut values = response.headers().get_all(&name).iter();
-        let Some(value) = values.next() else { continue };
+        let Some(value) = values.next() else {
+            // This adapter only delivers single-range partial responses.
+            if name == http::header::CONTENT_RANGE && status == 206 {
+                return None;
+            }
+            continue;
+        };
         if values.next().is_some() || repeats(value.as_bytes()) {
             return None;
         }

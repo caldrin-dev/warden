@@ -63,7 +63,7 @@ impl Policy {
             authority: c.authority,
             output: c.output,
             effects: c.effects,
-            disclosure: crate::operation::cloudflare::DISCLOSURE.to_owned(),
+            disclosure: c.disclosure,
             permission: c.permission,
             told_for: Some(target.destination),
         })

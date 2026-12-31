@@ -89,8 +89,9 @@ goes to the client. Review the actual target, payload and scope before approving
   `AWS_ENDPOINT_URL_S3` and placeholders. Path-style object requests use the local
   `/r2-s3/<bucket>/<key>` prefix. The broker constructs the account's default-jurisdiction
   endpoint and signs with bucket-scoped credentials. A successful HEAD can report
-  the full object length even above the response limit. A ranged GET preserves
-  `Content-Range`. Each returned body still has to fit within the response limit.
+  the full object length even above the response limit. A partial GET requires
+  one valid `Content-Range`. Upgrade the broker before the CLI so that the CLI
+  receives that header. Each returned body still has to fit within the response limit.
   Keys with escaped path components,
   presigned requests and streaming signatures are outside this adapter.
 * The broker records an intent before issuance. The child expires after three minutes.

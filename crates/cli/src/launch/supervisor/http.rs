@@ -262,12 +262,12 @@ fn response(reply: Reply, rules: &Rules, method: &str, target: &str) -> Result<R
     ensure!(body.len() <= MAX, "response too large");
     let mut result = Response::new(Bytes::from(body));
     *result.status_mut() = status;
+    let object = rules.auth == Auth::Cloudflare && target.starts_with("/r2-s3/");
     for (name, value) in reply.headers {
         let value = HeaderValue::from_bytes(&STANDARD.decode(value)?)?;
         ensure!(
             rules.returned.contains(&name.as_str())
-                || (rules.auth == Auth::Cloudflare
-                    && target.starts_with("/r2-s3/")
+                || (object
                     && r2::field(method, reply.status) == Some(name.as_str())
                     && r2::valid(method, reply.status, value.to_str()?, result.body().len())),
             "unapproved response header"
@@ -276,6 +276,12 @@ fn response(reply: Reply, rules: &Rules, method: &str, target: &str) -> Result<R
         ensure!(
             result.headers_mut().insert(name, value).is_none(),
             "duplicate response header"
+        );
+    }
+    if object && method == "GET" && status == StatusCode::PARTIAL_CONTENT {
+        ensure!(
+            result.headers().contains_key("content-range"),
+            "missing R2 range"
         );
     }
     Ok(result)

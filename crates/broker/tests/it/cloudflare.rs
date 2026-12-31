@@ -6,7 +6,7 @@ use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::{
     requests::Clock as _,
     testkit::{
-        CapturingNotifier, TestBroker,
+        CapturingNotifier, TestBroker, TestResponse,
         upstream::{HttpsUpstream, Scripted},
     },
 };
@@ -122,8 +122,24 @@ async fn a_host_is_refused(broker: &TestBroker, key: &PrivateKey, generation: &I
     assert_eq!(stored().await, before);
 }
 
-#[tokio::test]
-async fn only_the_approved_zone_gets_a_dns_read_token_and_it_is_deleted() {
+fn launcher<'a>(
+    broker: &'a TestBroker,
+    key: &'a PrivateKey,
+) -> impl AsyncFn(&str, Value) -> TestResponse + 'a {
+    async move |action: &str, body: Value| {
+        broker
+            .api_signed(
+                key,
+                "launcher",
+                "POST",
+                &format!("/v1/launch/{action}"),
+                &serde_json::to_vec(&body).unwrap(),
+            )
+            .await
+    }
+}
+
+async fn signed_launch() -> (TestBroker, HttpsUpstream, PrivateKey, Id) {
     let broker = TestBroker::new().await;
     let api = HttpsUpstream::start().await;
     broker
@@ -137,21 +153,75 @@ async fn only_the_approved_zone_gets_a_dns_read_token_and_it_is_deleted() {
     sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
         SELECT name,key_fingerprint,$1,'example/service','cloud','https://api.cloudflare.com' FROM agents WHERE name='launcher'")
         .bind(project.as_str()).execute(broker.operator()).await.unwrap();
-    let post = async |action: &str, body: Value| {
-        let path = format!("/v1/launch/{action}");
-        broker
-            .api_signed(
-                &key,
-                "launcher",
-                "POST",
-                &path,
-                &serde_json::to_vec(&body).unwrap(),
-            )
-            .await
-    };
-    let registered=post("register",json!({"protocol":2,"session":Id::random(),"generation":generation,
+    let registered=launcher(&broker,&key)("register",json!({"protocol":2,"session":Id::random(),"generation":generation,
         "project":project,"repository":"example/service","target":"cloud","goal":"inspect records"})).await;
     assert_eq!(registered.json()["cloudflare_account"], ACCOUNT);
+    (broker, api, key, generation)
+}
+
+// warden-iqus: a previous CLI can still use R2 without accepting new headers.
+#[tokio::test]
+async fn r2_metadata_is_bound_at_approval_and_omitted_for_legacy_launchers() {
+    let (broker, api, key, generation) = signed_launch().await;
+    let tokens = format!("/client/v4/accounts/{ACCOUNT}/tokens");
+    let post = launcher(&broker, &key);
+    let legacy = warden_broker_proto::operation::Digest::of(
+        b"cloudflare-v1/body-content-type-etag-retry-after",
+    );
+    for (method, scripted, expected) in [
+        (
+            "HEAD",
+            Scripted::status(200).header("content-length", "11"),
+            StatusCode::OK,
+        ),
+        (
+            "GET",
+            Scripted::with_body(206, "x").header("content-range", "bytes 0-0/11"),
+            StatusCode::OK,
+        ),
+        (
+            "GET",
+            Scripted::with_body(206, "x"),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ] {
+        let raw = json!({"transport":"http","method":method,"path_and_query":"/r2-s3/bucket/test","headers":[["accept","Ki8q"]],"body_b64":""});
+        let created = post("create", json!({"generation":generation,"request":raw})).await;
+        assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+        let encoded = created.json()["operation_b64"].clone();
+        let op = Operation::decode(&STANDARD.decode(encoded.as_str().unwrap()).unwrap()).unwrap();
+        assert_ne!(op.scope().output, legacy);
+        let link = CapturingNotifier::token(&broker.capture.next().await);
+        let done = broker.approve(&link, Window::M15).await;
+        assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+        let group = json!({"name":"Workers R2 Storage Bucket Item Read","id":"66666666666666666666666666666666"});
+        api.script_route(
+            &format!("{tokens}/permission_groups"),
+            answer(json!([group])),
+        );
+        api.script_route("/bucket/test", scripted);
+        api.script_route(&format!("{tokens}/{TOKEN}"), answer(json!({"id":TOKEN})));
+        let sent = post("use", json!({"operation_b64":encoded,"request":raw})).await;
+        assert_eq!(sent.status, expected, "{}", sent.body);
+        if expected == StatusCode::OK {
+            assert!(
+                sent.json()["headers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|pair| !matches!(
+                        pair[0].as_str(),
+                        Some("content-length" | "content-range")
+                    ))
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_the_approved_zone_gets_a_dns_read_token_and_it_is_deleted() {
+    let (broker, api, key, generation) = signed_launch().await;
+    let post = launcher(&broker, &key);
     let request = |zone: &str| json!({"transport":"http","method":"GET","path_and_query":format!("/client/v4/zones/{zone}/dns_records"),"headers":[["accept","Ki8q"]],"body_b64":""});
     let rejected = post(
         "create",
