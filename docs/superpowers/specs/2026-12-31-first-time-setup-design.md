@@ -1,0 +1,409 @@
+# First-time setup: a standalone warden on the owner's Mac
+
+Bead: `warden-t6ea`. Status: proposed, not yet approved by the owner.
+
+This is the design of the whole. Each part in [Parts and order](#parts-and-order) gets its
+own design and plan before it is built.
+
+## Intent
+
+Setting warden up today is 22 manual steps on a dedicated Linux host: Tailscale Services and
+a tailnet policy, a 1Password Connect server in two containers, PostgreSQL roles, a firewall
+script, a notifier, a passkey and an agent, each typed at a shell
+([deployment guide](../../deployment.md)). That suits people who run their own
+infrastructure. It keeps everyone else out.
+
+The owner wants a first-time setup for people less willing to get their hands dirty:
+
+1. They open a signed, notarized Mac app. Everything installs with no terminal.
+2. After a short introduction the app shows a QR code. They scan it with warden's iPhone app
+   and finish on the phone. Warden trusts that phone as the first owner.
+3. The Mac app then sets up 1Password, saying at each step what happens, what warden can and
+   cannot do, and that only the warden vault is readable.
+4. They connect an agent and approve a first request on the phone.
+
+People who know what they are doing run the same service wherever they want and drive it
+from the command line, with documentation. An agent can drive that command line for someone
+who already has 1Password.
+
+## Scope
+
+This design covers the Mac app and the service. It assumes warden's own iPhone app exists,
+can scan the QR code, and holds a signing key that the service accepts. The iPhone app and
+the push relay it needs are designed separately; what the service needs from them is in
+[What this needs from the iPhone side](#what-this-needs-from-the-iphone-side).
+
+## Goals, non-goals, anti-goals
+
+Goals:
+
+- From download to a first approved request with no terminal command, no hand-edited file
+  and no other machine.
+- The phone is linked before any secret store is set up.
+- One service for both audiences. The Mac app is a window over it and holds no logic that
+  the command line lacks.
+- Existing deployments do not change and lose nothing.
+
+Non-goals:
+
+- Moving a standalone warden to a dedicated host later. It needs an export and import and
+  is left for a later design.
+- Approving away from home without Tailscale. A relay that carries requests may follow.
+- Windows, and a graphical app on Linux.
+- People without 1Password. The local-files backend stays, for those who run the service
+  from the command line.
+- Running agents under a macOS user of their own ([#186](https://github.com/caldrin-dev/warden/issues/186)).
+
+Anti-goals:
+
+- A second, lighter broker, or a second storage engine. Two products means two to keep
+  secure.
+- A Mac app with authority of its own. Anything that runs as the owner on the Mac, an agent
+  included, can click what the owner can click.
+- A setup that hides what the same-Mac layout gives up.
+
+## What exists today
+
+- The service refuses to start without PostgreSQL 16 or later already initialised, an
+  `https` public URL with a domain name, the owner's Tailscale login, a notifier, and a valid
+  secret store. With 1Password that store is Connect, and an empty catalog is refused. So
+  nothing can be paired before 1Password is set up.
+- The owner is recognised by the `Tailscale-User-Login` header that Tailscale Serve adds,
+  behind one trait (`IdentitySource`) with one implementation.
+- Approving from a phone's signing key is built ([approver devices](../../approver-devices.md)).
+  A phone needs a passkey, an enrolled agent, a trusted app and a receipt key before it can
+  be enrolled, cannot approve every kind of request, and cannot approve another phone.
+- Adding an SSH target or an API secret needs a complete catalog, a stopped service, a new
+  pinned digest and a restart.
+- No `warden-server` is built or released for macOS. The macOS `warden` is signed ad hoc,
+  which is also why every upgrade opens a Keychain prompt
+  ([#207](https://github.com/caldrin-dev/warden/issues/207)).
+- The source-only demo (`crates/demo`) already starts a private PostgreSQL cluster,
+  initialises the store, makes an enrolment code and adds an agent, in one process.
+
+## Approaches
+
+1. **One service with a standalone mode (chosen).** Today's broker gains a mode in which it
+   manages its own database, starts with nothing configured, takes its owner from a linked
+   phone and reads 1Password through a service account. The Mac app and the command line
+   are two front ends over the same setup steps.
+2. **A Mac app that scripts today's steps.** The app would bundle the pieces and run the
+   existing commands. It changes the broker least, but the broker cannot start before
+   1Password is set up, so the phone could not come first; the setup logic would live in the
+   app, where the command line and an agent cannot use it; and Connect's containers and
+   Tailscale Serve would still have to be installed.
+3. **A separate small broker for personal use**, with an embedded store. The simplest
+   install, and a second product to audit, with its own storage, migrations and threat
+   model.
+
+The owner chose the shape of approach 1 by asking for one daemon that technical users
+install anywhere and less technical users get inside an app.
+
+## The design
+
+### Standalone mode
+
+A new mode of `warden-server`, asked for by name. Unset means today's behaviour, and nothing
+falls through to the new mode.
+
+- **It starts with nothing.** No secret store, no notifier, no owner, no public URL. In that
+  state it serves only setup: its local control channel and the pairing of the first phone.
+  It hands out nothing until an owner and a secret store exist.
+- **It owns its database.** The service starts a private PostgreSQL cluster in its own data
+  directory, reachable through a Unix socket only, and applies migrations itself. The Mac
+  app carries the PostgreSQL programs. Same engine, same schema, same audit log as today.
+- **It makes its own keys** at first start: the key that signs receipts for phones, and the
+  key of its listener.
+- **Setup is a sequence of states** the service reports, each with what is done and what
+  comes next: no owner, owner linked, secret store linked, first agent, ready. Both front
+  ends render that report. `warden-server doctor` gains the same states.
+
+### The first-run flow
+
+| Step | On the Mac | Needs |
+|---|---|---|
+| 1. Install | Open the app. It installs the background service. | The administrator's password or Touch ID, once. |
+| 2. Introduction | What warden is, and what running it on this Mac does and does not protect. | Nothing. |
+| 3. Link the phone | A QR code. The owner then types on the Mac the short code the phone shows. | The iPhone app, and the administrator's password or Touch ID. |
+| 4. Reach from away | Optional: join a tailnet, inside the service or through the Mac's Tailscale. | A Tailscale account. |
+| 5. 1Password | Create the warden vault, its read-only token and the recovery key. | One unlock of 1Password, and a confirmation on the phone. |
+| 6. First secret | Choose an item in the warden vault and say what it is for. | A confirmation on the phone. |
+| 7. First agent | Connect an agent on this Mac. | A confirmation on the phone. |
+| 8. Test | The agent asks, the phone approves. | The phone. |
+
+Steps 4, 6 and 7 can be skipped and done later from the app.
+
+### The service on macOS
+
+- A launch daemon that starts at boot, under a macOS user of its own that cannot log in. Its
+  data directory is readable by that user only.
+- Its programs are owned by root, outside any directory the owner's user can write: not
+  Homebrew's, and not the app's own folder, which an administrator's session can change. A
+  small installer that runs as root copies them there and creates the user. Where this
+  conflicts with a lighter install, this rule wins: the cost is the administrator's password
+  at install and at each update.
+- PostgreSQL runs under a second user of its own, and the service connects with a role that
+  cannot change the schema or rewrite the audit log, as the [database guide](../../postgres.md)
+  requires today. The installer applies migrations at install and at update.
+- The Mac app, the service and the `warden` command line are signed with a Developer ID and
+  notarized. That also ends the Keychain prompt of #207.
+- The app updates itself and the service from signed releases. The app archive joins the
+  signed release manifest. The root installer checks the release against that manifest
+  before replacing anything and refuses an older version. An update is announced to every
+  linked phone. It does not wait for one, so that a security fix is never held back.
+- Uninstalling is a button: it removes the service, its user and its data, after a
+  confirmation on the phone when one is linked.
+
+### The local control channel
+
+The app and the command line talk to the service through a Unix socket that only the
+installing user and administrators may open.
+
+Through it a caller may read the setup state and the lists the owner sees, and may *begin*
+a change. Every change that matters is then confirmed on a linked phone, which shows what
+will change: linking or replacing the secret store, adding or removing a phone, registering
+or replacing the recovery key, adding an agent, adding or changing what an agent may ask
+for, joining a tailnet, uninstalling. Each of these is a new kind of statement that the
+service writes and signs, as it does for an agent's request today.
+
+Changes begun through the channel are limited in number, and the phone shows that they came
+from the Mac, so that a process running as the owner cannot bury the phone in prompts.
+
+Two things need no phone, and need the Mac's administrator instead, whose password or Touch
+ID macOS asks for: linking the first phone, when no phone exists yet, and
+[starting over](#starting-over). A process running as the owner cannot pass that prompt
+without the owner. Without it, an agent already on the Mac could link a software "phone" of
+its own before the owner does, and approve everything from then on.
+
+### The owner is a phone
+
+- **The QR code** carries the addresses the service listens on, a single-use code that
+  lives ten minutes, and the fingerprint of the service's listener key. The phone connects,
+  pins that key, and sends its public signing key with the code.
+- **A check code typed on the Mac.** Linking reuses the exchange that approver devices have
+  today: the phone commits to its key before the service reveals its own nonce, and the
+  phone then shows a short code over both. The owner types that code on the Mac. The Mac
+  never shows it, so it cannot be confirmed without the phone in hand, and someone who
+  photographed the QR code cannot search for a key that gives the same code. Whoever scans
+  first would otherwise own the service.
+- **Only the first phone is linked that way.** Once a phone is linked, a new code can only
+  be made as a request that a linked phone approves.
+- **Phones approve everything they can show.** There is no passkey in this mode. A kind of
+  request that the device text cannot yet show in full is refused, with the reason, until
+  that text exists. The first versions say which kinds those are.
+- **Phones talk to the service directly**, over TLS with the pinned key. Today a trusted
+  app carries a phone's messages and signs the calls; the phone's own key signs approvals
+  only. Calling directly therefore needs a way to authenticate each call from a phone that
+  does not ask for Face ID every time, next to the key that signs approvals. That is new
+  work in the service and in the iPhone app.
+- The approval web pages, passkeys and trusted devices are not part of this mode.
+
+### The recovery key
+
+The phone's key lives in its secure chip. It cannot be backed up or moved to a new phone,
+and re-enrolling Face ID destroys it. So a second way to link a phone must exist from the
+first day.
+
+- During the 1Password step the Mac app makes a key pair. The service keeps the public half
+  once a linked phone has confirmed its fingerprint, so that nothing on the Mac can swap in
+  a key of its own. The private half goes into the owner's own 1Password vault, never the
+  warden vault, through the owner's own 1Password session. It is never shown and never written to
+  disk.
+- To link a phone with it, the owner starts a pairing on the Mac, the app reads the key from
+  1Password with the owner's approval, and signs the new phone's link: its key, this
+  service, a nonce and an end time. The key can be used again, and replaced with a phone's
+  approval.
+- The service's token cannot read that vault, so the service cannot recover itself.
+- Using the key is announced to every linked phone. A linked phone can approve it at once or
+  cancel it, each with Face ID, so a thief holding a locked phone can do neither. If no
+  phone answers, the recovery takes effect after 24 hours. One hour would pass unseen while
+  the owner sleeps or the alert fails to arrive.
+- A recovery that no phone approved removes every earlier phone. The rules those phones
+  saved and the access they approved stay, as when a phone is removed today, and the new
+  phone lists them for review.
+
+What this leaves open, stated in the app: anything running as the owner on the Mac that
+obtains one 1Password approval from the owner can start a recovery. The 24 hours and the
+alert are the defence, and the alert depends on the push relay delivering it.
+
+### Starting over
+
+The last resort, for a phone lost before the recovery key exists, or a phone and the key
+both lost. The Mac's administrator resets the service. It forgets every phone, every agent,
+every rule, all access and the 1Password token, and keeps the audit log. The result is an
+empty warden that links a first phone again, so a reset can never hand over what warden
+protects. `warden-server` offers the same to whoever administers a host without the app.
+
+### Reaching the service
+
+- On the home network the phone finds the service by local discovery and recognises it by
+  the pinned key.
+- Away from home the phone needs Tailscale. The app offers two ways: a tailnet node inside
+  the service, which shows in the tailnet as a device of its own and needs no Tailscale on
+  the Mac, or the Mac's own Tailscale if it is installed. For a first-time user the app
+  opens Tailscale's sign-up in the browser and then the page that approves the device.
+- Tailscale carries traffic and nothing more. Identity comes from the pinned keys, so this
+  mode needs no certificate, no MagicDNS, no Tailscale Service and no tailnet policy.
+- Agents on other machines reach the service the same two ways, and pin the same key: the
+  pairing code they are given carries its fingerprint.
+- The service listens on the Mac itself, on the tailnet, and on the networks the owner
+  marked as home. On any other network, a café's included, it does not listen.
+
+### 1Password
+
+- **A service account, not Connect.** One token, limited to the warden vault, read-only,
+  and nothing else to run. It is a new secret backend next to the Connect one, behind the
+  existing `SecretBackend` trait. Connect stays for existing deployments.
+- **How the token is made.** 1Password offers outside apps no sign-in of its own: its
+  command-line tool, run in the owner's session, is the only way to create a vault, a
+  service account and an item for them. The owner never installs or runs that tool. The app
+  fetches 1Password's own signed copy, checks its Apple signature, and keeps it for its own
+  use. The owner does one thing by hand, with the app showing where: turn on the switch in
+  the 1Password app that lets the tool ask for an unlock. The app then creates the vault,
+  creates the service account for that vault with read access only, and hands the token to
+  the service through the control channel. The token is never displayed.
+- **The app is for 1Password users.** It requires a 1Password account and the 1Password app
+  on the Mac, and says so before anything is installed. There is no path that pastes a token
+  by hand.
+- **What the screens say**, in this order: warden gets one vault and cannot see any other;
+  it can read and never write; what you put in that vault is what warden may hand out on
+  your approval; nothing is handed out without your phone. The service then lists the
+  vaults the token reaches and refuses a token that reaches more than one. It says plainly
+  that it cannot prove the token is read-only.
+- **Limits.** A personal 1Password plan allows 1,000 requests a day across the account. A
+  secret is still read fresh each time a grant uses it, as today, and is never cached. The
+  list of what the vault holds is read when the owner changes it, not continuously. Each
+  agent has a daily share, so that one agent in a loop cannot spend the account's day. At
+  the limit, warden refuses and says why.
+- **What the first version holds.** API secrets, SSH by certificate and commit signing. The
+  token is read-only, so the app creates the SSH authority key and the signing key in the
+  warden vault through the owner's session, as it does the token. GitHub Apps, releases,
+  the SSH relay, the issuer and the cloud providers come later.
+- **Changing what warden holds while it runs.** Adding or changing a target or a secret
+  becomes a request that a phone approves, applied without a restart. The phone approves
+  the new digest, and the service checks at each start that a linked phone signed the one
+  it loads. Today the approved digest is kept outside the database, where the service
+  cannot write it. Here the service keeps it, so a service process that was taken over
+  could alter it. The design of that part looks for a place the service cannot write, and
+  the threat model says what is given up if there is none.
+
+### Notifications
+
+A notifier is not required in this mode. The service gains a channel that asks the project's
+push relay to wake the phone, with a random identifier and no content. The phone then
+fetches the request from the service itself. The Mac app also shows that a request is
+waiting.
+
+### Agents
+
+- **On the same Mac:** the app holds the `warden` command line. "Connect an agent" makes its
+  key, asks the service to enrol it, and the phone approves. For Claude Code the app also
+  installs the plugin.
+- **On another machine:** the app shows a pairing code. `warden login` with that code sends
+  the machine's public key, the phone approves, and the command line receives what it needs.
+  This replaces the two copies by hand of today, in every mode.
+- **The command line for setup.** `warden-server setup` walks the same states in a terminal,
+  prints the QR code there, and has a machine-readable form. An agent can run it for the
+  owner: the phone steps and the 1Password unlock remain the owner's. The skill of
+  [#247](https://github.com/caldrin-dev/warden/issues/247) is written against it.
+
+### What the same-Mac layout gives up
+
+The [threat model](../../threat-model.md) gains a section for this mode, and the app's
+introduction says the same in plain words.
+
+- **Holds:** an agent running as the owner cannot read the service's files or memory, cannot
+  approve anything, and cannot change the service without a phone or the administrator's
+  password.
+- **Does not hold against root.** Most Mac owners are administrators. An agent that obtains
+  the owner's password, or an approval of a system prompt, can read the 1Password token.
+- **Does not cover the owner's own credentials.** The agent runs as the owner and reaches
+  the owner's GitHub login, SSH keys and 1Password prompts. Warden protects what it holds.
+  #186 is the fix and is not part of this design.
+
+## What this needs from the iPhone side
+
+- An app that scans the QR code, pins the service's key, makes a signing key in the secure
+  chip, shows the check code, and speaks the approver-device protocol directly to the
+  service.
+- A second key on the phone that authenticates its calls without Face ID.
+- A push relay run by the project, which holds the Apple push key and learns only a device
+  token and a random identifier.
+
+The Mac app is released only once the iPhone app and the relay exist: every step after the
+install needs the phone, and the recovery alert needs the relay.
+
+## To prove before building
+
+Four things have no confirmed recipe. Each gets a throwaway prototype first, and a failure
+changes the design.
+
+1. A launch daemon whose programs a root installer places outside the app, running as a
+   user of its own, with PostgreSQL under a second user, and replaced in place by an
+   update.
+2. Tailscale's embeddable library, which is written in Go, linked into the Rust service on
+   macOS and reachable with no Tailscale app installed.
+3. A service account on a personal 1Password plan: made through the command-line tool that
+   the app fetched itself, whether 1Password's terms allow an app to fetch and run it that
+   way, and the number of requests an ordinary day costs against the limit of 1,000. More
+   than 300 on an ordinary day comes back to the owner as a decision.
+4. PostgreSQL carried in the app and run by the service's user: size, start time, and what
+   a major version change costs.
+
+## Parts and order
+
+1. The four prototypes.
+2. Standalone mode: start with nothing, own database, setup states, control channel, and
+   `warden-server` built, tested and released for macOS.
+3. The owner is a phone: pairing, the check code, later phones by approval, the recovery
+   key, starting over, the direct listener with its call authentication, and the statements
+   for setup changes.
+4. The 1Password service-account backend, and changes to what warden holds while it runs.
+5. The Mac app: signing, notarization, installing and updating the service.
+6. Reaching the service: local discovery, the two ways to use Tailscale.
+7. Agents: pairing by code, `warden-server setup`, machine-readable output, the skill.
+8. The threat model, the assurance case and the documentation, with each part.
+
+## Decisions
+
+The owner's, on 2026-12-31:
+
+- Less technical users run the service on their own Mac, as a daemon with a small app.
+  Technical users install the same daemon anywhere and use the command line.
+- The phone is linked first, by QR code, before 1Password. One phone per code; any later
+  code needs the first phone's approval.
+- The phone reaches the Mac on the home network, or through Tailscale. The app can hold
+  Tailscale itself or use the Mac's, and guides a first-time user to an account.
+- A recovery key links a new phone when a phone is lost. It is stored in the owner's own
+  1Password vault, never the warden vault, with their approval.
+- Warden has its own iPhone app.
+- The app assumes a 1Password user.
+
+The author's, open to override:
+
+- One service with a standalone mode, not a wrapper and not a second broker.
+- PostgreSQL carried in the app, not an embedded store.
+- The app has no authority: every change that matters is confirmed on a phone.
+- A check code that the phone shows and the owner types on the Mac.
+- Trust comes from pinned keys. Tailscale only carries traffic.
+- A 1Password service account for this mode, made through the owner's own session.
+- The recovery key is a key pair made on the Mac. Its use alerts linked phones and waits 24
+  hours unless one of them answers.
+- Linking the first phone needs the Mac's administrator.
+- Starting over empties warden, as the last resort.
+- The service's programs are root-owned and outside the app, at the cost of the
+  administrator's password at each update. Updates are announced to phones, not held.
+- PostgreSQL under its own user, with today's role separation.
+- The first version holds API secrets, SSH by certificate and commit signing.
+- The service listens only on the Mac, the tailnet and networks marked as home.
+- The approval web pages, passkeys and trusted devices are not part of this mode.
+- A kind of request the phone cannot show in full is refused until it can.
+
+## Left to the builder
+
+- The names of the mode, its settings and its commands.
+- The form of the control channel and of the setup states.
+- Whether the phone app is modelled as a built-in trusted app or as a new kind of caller.
+- How the service account backend reads 1Password, as no Rust library exists for it.
+- How standalone mode gets its PostgreSQL on Linux.
+- The look of the Mac app, which the owner chooses from mock-ups in the design of that part.
