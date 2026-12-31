@@ -129,13 +129,23 @@ fn kept(headers: &HeaderMap, ws: bool, rules: &Rules) -> Result<Vec<(String, Str
     Ok(kept)
 }
 
+/// Where the calls on one connection go.
+#[derive(Clone, Copy)]
+struct Destination<'a> {
+    /// What each must have as its `Host`.
+    expected: &'a str,
+    /// The host that the broker is told, if the launch goes to more than one.
+    host: Option<&'a str>,
+}
+
+/// What `req`, made to `to`, asks of the broker.
 async fn capture(
     req: Request<Incoming>,
-    expected: &str,
+    to: Destination<'_>,
     (ws, interactive): (bool, bool),
     rules: &Rules,
 ) -> Result<launch::Request> {
-    let path = target(&req, expected)?;
+    let path = target(&req, to.expected)?;
     let mut headers = kept(req.headers(), ws, rules)?;
     if path.starts_with("/r2-s3/") && rules.auth == Auth::Cloudflare {
         // The broker signs its own request. Never carry a client signature forward.
@@ -181,6 +191,7 @@ async fn capture(
             Transport::Http
         },
         method,
+        host: to.host.map(str::to_owned),
         path_and_query,
         headers,
         body_b64: STANDARD.encode(body.to_bytes()),
@@ -198,8 +209,11 @@ pub(super) async fn preview(channel: Channel) -> Result<launch::Request> {
             service_fn(|req| async {
                 // Only a deployment to Nomad is previewed.
                 let rules = Rules::of(None);
-                let host = &channel.expected_host;
-                let request = capture(req, host, (false, false), rules).await?;
+                let to = Destination {
+                    expected: &channel.expected_host,
+                    host: channel.host.as_deref(),
+                };
+                let request = capture(req, to, (false, false), rules).await?;
                 let tx = sender
                     .lock()
                     .ok()
@@ -383,12 +397,12 @@ fn take_input(generation: &Generation<'_>) -> Result<Option<ChildStdin>> {
 
 async fn dispatch(
     mut req: Request<Incoming>,
-    expected: &str,
+    to: Destination<'_>,
     caller: &Arc<Caller>,
     generation: &Generation<'_>,
     sender: JobSender,
 ) -> Result<Response<Body>> {
-    if asks_token(&req, expected, generation.broker.rules())? {
+    if asks_token(&req, to.expected, generation.broker.rules())? {
         return placeholder(req).await;
     }
     let upgrade = transfer::upgrade(&mut req)?;
@@ -397,7 +411,7 @@ async fn dispatch(
         None => None,
     };
     let stream = (upgrade.is_some(), input.is_some());
-    let request = capture(req, expected, stream, generation.broker.rules()).await?;
+    let request = capture(req, to, stream, generation.broker.rules()).await?;
     let _ = caller.call.set(Call::of(&request));
     // It can be the same call again, which must not be done twice.
     if generation.sent.look().await {
@@ -550,7 +564,11 @@ pub(super) async fn serve(
         generation.pending.fetch_add(1, Ordering::AcqRel);
         let next = sender.lock().ok().and_then(|mut value| value.take());
         let result = if let Some(tx) = next {
-            dispatch(req, &channel.expected_host, caller, generation, tx).await
+            let to = Destination {
+                expected: &channel.expected_host,
+                host: channel.host.as_deref(),
+            };
+            dispatch(req, to, caller, generation, tx).await
         } else {
             Err(anyhow::anyhow!("unexpected pipelining"))
         };

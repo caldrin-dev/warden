@@ -1,5 +1,5 @@
 use super::{
-    Broker, Config, Duration, Execute, HeaderValue, LAUNCH_PROTOCOL, Operation, Reference,
+    Broker, Config, Duration, Execute, HeaderValue, LAUNCH_PROTOCOL, Operation, Reference, Refused,
     Register, Request, STANDARD, Transport, operation, unix_now,
 };
 use crate::{config::SshKeyConfig, sign::testing::TestAgent};
@@ -144,6 +144,7 @@ fn jobs() -> Request {
     Request {
         transport: Transport::Http,
         method: "GET".into(),
+        host: None,
         path_and_query: "/v1/jobs".into(),
         headers: vec![("accept".into(), STANDARD.encode("*/*"))],
         body_b64: String::new(),
@@ -167,6 +168,7 @@ fn proposed(broker: &Broker) -> String {
     let request = operation::Request {
         transport: operation::Transport::Http,
         method: &hyper::Method::GET,
+        host: None,
         path_and_query: &"/v1/jobs".parse().unwrap(),
         headers: &[accept],
         body: b"",
@@ -197,6 +199,40 @@ async fn an_operation_for_another_provider_is_refused() {
     );
     let refused = broker.propose(&jobs(), None).await.err().unwrap();
     assert!(refused.to_string().contains("different launch"));
+}
+
+/// A broker of the version before calls had a host refuses the body, for a reason that it does
+/// not give.
+#[tokio::test]
+async fn an_older_peer_is_told_to_upgrade() {
+    let words =
+        "this broker is older than this launcher and cannot take AWS calls: upgrade the broker";
+    let aws = Request {
+        host: Some("iam.amazonaws.com".to_owned()),
+        ..jobs()
+    };
+    for (request, hosts, is_told) in [
+        (&aws, None, true),
+        (&aws, Some(["amazonaws.com"]), false),
+        (&jobs(), None, false),
+    ] {
+        let server = HttpsUpstream::start().await;
+        let (broker, _agent) = client(&server).await;
+        let mut info = serde_json::json!({"protocols":[],"audience":Audience::random()});
+        if let Some(hosts) = hosts {
+            info["launch_hosts"] = serde_json::json!(hosts);
+        }
+        server.script_route(
+            "/v1/launch/create",
+            Scripted::with_body(403, r#"{"error":"launch refused"}"#),
+        );
+        server.script_route("/v1/info", Scripted::with_body(200, info.to_string()));
+        let refused = broker.propose(request, None).await.err().unwrap();
+        // The tool is told the reason of this type alone.
+        let refused = refused.downcast_ref::<Refused>().unwrap().to_string();
+        assert_eq!(refused.contains(words), is_told, "{refused}");
+        assert!(refused.contains("403"), "{refused}");
+    }
 }
 
 #[tokio::test]
@@ -288,6 +324,7 @@ async fn signed_use_waits_for_one_delayed_reply() {
         request: Request {
             transport: Transport::Http,
             method: "GET".into(),
+            host: None,
             path_and_query: "/v1/jobs?index=2&wait=60000ms".into(),
             headers: vec![],
             body_b64: String::new(),

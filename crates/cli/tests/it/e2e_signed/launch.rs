@@ -122,6 +122,7 @@ fn bind_ordinary(
     let req = operation::Request {
         method: &hyper::Method::GET,
         transport,
+        host: None,
         path_and_query: &path.parse().unwrap(),
         headers: if scenario == Scenario::RepeatedHeaders {
             &repeated

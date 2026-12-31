@@ -194,6 +194,7 @@ fn classified(
     let request = Request {
         transport: Transport::Http,
         method,
+        host: None,
         path_and_query: &target.parse().ok()?,
         headers: &[],
         body,

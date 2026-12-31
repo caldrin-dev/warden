@@ -151,6 +151,7 @@ async fn revocation_after_launch_check_stops_the_registration_before_send() {
             Request {
                 transport: Transport::Http,
                 method: &http::Method::PUT,
+                host: None,
                 path_and_query: &"/v1/jobs".parse().unwrap(),
                 headers: &[(
                     &http::header::ACCEPT,
@@ -192,6 +193,13 @@ async fn workflow_refuses_changed_job_disabled_cas_and_stale_plan() {
         f.post("deploy", &special).await.status,
         StatusCode::FORBIDDEN
     );
+    // Only a call to AWS has a host, and the registration is sent much later than the plan.
+    for call in ["plan", "run"] {
+        let mut hosted = body.clone();
+        hosted[call]["host"] = json!("iam.amazonaws.com");
+        let refused = f.post("deploy", &hosted).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{call}");
+    }
     for submit in [
         json!({"Job":{"ID":"demo"},"EnforceIndex":true}),
         json!({"Job":{"ID":"demo","Name":"demo","Namespace":"default","Region":null},"EnforceIndex":false}),

@@ -26,6 +26,7 @@ fn request() -> Request<'static> {
     Request {
         transport: Transport::Http,
         method: &GET,
+        host: None,
         path_and_query: &PATH,
         headers: &[],
         body: b"",

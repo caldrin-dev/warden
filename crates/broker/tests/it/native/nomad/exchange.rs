@@ -31,6 +31,7 @@ fn jobs(path: &PathAndQuery) -> Request<'_> {
     Request {
         transport: Transport::Http,
         method: &Method::GET,
+        host: None,
         path_and_query: path,
         headers: &[],
         body: b"",

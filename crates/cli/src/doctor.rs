@@ -455,6 +455,7 @@ mod tests {
             github_token_permissions: true,
             launch_protocol: 2,
             trusted_apps: false,
+            launch_hosts: Vec::new(),
             protocols: protocols.iter().map(|p| (*p).to_owned()).collect(),
             audience: audience(id),
         }
