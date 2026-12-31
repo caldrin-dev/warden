@@ -551,6 +551,8 @@ fn cloudflare_child(method: &http::Method, path: &str, body: &[u8]) -> Option<Sc
         let group = &mut result["policies"][0]["permission_groups"][0];
         group["name"] = if group["id"] == "55555555555555555555555555555555" {
             serde_json::json!("Workers Scripts Write")
+        } else if group["id"] == "66666666666666666666666666666666" {
+            serde_json::json!("Workers R2 Storage Bucket Item Read")
         } else {
             serde_json::json!("DNS Read")
         };
