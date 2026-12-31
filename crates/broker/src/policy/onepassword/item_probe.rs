@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use warden_broker_proto::{SecretName, TargetName};
 
-use super::{API_TAG, ItemSummary, OnePasswordConnect, TARGET_TAG, invalid, with_tag};
+use super::{API_TAG, ItemSummary, OnePasswordConnect, TARGET_TAG, invalid, unreadable, with_tag};
 use crate::issuer::Published;
 use crate::policy::{Listing, PolicyError};
 
@@ -26,8 +26,6 @@ pub struct ItemsProbe {
     pub cloudflare: usize,
     /// Valid AWS role items.
     pub aws_targets: usize,
-    /// A unique, structurally valid AWS issuer was configured.
-    pub aws_issuer: bool,
     /// What the public files of warden's own issuer must say, if there is a valid one.
     pub issuer: Option<Published>,
     /// What is wrong, each naming the item and the field.
@@ -65,7 +63,48 @@ impl Kind {
     }
 }
 
+impl ItemsProbe {
+    /// Say of each AWS access key of `items` that it is to be deleted. The key is not read: it is
+    /// of no use to warden any more.
+    fn report_aws_keys(&mut self, items: &[ItemSummary]) {
+        match with_tag(items, super::aws::KEY) {
+            Ok(keys) => self.problems.extend(keys.iter().map(|key| {
+                format!(
+                    "the item \"{}\" holds an AWS access key that warden no longer uses: delete \
+                     the item and its IAM user",
+                    key.title.escape_debug()
+                )
+            })),
+            Err(e) => self
+                .problems
+                .push(format!("items tagged {}: {e}", super::aws::KEY)),
+        }
+    }
+}
+
 impl OnePasswordConnect {
+    /// [`Self::probe_items`] for doctor, which also finds an AWS access key that is in the vault
+    /// and no longer in the catalog. It asks Connect for the titles and tags of the vault's
+    /// items. The broker does not: such an item keeps nothing from working.
+    pub async fn probe_vault_items(&self) -> ItemsProbe {
+        let mut probe = self.probe_items().await;
+        let Some(catalog) = &self.catalog else {
+            return probe;
+        };
+        let listed = self.connect_bytes(&["items"]).await;
+        let listed = listed.and_then(|body| {
+            serde_json::from_slice::<Vec<ItemSummary>>(&body).map_err(|e| unreadable(&e))
+        });
+        match listed {
+            Ok(mut items) => {
+                items.retain(|item| !catalog.has_kind(&item.id, super::aws::KEY));
+                probe.report_aws_keys(&items);
+            }
+            Err(e) => probe.unread.push(format!("the vault's list of items: {e}")),
+        }
+        probe
+    }
+
     /// Read and validate every SSH, API and Nomad item.
     pub async fn probe_items(&self) -> ItemsProbe {
         let mut probe = ItemsProbe::default();
@@ -89,18 +128,14 @@ impl OnePasswordConnect {
                 &mut probe,
             )
             .await;
-        match self.read_aws_key(&items).await {
-            Ok(Some(_)) => probe.aws_issuer = true,
-            Ok(None) if probe.aws_targets > 0 => {
-                probe.problems.push("AWS targets require an issuer".into());
-            }
-            Ok(None) => (),
-            Err(PolicyError::Unavailable(reason)) => probe.unread.push(reason),
-            Err(e) => probe.problems.push(e.to_string()),
-        }
+        probe.report_aws_keys(&items);
         // Read once, for the issuer to compare its key with and for the Nomad items.
         let nomad = self.nomad_batch(&items).await;
         match self.read_issuer(&items, &nomad).await {
+            Ok(None) if probe.aws_targets > 0 => probe.problems.push(
+                "an AWS target needs warden's own issuer, and no item is tagged warden:issuer"
+                    .to_owned(),
+            ),
             Ok(issuer) => probe.issuer = issuer.map(|issuer| issuer.published()),
             Err(PolicyError::Unavailable(reason)) => probe.unread.push(reason),
             Err(e) => probe.problems.push(e.to_string()),

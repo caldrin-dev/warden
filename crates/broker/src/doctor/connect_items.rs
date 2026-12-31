@@ -39,10 +39,9 @@ pub(super) fn check(probe: Option<ItemsProbe>) -> Check {
             "Check Connect's logs, then run doctor again.",
         );
     }
-    let aws = if probe.aws_issuer {
-        format!(", one AWS issuer and {} AWS target(s)", probe.aws_targets)
-    } else {
-        String::new()
+    let aws = match probe.aws_targets {
+        0 => String::new(),
+        n => format!(", {n} AWS target(s)"),
     };
     let issuer = if probe.issuer.is_some() {
         ", warden's own issuer"
@@ -82,7 +81,6 @@ mod tests {
             tailscale: 0,
             cloudflare: 0,
             aws_targets: 0,
-            aws_issuer: false,
             issuer: None,
             problems: owned(problems),
             unread: owned(unread),

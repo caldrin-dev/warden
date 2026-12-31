@@ -763,8 +763,7 @@ Bind its JWT claim `policy:<name>` only to a policy with `list-jobs` on
 the intended namespaces. Use a dedicated audience and auth method.
 The [agent call](agent-usage.md#nomad-workload-counts) has no raw API mode.
 Adding the target does not create an approval rule.
-Short-lived ACL tokens never enter the catalog. AWS source keys require
-both key components. AWS role policy includes the regional service name
+Short-lived ACL tokens never enter the catalog. AWS role policy includes the regions, the regional service name
 and whether callers may receive response bodies.
 See [legacy fields](1password-items.md) for the policy
 names and constraints. The API website becomes `origin`. Only nonsecret
@@ -806,8 +805,10 @@ pending requests keep their scopes and expiration times. It takes these kinds, o
 
 Everything else needs [`--replace`](#replacing-policy), and so does an issuer for a catalog that has a
 Tailscale target already: what was approved for that target and needs a token from warden could not be
-carried out, and would start to work. [The threat model](threat-model.md#adding-to-the-catalog) says why the
-kinds above are safe to add.
+carried out, and would start to work. In this version, the same holds for an issuer when the catalog has an
+[AWS target](1password-items.md#aws-target). 0.45.0 does not have this limit and adds the issuer with `--extend`, as
+[the upgrade from it](upgrading.md#upgrading-from-0450) does. `--extend` adds no AWS target. [The threat
+model](threat-model.md#adding-to-the-catalog) says why the kinds above are safe to add.
 
 The broker must have started at least once: its first start approves the deployment for its catalog, and
 that approval is what `--extend` and [`--replace`](#replacing-policy) move. Before it, both refuse and change

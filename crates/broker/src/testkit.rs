@@ -5,6 +5,7 @@
 
 mod approver;
 mod audit;
+pub mod aws;
 mod backend;
 mod broker;
 mod clock;
@@ -15,6 +16,7 @@ pub mod github_release;
 mod hung;
 mod launcher;
 mod notify;
+mod passes;
 mod relay_key;
 mod soft_device;
 pub mod sshd;

@@ -271,9 +271,7 @@ impl OnePasswordConnect {
         let digest = catalog.digest()?;
         let count = catalog.0.len();
         self.catalog = Some(Box::new(catalog));
-        self.validate_catalog()
-            .await
-            .map_err(|_| anyhow!("invalid policy or unavailable credential"))?;
+        self.check_usable().await?;
         let catalog = self
             .catalog
             .take()

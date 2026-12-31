@@ -1,3 +1,4 @@
+use super::RoleArn;
 use super::catalog::{Operation, Protocol, Service, operations, routes, service, service_of_host};
 
 /// The one entry of a name that all of a prefix's APIs agree on.
@@ -25,6 +26,20 @@ fn lines() -> Vec<(&'static str, Vec<&'static str>)> {
         }
     }
     services
+}
+
+#[test]
+fn a_role_says_its_account_and_its_name() {
+    for text in [
+        "arn:aws:iam::123456789012:role/warden-build",
+        "arn:aws:iam::123456789012:role/ops/ci/warden-build",
+    ] {
+        let role: RoleArn = text.parse().unwrap();
+        assert_eq!(
+            (role.account(), role.name()),
+            ("123456789012", "warden-build")
+        );
+    }
 }
 
 #[test]

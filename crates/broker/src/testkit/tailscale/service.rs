@@ -2,13 +2,11 @@
 
 use std::sync::Arc;
 
-use aws_lc_rs::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
 use axum::http::header;
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 
 use super::super::ManualClock;
+use super::super::passes::claims;
 use super::super::upstream::{Gate, Received};
 use super::scopes::{holds, is_known, needed};
 use super::{Identity, TAILNET, TOKEN_PREFIX, audience};
@@ -218,30 +216,6 @@ impl Inner {
         id
     }
 
-    /// The claims of `pass`, if a published key signed it and it is valid now.
-    fn claims(&self, pass: &str) -> Option<Value> {
-        let decode = |text: &str| URL_SAFE_NO_PAD.decode(text).ok();
-        let (signed, signature) = pass.rsplit_once('.')?;
-        let (head, claims) = signed.split_once('.')?;
-        let head: Value = serde_json::from_slice(&decode(head)?).ok()?;
-        let keys = self.keys["keys"].as_array()?;
-        let key = keys.iter().find(|key| key["kid"] == head["kid"])?;
-        RsaPublicKeyComponents {
-            n: decode(key["n"].as_str()?)?,
-            e: decode(key["e"].as_str()?)?,
-        }
-        .verify(
-            &RSA_PKCS1_2048_8192_SHA256,
-            signed.as_bytes(),
-            &decode(signature)?,
-        )
-        .ok()?;
-        let claims: Value = serde_json::from_slice(&decode(claims)?).ok()?;
-        let now = self.clock.now();
-        let valid = claims["nbf"].as_i64()? <= now && now < claims["exp"].as_i64()?;
-        (head["alg"] == "RS256" && valid).then_some(claims)
-    }
-
     fn exchange(&mut self, body: &[u8]) -> Result<Value, Refused> {
         let field = |wanted: &str| {
             url::form_urlencoded::parse(body)
@@ -249,7 +223,7 @@ impl Inner {
                 .map_or_default(|(_, value)| value.into_owned())
         };
         let id = field("client_id");
-        let claims = self.claims(&field("jwt"));
+        let claims = claims(&self.keys, &field("jwt"), self.clock.now());
         let trusted = self.identities.iter().find(|identity| {
             claims.as_ref().is_some_and(|claims| {
                 identity.id == id

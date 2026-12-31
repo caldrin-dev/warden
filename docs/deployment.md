@@ -774,7 +774,7 @@ targets are refused. For relay targets, use
 
 | Component | Inbound | Outbound |
 |-----------|---------|----------|
-| warden | Only from Tailscale Serve (or the reverse proxy Serve targets), to the listeners on `front`. | `connect-api`; the notification endpoints (Home Assistant, ntfy); the origins of your API secrets; the addresses of your relay targets; `api.github.com` on 443 if you set up [GitHub tokens](github-app.md), and with it `uploads.github.com` on 443 if you set up [releases](github-app.md#the-release-app); `api.tailscale.com` on 443 if you set up a [Tailscale target](1password-items.md#tailscale-target). Nothing else. |
+| warden | Only from Tailscale Serve (or the reverse proxy Serve targets), to the listeners on `front`. | `connect-api`; the notification endpoints (Home Assistant, ntfy); the origins of your API secrets; the addresses of your relay targets; `api.github.com` on 443 if you set up [GitHub tokens](github-app.md), and with it `uploads.github.com` on 443 if you set up [releases](github-app.md#the-release-app); `api.tailscale.com` on 443 if you set up a [Tailscale target](1password-items.md#tailscale-target); if you set up an [AWS target](1password-items.md#aws-target), `sts.<region>.amazonaws.com` and the hosts of the services it calls, `<service>.<region>.amazonaws.com`, on 443, in the target's regions. Nothing else. |
 | connect-api | From warden, on `connect`; from `connect-sync` on its bus port. | `connect-sync` (the bus); your 1Password servers on 443. |
 | connect-sync | From `connect-api` on its bus port. | `connect-api` (the bus); your 1Password servers on 443. |
 
@@ -821,6 +821,8 @@ iptables -A WARDEN-EGRESS -p tcp -d <relay target address> --dport 22 -j RETURN
 iptables -A WARDEN-EGRESS -p tcp -d <issuer host address> --dport 443 -j RETURN
 # Only with a Tailscale target: the addresses of api.tailscale.com.
 iptables -A WARDEN-EGRESS -p tcp -d <api.tailscale.com address> --dport 443 -j RETURN
+# Only with an AWS target: one line per range of STS and of its services, in its regions (below).
+iptables -A WARDEN-EGRESS -p tcp -d <AWS range> --dport 443 -j RETURN
 # Only with GitHub tokens: one line per range of api.github.com (below).
 iptables -A WARDEN-EGRESS -p tcp -d <api.github.com range> --dport 443 -j RETURN
 iptables -A WARDEN-EGRESS -j REJECT
@@ -877,6 +879,10 @@ script again (or `systemctl restart warden-firewall`) after you edit it.
   not complete the step, and the step is used". Name resolution needs no rule: Docker's embedded
   DNS resolver answers inside the container and queries upstream from the
   host.
+- For an [AWS target](aws.md), warden calls `sts.<region>.amazonaws.com` to log in and
+  `<service>.<region>.amazonaws.com` for an operation. Their addresses change. AWS publishes its ranges by
+  region in `https://ip-ranges.amazonaws.com/ip-ranges.json`, which also cover hosts of other AWS customers. A
+  relay that allows these hosts by name is tighter.
 - An address rule pins an IP, not a name. If an origin's addresses change
   (a CDN, for example), allow its published ranges, or reach it through a
   fixed address.

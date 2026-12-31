@@ -34,6 +34,7 @@ use crate::store::Deployment;
 
 mod audit_log;
 mod audit_table;
+mod aws;
 mod commit_signing;
 mod connect_items;
 mod github;
@@ -110,6 +111,8 @@ pub trait Environment: Send + Sync {
     async fn fetch_public(&self, url: &reqwest::Url) -> Result<Vec<u8>, String>;
     /// Sign in to each tailnet as its parent identity, and read what that identity holds.
     async fn tailscale(&self) -> Vec<Check>;
+    /// Log in to the role of each AWS target, and ask AWS whose session that is.
+    async fn aws(&self) -> Vec<Check>;
     /// Load the SSH CA key and drop it.
     async fn ca(&self) -> CaProbe;
     /// Load the commit signing key and drop it.
@@ -300,7 +303,7 @@ pub struct Asked {
 /// GitHub only when `asked` to.
 pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Report {
     let mut github_effects = None;
-    let mut tailscale_effects = None;
+    let mut provider_effects = Vec::new();
     let mut checks = vec![
         Check::pass("config", "The settings are present and valid."),
         settings_check(config),
@@ -314,16 +317,7 @@ pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Re
             } else {
                 None
             };
-            let own_issuer = items.as_ref().and_then(|items| items.issuer.clone());
-            let has_tailnet = items.as_ref().is_some_and(|items| items.tailscale > 0);
-            checks.push(connect_items::check(items));
-            if let Some(own_issuer) = own_issuer {
-                checks.push(issuer::check(&own_issuer, env).await);
-            }
-            if has_tailnet {
-                checks.extend(env.tailscale().await);
-                tailscale_effects = Some(tailscale::EFFECTS.to_owned());
-            }
+            provider_effects = item_checks(items, env, &mut checks).await;
             checks.push(ca_check(if vault_found {
                 Some(env.ca().await)
             } else {
@@ -377,7 +371,10 @@ pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Re
         "Read only: sent no notification and changed no data. Wrote nothing to the audit log."
             .to_owned()
     };
-    for did in [tailscale_effects, github_effects].into_iter().flatten() {
+    for did in provider_effects
+        .into_iter()
+        .chain(github_effects.as_deref())
+    {
         effects = format!("{effects} {did}");
     }
     database_checks(config, env, &mut checks).await;
@@ -390,6 +387,30 @@ pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Re
         checks,
         effects,
     })
+}
+
+/// The checks of the items, and of the services that trust the issuer among them. Returns what
+/// doctor did at those services.
+async fn item_checks(
+    items: Option<ItemsProbe>,
+    env: &dyn Environment,
+    checks: &mut Vec<Check>,
+) -> Vec<&'static str> {
+    let found = items.clone().unwrap_or_default();
+    checks.push(connect_items::check(items));
+    if let Some(own_issuer) = &found.issuer {
+        checks.push(issuer::check(own_issuer, env).await);
+    }
+    let mut effects = Vec::new();
+    if found.tailscale > 0 {
+        checks.extend(env.tailscale().await);
+        effects.push(tailscale::EFFECTS);
+    }
+    if found.aws_targets > 0 {
+        checks.extend(env.aws().await);
+        effects.push(aws::EFFECTS);
+    }
+    effects
 }
 
 async fn database_checks(config: &Config, env: &dyn Environment, checks: &mut Vec<Check>) {

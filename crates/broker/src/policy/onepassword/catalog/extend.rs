@@ -164,6 +164,13 @@ fn check_issuer(
             "the document adds {issuers} issuers, and only one may be in the catalog"
         ));
     }
+    if issuers > 0 && has(old, super::super::aws::TARGET) {
+        return refuse(
+            "the catalog has an AWS target and no issuer. With an issuer, what a native controller \
+             may do with that target would start to work. Use --replace with a document that has \
+             an issuer",
+        );
+    }
     let is_stranded = has(old, tailscale::TAG) && !has(old, issuer::TAG);
     if is_stranded && issuers + tailnets > 0 {
         return refuse(
@@ -508,6 +515,13 @@ mod tests {
             assert_refused(&stranded, &added, "would start to work");
             assert_refused(&stranded, &added, "Use --replace with a document");
         }
+        let role = entry(super::super::super::aws::TARGET, "build", &[], &[]);
+        let with_role = [("i1", api()), ("i6", role)];
+        assert_refused(
+            &with_role,
+            &[("i2", issuer_item("jwt2"))],
+            "has an AWS target and no issuer",
+        );
         let cluster = extend(&stranded, &[("i3", manager("management"))]);
         assert_eq!(cluster, Ok(vec!["i3".to_owned()]));
         assert_refused(

@@ -37,9 +37,19 @@ before is the only way back.**
   rules](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#a-launcher-stops-its-own-rule) that is
   enabled, with `POST /v1/launch/rules/{id}/pause` and `/remove`. This only ends access, and the audit log names the
   app. Only you remove a rule that is paused or needs review.
+- `warden-server doctor` logs in to the role of each AWS target and reports the account and the role, as `aws.login`.
 
 ### Changed
 
+- **Breaking, if you use AWS:** warden [logs in to AWS without a stored
+  key](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md). It signs a pass with its own issuer, which AWS
+  exchanges for a credential of 15 minutes. An AWS target needs the new field `regions` and a new trust policy on its
+  role, and a catalog with an item tagged `warden:aws` is refused. The new broker does not start until the catalog is
+  changed, which starts before you stop 0.45.0: follow [the upgrade
+  steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0450). **Then delete that item
+  and its IAM user**: `warden-server doctor` fails while the item is in the vault.
+- When the catalog cannot be used, the broker's start and `stage-catalog --from`, also with `--replace`, now say what is
+  wrong, with the item and the field where warden can name them.
 - `warden launch` uses the agent's key or device once, to register the launch, and makes every later call with [the
   credential of that launch](https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#standalone-launcher). So
   a launch goes on when the `ssh-agent` that signed for it is gone. The tool never gets the credential. This needs a broker

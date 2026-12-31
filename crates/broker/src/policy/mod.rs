@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 use crate::issuer::Issuer;
 
 mod api;
+mod aws;
 mod commit_signing_key;
 mod github_app;
 mod listing;
@@ -36,6 +37,7 @@ mod release_app;
 mod release_signing;
 mod tailscale;
 
+pub use aws::AwsTarget;
 pub use tailscale::TailscaleTarget;
 pub(crate) use tailscale::is_identity_id;
 
@@ -55,9 +57,7 @@ pub use github_app::{
 pub(crate) use github_app::{MIN_MODULUS_BYTES, parse_rsa_key, rsa_key_digest};
 pub use listing::Listing;
 pub use local::{LocalBackend, LocalProbe};
-pub use onepassword::{
-    AwsKey, AwsTarget, CaProbe, ItemsProbe, OnePasswordConnect, Removal, VaultProbe,
-};
+pub use onepassword::{CaProbe, ItemsProbe, OnePasswordConnect, Removal, VaultProbe};
 pub use release_app::{ReleaseAppKey, ReleaseAppProbe};
 pub use release_signing::{ManifestSpec, ReleaseSigningKey, ReleaseSigningProbe, check_distinct};
 pub(crate) use release_signing::{TAG_NAMESPACE, Tagger};
@@ -318,20 +318,22 @@ impl fmt::Debug for CaKey {
 /// Source of targets, API secrets and the CA key. Always reads fresh data.
 #[async_trait]
 pub trait SecretBackend: Send + Sync + 'static {
-    /// Retrieve the sole AWS source key. Unconfigured backends have none.
+    /// Resolve a named AWS role and operator policy, with the issuer that signs for it.
     ///
     /// # Errors
-    /// Refuses ambiguous or unreadable credentials.
-    async fn aws_key(&self) -> Result<Option<AwsKey>, PolicyError> {
-        Ok(None)
-    }
-
-    /// Resolve a named AWS role and operator policy.
-    ///
-    /// # Errors
-    /// Refuses missing, ambiguous or malformed targets.
+    /// Refuses missing, ambiguous or malformed targets, and an issuer that cannot be used.
     async fn aws_target(&self, name: &TargetName) -> Result<AwsTarget, PolicyError> {
         Err(PolicyError::NotFound(name.to_string()))
+    }
+
+    /// Every valid AWS target, in name order, as [`SecretBackend::list_ssh_targets`] lists SSH
+    /// targets.
+    ///
+    /// # Errors
+    /// As [`SecretBackend::issuer`] if there is a target, or [`PolicyError::Unavailable`] when
+    /// the backend cannot be read.
+    async fn list_aws(&self) -> Result<Vec<(TargetName, AwsTarget)>, PolicyError> {
+        Ok(Vec::new())
     }
 
     /// Load warden's own issuer, whose key signs its passes. Only the 1Password backend can
