@@ -29,7 +29,8 @@ BEGIN
 
     -- A rule for releases looks up every request of a release, whatever its status, and
     -- `one_pending` has only those that wait. A hash index, as the lookups are by the whole key
-    -- and a key can be too long for a B-tree: one with many GitHub permissions is long.
+    -- and a key can be too long for a B-tree: one with many GitHub permissions is long. A
+    -- request that a rule approves is never in `one_pending`, so nothing limits its key today.
     CREATE INDEX requests_dedupe_key ON requests USING hash (dedupe_key);
 
     -- Nothing but the version says that the index is there. Keep this last: version 18 says that

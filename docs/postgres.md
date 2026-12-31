@@ -631,7 +631,8 @@ refuses what it refuses [without 0010](#migration-0010), and names this file.
 `requests_dedupe_key` on the slot of every request, `requests.dedupe_key`. A [rule for the next releases of a
 repository](agent-protocol.md#post-v1requests) looks up the earlier requests of a release by it, whatever their
 status, and `one_pending` has only those that wait. It is a hash index: the lookup is by the whole slot, and a slot
-with many GitHub permissions can be too long for a B-tree.
+with many GitHub permissions can be too long for a B-tree. A request that a rule approves is never in `one_pending`,
+so nothing limits its slot today.
 
 It changes no row and needs no new grant. Writes to `requests` wait while the index is built, which happens with the
 broker stopped.
