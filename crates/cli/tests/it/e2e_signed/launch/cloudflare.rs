@@ -13,8 +13,7 @@ use warden_broker_proto::Window;
 const ACCOUNT: &str = "11111111111111111111111111111111";
 const ZONE: &str = "22222222222222222222222222222222";
 
-#[tokio::test(flavor = "multi_thread")]
-async fn sandboxed_curl_uses_the_approved_cloudflare_route() {
+async fn setup() -> (Agent, HttpsUpstream) {
     let broker = TestBroker::new().await;
     broker.clock.follow_system();
     let api = HttpsUpstream::start().await;
@@ -43,6 +42,73 @@ async fn sandboxed_curl_uses_the_approved_cloudflare_route() {
         text.replace("[tools]", "targets = ['cloud']\n[tools]"),
     )
     .unwrap();
+    (agent, api)
+}
+
+// warden-iqus: the local server must report the size of the object, even
+// when the response has no body or only the last few bytes.
+#[tokio::test(flavor = "multi_thread")]
+async fn cloudflare_r2_metadata_reaches_curl() {
+    let (agent, api) = setup().await;
+    let tokens = format!("/client/v4/accounts/{ACCOUNT}/tokens");
+    for (args, answer, expected) in [
+        (
+            vec!["--head"],
+            Scripted::status(200).header("content-length", "6291473"),
+            "content-length: 6291473",
+        ),
+        (
+            vec!["-i", "--range", "6291470-"],
+            Scripted::with_body(206, "end")
+                .header("content-range", "bytes 6291470-6291472/6291473"),
+            "content-range: bytes 6291470-6291472/6291473",
+        ),
+    ] {
+        let group = json!({"name":"Workers R2 Storage Bucket Item Read","id":"66666666666666666666666666666666"});
+        api.script_route(
+            &format!("{tokens}/permission_groups"),
+            Scripted::with_body(200, json!({"success":true,"result":[group]}).to_string()),
+        );
+        api.script_route("/bucket/test", answer);
+        api.script_route(
+            &format!("{tokens}/44444444444444444444444444444444"),
+            Scripted::with_body(
+                200,
+                json!({"success":true,"result":{"id":"44444444444444444444444444444444"}})
+                    .to_string(),
+            ),
+        );
+        let mut command = vec![
+            "launch",
+            "--target",
+            "cloud",
+            "--goal",
+            "read R2 metadata",
+            "--",
+            "curl",
+            "-q",
+            "-fsS",
+        ];
+        command.extend(args);
+        command.push("https://api.cloudflare.com/r2-s3/bucket/test");
+        let mut child = agent.start(&command);
+        let token = tokio::select! {
+            token=agent.rung()=>token,
+            status=child.wait()=>panic!("R2 request exited before approval: {status:?} {:?}",child.wait_with_output().await)
+        };
+        agent.approve(&token, Window::M15).await;
+        let (out, _) = ended(child, 0).await;
+        assert!(
+            out.lines().any(|line| line.eq_ignore_ascii_case(expected)),
+            "{out}"
+        );
+    }
+    agent.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sandboxed_curl_uses_the_approved_cloudflare_route() {
+    let (agent, api) = setup().await;
     let tokens = format!("/client/v4/accounts/{ACCOUNT}/tokens");
     let path = format!("/client/v4/zones/{ZONE}/dns_records");
     api.script_route(&format!("{tokens}/permission_groups"),Scripted::with_body(200,json!({"success":true,"result":[{"name":"DNS Read","id":"33333333333333333333333333333333"}]}).to_string()));

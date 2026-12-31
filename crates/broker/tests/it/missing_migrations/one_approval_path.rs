@@ -52,7 +52,7 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
 
     let server = Server::new(&[request]);
     server.refuses(ONE_PATH, "already applied");
-    assert_eq!((server.count(version), server.count(kept)), (19, 1));
+    assert_eq!((server.count(version), server.count(kept)), (20, 1));
 
     let server = Server::new(&[
         UNDO_CHILDREN,

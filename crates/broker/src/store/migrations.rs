@@ -7,12 +7,12 @@ use warden_broker_proto::signing::Audience;
 use super::Deployment;
 
 /// The state version of this program.
-pub(crate) const STATE_VERSION: i64 = 19;
+pub(crate) const STATE_VERSION: i64 = 20;
 
 const BASELINE: &str = include_str!("../../postgres/0001_state.sql");
 
 /// What a new schema gets after its baseline, in order.
-const MIGRATIONS: [&str; 25] = [
+const MIGRATIONS: [&str; 26] = [
     include_str!("../../postgres/0003_operations.sql"),
     include_str!("../../postgres/0004_launches.sql"),
     include_str!("../../postgres/0005_review_limits.sql"),
@@ -39,6 +39,7 @@ const MIGRATIONS: [&str; 25] = [
     include_str!("../../postgres/0026_launch_asks.sql"),
     include_str!("../../postgres/0027_dedupe_key_index.sql"),
     include_str!("../../postgres/0028_agent_launch_credentials.sql"),
+    include_str!("../../postgres/0029_request_limits.sql"),
 ];
 
 /// Make the state schema of `deployment` in the transaction on `conn`, with every migration

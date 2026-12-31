@@ -292,9 +292,21 @@ async fn a_connection_made_after_the_start_finds_no_table_of_another_deployment(
     assert!(error.contains("does not exist"), "{error}");
 }
 
+#[tokio::test]
+async fn missing_request_limits_stop_startup_without_recreating_the_row() {
+    let start = Start::new().await;
+    start.change("DELETE FROM $SCHEMA.request_limits").await;
+    let error = start.run_at_once().await.unwrap_err();
+    assert!(error.contains("request_limits"), "{error}");
+    start
+        .change("INSERT INTO $SCHEMA.request_limits DEFAULT VALUES")
+        .await;
+    assert_restored(&start.run_at_once().await.unwrap()).await;
+}
+
 /// What leaves a database as if a migration was not applied, its file and what the server says of
 /// how to apply it.
-const LACKING: [(&str, &str, &str); 19] = [
+const LACKING: [(&str, &str, &str); 20] = [
     (
         "ALTER TABLE $SCHEMA.unwritten_audit DROP COLUMN counted",
         "0009_audit_cutover.sql",
@@ -407,6 +419,12 @@ const LACKING: [(&str, &str, &str); 19] = [
              UPDATE $SCHEMA.broker_identity SET version=18",
         "0028_agent_launch_credentials.sql",
         "\"Upgrading from 0.45.0\" in docs/upgrading.md",
+    ),
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=19",
+        "0029_request_limits.sql",
+        "\"Upgrading from 0.46.0\" in docs/upgrading.md",
     ),
 ];
 

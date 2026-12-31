@@ -103,7 +103,7 @@ fn if_match_is_kept_and_etag_returned() {
             headers: headers.to_vec(),
             body_b64: String::new(),
         };
-        response(reply, Rules::of(tailnet))
+        response(reply, Rules::of(tailnet), "GET", "/")
     };
     assert_eq!(answer(TAILNET, "etag").unwrap().headers()["etag"], "1");
     assert!(answer(NOMAD, "etag").is_err());
