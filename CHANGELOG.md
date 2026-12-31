@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0027, then start the new
+version. Follow [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0450) in order. The migration
+takes the state version from 17 to 18, and 0.45.0 and earlier refuse the database once it is applied. **The backup made
+before is the only way back.**
+
 ### Added
 
 - A call of `warden launch` can [name its host](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#request-and-operation-hashes),
@@ -29,6 +35,11 @@ All notable changes to this project are recorded here. The format follows
   AWS target needs the new field `regions` and a new trust policy on its role. The new broker does not start until the
   catalog is changed: follow [the upgrade
   steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0450) first.
+
+### Changed
+
+- A rule for the next releases of a repository finds the earlier grants of a release by an index, added by migration
+  0027, instead of reading every stored request while other writes wait.
 
 ### Fixed
 

@@ -5,11 +5,11 @@ use warden_broker::testkit::{TestBroker, TestLauncher};
 use warden_broker_proto::Id;
 
 use super::{
-    BrokerLease, GIVING, LAUNCH_ASKS, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN,
+    BrokerLease, GIVING, KEY_INDEX, LAUNCH_ASKS, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN,
     UNDO_DEVICES, with_database,
 };
 
-const UNDO_LAUNCH_ASKS: &str = "DROP TABLE launch_asks; \
+const UNDO_LAUNCH_ASKS: &str = "DROP INDEX requests_dedupe_key; DROP TABLE launch_asks; \
      ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
      UPDATE broker_identity SET version = 16; \
      ALTER TABLE broker_identity \
@@ -88,6 +88,7 @@ async fn waiting_requests_of_version_16_do_not_break_the_start() {
     let pool = broker.operator();
     sqlx::raw_sql(UNDO_LAUNCH_ASKS).execute(pool).await.unwrap();
     sqlx::raw_sql(LAUNCH_ASKS).execute(pool).await.unwrap();
+    sqlx::raw_sql(KEY_INDEX).execute(pool).await.unwrap();
 
     let broker = broker.restart().await;
     let ended: (String, String) =
