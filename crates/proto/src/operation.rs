@@ -352,13 +352,13 @@ pub struct Request<'a> {
 }
 
 /// Whether `host` has the one form in which a [`Request`] names a host: at most 253 bytes of
-/// labels between dots, each of lower-case ASCII letters, digits and inner hyphens. So it has no
-/// port, and no dot at its end.
+/// labels between dots, each of 1 to 63 lower-case ASCII letters, digits and inner hyphens. So it
+/// has no port, and no dot at its end.
 #[must_use]
 pub fn is_host(host: &str) -> bool {
     host.len() <= 253
         && host.split('.').all(|label| {
-            !label.is_empty()
+            (1..=63).contains(&label.len())
                 && !label.starts_with('-')
                 && !label.ends_with('-')
                 && label

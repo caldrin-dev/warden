@@ -65,8 +65,16 @@ fn the_host_is_bound() {
         to("ec2.eu-west-1.amazonaws.com").unwrap().as_str(),
         "734922507e9f92d6737c15c242af3ef4de3e9639bcba92e51b339ae4b29b7bb4"
     );
-    let longest = format!("{}.com", "a".repeat(249));
-    let hosts = ["ec2.eu-west-1.amazonaws.com", "iam.amazonaws.com", &longest];
+    // 253 bytes, of labels of at most 63.
+    let label = "a".repeat(63);
+    let longest = format!("{label}.{label}.{label}.{}", "a".repeat(61));
+    let widest = format!("{label}.amazonaws.com");
+    let hosts = [
+        "ec2.eu-west-1.amazonaws.com",
+        "iam.amazonaws.com",
+        &longest,
+        &widest,
+    ];
     let mut digests = std::collections::HashSet::from([request().digest().unwrap().to_string()]);
     for host in hosts {
         assert!(digests.insert(to(host).unwrap().to_string()), "{host}");
@@ -88,7 +96,8 @@ fn the_host_is_bound() {
         "ec2.amazonaws.com\n",
         "\u{e9}c2.amazonaws.com",
         "[::1]",
-        &format!("a{longest}"),
+        &format!("{longest}a"),
+        &format!("a{widest}"),
     ] {
         assert!(to(host).is_err(), "{host:?}");
     }

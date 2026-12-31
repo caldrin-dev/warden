@@ -137,6 +137,27 @@ async fn only_the_approved_zone_gets_a_dns_read_token_and_it_is_deleted() {
     )
     .await;
     assert!(wrong_method.status.is_client_error());
+    // Only a call to AWS has a host.
+    let hosted = json!({"transport":"http","method":"PUT","host":"iam.amazonaws.com",
+        "path_and_query":format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/example"),
+        "headers":[["accept","Ki8q"]],"body_b64":""});
+    let stored = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT (SELECT count(*) FROM requests) + (SELECT count(*) FROM proxy_operations)
+                  + (SELECT count(*) FROM automatic_checks)",
+        )
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap()
+    };
+    let before = stored().await;
+    let refused = post(
+        "cloudflare/create",
+        json!({"generation":generation,"request":hosted}),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(stored().await, before);
     for (endpoint, upload) in invalid_uploads() {
         let refused = post(endpoint, json!({"generation":generation,"request":upload})).await;
         assert!(refused.status.is_client_error(), "{endpoint}");

@@ -307,12 +307,23 @@ async fn a_launch_to_aws_must_name_a_valid_host_with_each_call() {
         (None, StatusCode::BAD_REQUEST),
         (Some("EC2.amazonaws.com"), StatusCode::BAD_REQUEST),
         (Some("ec2.amazonaws.com:443"), StatusCode::BAD_REQUEST),
+        // Well formed, but not under the domain of AWS.
+        (Some("example.org"), StatusCode::BAD_REQUEST),
+        (Some("amazonaws.com"), StatusCode::BAD_REQUEST),
+        (Some("192.0.2.1"), StatusCode::BAD_REQUEST),
+        (Some("xamazonaws.com"), StatusCode::BAD_REQUEST),
         // Nothing of it is read as a call to a Nomad cluster, which this path would be.
         (Some("ec2.eu-west-1.amazonaws.com"), StatusCode::FORBIDDEN),
     ] {
         let answer = call(&broker, &key, &body, host).await;
         assert_eq!(answer.status, status, "{host:?} {}", answer.body);
-        assert_eq!(answer.body.contains("upgrade the launcher"), host.is_none());
+        for words in [
+            "needs with every call",
+            "does not send one",
+            "upgrade the launcher",
+        ] {
+            assert_eq!(answer.body.contains(words), host.is_none(), "{words}");
+        }
     }
     assert_eq!(stored(&broker).await, 0);
 }

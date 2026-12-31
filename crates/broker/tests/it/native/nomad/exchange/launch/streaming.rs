@@ -340,3 +340,40 @@ async fn listener_shutdown_stops_a_waiting_upgrade() {
         Some(Ok(Message::Text(_) | Message::Binary(_)))
     ));
 }
+
+/// Only a call to AWS has a host.
+#[tokio::test]
+async fn a_host_is_refused_when_a_call_of_another_launch_is_used() {
+    let f = Fixture::new().await;
+    let (reference, mut execute) = approved(&f, "http", "/v1/jobs").await;
+    execute["request"]["host"] = json!("iam.amazonaws.com");
+    let refused = f.post("use", &execute).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert!(f.upstream.received().is_empty());
+    assert_eq!(
+        f.post("status", &reference).await.json()["status"],
+        "approved"
+    );
+}
+
+/// A stream has no status to answer with once it is open: it ends, and the approval is not spent.
+#[tokio::test]
+async fn a_host_is_refused_when_a_call_of_another_launch_is_streamed() {
+    let f = Fixture::new().await;
+    let (addr, listener) = listener(&f).await;
+    let (reference, mut execute) = approved(&f, "http", LOGS).await;
+    execute["request"]["host"] = json!("iam.amazonaws.com");
+    let exact = execute.to_string();
+    let mut ws = open(&f, addr, &exact).await;
+    ws.send(Message::Text(exact.into())).await.unwrap();
+    assert!(!matches!(
+        ws.next().await,
+        Some(Ok(Message::Text(_) | Message::Binary(_)))
+    ));
+    assert!(f.upstream.received().is_empty());
+    assert_eq!(
+        f.post("status", &reference).await.json()["status"],
+        "approved"
+    );
+    listener.shutdown().await;
+}

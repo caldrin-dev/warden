@@ -921,8 +921,8 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   a rule approves counts against the [daily limit of that
   rule](configuration.md#calls-that-a-rule-approves) instead.
   A launch whose registration returned the origin `https://amazonaws.com` calls many hosts, so
-  its `request` must also have `host`: the host that the tool called, lower-case and without a
-  port, which the [request hash](proxy-operation.md#request-and-operation-hashes) covers. The answer is `400`,
+  its `request` must also have `host`: the host that the tool called, under `amazonaws.com`,
+  lower-case and without a port, which the [request hash](proxy-operation.md#request-and-operation-hashes) covers. The answer is `400`,
   and nothing is stored, when such a call has no valid `host`, or when a call of any other launch
   has one, in `deploy` too. Leave the field out there. This version sends no call to AWS yet, and
   answers one with `403`. A broker whose [`/v1/info`](#get-v1info) has no `launch_hosts` refuses every

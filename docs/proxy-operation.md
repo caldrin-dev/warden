@@ -639,10 +639,11 @@ followed by exactly those bytes. The request hash covers, in order,
 A request that names its host has a hash of its own version. The tag is
 `warden-proxy-request-v2`, and one frame with the host follows the frame of the
 path. The host is 1 to 253 bytes of lower-case ASCII letters, digits, `-` and
-`.`, without a port. No label between its dots is empty, or starts or ends with
-a hyphen. Only the calls of a launch whose origin is `https://amazonaws.com`
-name one, and all of them do, because they go to many hosts. Every other request
-is hashed as above. The request of the vector below, with the host
+`.`, without a port. Each label between its dots is 1 to 63 bytes, and does not
+start or end with a hyphen. Only the calls of a launch whose origin is
+`https://amazonaws.com` name one, and all of them do, because they go to many
+hosts: the broker takes only a host under `amazonaws.com`, not that domain
+itself. Every other request is hashed as above. The request of the vector below, with the host
 `ec2.eu-west-1.amazonaws.com`, has the request hash
 `734922507e9f92d6737c15c242af3ef4de3e9639bcba92e51b339ae4b29b7bb4`.
 

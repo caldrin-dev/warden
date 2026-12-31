@@ -16,16 +16,22 @@ pub(super) struct Bytes {
     body: Zeroizing<Vec<u8>>,
 }
 
+/// Whether `host` is under [`aws::DOMAIN`], not the domain itself.
+fn is_of_aws(host: &str) -> bool {
+    host.strip_suffix(aws::DOMAIN)
+        .is_some_and(|under| under.ends_with('.'))
+}
+
 /// Checks that a call names its `host` if its launch goes to AWS, and only then. The host says
 /// where such a call goes, and every other launch has one origin that says it.
 fn check_host(host: Option<&str>, origin: &str) -> Result<(), Failure> {
     let why = match (host, origin == aws::ORIGIN) {
         (None, false) => return Ok(()),
-        (Some(host), true) if is_host(host) => return Ok(()),
+        (Some(host), true) if is_host(host) && is_of_aws(host) => return Ok(()),
         (Some(_), true) => "the call names no valid host",
         (None, true) => {
-            "the call names no host, and one to AWS must: if this launcher is older than this \
-             broker, upgrade the launcher"
+            "the request has no `host`, which an AWS launch needs with every call; a launcher \
+             older than this broker does not send one, so upgrade the launcher"
         }
         (Some(_), false) => "only a call to AWS can name a host",
     };
