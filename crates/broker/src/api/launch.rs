@@ -249,7 +249,7 @@ async fn register_agents(
             failed(&e.into(), unavailable(), look)
         })?;
     // Registered all the same if this fails: a launcher then closes the launch, or renews it
-    // again if it runs already. One with a credential, which nobody has then, runs out.
+    // again if it runs already. One with a credential, which nobody has then, can only be closed.
     let tailnet = operation::tailnet_name(&state, signer.agent(), &request.target, &origin).await?;
     Ok(Json(Registered {
         cloudflare_account: if origin == crate::policy::cloudflare::ORIGIN {
@@ -281,7 +281,9 @@ fn failed(e: &Error, known: Failure, look: &str) -> Failure {
     }
 }
 
-/// Closes a launch of an agent, signed by it. One with a credential is closed by that.
+/// Closes a launch of an agent, signed by it. One with a credential too, as its launcher has none if
+/// the answer to the registration was lost. This only ends access, so it is the one signed call
+/// that such a launch takes.
 async fn close_agents(
     State(state): State<AppState>,
     Launcher(signer): Launcher,
@@ -289,8 +291,8 @@ async fn close_agents(
 ) -> Result<StatusCode, Failure> {
     let Json(request) = body.map_err(|_| denied())?;
     // A withdrawn policy must not block closure of its existing generations.
-    let has_credential = agent::has_credential(&state, signer.agent(), &request.generation).await?;
-    if has_credential != Some(false) {
+    let registered = agent::has_credential(&state, signer.agent(), &request.generation).await?;
+    if registered.is_none() {
         return Err(denied());
     }
     agent::end(&state, signer.name, &request.generation).await?;

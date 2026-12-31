@@ -21,7 +21,8 @@ mod tests;
 ///
 /// In both, the agent authenticates every call and renews by registering again. In 3 it does so once,
 /// to register. Every other call shows [`Registered::credential`], as those of an app do, and
-/// `/v1/launch/renew` renews.
+/// `/v1/launch/renew` renews. Only `/v1/launch/close` takes both, for a launcher that never got the
+/// credential.
 pub const LAUNCH_PROTOCOL: u8 = 3;
 
 /// The protocol of the launches of trusted apps, [`RegisterLaunch::protocol`]. An app has no

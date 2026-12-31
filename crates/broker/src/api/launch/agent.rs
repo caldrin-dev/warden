@@ -1,7 +1,7 @@
 //! Who calls by the launch of an agent. From launch protocol 3 on, that is whoever shows the
 //! credential that the launch got when it was registered, as for [the launches of trusted
 //! apps](super::auth). Before, the agent authenticates every call. A launch is called in one of the
-//! two ways, for good.
+//! two ways, for good. Only its end takes the agent's authentication in both.
 //!
 //! Whose launch a credential is of says only its stored row. [`by_credential`] reads that before
 //! any handler, so one of an agent reaches the handlers of agents alone.

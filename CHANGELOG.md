@@ -16,8 +16,8 @@ the only way back.**
 
 - The broker accepts launch protocol 3, in which a launch of an agent has [a credential of its
   own](https://github.com/caldrin-dev/warden/blob/main/docs/agent-protocol.md#the-credential-of-an-agents-launch): the agent's
-  key signs the registration, and nothing after it. The credential makes the calls of that launch only, and ends with the
-  agent's enrolment, key or policy. Launchers of the protocols 1 and 2 work as before.
+  key signs the registration, and after it at most the end of the launch. The credential makes the calls of that launch
+  only, and ends with the agent's enrolment, key or policy. Launchers of the protocols 1 and 2 work as before.
 
 - A trusted app with the role `launcher` can [read its own rules and
   requests](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#reading-rules-and-requests-back), to show
@@ -27,6 +27,13 @@ the only way back.**
   rules](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#a-launcher-stops-its-own-rule) that is
   enabled, with `POST /v1/launch/rules/{id}/pause` and `/remove`. This only ends access, and the audit log names the
   app. Only you remove a rule that is paused or needs review.
+
+### Changed
+
+- `warden launch` uses the agent's key or device once, to register the launch, and makes every later call with [the
+  credential of that launch](https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#standalone-launcher). So
+  a launch goes on when the `ssh-agent` that signed for it is gone. The tool never gets the credential. This needs a broker
+  with launch protocol 3: with an older one `warden launch` stops, and says to upgrade the broker first.
 
 ## [0.45.0] - 2026-12-31
 

@@ -171,7 +171,72 @@ async fn a_protocol_3_launch_deploys_with_its_credential() {
     assert_eq!(run.json()["status"], "approved", "{}", run.body);
 }
 
-/// The key that registered the launch can do nothing with it, not even end it.
+/// A launcher that never had the answer to its registration has no credential to close with.
+#[tokio::test]
+async fn an_agent_closes_its_launch_without_the_credential() {
+    for is_device in [false, true] {
+        let mut f = Fixture::of(is_device).await;
+        f.registration["protocol"] = json!(3);
+        f.generation = Id::random();
+        f.registration["generation"] = json!(f.generation);
+        register(&mut f).await;
+        let (reference, url, _) = f.propose().await;
+        f.approve(&url).await;
+        let end = json!({"generation": f.generation});
+        // Again, as an answer can be lost.
+        for _ in 0..2 {
+            let closed = f.authenticated("close", &end).await;
+            assert_eq!(closed.status, StatusCode::NO_CONTENT, "{}", closed.body);
+        }
+        let send = json!({"operation_b64": reference["operation_b64"], "request": request()});
+        for (action, body) in calls(&f, &send) {
+            if action != "close" {
+                is_denied(&f.post(action, &body).await, action);
+            }
+        }
+        is_denied(&f.post("renew", &json!({})).await, "renew");
+        // Nor does its generation come back.
+        is_denied(
+            &f.authenticated("register", &f.registration).await,
+            "register",
+        );
+        assert!(f.upstream.received().is_empty());
+    }
+}
+
+/// Who else signs a close ends nothing, whether the launch has a credential or not.
+#[tokio::test]
+async fn only_its_enrolled_agent_closes_a_launch_by_signature() {
+    for protocol in [Some(2), V3] {
+        let f = Fixture::speaking(protocol).await;
+        let end = json!({"generation": f.generation});
+        let other = f
+            .broker
+            .add_signing_agent("other", Algorithm::Ed25519)
+            .await;
+        let body = end.to_string();
+        let close = "/v1/launch/close";
+        let by_other = f
+            .broker
+            .api_signed(&other, "other", "POST", close, body.as_bytes())
+            .await;
+        is_denied(&by_other, &format!("{protocol:?}"));
+
+        lose(&f, Lost::Agent).await;
+        let by_revoked = f.authenticated("close", &end).await;
+        assert!(
+            matches!(
+                by_revoked.status,
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+            ),
+            "{protocol:?}: {}",
+            by_revoked.status
+        );
+        assert_eq!(recorded(&f).await.1, 0, "{protocol:?}");
+    }
+}
+
+/// The key that registered the launch can do nothing with it but end it.
 #[tokio::test]
 async fn a_signature_does_not_call_a_launch_that_has_a_credential() {
     for is_device in [false, true] {
@@ -185,7 +250,9 @@ async fn a_signature_does_not_call_a_launch_that_has_a_credential() {
         let send = json!({"operation_b64": reference["operation_b64"], "request": request()});
         let before = recorded(&f).await;
         for (action, body) in calls(&f, &send) {
-            is_denied(&f.authenticated(action, &body).await, action);
+            if action != "close" {
+                is_denied(&f.authenticated(action, &body).await, action);
+            }
         }
         let renewal = f.authenticated("renew", &json!({})).await;
         assert_eq!(renewal.status, StatusCode::UNAUTHORIZED);

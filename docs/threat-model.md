@@ -657,7 +657,8 @@ call another one of the same agent, or use a grant. Unlike a signature, the cred
 that leaks can be used again until the launch is closed: only the launcher holds it, in memory, outside the tool's sandbox.
 Warden stores only its SHA-256, with the fingerprint of the key that registered the launch, and never logs, audits or shows
 the credential or that hash. To end one, close the launch, revoke the agent or give it a new key. An agent's own
-signature cannot make a call for such a launch or close it, so the key can stay where the registration is signed.
+signature cannot make a call for such a launch, so the key can stay where the registration is signed. It can only close
+the launch, which ends access, for a launcher that never got the credential.
 
 A [launcher stream](agent-protocol.md#launcher-streams) requires an
 empty authenticated GET bound to the exact opening message. Each upgraded

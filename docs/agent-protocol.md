@@ -664,7 +664,7 @@ credential is of. A dash means that the route refuses that kind of launch.
 |---|---|---|
 | `POST /v1/launch/register` | By the agent. `protocol`, `session`, `generation`, `project`, `repository`, `target`, `goal`. 200 with `origin`, the exclusive Unix deadline `end_before` and, from protocol 3 on, `credential` | By the app, [signing](#3-signing-requests) as itself. [Its own fields](#launches-of-a-trusted-app). 200 with `credential` |
 | `POST /v1/launch/renew` | By the credential. `{}`. 200 `{"end_before":…}` | The same |
-| `POST /v1/launch/close` | `generation`. 204 | The same, by the credential or by the app signing as itself |
+| `POST /v1/launch/close` | By the credential or by the agent, with every launch protocol. `generation`. 204 | The same, by the credential or by the app signing as itself |
 | `POST /v1/launch/create` | `generation`, `request`. 200 with `operation_b64`, `status` | By the credential. [What `describe` answered](#describing-a-call), or [a git fetch](launchers.md#fetching-with-git) or [push](launchers.md#pushing-with-git), [a call to a service](launchers.md#calling-a-service), [a command over SSH](launchers.md#running-a-command-over-ssh) or [a commit to sign](launchers.md#signing-a-commit), with `generation` and `nonce`. 200 with [what became of it](launchers.md#asking-for-a-call) |
 | `POST /v1/launch/status` | `operation_b64`. 200 with the same `operation_b64` and updated `status` | By the credential. `{"generation":"…","operation":"…","wait":30}`, `wait` optional. 200 with [where the call stands](launchers.md#watching-and-withdrawing-a-call), after a change or `wait` seconds |
 | `POST /v1/launch/cancel` | As for `status` | By the credential. As for `status`. The same, once the call is withdrawn |
@@ -686,8 +686,8 @@ launch's credential, before that the agent.
 
 This section is about the launches of `warden launch`. A [trusted app](launchers.md) registers its own on
 the same routes. An agent [authenticates](postgres.md#trusted-launchers) the registration, and
-[with protocol 3](#the-credential-of-an-agents-launch) nothing else. With the protocols before that, it uses
-the same authentication on every call, including WebSocket upgrades.
+[with protocol 3](#the-credential-of-an-agents-launch) nothing else, except to close the launch. With the
+protocols before that, it uses the same authentication on every call, including WebSocket upgrades.
 Use [trusted device authentication](#trusted-device-authentication) or
 sign the exact request with a fresh nonce and the pinned broker audience.
 Never mix modes or retry with another identity. Device mode covers every
@@ -729,10 +729,10 @@ padding. It is given only here, and warden keeps only its SHA-256. Every other c
 the answers are those of protocol 2, and so are the limits on them.
 
 - **The agent does not sign the calls of such a launch.** One that it signs, or that comes from its device, is refused
-  with 403, a close too. The credential calls its own launch only, and no route but those of
-  [an agent's launch](#launch-routes).
+  with 403. Only a close is accepted, as it ends access and gives none. The credential calls its own launch only, and
+  no route but those of [an agent's launch](#launch-routes).
 - **A generation is registered once.** Registering it again answers 403 and gives no other credential. If the answer is
-  lost, let the launch run out, and register a new generation.
+  lost, close the launch as the agent, and register a new generation.
 - **`POST /v1/launch/renew` renews**, with the body `{}`, to 900 seconds from the broker's current time. Within 60 seconds
   of the last renewal, or of the registration, it changes nothing and answers with the `end_before` that is stored.
   Renewing a launch whose lease is over closes it for good.

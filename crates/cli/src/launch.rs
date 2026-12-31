@@ -27,11 +27,6 @@ mod supervisor;
 mod tls;
 pub(super) use supervisor::{Options, enrolled, run};
 
-/// The launch protocol that this launcher speaks: it signs every call and renews its lease by
-/// registering again. A broker can accept newer ones too, up to
-/// [`warden_broker_proto::launch::LAUNCH_PROTOCOL`].
-const LAUNCH_PROTOCOL: u8 = 2;
-
 // Re-exec before the runtime opens descriptors. Running this entry point
 // directly confers no authority. Only the supervisor retains a Child handle.
 const BOOTSTRAP: &str = "--internal-client-bootstrap";

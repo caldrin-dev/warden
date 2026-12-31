@@ -84,9 +84,9 @@ impl Broker {
             "/v1/launch/register" => {
                 let registration: Register = serde_json::from_slice(body).unwrap();
                 // Without it every operation ends with the first lease.
-                assert_eq!(registration.protocol, Some(2));
+                assert_eq!(registration.protocol, Some(3));
                 assert!(self.registration.replace(registration).is_none());
-                json!({"origin":"https://cluster.invalid","end_before":super::now()+300})
+                json!({"origin":"https://cluster.invalid","end_before":super::now()+300,"credential":super::CREDENTIAL.as_str()})
             }
             "/v1/launch/deploy" => {
                 let deploy: Deploy = serde_json::from_slice(body).unwrap();
@@ -173,8 +173,8 @@ async fn handle(
     shared: Arc<Mutex<Broker>>,
     mut req: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
-    assert!(req.headers().contains_key("warden-signature"));
     let path = req.uri().path().to_owned();
+    super::assert_caller(&path, req.headers(), false);
     if path.starts_with("/v1/launch/stream/") {
         use futures_util::{SinkExt as _, StreamExt as _};
         use tokio_tungstenite::{
@@ -374,7 +374,7 @@ async fn a_tailnet_takes_no_deployment() {
     let original = fs::read_to_string(&profile).unwrap();
     fs::write(profile, format!("{original}nomad = '/usr/bin/true'\n")).unwrap();
     let registered = serde_json::json!({"origin":"https://api.invalid","tailnet":"example.ts.net",
-        "end_before":super::now() + 300});
+        "end_before":super::now() + 300,"credential":super::CREDENTIAL.as_str()});
     let registered = super::Scripted::with_body(200, registered.to_string());
     broker.script_route("/v1/launch/register", registered);
     broker.script_route("/v1/launch/close", super::Scripted::status(204));

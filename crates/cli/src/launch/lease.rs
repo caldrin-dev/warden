@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use tokio::time::{Instant, sleep, timeout};
-use warden_broker_proto::launch::Registered;
+use warden_broker_proto::launch::Renewed;
 
 /// How often the lease is renewed.
 #[derive(Debug, Clone, Copy)]
@@ -40,7 +40,7 @@ pub(super) async fn hold<T>(
     end: i64,
     periods: Periods,
     now: impl Fn() -> i64,
-    renew: impl AsyncFn() -> Result<Registered>,
+    renew: impl AsyncFn() -> Result<Renewed>,
     work: impl Future<Output = Result<T>>,
 ) -> Result<T> {
     tokio::select! {
@@ -55,7 +55,7 @@ async fn keep(
     mut end: i64,
     periods: Periods,
     now: impl Fn() -> i64,
-    renew: impl AsyncFn() -> Result<Registered>,
+    renew: impl AsyncFn() -> Result<Renewed>,
 ) -> anyhow::Error {
     let until = |at: i64| Duration::from_secs(u64::try_from(at.saturating_sub(now())).unwrap_or(0));
     let mut wait = periods.renew;
@@ -123,12 +123,8 @@ mod tests {
         let renew = async || {
             sent.set(sent.get() + 1);
             anyhow::ensure!(renews(sent.get()), "no route");
-            Ok(Registered {
-                cloudflare_account: None,
-                origin: "https://cluster.invalid".to_owned(),
+            Ok(Renewed {
                 end_before: now() + LEASE,
-                tailnet: None,
-                credential: None,
             })
         };
         let work = async {

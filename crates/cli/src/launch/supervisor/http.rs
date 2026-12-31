@@ -273,22 +273,22 @@ async fn approved(
     }
 }
 
-/// The signed request that sends an approved operation.
-enum Signed {
+/// The request that sends an approved operation.
+enum Ready {
     Call(Use),
     Stream(stream::Opening),
 }
 
-/// Send the `signed` call of `caller` and return its answer. It is waited for even if the tool
+/// Send the `ready` call of `caller` and return its answer. It is waited for even if the tool
 /// leaves, so that its outcome is recorded.
 async fn call(
-    signed: Use,
+    ready: Use,
     reference: &Reference,
     target: &str,
     caller: &Arc<Caller>,
     generation: &Generation<'_>,
 ) -> Result<Response<Bytes>> {
-    let exchange = generation.broker.execute(signed);
+    let exchange = generation.broker.execute(ready);
     tokio::pin!(exchange);
     let answer = tokio::select! {
         biased;
@@ -457,23 +457,23 @@ async fn dispatch(
     }
     let reference = approved(&request, previous, caller, generation).await?;
     let body = super::Broker::prepare(reference.clone(), request)?;
-    let signed = if streaming {
-        Signed::Stream(generation.broker.sign_stream(&body).await?)
+    let ready = if streaming {
+        Ready::Stream(generation.broker.ready_stream(&body)?)
     } else {
-        Signed::Call(generation.broker.sign_use(&body).await?)
+        Ready::Call(generation.broker.ready_use(&body)?)
     };
-    // The tool can have left while the approval arrived, or while a person confirmed the
-    // signature. Nothing but the send may follow this look.
+    // The tool can have left while the approval arrived. Nothing but the send may follow this
+    // look.
     if caller.left().await? {
         return Err(abandon(generation, &reference).await);
     }
     generation.sent.begin(caller);
-    let reply = match signed {
-        Signed::Call(signed) => {
+    let reply = match ready {
+        Ready::Call(ready) => {
             let target = &body.request.path_and_query;
-            call(signed, &reference, target, caller, generation).await?
+            call(ready, &reference, target, caller, generation).await?
         }
-        Signed::Stream(opening) => {
+        Ready::Stream(opening) => {
             return tokio::select! {
                 biased;
                 opened = transfer::open(generation, &body, opening, upgrade, input, sender) => {

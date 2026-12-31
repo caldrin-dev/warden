@@ -4,7 +4,7 @@ use super::{HANG, HttpsUpstream, SignedCli, now};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::json;
 use ssh_key::Algorithm;
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, path::PathBuf, process::Command, sync::LazyLock};
 use warden_broker::testkit::upstream::{Gate, Scripted};
 use warden_broker_proto::{
     launch::Register,
@@ -16,12 +16,36 @@ mod asked_ahead;
 mod caller;
 mod cloudflare;
 mod controller;
+mod credential;
 mod deploy;
 mod rehearsal;
 mod relay;
 mod stream;
 mod tailscale;
 mod words;
+
+/// What the scripted brokers give a launch when it registers.
+static CREDENTIAL: LazyLock<String> =
+    LazyLock::new(|| format!("wdl_{}", warden_broker_proto::Id::random()));
+
+/// The call to `path` with `headers` is made as it must be: the registration by the agent's key or
+/// device, and every later call by the credential of the launch alone.
+fn assert_caller(path: &str, headers: &hyper::HeaderMap, is_device: bool) {
+    let shown: Vec<_> = headers.get_all("authorization").iter().collect();
+    let mut names = headers.keys();
+    let has_signature = names.any(|name| name.as_str().starts_with("warden-"));
+    if path != "/v1/launch/register" {
+        let launch = format!("WardenLaunch {}", *CREDENTIAL);
+        assert!(shown == [launch.as_str()], "{path}");
+        assert!(!has_signature, "{path}");
+    } else if is_device {
+        assert_eq!(shown, ["WardenDevice build-agent"]);
+        assert!(!has_signature);
+    } else {
+        assert!(!headers.contains_key("authorization"));
+        assert!(headers.contains_key("warden-signature"));
+    }
+}
 
 fn setup(cli: &SignedCli, broker: &HttpsUpstream) -> PathBuf {
     profile(cli, broker.origin().as_str(), broker.ca_pem().as_bytes())
@@ -220,7 +244,7 @@ async fn device_launch_uses_serve_and_checks_the_audience_before_dispatch() {
             "/v1/launch/register",
             Scripted::with_body(
                 200,
-                json!({"origin":"https://cluster.invalid","end_before":end}).to_string(),
+                json!({"origin":"https://cluster.invalid","end_before":end,"credential":CREDENTIAL.as_str()}).to_string(),
             )
             .held_by(&gate),
         );
@@ -254,8 +278,7 @@ async fn device_launch_uses_serve_and_checks_the_audience_before_dispatch() {
         assert_eq!(calls.len(), 1 + routes.len());
         for (call, path) in calls[1..].iter().zip(routes) {
             assert_eq!(call.path_and_query, path);
-            assert_eq!(call.headers["authorization"], "WardenDevice build-agent");
-            assert!(!call.headers.contains_key("warden-signature"));
+            assert_caller(path, &call.headers, true);
         }
     }
 }
@@ -313,7 +336,7 @@ async fn exercise(scenario: Scenario) -> (std::process::Output, Vec<String>) {
         "/v1/launch/register",
         Scripted::with_body(
             200,
-            json!({"origin":"https://cluster.invalid","end_before":end}).to_string(),
+            json!({"origin":"https://cluster.invalid","end_before":end,"credential":CREDENTIAL.as_str()}).to_string(),
         )
         .held_by(&gate),
     );
@@ -342,11 +365,9 @@ async fn exercise(scenario: Scenario) -> (std::process::Output, Vec<String>) {
     gate.open();
     let output = tokio::time::timeout(HANG, output).await.unwrap().unwrap();
     let calls = broker.received();
-    assert!(
-        calls
-            .iter()
-            .all(|call| call.headers.contains_key("warden-signature"))
-    );
+    for call in &calls {
+        assert_caller(&call.path_and_query, &call.headers, false);
+    }
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&calls.last().unwrap().body).unwrap()["generation"],
         registration.generation.as_str()
@@ -519,7 +540,7 @@ async fn terminate_held_request(during_use: bool) {
         "/v1/launch/register",
         Scripted::with_body(
             200,
-            json!({"origin":"https://cluster.invalid","end_before":end}).to_string(),
+            json!({"origin":"https://cluster.invalid","end_before":end,"credential":CREDENTIAL.as_str()}).to_string(),
         )
         .held_by(&gate),
     );
@@ -639,7 +660,7 @@ async fn unsupported_compression_never_requests_approval() {
             "/v1/launch/register",
             Scripted::with_body(
                 200,
-                json!({"origin":"https://cluster.invalid","end_before":now()+300}).to_string(),
+                json!({"origin":"https://cluster.invalid","end_before":now()+300,"credential":CREDENTIAL.as_str()}).to_string(),
             ),
         );
         broker.script_route("/v1/launch/close", Scripted::status(204));

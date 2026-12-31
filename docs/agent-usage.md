@@ -380,6 +380,16 @@ profile also works with its own enrollment and pinned audience. A bearer
 or existing API grant cannot authorize a launch. If authentication fails,
 the launcher stops.
 
+The device or the signing key is needed only to register the launch. The broker answers with [a credential for
+this launch only](agent-protocol.md#the-credential-of-an-agents-launch), with which the launcher makes every later
+call. So a launch goes on when its `ssh-agent` is locked or gone. It still ends when the owner revokes the agent, gives it
+another key or withdraws the policy. The launcher keeps the credential in memory: the tool never gets it, and it is in no
+file, argument, environment variable or message. If the launcher ends before it has the credential, it closes the launch
+with the device or the signing key instead.
+
+The broker must be at least as new as the CLI. If it is too old to give a credential, the launcher stops with `this broker
+is older than this CLI: upgrade the broker first`, and does not sign its calls instead.
+
 Each operation is a [request](proxy-operation.md#a-call-is-a-request) like any other: the
 owner finds it in **Pending** if the notification was missed. `warden status` shows its ID while
 it waits, and `warden request cancel <id>` withdraws it. It [waits as long as any other
