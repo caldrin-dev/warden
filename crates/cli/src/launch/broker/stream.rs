@@ -54,7 +54,7 @@ pub(in crate::launch) fn check_upgrade(headers: &hyper::HeaderMap) -> Result<()>
     Ok(())
 }
 
-/// The signed request to open the stream of one operation.
+/// The request to open the stream of one operation, ready to go.
 pub(in crate::launch) struct Opening {
     request: reqwest::RequestBuilder,
     key: String,
@@ -63,7 +63,8 @@ pub(in crate::launch) struct Opening {
 }
 
 impl Broker {
-    pub(in crate::launch) async fn sign_stream(&self, body: &Execute) -> Result<Opening> {
+    /// The request to open the stream of the operation of `body`.
+    pub(in crate::launch) fn ready_stream(&self, body: &Execute) -> Result<Opening> {
         let first = serde_json::to_string(body)?;
         ensure!(first.len() <= 65536, "stream request too large");
         let digest = Sha256::digest(first.as_bytes());
@@ -80,9 +81,8 @@ impl Broker {
             .header("upgrade", "websocket")
             .header("sec-websocket-version", "13")
             .header("sec-websocket-key", &key);
-        let request = self.authenticate(request, "GET", &path, b"").await?;
         Ok(Opening {
-            request,
+            request: self.show(request)?,
             key,
             first,
         })

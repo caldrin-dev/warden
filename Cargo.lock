@@ -4822,6 +4822,7 @@ dependencies = [
  "reqwest",
  "rpassword",
  "rustix",
+ "secrecy",
  "serde",
  "serde_json",
  "sha2",

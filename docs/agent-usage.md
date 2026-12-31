@@ -159,7 +159,7 @@ choose between these two keys:
 |-|-------------|------------|
 | What the machine holds | An SSH key (Ed25519 or ECDSA P-256) behind an `ssh-agent`. Nothing secret is stored by warden. | A `wdn_…` key: in the macOS login Keychain, or in `WARDEN_AGENT_KEY`. |
 | If it is copied | A hardware key cannot be copied. A key file can. | Whoever copies it can use it until the agent is revoked or gets a signing key, and gets what the owner's automatic approval rules allow without asking the owner. |
-| Replay | A captured request cannot be replayed or sent to another broker. | The key is sent with every call. |
+| Replay | A captured request cannot be replayed or sent to another broker. The calls of `warden launch` are the exception: they show [a credential of that launch](agent-protocol.md#the-credential-of-an-agents-launch), which can be used again until the launch ends. | The key is sent with every call. |
 | Tailscale identity | Not needed: works from a tagged machine. | The call must come from a device of the owner's Tailscale login. |
 | Platforms | Any, with an `ssh-agent`. | `warden login` stores it on macOS; elsewhere, set `WARDEN_AGENT_KEY`. |
 
@@ -178,7 +178,8 @@ warden. Check your options against that:
   Keychain still serves it while the Mac is locked.
 - **A plain key file**: signs unattended, but anyone who copies the file can
   sign. Still better than a bearer key: nothing reusable crosses the
-  network.
+  network, but for [the credential of a
+  launch](agent-protocol.md#the-credential-of-an-agents-launch), which is good for that launch only.
 - **FIDO security keys** (`sk-ssh-ed25519@openssh.com`,
   `sk-ecdsa-sha2-nistp256@openssh.com`) need a touch for every signature and
   are refused, as are RSA keys, ECDSA keys on curves other than P-256, and
@@ -191,7 +192,8 @@ Whatever you pick, lock the screen once and check that signing still works
 
 1. **Make a key** the agent can sign with unattended (no touch, PIN or
     biometric prompt per signature: every call is signed, including a long
-    poll every 30 seconds while a request waits).
+    poll every 30 seconds while a request waits. Only `warden launch` signs
+    once, to [register the launch](#standalone-launcher)).
 
     - **TPM:** create a P-256 key sealed to the TPM with `ssh-tpm-keygen`
         (no PIN, or one the agent unlocks unattended), run `ssh-tpm-agent`, and
@@ -379,6 +381,17 @@ over HTTPS for each device launch. An explicitly configured SSH-signed
 profile also works with its own enrollment and pinned audience. A bearer
 or existing API grant cannot authorize a launch. If authentication fails,
 the launcher stops.
+
+The device or the signing key is needed only to register the launch. The broker answers with [a credential for
+this launch only](agent-protocol.md#the-credential-of-an-agents-launch), with which the launcher makes every later
+call. So a launch goes on when its `ssh-agent` is locked or gone. It still ends when the owner revokes the agent, gives it
+another key or withdraws the policy. The calls of a device's launch must also come from that device, which Serve says, so a
+launch stops working when the device loses its capability. The launcher keeps the credential in memory: the tool never gets it, and it is in no
+file, argument, environment variable or message. If the launcher ends before it has the credential, it closes the launch
+with the device or the signing key instead.
+
+The broker must be at least as new as the CLI. If it is too old to give a credential, the launcher stops with `this broker
+is older than this CLI: upgrade the broker first`, and does not sign its calls instead.
 
 Each operation is a [request](proxy-operation.md#a-call-is-a-request) like any other: the
 owner finds it in **Pending** if the notification was missed. `warden status` shows its ID while

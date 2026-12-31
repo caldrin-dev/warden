@@ -1,9 +1,10 @@
 //! An authenticated, empty GET commits to the exact first text message. A 101
-//! alone conveys no permission to contact the provider. The signed
-//! request nonce is consumed before switching protocols.
+//! alone conveys no permission to contact the provider. The caller is
+//! authenticated, and the nonce of a signed request consumed, before switching
+//! protocols.
 use super::{
-    AppState, Digest, Execute, Failure, Identity, Launcher, Request, Transport, consume, denied,
-    nomad, release, unavailable,
+    AppState, Caller, Digest, Execute, Failure, Request, Transport, consume, denied, nomad,
+    release, unavailable,
 };
 use crate::{
     load::WaitSlots,
@@ -53,7 +54,7 @@ pub(super) fn check_opening(
 
 pub(in crate::api) async fn stream(
     State(state): State<AppState>,
-    Launcher(signer): Launcher,
+    caller: Caller,
     Path(digest): Path<Digest>,
     Extension(waits): Extension<WaitSlots>,
     Extension(mut conn): Extension<Connection>,
@@ -66,12 +67,12 @@ pub(in crate::api) async fn stream(
     {
         return Err(denied());
     }
-    let wait = waits.try_acquire(signer.agent()).ok_or_else(unavailable)?;
+    let wait = waits.try_acquire(caller.agent()).ok_or_else(unavailable)?;
     let enrolled: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM proxy_launcher_policy WHERE agent=$1 AND fingerprint=$2)",
     )
-    .bind(signer.agent().as_str())
-    .bind(signer.key_fingerprint())
+    .bind(caller.agent().as_str())
+    .bind(caller.key_fingerprint())
     .fetch_one(&state.pool)
     .await
     .map_err(|_| unavailable())?;
@@ -85,7 +86,7 @@ pub(in crate::api) async fn stream(
             tokio::select! {
                 biased;
                 _=conn.stopping.changed()=>{},
-                _=run(&state,&signer,&digest,&mut socket)=>{},
+                _=run(&state,&caller,&digest,&mut socket)=>{},
             }
             drop((wait, conn));
         }))
@@ -93,7 +94,7 @@ pub(in crate::api) async fn stream(
 
 async fn run(
     state: &AppState,
-    signer: &Identity,
+    caller: &Caller,
     digest: &Digest,
     socket: &mut WebSocket,
 ) -> Option<()> {
@@ -118,7 +119,7 @@ async fn run(
     let review = state
         .requests
         .reviews
-        .authenticated(signer, &operation_b64)
+        .authenticated(caller, &operation_b64)
         .ok()?;
     let bytes = review.launch.decode(&request, false).ok()?;
     let mut headers = Vec::new();

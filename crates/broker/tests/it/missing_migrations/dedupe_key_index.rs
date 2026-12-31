@@ -5,11 +5,14 @@ use super::{
     with_database,
 };
 
-const UNDO_KEY_INDEX: &str = "DROP INDEX requests_dedupe_key; \
+const UNDO_KEY_INDEX: &str = concat!(
+    undo_agent_credentials!(),
+    "DROP INDEX requests_dedupe_key; \
      ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
      UPDATE broker_identity SET version = 17; \
      ALTER TABLE broker_identity \
-         ADD CONSTRAINT broker_identity_version_check CHECK (version = 17)";
+         ADD CONSTRAINT broker_identity_version_check CHECK (version = 17)"
+);
 
 #[test]
 fn without_0027_a_change_that_gives_access_names_it_and_the_others_work() {

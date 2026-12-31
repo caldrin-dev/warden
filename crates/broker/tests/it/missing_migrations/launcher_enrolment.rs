@@ -148,14 +148,7 @@ async fn migration_0018_keeps_the_policies_and_rules_of_warden_launch() {
         .await
         .unwrap();
     sqlx::raw_sql(LEFT_CALLS).execute(&pool).await.unwrap();
-    sqlx::raw_sql(super::LAUNCH_ASKS)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(super::KEY_INDEX)
-        .execute(&pool)
-        .await
-        .unwrap();
+    super::apply_last(&pool).await;
     assert_eq!(asked(&f, "create", &list).await, "approved");
 }
 

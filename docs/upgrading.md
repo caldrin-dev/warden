@@ -17,12 +17,17 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## Upgrading from 0.45.0
 
-**The next release needs [migration 0027](postgres.md#migration-0027), applied while the broker is
-stopped.** Without it the new broker does not start, and says so. It deletes nothing, and changes the state
-version from 17 to 18. **0.45.0 and earlier then refuse the database**, so the way back is the backup that you make
-in step 1. From 0.37.0 to 0.44.0, follow the steps for your version below first, then these. Or do it in one stop:
-apply 0027 after 0026, before you start the new broker. From 0.36.0 or earlier, follow the steps for your version below
-instead: they apply this migration too.
+**The next release needs the migrations [0027](postgres.md#migration-0027) and [0028](postgres.md#migration-0028),
+applied while the broker is stopped.** Without them the new broker does not start, and says so. They delete nothing, and
+change the state version from 17 to 19. **0.45.0 and earlier then refuse the database**, so the way back is the backup
+that you make in step 1. From 0.37.0 to 0.44.0, follow the steps for your version below first, then these. Or do it in
+one stop: apply 0027 and 0028 after 0026, before you start the new broker. From 0.36.0 or earlier, follow the steps for
+your version below instead: they apply these migrations too.
+
+**Upgrade the broker before the CLIs.** The new broker accepts `warden launch` with [launch protocol
+3](agent-protocol.md#launch-routes), in which the launch has a credential of its own and goes on without the agent's
+key. The CLIs of earlier releases speak the protocols 1 and 2, and work with it as before. A CLI that speaks protocol 3
+cannot launch with a broker of 0.45.0 or earlier.
 
 Let running `warden launch` commands and the calls of your trusted apps end first: an operation in progress is
 cut off, and may have been carried out.
@@ -31,34 +36,36 @@ Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, wi
 functions, up to its list of migrations, which you do not need. There, `broker_identity` must show `17|`
 instead of `2|`, and read the version that you run for 0.36.0. [Verify the new image](verifying-releases.md) and
 pull it, or with systemd [install the new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old
-one without moving the link. Get the migration at the tag of the new release, before you stop anything:
+one without moving the link. Get the migrations at the tag of the new release, before you stop anything:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0027_dedupe_key_index.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0028_agent_launch_credentials.sql"
 ```
 
 **1. Stop the broker, check the log and back up**, as in steps 1 and 2 of [Upgrading from
 0.36.0](#upgrading-from-0360). Go on only after `the backup is complete`.
 
-**2. Apply the migration**, once, as the schema owner. It adds an index, so there is no new grant:
+**2. Apply the migrations**, once, as the schema owner. The service role needs no new grant:
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 --single-transaction \
-  -c "SET search_path TO $schema" -f 0027_dedupe_key_index.sql
+  -c "SET search_path TO $schema" -f 0027_dedupe_key_index.sql -f 0028_agent_launch_credentials.sql
 ```
 
-*Check:* it ends with `DO`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints `18`. The
-migration first waits 5 seconds, so that a broker that just lost its connection has ended.
+*Check:* it prints `DO` for each migration, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints
+`19`. Each migration first waits 5 seconds, so that a broker that just lost its connection has ended.
 
-*If it fails:* it is applied whole or not at all, also when it is interrupted, so nothing has changed while the
-version is `17`. Do what the error says and run it again, or start the release that you ran again:
+*If it fails:* both are applied, or neither is, also when it is interrupted, so nothing has changed while the version is
+`17`. Do what the error says and run it again, or start the release that you ran again:
 
 - `a broker … is running`: it has not stopped yet, or something started it again. A run of this migration that was
   just cut off gives the same error for a few seconds, until the server has ended its session.
 - `canceling statement due to lock timeout`: another session uses a table. Close that session.
 - `put the state schema … first`: `schema` is not set, or not to this installation's.
 - `lacks migration 0026`: this is a database of 0.44.0 or earlier. Follow the steps for that version first.
-- `already applied`: it is done. Go on with step 3.
+- `already applied`: if the version is `19`, it is done. If it is `18`, run the command again with 0028 alone. Then go
+  on with step 3.
 
 **3. Pin the new release**, and for Nomad set `image` to it in your shell too, or with systemd [move the
 link](deployment-systemd.md#9-upgrades-and-rollback). **Start it with traffic closed**, then check it as in step 5
@@ -67,21 +74,21 @@ CLIs after the broker.
 
 ### Going back to 0.45.0
 
-While step 2 of the upgrade has not succeeded, start 0.45.0 again: nothing has changed. After that, 0.45.0 and
+While step 2 of the upgrade has not changed the version, start 0.45.0 again: nothing has changed. After that, 0.45.0 and
 earlier say that the database `belongs to another deployment or a later version of warden`, and change nothing. The
 way back is the backup of step 1, in a **new database**: follow [Going back to 0.36.0](#going-back-to-0360) with it,
 and read 0.45.0 for 0.36.0 there. In its step 2, the restored database prints `17`. **You lose what happened since the
-backup**, as that section says. If you came from 0.44.0 or earlier in the same stop, follow the way back in the steps
-for that version instead.
+backup**, as that section says. Downgrade the CLIs first if they speak launch protocol 3. If you came from 0.44.0 or
+earlier in the same stop, follow the way back in the steps for that version instead.
 
 ### Launches across 0.45.0 and the next release
 
-`warden launch` works across the two versions for Nomad, Tailscale and Cloudflare, whichever side you upgrade first:
-their calls are written and hashed as before. A call can now also name its host, which only a launch to AWS does. No
-launch to AWS can be set up yet. One needs both the broker and the launcher to be newer than 0.45.0: otherwise it is
-refused and nothing is sent. The words do not say which side to upgrade, so upgrade both. A newer launcher against an
-older broker is refused at registration, with `broker refused the launch operation (403 Forbidden): launch refused`. An
-older launcher refuses the tool's connection itself, with `unauthorized tunnel`, and the call never reaches the broker.
+The new broker serves `warden launch` of 0.45.0 as before: the calls for Nomad, Tailscale and Cloudflare are written and
+hashed as they were. `warden launch` of the new release needs a broker of the new release: with an older one it stops at
+registration and says to upgrade the broker first. A call can now also name its host, which only a launch to AWS does.
+No launch to AWS can be set up yet. One needs both the broker and the launcher to be newer than 0.45.0: otherwise it is
+refused and nothing is sent. An older launcher refuses the tool's connection itself, with `unauthorized tunnel`, and the
+call never reaches the broker.
 
 ## Upgrading from 0.44.0
 
@@ -631,7 +638,7 @@ settings_back() { cp -a "$job" "$job.new" && cp -a "$backup/job" "$job"; }
 
 [Verify the new image](verifying-releases.md) and pull it. With systemd, [install the new
 binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link.
-Get the eighteen migrations at the tag of the new release:
+Get the nineteen migrations at the tag of the new release:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0010_one_approval_path.sql"
@@ -652,6 +659,7 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0025_left_calls.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0026_launch_asks.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0027_dedupe_key_index.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0028_agent_launch_credentials.sql"
 ```
 
 **1. Stop, and check the log.** Close traffic. Turn off whatever starts the broker again or runs
@@ -694,7 +702,7 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql -f 0020_launch_calls.sql \
   -f 0021_launch_call_uses.sql -f 0022_launcher_rules.sql \
   -f 0023_cloudflare_tokens.sql -f 0024_cloudflare_catalog.sql -f 0025_left_calls.sql \
-  -f 0026_launch_asks.sql -f 0027_dedupe_key_index.sql \
+  -f 0026_launch_asks.sql -f 0027_dedupe_key_index.sql -f 0028_agent_launch_credentials.sql \
   -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\"" \
   -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\"" \
   -c "GRANT SELECT, INSERT, UPDATE, DELETE ON cloudflare_tokens TO \"$runtime\"" \
@@ -702,13 +710,13 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-*Check:* the first command prints `DO` eighteen times and ends with `GRANT`, and the second prints `18`. Each
+*Check:* the first command prints `DO` nineteen times and ends with `GRANT`, and the second prints `19`. Each
 migration except 0013 and 0024 waits 5 seconds, so that a broker that just lost its connection has ended. 0010 then
 locks the table `requests`, for under 2 seconds with 100,000 requests and the 5 seconds that 0011, 0012,
-0014, 0015, 0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0025, 0026 and 0027 each wait. 0020 also [writes that table
-again](postgres.md#migration-0020).
+0014, 0015, 0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0025, 0026, 0027 and 0028 each wait. 0020 also [writes that
+table again](postgres.md#migration-0020).
 
-*If it fails:* all eighteen are applied, or none is, so while the second command prints `2`, nothing has
+*If it fails:* all nineteen are applied, or none is, so while the second command prints `2`, nothing has
 changed. Do what the error says and run it again, or start 0.36.0 again:
 
 - `a broker … is running`: it has not stopped yet, or something started it again.
@@ -719,8 +727,8 @@ changed. Do what the error says and run it again, or start 0.36.0 again:
   from 0.38.0](#upgrading-from-0380), which also says what to do if 0012 is `already applied`, then 0021, as
   in [Upgrading from 0.39.0](#upgrading-from-0390), 0022, as in [Upgrading from
   0.41.0](#upgrading-from-0410), with 0023 and 0024, 0025 and 0026, as in [Upgrading from
-  0.44.0](#upgrading-from-0440), and 0027, as in [Upgrading from 0.45.0](#upgrading-from-0450). If 0011, 0021,
-  0022, 0023, 0025, 0026 or 0027 says that, it is done. Then go on with step 4.
+  0.44.0](#upgrading-from-0440), and 0027 and 0028, as in [Upgrading from 0.45.0](#upgrading-from-0450). If 0011, 0021,
+  0022, 0023, 0025, 0026, 0027 or 0028 says that, it is done. Then go on with step 4.
 
 **From here on, the database refuses 0.36.0**, whose server and commands say that it `belongs to
 another deployment or a later version of warden`, and change nothing.
@@ -748,7 +756,7 @@ open traffic. Upgrade the CLIs after the broker.
 
 ### Going back to 0.36.0
 
-While step 3 of the upgrade has not printed `18`, start 0.36.0 again: nothing has changed. After that,
+While step 3 of the upgrade has not printed `19`, start 0.36.0 again: nothing has changed. After that,
 the way back is the backup, in a **new database**.
 
 **You lose what happened since the backup.**
@@ -979,7 +987,7 @@ the network, also export the [TLS settings](postgres.md#isolation-and-provisioni
 
 [Verify the new image](verifying-releases.md) and pull it. With systemd,
 [install the new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one
-without moving the link. Get the twenty migrations at the tag of the new release:
+without moving the link. Get the twenty-one migrations at the tag of the new release:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0008_audit_entries.sql"
@@ -1002,6 +1010,7 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0025_left_calls.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0026_launch_asks.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0027_dedupe_key_index.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0028_agent_launch_credentials.sql"
 ```
 
 **1. Stop, and check the old log.** Close traffic. Stop the broker and everything that
@@ -1135,8 +1144,8 @@ second time as late. That is harmless.
 [0019](postgres.md#migration-0019), [0020](postgres.md#migration-0020),
 [0021](postgres.md#migration-0021), [0022](postgres.md#migration-0022),
 [0023 and 0024](postgres.md#migrations-0023-and-0024), [0025](postgres.md#migration-0025),
-[0026](postgres.md#migration-0026) and [0027](postgres.md#migration-0027)**, in this order, as the schema owner, and let the service role use the new
-tables:
+[0026](postgres.md#migration-0026), [0027](postgres.md#migration-0027) and [0028](postgres.md#migration-0028)**, in this
+order, as the schema owner, and let the service role use the new tables:
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 --single-transaction -c "SET search_path TO $schema" \
@@ -1147,7 +1156,7 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction -c "SET search_path TO $schema" 
   -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql -f 0020_launch_calls.sql \
   -f 0021_launch_call_uses.sql -f 0022_launcher_rules.sql \
   -f 0023_cloudflare_tokens.sql -f 0024_cloudflare_catalog.sql -f 0025_left_calls.sql \
-  -f 0026_launch_asks.sql -f 0027_dedupe_key_index.sql \
+  -f 0026_launch_asks.sql -f 0027_dedupe_key_index.sql -f 0028_agent_launch_credentials.sql \
   -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\"" \
   -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\"" \
   -c "GRANT SELECT, INSERT, UPDATE, DELETE ON cloudflare_tokens TO \"$runtime\"" \
@@ -1155,7 +1164,7 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction -c "SET search_path TO $schema" 
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-The second command must print `18`. All nineteen are applied, or none is: while it prints `1`,
+The second command must print `19`. All twenty are applied, or none is: while it prints `1`,
 nothing has changed. Do what the error says and run them again.
 
 From here on, the database refuses the old release: see [Going back](#going-back-to-0350).
@@ -1232,7 +1241,7 @@ volume and the backup where only root can read them: the volume holds the relay'
 
 If the new broker does not start, its log says why: `docker compose logs --tail 20 warden`, or the
 journal. When the database does not have the deployment that `WARDEN_DEPLOYMENT` names, it stays up,
-serves nothing and tries again until you correct the settings. Without one of the migrations 0008 to 0027 it names the missing file.
+serves nothing and tries again until you correct the settings. Without one of the migrations 0008 to 0028 it names the missing file.
 So do the commands that give access or change it, and `passkey remove` while 0008 is missing.
 `warden-server agent revoke` and `delegate revoke` still end access: their entry waits in the
 database, [as Migration 0009 says](postgres.md#migration-0009).

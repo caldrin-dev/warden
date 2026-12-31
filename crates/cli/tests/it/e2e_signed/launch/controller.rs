@@ -12,7 +12,7 @@ use warden_broker::testkit::upstream::{Gate, Scripted};
 use warden_broker_proto::launch::Register;
 
 use super::{
-    HANG, HttpsUpstream, Scenario, SignedCli, approved, now, script_result, setup,
+    CREDENTIAL, HANG, HttpsUpstream, Scenario, SignedCli, approved, now, script_result, setup,
     wait_for_registration,
 };
 
@@ -281,7 +281,7 @@ async fn scoped_controller_cancels_on_disconnect_and_reuses_only_the_session() {
             "/v1/launch/register",
             Scripted::with_body(
                 200,
-                json!({"origin":"https://cluster.invalid","end_before":end}).to_string(),
+                json!({"origin":"https://cluster.invalid","end_before":end,"credential":CREDENTIAL.as_str()}).to_string(),
             )
             .held_by(&gate),
         );

@@ -1,7 +1,8 @@
 //! Full signed launcher → owner listener → local TLS Nomad service.
 use super::{Scripted, jobs, setup, token, token_at};
+use axum::body::Body;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use http::{StatusCode, uri::PathAndQuery};
+use http::{HeaderValue, Request, StatusCode, uri::PathAndQuery};
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::operation::Ledger;
@@ -18,8 +19,11 @@ mod ahead;
 mod asked_ahead;
 pub(crate) mod by_device;
 mod causes;
+mod credential;
+mod credential_over;
 mod deploy;
 mod device;
+mod device_credential;
 mod endings;
 mod key_change;
 mod not_sent;
@@ -54,6 +58,8 @@ pub(crate) struct Fixture {
     registration: Value,
     /// Whether the launcher is a trusted device, not an agent with a key.
     is_device: bool,
+    /// What the calls of a launch of protocol 3 show, in place of a signature.
+    credential: Option<String>,
 }
 
 impl Fixture {
@@ -79,7 +85,7 @@ impl Fixture {
     }
 
     pub(crate) async fn new() -> Self {
-        Self::speaking(Some(2)).await
+        Box::pin(Self::speaking(Some(2))).await
     }
 
     /// The launch of an agent with a key whose launcher speaks `protocol`.
@@ -99,7 +105,7 @@ impl Fixture {
         if let Some(protocol) = protocol {
             registration["protocol"] = json!(protocol);
         }
-        let fixture = Self {
+        let mut fixture = Self {
             catalog,
             item,
             upstream,
@@ -108,13 +114,23 @@ impl Fixture {
             generation: scope.generation,
             registration,
             is_device: false,
+            credential: None,
         };
-        fixture.renew().await;
+        if protocol == Some(3) {
+            Box::pin(credential::register(&mut fixture)).await;
+        } else {
+            fixture.renew().await;
+        }
         fixture
     }
 
     /// Register the launch, or renew its lease.
     pub(crate) async fn renew(&self) {
+        if self.credential.is_some() {
+            let renewed = self.post("renew", &json!({})).await;
+            assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
+            return;
+        }
         let registered = self.post("register", &self.registration).await;
         assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
     }
@@ -133,6 +149,26 @@ impl Fixture {
     }
 
     async fn post(&self, action: &str, body: &Value) -> TestResponse {
+        if let Some(shown) = &self.credential {
+            let path = format!("/v1/launch/{action}");
+            let call = self.shown(shown, "POST", &path, body);
+            return self.broker.api_send(call).await;
+        }
+        Box::pin(self.authenticated(action, body)).await
+    }
+
+    /// A call that shows the credential `shown`, as it arrives from where the launcher runs.
+    fn shown(&self, shown: &str, method: &str, path: &str, body: &Value) -> Request<Body> {
+        let mut call = credential::call(shown, method, path, body);
+        if self.is_device {
+            let value = HeaderValue::from_static(device::CAP);
+            call.headers_mut().insert(device::CAPABILITY, value);
+        }
+        call
+    }
+
+    /// A call that the agent authenticates itself.
+    async fn authenticated(&self, action: &str, body: &Value) -> TestResponse {
         if self.is_device {
             return device::post(self, action, body).await;
         }

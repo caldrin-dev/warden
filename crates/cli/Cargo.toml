@@ -52,6 +52,7 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 rcgen.workspace = true
+secrecy.workspace = true
 tempfile.workspace = true
 tokio-rustls.workspace = true
 

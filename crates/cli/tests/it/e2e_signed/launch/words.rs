@@ -26,7 +26,7 @@ use warden_broker_proto::{
     operation::{self, Operation},
 };
 
-use super::{HANG, SignedCli, now, scope, stream};
+use super::{CREDENTIAL, HANG, SignedCli, now, scope, stream};
 
 const ORIGIN: &str = "https://cluster.invalid";
 const DEPLOYMENT: &str = "/v1/deployment/1";
@@ -106,7 +106,7 @@ impl Broker {
         let told = match route {
             "register" => {
                 self.registration = Some(serde_json::from_slice(body).unwrap());
-                json!({"origin":ORIGIN,"end_before":now() + 300})
+                json!({"origin":ORIGIN,"end_before":now() + 300,"credential":CREDENTIAL.as_str()})
             }
             "create" => {
                 self.created.fetch_add(1, Ordering::Relaxed);

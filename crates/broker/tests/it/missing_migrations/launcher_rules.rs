@@ -120,14 +120,7 @@ async fn migration_0022_keeps_the_rules_of_agents() {
         .await
         .unwrap();
     sqlx::raw_sql(LEFT_CALLS).execute(&pool).await.unwrap();
-    sqlx::raw_sql(super::LAUNCH_ASKS)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(super::KEY_INDEX)
-        .execute(&pool)
-        .await
-        .unwrap();
+    super::apply_last(&pool).await;
     let after: Vec<String> = sqlx::query_scalar(rules).fetch_all(&pool).await.unwrap();
     assert_eq!(after, before);
     let of_agent: bool = sqlx::query_scalar(

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 
+use sqlx::PgPool;
 use tempfile::TempDir;
 use warden_broker::audit::AuditLog;
 use warden_broker::lease::BrokerLease;
@@ -15,7 +16,23 @@ use warden_broker::testkit::{audit_text, break_audit_log, create_database, with_
 use crate::audit_cutover::UNDO_CUTOVER;
 use crate::common::own_database::OwnDatabase;
 
+/// What 0028 changed but for the version. Here, before the modules, so that they see it.
+macro_rules! undo_agent_credentials {
+    () => {
+        "ALTER TABLE proxy_launches DROP CONSTRAINT proxy_launches_kind, \
+             DROP COLUMN key_fingerprint, \
+             ADD CONSTRAINT proxy_launches_kind CHECK (CASE WHEN launcher_app IS NULL \
+                 THEN num_nulls(agent, repository, target, goal, origin, revision) = 0 \
+                     AND num_nonnulls(provider, project_label, session_label, credential_hash, \
+                                      is_open) = 0 \
+                 ELSE num_nonnulls(agent, repository, target, goal, origin, revision) = 0 \
+                     AND num_nulls(provider, project_label, session_label, credential_hash, \
+                                   is_open) = 0 END); "
+    };
+}
+
 mod added_tables;
+mod agent_credentials;
 mod app_launches;
 mod approvals_by_device;
 mod approver_devices;
@@ -47,12 +64,16 @@ const CLOUDFLARE_TOKENS: &str = include_str!("../../postgres/0023_cloudflare_tok
 const LEFT_CALLS: &str = include_str!("../../postgres/0025_left_calls.sql");
 const LAUNCH_ASKS: &str = include_str!("../../postgres/0026_launch_asks.sql");
 const KEY_INDEX: &str = include_str!("../../postgres/0027_dedupe_key_index.sql");
+const AGENT_CREDENTIALS: &str = include_str!("../../postgres/0028_agent_launch_credentials.sql");
 /// What 0025 changed but for the version, and what came after. Its index goes with its table, and so
 /// does that of 0026. That of 0027 goes by itself.
 macro_rules! undo_left_calls {
     () => {
-        "DROP INDEX requests_dedupe_key; DROP TABLE launch_asks; DROP TABLE launch_passes; \
-         ALTER TABLE requests DROP COLUMN left_at, DROP COLUMN pass_kind; "
+        concat!(
+            undo_agent_credentials!(),
+            "DROP INDEX requests_dedupe_key; DROP TABLE launch_asks; DROP TABLE launch_passes; \
+             ALTER TABLE requests DROP COLUMN left_at, DROP COLUMN pass_kind; "
+        )
     };
 }
 use undo_left_calls;
@@ -295,6 +316,13 @@ const GIVING: [&[&str]; 7] = [
 /// table as 0009 leaves it.
 const REMOVE_PASSKEY: &[&str] = &["passkey", "remove", "passkey-1"];
 
+/// Apply what came after 0025.
+async fn apply_last(pool: &PgPool) {
+    for sql in [LAUNCH_ASKS, KEY_INDEX, AGENT_CREDENTIALS] {
+        sqlx::raw_sql(sql).execute(pool).await.unwrap();
+    }
+}
+
 struct Server {
     dir: TempDir,
 }
@@ -333,10 +361,16 @@ impl Server {
             }
             // They end with 0025, and a database that is whole has what came after.
             if sql == LEFT_CALLS {
-                sqlx::raw_sql(LAUNCH_ASKS).execute(pool).await.unwrap();
+                apply_last(pool).await;
             }
-            if sql == LEFT_CALLS || sql == LAUNCH_ASKS {
+            if sql == LAUNCH_ASKS {
                 sqlx::raw_sql(KEY_INDEX).execute(pool).await.unwrap();
+            }
+            if sql == LAUNCH_ASKS || sql == KEY_INDEX {
+                sqlx::raw_sql(AGENT_CREDENTIALS)
+                    .execute(pool)
+                    .await
+                    .unwrap();
             }
         });
     }
@@ -385,7 +419,7 @@ impl Server {
             "\"Upgrading from 0.41.0\" in docs/upgrading.md"
         } else if ["0025", "0026"].contains(&&file[..4]) {
             "\"Upgrading from 0.44.0\" in docs/upgrading.md"
-        } else if file.starts_with("0027") {
+        } else if ["0027", "0028"].contains(&&file[..4]) {
             "\"Upgrading from 0.45.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
@@ -418,6 +452,7 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
+            AGENT_CREDENTIALS => "0028",
             KEY_INDEX => "0027",
             LAUNCH_ASKS => "0026",
             LEFT_CALLS => "0025",

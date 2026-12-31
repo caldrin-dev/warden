@@ -219,6 +219,63 @@ async fn only_the_approved_zone_gets_a_dns_read_token_and_it_is_deleted() {
     assert_eq!(api.received().len(), 4);
 }
 
+/// Both phases of an upload take the credential of a launch, within the room of an upload.
+#[tokio::test]
+async fn a_launch_uploads_with_its_credential() {
+    let broker = TestBroker::new().await;
+    let api = HttpsUpstream::start().await;
+    broker
+        .backend
+        .set_cloudflare("cloud", &api, ACCOUNT, ZONE, ISSUER);
+    let key = broker
+        .add_signing_agent("launcher", Algorithm::Ed25519)
+        .await;
+    let (project, generation) = (Id::random(), Id::random());
+    sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+        SELECT name,key_fingerprint,$1,'example/service','cloud','https://api.cloudflare.com' FROM agents WHERE name='launcher'")
+        .bind(project.as_str()).execute(broker.operator()).await.unwrap();
+    let registration = json!({"protocol":3,"session":Id::random(),"generation":generation,
+        "project":project,"repository":"example/service","target":"cloud","goal":"upload a script"});
+    let path = "/v1/launch/register";
+    let body = registration.to_string();
+    let registered = broker
+        .api_signed(&key, "launcher", "POST", path, body.as_bytes())
+        .await
+        .json();
+    assert_eq!(registered["cloudflare_account"], ACCOUNT);
+    let shown = registered["credential"].as_str().unwrap();
+    let post = async |action: &str, body: Value| {
+        let request = http::Request::post(format!("/v1/launch/{action}"))
+            .header("authorization", format!("WardenLaunch {shown}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        broker.api_send(request).await
+    };
+    // Longer than any other call can be.
+    let raw = json!({"transport":"http","method":"PUT",
+        "path_and_query":format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/example"),
+        "headers":[["accept","Ki8q"]],"body_b64":STANDARD.encode(vec![0; 3 * 1024 * 1024])});
+    let create = json!({"generation":generation,"request":raw});
+    let too_long = post("create", create.clone()).await;
+    assert_eq!(too_long.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let created = post("cloudflare/create", create).await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let link = CapturingNotifier::token(&broker.capture.next().await);
+    let done = broker.approve(&link, Window::M15).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    let call = json!({"operation_b64":created.json()["operation_b64"],"request":raw});
+    // Warden asks for a token for it, which this Cloudflare does not give.
+    let sent = post("cloudflare/use", call).await;
+    assert_eq!(
+        sent.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        sent.body
+    );
+    assert_eq!(api.received().len(), 1);
+}
+
 #[tokio::test]
 async fn sweep_recovers_an_abandoned_child_without_reusing_a_rebound_target() {
     use std::time::Duration;
