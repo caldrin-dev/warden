@@ -21,8 +21,9 @@ use zeroize::Zeroizing;
 
 use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::operation::stop_of_changed_key;
+use crate::requests::launches::end_launches_of_earlier_keys;
 use crate::requests::{
-    Clock, StoredEntries, SystemClock, begin_recorded, commit_recorded, write_entries,
+    Clock, RequestError, StoredEntries, SystemClock, begin_recorded, commit_recorded, write_entries,
 };
 
 mod unique;
@@ -36,6 +37,9 @@ const KEY_PREFIX: &str = "wdn_";
 /// What the `rule_identity` of a bearer key starts with, as migration 0010 defines it. The
 /// identities of signing keys (`SHA256:…`) and of devices (`device:…`) start otherwise.
 pub(crate) const BEARER_IDENTITY_PREFIX: &str = "token:";
+
+/// What the `rule_identity` and the `key_fingerprint` of a trusted device start with, before its name.
+pub(crate) const DEVICE_IDENTITY_PREFIX: &str = "device:";
 
 /// Random bytes in a key.
 const KEY_BYTES: usize = 32;
@@ -345,7 +349,7 @@ pub async fn add_device_with_reads(
     check_not_app_name(&mut tx, name).await?;
     let result = sqlx::query("INSERT INTO agents(name, key_hash, created_at) VALUES ($1, $2, $3)")
         .bind(name.as_str())
-        .bind(format!("device:{name}"))
+        .bind(format!("{DEVICE_IDENTITY_PREFIX}{name}"))
         .bind(created_at()?)
         .execute(&mut *tx)
         .await;
@@ -500,6 +504,9 @@ pub async fn add_key_audited(
 /// log, in the same transaction, and they are moved to the log right after it. That fails
 /// nothing: if entries still wait, this returns why, and a running server moves them later.
 ///
+/// It also ends, for good, the launches with a credential that an earlier key registered, with all
+/// that they asked for.
+///
 /// # Errors
 ///
 /// [`AgentError::Unknown`] if no such agent exists; [`AgentError::Revoked`]
@@ -535,7 +542,13 @@ pub async fn set_key_audited(
     .fetch_one(&mut *tx)
     .await?;
     if is_new {
+        // First, so that the calls of a rule have the cause that is behind them.
         events.extend(stop_of_changed_key(&mut tx, name, now).await?);
+        let ended = end_launches_of_earlier_keys(&mut tx, name, key.fingerprint(), now).await;
+        events.extend(ended.map_err(|e| match e {
+            RequestError::Db(e) => AgentError::Db(e),
+            e => AgentError::Db(sqlx::Error::Decode(Box::new(e))),
+        })?);
     }
     sqlx::query(
         "UPDATE agents SET auth_kind = 'ssh-key', key_hash = NULL, public_key = $1, \

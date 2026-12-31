@@ -650,7 +650,7 @@ launch in `proxy_launches`, which has 3 or more in `protocol`, holds two values 
 
 - `credential_hash`: the SHA-256 of the credential, never the credential.
 - `key_fingerprint`, a new column: the signing key or device that registered the launch, as `agent_identities` has it.
-  The credential is refused once the agent has another key.
+  The credential is refused once the agent has another key, which also closes the launch.
 
 The constraint `proxy_launches_kind` now requires both for an agent's launch of protocol 3 or later, and refuses either
 for an earlier one, so the rows that are there keep null in both. Those of trusted apps stay as they are, and never have

@@ -1,15 +1,16 @@
 //! Who calls by the launch of an agent. From launch protocol 3 on, that is whoever shows the
 //! credential that the launch got when it was registered, as for [the launches of trusted
 //! apps](super::auth). Before, the agent authenticates every call. A launch is called in one of the
-//! two ways, for good. Only its end takes the agent's authentication in both.
+//! two ways, for good. Only its end takes the agent's authentication in both. A credential that a
+//! trusted device registered is taken from that device only, but for what ends something.
 //!
 //! Whose launch a credential is of says only its stored row. [`by_credential`] reads that before
 //! any handler, so one of an agent reaches the handlers of agents alone.
 
 use axum::Json;
 use axum::extract::{FromRequestParts, Request, State};
-use axum::http::StatusCode;
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use sqlx::Row as _;
@@ -21,15 +22,17 @@ use super::app::{as_it_is, extend};
 use super::operation::{Launch, current, current_at};
 use super::{Failure, Identity, Launcher, auth, denied, failed, lease_end, unavailable};
 use crate::AppState;
+use crate::agents::DEVICE_IDENTITY_PREFIX;
 use crate::api::coded::Nothing;
-use crate::identity::RuleIdentity;
+use crate::identity::{RuleIdentity, device_of};
 use crate::operation::{Error, Ledger, is_closed, principal};
 use crate::requests::launches::Ending;
 use crate::requests::{RequestError, begin_recorded, commit_recorded, parse};
 use crate::signed::{SignedRoute, has_signing_headers};
 
 /// Request extension: the launch of an agent whose credential came with the request, also if it is
-/// over. Only for its end. Only [`by_credential`] makes one.
+/// over. Only for its end, and for what became of its calls and their end. Only [`by_credential`]
+/// makes one.
 #[derive(Clone)]
 pub(super) struct HeldLaunch {
     agent: AgentName,
@@ -45,29 +48,41 @@ pub(super) struct HeldLaunch {
 #[derive(Clone)]
 pub(super) struct LiveLaunch(HeldLaunch);
 
+/// What a route needs of a launch before it takes its credential.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Needs {
+    /// That it is live. Its handler gets a [`LiveLaunch`], and any other a [`HeldLaunch`].
+    Live,
+    /// That its agent is enrolled as it was at the registration.
+    Known,
+    Nothing,
+}
+
 /// The state of [`by_credential`] on one route.
 #[derive(Clone)]
-pub(in crate::api) struct ByCredential {
+pub(super) struct ByCredential {
     route: SignedRoute,
-    /// Whether the route only ends the launch, which one that is over may too.
-    only_ends: bool,
+    needs: Needs,
 }
 
 impl ByCredential {
-    /// For a route that `route` verifies the signed requests of.
-    pub(in crate::api) const fn new(route: SignedRoute) -> Self {
-        Self {
-            route,
-            only_ends: false,
-        }
+    /// For a route that `route` verifies the signed requests of, and that gives something.
+    pub(super) const fn live(route: SignedRoute) -> Self {
+        let needs = Needs::Live;
+        Self { route, needs }
     }
 
-    /// For the route that closes a launch.
-    pub(in crate::api) const fn closing(route: SignedRoute) -> Self {
-        Self {
-            route,
-            only_ends: true,
-        }
+    /// For the route that only tells what became of a call. That stays true once the launch is over.
+    pub(super) const fn known(route: SignedRoute) -> Self {
+        let needs = Needs::Known;
+        Self { route, needs }
+    }
+
+    /// For a route that only ends the launch or a call of it. So it takes the credential of any, from
+    /// anywhere, at any time.
+    pub(super) const fn ending(route: SignedRoute) -> Self {
+        let needs = Needs::Nothing;
+        Self { route, needs }
     }
 }
 
@@ -89,7 +104,7 @@ struct Found {
 /// authenticated by the handler, but one whose credential is of no launch ends here.
 ///
 /// Must sit inside [`crate::signed::verify`] on the same [`SignedRoute`].
-pub(in crate::api) async fn by_credential(
+pub(super) async fn by_credential(
     State(by): State<ByCredential>,
     req: Request,
     next: Next,
@@ -121,17 +136,34 @@ async fn held(by: &ByCredential, req: Request) -> Result<Request, Response> {
             return Err(auth::unauthorized().into_response());
         }
     };
-    if !by.only_ends {
-        check(state, &found).await.map_err(Failure::into_response)?;
+    // The registration needed the device too, so the credential is worth nothing elsewhere, or once the
+    // tailnet policy takes the capability away.
+    if by.needs != Needs::Nothing && !found.launch.comes_from_its_device(req.headers()) {
+        tracing::warn!(agent = %found.launch.agent, "the credential of a device's launch was refused: the call is not of that device");
+        return Err(denied().into_response());
     }
+    let checked = match by.needs {
+        Needs::Live => check(state, &found).await,
+        Needs::Known => check_agent(state, &found.launch).await,
+        Needs::Nothing => Ok(()),
+    };
+    checked.map_err(Failure::into_response)?;
     // Only now, so that nobody without a launch has a body read.
     let mut req = by.route.read_for(&found.launch.agent, req).await?;
-    if by.only_ends {
-        req.extensions_mut().insert(found.launch);
-    } else {
+    if by.needs == Needs::Live {
         req.extensions_mut().insert(LiveLaunch(found.launch));
+    } else {
+        req.extensions_mut().insert(found.launch);
     }
     Ok(req)
+}
+
+impl HeldLaunch {
+    /// Whether a request with `headers` comes from the device that registered it, if a device did.
+    fn comes_from_its_device(&self, headers: &HeaderMap) -> bool {
+        !self.fingerprint.starts_with(DEVICE_IDENTITY_PREFIX)
+            || device_of(headers).as_ref() == Some(&self.agent)
+    }
 }
 
 /// The launch whose credential has the hash `hash`. If that cannot be read, nobody knows whose it is,
@@ -192,6 +224,22 @@ async fn check(state: &AppState, found: &Found) -> Result<(), Failure> {
         .map(|_| ())
 }
 
+/// Refuse `launch` if its agent was revoked or has another key, which could not ask by a signature
+/// either, or if nothing says the time. The launch may be over, and its policy withdrawn.
+async fn check_agent(state: &AppState, launch: &HeldLaunch) -> Result<(), Failure> {
+    state.clock.usable_now().ok_or_else(unavailable)?;
+    let is_enrolled: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM agent_identities
+             WHERE name = $1 AND key_fingerprint = $2 AND revoked_at IS NULL)",
+    )
+    .bind(launch.agent.as_str())
+    .bind(&launch.fingerprint)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|_| unavailable())?;
+    is_enrolled.then_some(()).ok_or_else(denied)
+}
+
 /// The refusal of `launch`, whose lease was over. That ends it for good, so that no clock that is
 /// set back makes it live again. It may have been renewed since.
 async fn lapsed(state: &AppState, launch: &HeldLaunch) -> Failure {
@@ -223,6 +271,17 @@ pub(in crate::api) struct Caller {
 }
 
 impl Caller {
+    /// Whoever showed the credential of `launch`.
+    fn of(launch: HeldLaunch) -> Self {
+        Self {
+            identity: Identity {
+                name: launch.agent,
+                binding: RuleIdentity(launch.fingerprint),
+            },
+            held: Some(launch.generation),
+        }
+    }
+
     pub(super) fn agent(&self) -> &AgentName {
         self.identity.agent()
     }
@@ -275,19 +334,28 @@ impl FromRequestParts<AppState> for Caller {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Failure> {
         if let Some(LiveLaunch(launch)) = parts.extensions.remove() {
-            return Ok(Self {
-                identity: Identity {
-                    name: launch.agent,
-                    binding: RuleIdentity(launch.fingerprint),
-                },
-                held: Some(launch.generation),
-            });
+            return Ok(Self::of(launch));
         }
         let Launcher(identity) = Launcher::from_request_parts(parts, state).await?;
         Ok(Self {
             identity,
             held: None,
         })
+    }
+}
+
+/// Extractor: as [`Caller`], and by the credential also of a launch that is over. Only for what became
+/// of the calls of that launch, and for their end.
+pub(in crate::api) struct AnyCaller(pub(super) Caller);
+
+impl FromRequestParts<AppState> for AnyCaller {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Failure> {
+        match parts.extensions.remove::<HeldLaunch>() {
+            Some(launch) => Ok(Self(Caller::of(launch))),
+            None => Caller::from_request_parts(parts, state).await.map(Self),
+        }
     }
 }
 

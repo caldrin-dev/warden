@@ -1,10 +1,14 @@
 //! The agent can name a registered launch and propose application bytes.
 //! Only the broker selects effect, audience, TTL, destination and disclosure.
 use super::{
-    AppState, Error, Failure, Ledger, Review, agent::Caller, denied, failed, reviews::Full,
+    AppState, Error, Failure, Ledger, Review,
+    agent::{AnyCaller, Caller},
+    denied, failed,
+    reviews::Full,
     unavailable,
 };
 use crate::{
+    agents::DEVICE_IDENTITY_PREFIX,
     operation::{Status, nomad, principal},
     requests::{Admission, Place, RequestError, automatic::CallType, status_unless_approved},
 };
@@ -114,7 +118,7 @@ impl Launch {
     }
 
     pub(super) fn device_wide(&self) -> bool {
-        self.fingerprint.starts_with("device:")
+        self.fingerprint.starts_with(DEVICE_IDENTITY_PREFIX)
     }
 
     async fn proposal_destination(
@@ -539,7 +543,7 @@ async fn entry(
 
 pub(in crate::api) async fn status(
     State(state): State<AppState>,
-    caller: Caller,
+    AnyCaller(caller): AnyCaller,
     body: Body<Reference>,
 ) -> Result<Json<Entry>, Failure> {
     entry(&state, &caller, body, Act::Look).await
@@ -547,7 +551,7 @@ pub(in crate::api) async fn status(
 
 pub(in crate::api) async fn cancel(
     State(state): State<AppState>,
-    caller: Caller,
+    AnyCaller(caller): AnyCaller,
     body: Body<Reference>,
 ) -> Result<Json<Entry>, Failure> {
     entry(&state, &caller, body, Act::Cancel).await
@@ -556,7 +560,7 @@ pub(in crate::api) async fn cancel(
 /// The command stopped waiting for the operation, so an answer would reach nobody.
 pub(in crate::api) async fn abandon(
     State(state): State<AppState>,
-    caller: Caller,
+    AnyCaller(caller): AnyCaller,
     body: Body<Reference>,
 ) -> Result<Json<Entry>, Failure> {
     entry(&state, &caller, body, Act::Abandon).await

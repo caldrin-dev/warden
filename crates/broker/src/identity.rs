@@ -23,6 +23,10 @@ pub(crate) use self::app::{ApprovalScreen, HeldRole, Launcher, TrustedApp, WithR
 /// Header set by Tailscale Serve with the authenticated user's login.
 const TAILSCALE_LOGIN_HEADER: &str = "Tailscale-User-Login";
 
+/// Header set by Tailscale Serve with the capabilities that the tailnet policy grants the peer, of
+/// those that Serve was told to pass on. It replaces one that the peer sent.
+const TAILSCALE_CAPABILITIES_HEADER: &str = "Tailscale-App-Capabilities";
+
 /// Header set by Tailscale Serve on a request that came from the public
 /// internet through Tailscale Funnel rather than from a tailnet peer.
 const TAILSCALE_FUNNEL_HEADER: &str = "Tailscale-Funnel-Request";
@@ -177,6 +181,17 @@ struct Device {
     agent: AgentName,
 }
 
+/// The device that a request with `headers` comes from, by the capability that Serve set on it. `None`
+/// if it names none or several, or came twice. Whether that device is enrolled is not looked at.
+pub(crate) fn device_of(headers: &HeaderMap) -> Option<AgentName> {
+    let mut values = headers.get_all(TAILSCALE_CAPABILITIES_HEADER).iter();
+    let raw = values.next().filter(|_| values.next().is_none())?;
+    let Capabilities {
+        devices: [Device { agent }],
+    } = serde_json::from_slice(raw.as_bytes()).ok()?;
+    Some(agent)
+}
+
 // Require an explicit non-simple Authorization header. Merely following a
 // link in a browser on an enrolled device must never exercise its authority.
 async fn device(
@@ -184,17 +199,9 @@ async fn device(
     state: &AppState,
     expected: &str,
 ) -> Result<AuthedAgent, AuthRejection> {
-    let mut values = parts.headers.get_all("tailscale-app-capabilities").iter();
-    let raw = values
-        .next()
-        .filter(|_| values.next().is_none())
+    let agent = device_of(&parts.headers)
+        .filter(|agent| agent.as_str() == expected)
         .ok_or(AuthRejection::Unauthorized)?;
-    let Capabilities {
-        devices: [Device { agent }],
-    } = serde_json::from_slice(raw.as_bytes()).map_err(|_| AuthRejection::Unauthorized)?;
-    if agent.as_str() != expected {
-        return Err(AuthRejection::Unauthorized);
-    }
     let identity: String = sqlx::query_scalar(
         "SELECT key_fingerprint FROM agent_identities
                  WHERE name = $1 AND auth_kind = 'device' AND revoked_at IS NULL",

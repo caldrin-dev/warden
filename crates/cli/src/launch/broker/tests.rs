@@ -495,7 +495,7 @@ async fn an_abandon_that_is_not_confirmed_ends() {
 
 // warden-wnic.21: a blocking use can outlive an ordinary broker POST.
 #[tokio::test]
-async fn signed_use_waits_for_one_delayed_reply() {
+async fn a_use_waits_for_one_delayed_reply() {
     let server = HttpsUpstream::start().await;
     let (broker, _agent) = launched(&server).await;
     let request = Execute {
@@ -528,8 +528,8 @@ async fn signed_use_waits_for_one_delayed_reply() {
             if path == "/v1/launch/register" {
                 broker.register().await.map(|_| ())
             } else {
-                let signed = broker.ready_use(&request).unwrap();
-                broker.execute(signed).await.map(|_| ())
+                let ready = broker.ready_use(&request).unwrap();
+                broker.execute(ready).await.map(|_| ())
             }
         };
         tokio::pin!(response);

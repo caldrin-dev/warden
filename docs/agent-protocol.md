@@ -735,11 +735,21 @@ the answers are those of protocol 2, and so are the limits on them.
   lost, close the launch as the agent, and register a new generation.
 - **`POST /v1/launch/renew` renews**, with the body `{}`, to 900 seconds from the broker's current time. Within 60 seconds
   of the last renewal, or of the registration, it changes nothing and answers with the `end_before` that is stored.
-  Renewing a launch whose lease is over closes it for good.
+  Renewing a launch whose lease is over closes it for good, and the broker soon closes it by itself. A launch can be
+  renewed any number of times: no age ends it.
 - **It is good for as long as the agent could launch.** Each call checks that the launch is live, that its
   policy is still there, and that the agent is enrolled with the key or as the device that registered the launch. After a
-  revocation, a new key or a changed policy the next call is refused, and a stream that runs is cut.
-- **Closing works also then**, and when the lease is over or the broker's clock is unusable. It only ends access.
+  revocation, a new key or a changed policy the next call is refused, and a stream that runs is cut. Replacing the
+  agent's key also closes the launch for good.
+- **The credential of a device's launch works from that device only.** Each call needs [the
+  capability](#trusted-device-authentication) that Serve sets for it, once, as the registration did, and is refused with 403
+  without it. The launcher sends nothing for that. When the device loses the capability, a stream that runs goes on, as with
+  protocol 2, and a new one is refused.
+- **`status` works also once the launch is over** or its policy is gone, to tell what became of a call of that launch. It
+  still needs a usable clock, the agent enrolled with the same key, and the capability of a device.
+- **`close`, `cancel` and `abandon` need nothing but the credential**: they work also when the agent is revoked, the lease
+  is over or the broker's clock is unusable, and without the capability of a device. They only end access. As with
+  protocol 2, `cancel` answers 403 for a call that is over already.
 
 A credential that is unknown or malformed answers 401. Otherwise a refusal is a 403, and 503 means that nothing was
 changed and the call can be made again, or says in its message what may have been.

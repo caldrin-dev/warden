@@ -212,7 +212,8 @@ the owner.
   they approved in the same way, for good, even if the agent gets its old key back. A call that
   you approved once, without a rule, is not marked as ended, as such a grant is not. But a launch
   belongs to the key that its launcher policy names, so with another key that call cannot be sent,
-  and one that is waiting for its answer is cut off.
+  and one that is waiting for its answer is cut off. From launch protocol 3 on, the new key closes the
+  launch itself, and so ends such a call for good too: it is marked `launch closed`.
 
 Until it is over, **Access** lists the approved call with **Revoke**, which works in whatever
 state the audit log and the server's clock are. It stops a call that is not sent yet, ends one

@@ -5,8 +5,15 @@ registration of its launch, and [the credential](agent-protocol.md#the-credentia
 other calls. It can be replayed while the launch lives, which a signature cannot, and it makes the calls of one launch, where
 the key makes those of every launch and of the whole agent API. The agent can still close such a launch by its key or
 device, which only ends access. Each call reads the policy, the enrolment and the key
-again, and what the owner decides does not change. The record of the credential, never the caller, says whether it is of an agent or
-an app. It needs migration 0028 with the broker stopped. No rating changes.
+again, and what the owner decides does not change. For a launch that a trusted device registered, each call also needs the
+capability that Serve sets for that device, by the same check as the registration, so a copied credential is of no use
+elsewhere and removing the capability in the tailnet policy still stops the calls. Only what ends access, closing the launch
+and giving up a call, takes the credential alone. Replacing an agent's key closes the launches that the earlier key registered,
+and the sweep closes those whose lease is over, so that neither the old key nor a clock that is set back makes a credential work
+again. The record of the credential, never the caller, says whether it is of an agent or
+an app. New points: a credential that is copied from an agent with a key works from any peer that reaches the agent API; and a
+launch can be renewed without end, while no page of the owner ends a single one. [The threat
+model](threat-model.md#approval-binding) lists what does. It needs migration 0028 with the broker stopped. No rating changes.
 
 **2026-12-31, asking for releases that a rule allows no longer uses up the agent's limits.** An agent that asks, among
 several permissions, for the next releases that a rule allows by what is stored of it gets the place in its limits back

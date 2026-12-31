@@ -441,6 +441,18 @@ impl Reviews {
         reviews.map(|review| review.agent().clone()).collect()
     }
 
+    /// The launches of agents whose calls are held, each with the ids these are held under.
+    pub(crate) fn agent_launches(&self) -> HashMap<(AgentName, Id), Vec<Id>> {
+        let mut launches: HashMap<_, Vec<Id>> = HashMap::new();
+        for (id, held) in self.lock().iter() {
+            if let Some(review) = held.agents() {
+                let launch = (review.agent().clone(), review.op.scope().generation.clone());
+                launches.entry(launch).or_default().push(id.clone());
+            }
+        }
+        launches
+    }
+
     /// Forget every call of `agent`.
     pub(crate) fn end_agent(&self, agent: &AgentName) {
         self.retain_agents(|review| review.agent() != agent);

@@ -34,7 +34,7 @@ use warden_broker_proto::release::MAX_MANIFEST_BYTES;
 
 use crate::AppState;
 use crate::identity::{AuthRejection, AuthedAgent, refuse_funnel, require_usable_clock};
-use crate::load::{ApiLoad, AppChecks, AppLookups, LaunchWaits, OwnPlaces, WaitSlots};
+use crate::load::{ApiLoad, WaitSlots};
 use crate::proxy::CallEnd;
 use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, KnownKinds, RequestError};
 use crate::signed;
@@ -46,7 +46,6 @@ mod coded;
 mod commit_signing;
 mod github_token;
 pub(crate) mod launch;
-use launch::agent::{ByCredential, by_credential};
 mod offers;
 mod permissions;
 mod proxy_call;
@@ -63,9 +62,6 @@ const MANIFEST_BODY_LIMIT: usize = MAX_MANIFEST_BYTES * 2;
 /// Largest accepted body of a proxied call: a 1 MiB request body, base64
 /// encoded inside JSON with its headers.
 pub(crate) const PROXY_BODY_LIMIT: usize = 2 * 1024 * 1024;
-
-/// Largest accepted body of the upload of a launch, in the same form.
-const UPLOAD_LIMIT: usize = 7 * 1024 * 1024;
 
 /// What the agent is told when the secret's policy no longer matches its
 /// grant (or the secret is gone).
@@ -111,7 +107,13 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/info", get(info))
-        .merge(launch_routes(agent, ending, signed, waits.clone(), lookups))
+        .merge(launch::routes(
+            agent,
+            ending,
+            signed,
+            waits.clone(),
+            lookups,
+        ))
         .merge(approver_routes(agent))
         .route(
             "/v1/requests",
@@ -179,133 +181,6 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
         .layer(middleware::from_fn(refuse_funnel))
         .layer(middleware::map_response(no_store))
         .with_state(state)
-}
-
-fn launch_routes(
-    agent: impl Fn(MethodRouter<AppState>, usize) -> MethodRouter<AppState>,
-    ending: impl Fn(MethodRouter<AppState>, usize) -> MethodRouter<AppState>,
-    signed: impl Fn(usize) -> signed::SignedRoute,
-    waits: WaitSlots,
-    lookups: AppLookups,
-) -> Router<AppState> {
-    // A route that takes the credential of an agent's launch too, with bodies of at most `limit`
-    // bytes. This sits right inside what authenticates the agent.
-    let shown = |route: MethodRouter<AppState>, by: ByCredential| -> MethodRouter<AppState> {
-        route.layer(middleware::from_fn_with_state(by, by_credential))
-    };
-    let held = |route, limit| shown(route, ByCredential::new(signed(limit)));
-    // One that only agents call for their launches, and one that the launch of an app calls too.
-    let agents = |route, limit| agent(held(route, limit), limit);
-    let shared = |route, limit| ending(held(route, limit), limit);
-    // Apart, so that an app which reads its lists can still stop a rule.
-    let (reads, stops) = (OwnPlaces::default(), OwnPlaces::default());
-    // The signed-body budget still applies. Share two slots across both phases
-    // to bound the decoded requests, including requests from enrolled devices.
-    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
-    let upload = |route: MethodRouter<AppState>| {
-        let layer = middleware::from_fn_with_state(slots.clone(), upload_slot);
-        agents(route.layer(layer), UPLOAD_LIMIT)
-    };
-    Router::new()
-        .route("/v1/launch/cloudflare/create", upload(post(launch::upload)))
-        .route(
-            "/v1/launch/cloudflare/use",
-            upload(post(launch::execute::<true>)),
-        )
-        .route(
-            "/v1/launch/use/{operation}",
-            // As for describing a call. The room is held until the call is answered, or
-            // until a command starts. The route reads its body itself, and a request of
-            // git can be longer than this.
-            ending(post(launch::call::use_call), PROXY_BODY_LIMIT)
-                .layer(Extension(launch::call::UsePlaces::new())),
-        )
-        .route(
-            "/v1/launch/register",
-            agent(post(launch::register), BODY_LIMIT),
-        )
-        .route(
-            "/v1/launch/rules",
-            agent(get(launch::read::rules), BODY_LIMIT).layer(Extension(reads.clone())),
-        )
-        .route(
-            "/v1/launch/rules/{id}/pause",
-            ending(post(launch::read::pause), BODY_LIMIT).layer(Extension(stops.clone())),
-        )
-        .route(
-            "/v1/launch/rules/{id}/remove",
-            ending(post(launch::read::remove), BODY_LIMIT).layer(Extension(stops)),
-        )
-        .route(
-            "/v1/launch/requests",
-            agent(get(launch::read::requests), BODY_LIMIT).layer(Extension(reads)),
-        )
-        .route(
-            "/v1/launch/renew",
-            // The check of the credential needs a usable clock, and says so with a code.
-            shared(post(launch::renew), BODY_LIMIT),
-        )
-        .route("/v1/launch/close", {
-            let by = ByCredential::closing(signed(BODY_LIMIT));
-            ending(shown(post(launch::close), by), BODY_LIMIT)
-        })
-        .route(
-            "/v1/launch/describe",
-            // As for a renewal. The route reads its body itself, within this room.
-            ending(post(launch::call::describe), PROXY_BODY_LIMIT)
-                .layer(Extension(launch::call::described_bodies())),
-        )
-        .route(
-            "/v1/launch/create",
-            // An app's body is read within this room, once its credential is checked. The route
-            // checks the clock itself, to tell an app of it with a code.
-            shared(post(launch::call::create), PROXY_BODY_LIMIT)
-                .layer(Extension(launch::call::asked_bodies())),
-        )
-        .route(
-            "/v1/launch/check",
-            // 20 calls with the longest paths are longer than other bodies.
-            agent(post(launch::call::check), launch::call::CREATE_LIMIT)
-                .layer(Extension(AppChecks::default())),
-        )
-        .route(
-            "/v1/launch/deploy",
-            agents(post(launch::deploy), PROXY_BODY_LIMIT * 2),
-        )
-        .route(
-            "/v1/launch/status",
-            // As for asking for a call.
-            shared(post(launch::call::status), BODY_LIMIT).layer(Extension(waits.clone())),
-        )
-        .route(
-            "/v1/launch/stream/{digest}",
-            agents(get(launch::stream), BODY_LIMIT).layer(Extension(waits)),
-        )
-        .route(
-            "/v1/launch/cancel",
-            shared(post(launch::call::cancel), BODY_LIMIT),
-        )
-        .route(
-            "/v1/launch/abandon",
-            shared(post(launch::call::abandon), BODY_LIMIT),
-        )
-        .route(
-            "/v1/launch/use",
-            agents(post(launch::execute::<false>), PROXY_BODY_LIMIT),
-        )
-        .layer(Extension(lookups))
-        .layer(Extension(LaunchWaits::default()))
-}
-
-async fn upload_slot(
-    State(slots): State<std::sync::Arc<tokio::sync::Semaphore>>,
-    request: Request,
-    next: middleware::Next,
-) -> Response {
-    let Ok(_slot) = slots.try_acquire() else {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
-    };
-    next.run(request).await
 }
 
 /// All of them need the clock, also the removal: without it, nothing says which roles have ended.

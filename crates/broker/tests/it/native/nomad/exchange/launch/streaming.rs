@@ -47,7 +47,7 @@ pub(super) async fn listener(f: &Fixture) -> (SocketAddr, Listener) {
 pub(super) async fn open(f: &Fixture, addr: SocketAddr, sign: &str) -> WebSocketStream<TcpStream> {
     let path = format!("/v1/launch/stream/{}", sha256_hex(sign));
     let request = match &f.credential {
-        Some(shown) => super::credential::call(shown, "GET", &path, &Value::Null),
+        Some(shown) => f.shown(shown, "GET", &path, &Value::Null),
         None => f
             .broker
             .signed_request(&f.key, "launcher", "GET", &path, Vec::new()),

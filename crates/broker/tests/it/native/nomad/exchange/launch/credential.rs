@@ -62,8 +62,18 @@ fn script_login(f: &Fixture) {
     f.upstream.script_route("/v1/acl/login", login);
 }
 
+/// Whether the call `action` only ends the launch or a call of it.
+pub(super) fn only_ends(action: &str) -> bool {
+    matches!(action, "cancel" | "abandon" | "close")
+}
+
+/// Whether the call `action` gives something, so that only a live launch has it.
+fn needs_live(action: &str) -> bool {
+    !only_ends(action) && action != "status"
+}
+
 /// Every call that a launcher makes for its launch, with a body for the call in `sent`.
-fn calls(f: &Fixture, sent: &Value) -> Vec<(&'static str, Value)> {
+pub(super) fn calls(f: &Fixture, sent: &Value) -> Vec<(&'static str, Value)> {
     let reference = json!({"operation_b64": sent["operation_b64"]});
     let create = proposal(f, &request());
     vec![
@@ -80,7 +90,7 @@ fn calls(f: &Fixture, sent: &Value) -> Vec<(&'static str, Value)> {
 }
 
 /// The operations and closed launches in the database, and the requests.
-async fn recorded(f: &Fixture) -> (i64, i64, i64) {
+pub(super) async fn recorded(f: &Fixture) -> (i64, i64, i64) {
     sqlx::query_as(
         "SELECT (SELECT count(*) FROM proxy_operations), (SELECT count(*) FROM proxy_closed),
              (SELECT count(*) FROM requests WHERE status IN ('pending', 'approved'))",
@@ -90,7 +100,7 @@ async fn recorded(f: &Fixture) -> (i64, i64, i64) {
     .unwrap()
 }
 
-async fn lease_end(f: &Fixture) -> i64 {
+pub(super) async fn lease_end(f: &Fixture) -> i64 {
     sqlx::query_scalar("SELECT confirmed_before FROM proxy_launches WHERE generation = $1")
         .bind(f.generation.as_str())
         .fetch_one(&f.broker.state().pool)
@@ -98,7 +108,7 @@ async fn lease_end(f: &Fixture) -> i64 {
         .unwrap()
 }
 
-fn is_denied(answer: &TestResponse, what: &str) {
+pub(super) fn is_denied(answer: &TestResponse, what: &str) {
     assert_eq!(answer.status, StatusCode::FORBIDDEN, "{what}");
     assert_eq!(answer.json(), json!({"error": "launch refused"}), "{what}");
 }
@@ -190,10 +200,11 @@ async fn an_agent_closes_its_launch_without_the_credential() {
         }
         let send = json!({"operation_b64": reference["operation_b64"], "request": request()});
         for (action, body) in calls(&f, &send) {
-            if action != "close" {
+            if needs_live(action) {
                 is_denied(&f.post(action, &body).await, action);
             }
         }
+        assert_eq!(f.status(&reference).await, "revoked");
         is_denied(&f.post("renew", &json!({})).await, "renew");
         // Nor does its generation come back.
         is_denied(
@@ -389,31 +400,33 @@ async fn an_unknown_credential_is_refused_on_every_route() {
     let shown = f.credential.take().unwrap();
     let body = json!({"generation": f.generation, "request": request()});
     let hash = sha256_hex(&shown);
-    for path in [
-        "create",
-        "cloudflare/create",
-        "cloudflare/use",
-        "deploy",
-        "status",
-        "use",
-        "cancel",
-        "abandon",
-        "renew",
-        "close",
+    let stream = format!("stream/{hash}");
+    for (method, path) in [
+        ("POST", "create"),
+        ("POST", "cloudflare/create"),
+        ("POST", "cloudflare/use"),
+        ("POST", "deploy"),
+        ("POST", "status"),
+        ("POST", "use"),
+        ("POST", "cancel"),
+        ("POST", "abandon"),
+        ("POST", "renew"),
+        ("POST", "close"),
+        ("GET", &stream),
     ] {
         let path = format!("/v1/launch/{path}");
         for other in [hash.clone(), format!("wdl_{hash}"), format!("{shown}=")] {
-            let answer = f.broker.api_send(call(&other, "POST", &path, &body)).await;
+            let answer = f.broker.api_send(call(&other, method, &path, &body)).await;
             assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{path}");
         }
         let with_query = format!("{path}?a=b");
-        let queried = call(&shown, "POST", &with_query, &body);
+        let queried = call(&shown, method, &with_query, &body);
         assert_eq!(
             f.broker.api_send(queried).await.status,
             StatusCode::UNAUTHORIZED,
             "{path}"
         );
-        let mut twice = call(&shown, "POST", &path, &body);
+        let mut twice = call(&shown, method, &path, &body);
         let value = twice.headers()[header::AUTHORIZATION].clone();
         twice.headers_mut().append(header::AUTHORIZATION, value);
         assert_eq!(
@@ -486,7 +499,9 @@ async fn a_revoked_agent_or_a_new_key_ends_the_credential() {
         lose(&f, lost).await;
         let send = json!({"operation_b64": unsent["operation_b64"], "request": request()});
         for (action, body) in calls(&f, &send) {
-            if action != "close" {
+            // The agent is as it was, so it is still told what became of its calls.
+            let is_told = action == "status" && matches!(lost, Lost::Policy);
+            if !only_ends(action) && !is_told {
                 is_denied(&f.post(action, &body).await, &format!("{lost:?} {action}"));
             }
         }
@@ -544,14 +559,14 @@ async fn a_renewal_needs_the_audit_log() {
 /// Not even a clock that is set back makes it live again.
 #[tokio::test]
 async fn a_launch_whose_lease_ran_out_stays_over() {
-    for action in ["renew", "status"] {
+    for action in ["renew", "create"] {
         let f = Fixture::speaking(V3).await;
-        let (reference, _, _) = f.propose().await;
+        f.propose().await;
         f.broker.clock.advance(900);
         let body = if action == "renew" {
             &json!({})
         } else {
-            &reference
+            &proposal(&f, &request())
         };
         is_denied(&f.post(action, body).await, action);
         f.broker.clock.set(TEST_START + 100);

@@ -17,7 +17,11 @@ before is the only way back.**
 - The broker accepts launch protocol 3, in which a launch of an agent has [a credential of its
   own](https://github.com/caldrin-dev/warden/blob/main/docs/agent-protocol.md#the-credential-of-an-agents-launch): the agent's
   key signs the registration, and after it at most the end of the launch. The credential makes the calls of that launch
-  only, and ends with the agent's enrolment, key or policy. Launchers of the protocols 1 and 2 work as before.
+  only, and ends with the agent's enrolment, key or policy. For a launch of a trusted device, each call also needs the
+  device's Tailscale capability, but for what only ends access. Once the launch is over, the credential still tells what
+  became of its calls. Launchers of the protocols 1 and 2 work as before.
+- `warden-server agent set-key` closes the launches with a credential that the agent's earlier key registered, for good, and
+  the broker closes such launches by itself once their lease is over.
 - A call of `warden launch` can [name its host](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#request-and-operation-hashes),
   and an approval is then bound to it. This prepares launches to AWS, which cannot be set up yet. Calls to Nomad,
   Tailscale and Cloudflare are unchanged. `GET /v1/info` has `launch_hosts`.

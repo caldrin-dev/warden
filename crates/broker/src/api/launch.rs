@@ -6,13 +6,14 @@
 //! as well, see [`agent`].
 
 use super::Failure;
-pub(super) mod agent;
+mod agent;
 mod app;
 mod auth;
-pub(super) mod call;
+mod call;
 mod operation;
-pub(super) mod read;
+mod read;
 mod reviews;
+mod routes;
 use crate::{
     AppState,
     agents::key_hash,
@@ -31,10 +32,11 @@ use axum::{
     response::Response,
 };
 pub(crate) use operation::Step;
-pub(super) use operation::{deploy, execute, stream, upload};
+use operation::{deploy, execute, stream, upload};
 pub(crate) use reviews::{APP_COUNT, AppCall, Review, Reviews};
 #[cfg(test)]
 pub(crate) use reviews::{Extent, Texts};
+pub(super) use routes::routes;
 use secrecy::ExposeSecret as _;
 use url::Url;
 use warden_broker_proto::{
