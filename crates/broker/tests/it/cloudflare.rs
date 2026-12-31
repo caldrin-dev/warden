@@ -2,7 +2,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::StatusCode;
 use serde_json::{Value, json};
-use ssh_key::Algorithm;
+use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::{
     requests::Clock as _,
     testkit::{
@@ -93,6 +93,35 @@ async fn cloudflare_catalog_requires_one_concealed_issuer_per_account() {
     }
 }
 
+/// Only a call to AWS has a host, so the upload route takes none and stores nothing of it.
+async fn a_host_is_refused(broker: &TestBroker, key: &PrivateKey, generation: &Id) {
+    let stored = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT (SELECT count(*) FROM requests) + (SELECT count(*) FROM proxy_operations)
+                  + (SELECT count(*) FROM automatic_checks)",
+        )
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap()
+    };
+    let before = stored().await;
+    let hosted = json!({"transport":"http","method":"PUT","host":"iam.amazonaws.com",
+        "path_and_query":format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/example"),
+        "headers":[["accept","Ki8q"]],"body_b64":""});
+    let body = json!({"generation":generation,"request":hosted});
+    let refused = broker
+        .api_signed(
+            key,
+            "launcher",
+            "POST",
+            "/v1/launch/cloudflare/create",
+            &serde_json::to_vec(&body).unwrap(),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(stored().await, before);
+}
+
 #[tokio::test]
 async fn only_the_approved_zone_gets_a_dns_read_token_and_it_is_deleted() {
     let broker = TestBroker::new().await;
@@ -137,27 +166,7 @@ async fn only_the_approved_zone_gets_a_dns_read_token_and_it_is_deleted() {
     )
     .await;
     assert!(wrong_method.status.is_client_error());
-    // Only a call to AWS has a host.
-    let hosted = json!({"transport":"http","method":"PUT","host":"iam.amazonaws.com",
-        "path_and_query":format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/example"),
-        "headers":[["accept","Ki8q"]],"body_b64":""});
-    let stored = || async {
-        sqlx::query_scalar::<_, i64>(
-            "SELECT (SELECT count(*) FROM requests) + (SELECT count(*) FROM proxy_operations)
-                  + (SELECT count(*) FROM automatic_checks)",
-        )
-        .fetch_one(&broker.state().pool)
-        .await
-        .unwrap()
-    };
-    let before = stored().await;
-    let refused = post(
-        "cloudflare/create",
-        json!({"generation":generation,"request":hosted}),
-    )
-    .await;
-    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
-    assert_eq!(stored().await, before);
+    a_host_is_refused(&broker, &key, &generation).await;
     for (endpoint, upload) in invalid_uploads() {
         let refused = post(endpoint, json!({"generation":generation,"request":upload})).await;
         assert!(refused.status.is_client_error(), "{endpoint}");
