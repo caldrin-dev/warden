@@ -73,6 +73,51 @@ async fn discovery_uses_only_public_cloudflare_bindings_without_reading_the_issu
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
+/// The catalog no longer has the access key after an upgrade, and the key still works at AWS.
+#[tokio::test]
+async fn doctor_finds_an_aws_key_that_left_the_catalog_and_the_broker_does_not_ask() {
+    const SAID: &str = "the item \"old-key\" holds an AWS access key that warden no longer uses: \
+                        delete the item and its IAM user";
+    let (server, mut client) = pinned(&[]).await;
+    let answer = |at: &str, body: Value| {
+        Mock::given(path(at.to_owned()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+    };
+    let vaults = json!([{"id": "vault1", "name": "Warden"}]);
+    answer("/v1/vaults", vaults).mount(&server).await;
+    // Connect cannot give the list.
+    let unread = client.probe_vault_items().await;
+    assert_eq!((unread.problems.len(), unread.unread.len()), (0, 1));
+
+    let listed = json!([
+        {"id": "cs1", "title": "signing", "tags": [COMMIT_SIGNING_TAG]},
+        {"id": "key1", "title": "old-key", "tags": ["warden:aws"]},
+        {"id": "key2", "title": "gone", "tags": ["warden:aws"], "state": "ARCHIVED"},
+        {"id": "other", "title": "unrelated", "tags": ["aws"]},
+    ]);
+    let items = answer("/v1/vaults/vault1/items", listed);
+    items.mount(&server).await;
+    let found = client.probe_vault_items().await;
+    assert_eq!(found.problems, [SAID]);
+    assert_eq!(found.unread, Vec::<String>::new());
+    // It keeps the broker from nothing.
+    assert_eq!(client.probe_items().await.problems, Vec::<String>::new());
+    let read = server.received_requests().await.unwrap();
+    assert!(read.iter().all(|call| !call.url.path().contains("key1")));
+
+    // While it is an entry, it is reported once.
+    let entry = Entry {
+        vault: "vault1".into(),
+        name: "old-key".into(),
+        kind: "warden:aws".into(),
+        policy: [("region".into(), "eu-west-1".into())].into(),
+        slots: std::collections::BTreeMap::new(),
+    };
+    let catalog = client.catalog.as_mut().unwrap();
+    catalog.0.insert("key1".into(), entry);
+    assert_eq!(client.probe_vault_items().await.problems, [SAID]);
+}
+
 /// The catalog records who signs, and an item that does not say it is recorded and signs too.
 #[tokio::test]
 async fn a_catalog_keeps_who_signs_commits() {

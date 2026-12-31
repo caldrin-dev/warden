@@ -154,7 +154,7 @@ impl FakeAws {
 
 ### Task 2: The target item, the retired key, the native adapter
 
-- [ ] Write item tests in `policy/onepassword/aws.rs`: `regions_are_required` (an item without them is invalid and the error names the field), `regions_are_region_names` (`eu-west-1 us-east-1` parses; `EU-WEST-1`, `eu_west_1`, 17 regions and a duplicate do not), `whole_role_lines_are_service_operation`, `the_destination_changes_with_the_role_the_regions_and_the_issuer`.
+- [ ] Write item tests in `policy/onepassword/aws.rs`: `regions_are_required` (an item without them is invalid and the error names the field), `regions_are_region_names` (`eu-west-1 us-east-1` parses; `EU-WEST-1`, `eu_west_1`, 17 regions and a duplicate do not), `whole_role_lines_are_service_operation`, `the_destination_changes_with_the_role_the_regions_the_whole_role_list_and_the_issuer`.
 - [ ] Write `a_key_item_is_an_error_that_says_to_delete_it` in the doctor tests: a `warden:aws` item makes `connect.items` fail with `the item <title> holds an AWS access key that warden no longer uses: delete the item and its IAM user`.
 - [ ] Change the existing native AWS tests in `tests/it/native/` to run against `FakeAws`: they keep asserting source identity = the session UUID and session name = the fingerprint, and now assert that no `Authorization` header reaches STS.
 - [ ] Run: fail. Implement: parse `regions` and `whole_role`, delete `AwsKey`, make `upstream/aws.rs::execute` call `login` with the first region. Run: pass. Commit.

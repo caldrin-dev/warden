@@ -125,6 +125,8 @@ fn whole_role_lines_are_service_operation() {
         "ec2:Run:Instances",
         "ec2:RunInstances,ec2:StopInstances",
         "ec2:RunInstances\nec2:RunInstances",
+        // IAM reads an action's name in any case.
+        "ec2:RunInstances\nec2:runinstances",
         &many(65),
     ] {
         assert_names("whole_role", bad);
@@ -132,7 +134,7 @@ fn whole_role_lines_are_service_operation() {
 }
 
 #[test]
-fn the_destination_changes_with_the_role_the_regions_and_the_issuer() {
+fn the_destination_changes_with_the_role_the_regions_the_whole_role_list_and_the_issuer() {
     const URL: &str = "https://issuer.example.org";
     let base = parse(&[]).unwrap();
     let other_role = [("role_arn", "arn:aws:iam::123456789012:role/other")];
@@ -140,6 +142,7 @@ fn the_destination_changes_with_the_role_the_regions_and_the_issuer() {
         parse(&other_role),
         parse(&[("regions", "eu-central-1")]),
         parse(&[("regions", "eu-west-1 eu-central-1")]),
+        parse(&[("whole_role", "ec2:RunInstances")]),
         parse_at("item", "https://other.example.org", &[]),
         parse_at("other", URL, &[]),
     ] {
@@ -154,6 +157,15 @@ fn the_destination_changes_with_the_role_the_regions_and_the_issuer() {
     let swapped = ["eu-west-1 eu-central-1", "eu-central-1 eu-west-1"]
         .map(|regions| parse(&[("regions", regions)]).unwrap().destination);
     assert_ne!(swapped[0], swapped[1]);
+    // That of the whole-role operations says nothing.
+    let listed = [
+        "ec2:RunInstances",
+        "ec2:RunInstances sqs:SendMessage",
+        "sqs:SendMessage ec2:RunInstances",
+    ]
+    .map(|listed| parse(&[("whole_role", listed)]).unwrap().destination);
+    assert_ne!(listed[0], listed[1]);
+    assert_eq!(listed[1], listed[2]);
     let same = parse(&[("description", "the build account")]).unwrap();
     assert_eq!(same.destination, base.destination);
 }
@@ -161,14 +173,22 @@ fn the_destination_changes_with_the_role_the_regions_and_the_issuer() {
 /// An operation of a native controller goes where these say, so its approval covers them.
 #[test]
 fn a_native_operation_is_also_bound_to_the_fields_that_only_it_reads() {
-    let fields = [("custom", "allow"), ("service", "ec2")];
-    let base = parse(&fields).unwrap();
-    for change in [
-        ("service", "sqs"),
-        ("return_body", "yes"),
-        ("max_window", "4h"),
+    const HARMLESS: &str = r#"{"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":"sts:GetCallerIdentity","Resource":"*"}}"#;
+    const OTHER: &str = r#"{"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":"ec2:DescribeInstances","Resource":"*"}}"#;
+    let service = [("custom", "allow"), ("service", "ec2")];
+    // A target is only not sensitive with a harmless policy, which excludes a service.
+    let preset = [("policy", HARMLESS)];
+    for (fields, change, is_sensitive) in [
+        (&service[..], ("service", "sqs"), true),
+        (&service, ("return_body", "yes"), true),
+        (&service, ("max_window", "4h"), true),
+        (&preset, ("sensitive", "yes"), true),
+        (&preset, ("policy", OTHER), false),
+        (&preset, ("custom", "allow"), false),
     ] {
-        let changed = parse(&[&[change][..], &fields].concat()).unwrap();
+        let base = parse(fields).unwrap();
+        let changed = parse(&[&[change][..], fields].concat()).unwrap();
+        assert_eq!(changed.is_sensitive(), is_sensitive, "{change:?}");
         assert_eq!(changed.destination, base.destination, "{change:?}");
         assert_ne!(
             changed.controller_destination(),
@@ -176,4 +196,5 @@ fn a_native_operation_is_also_bound_to_the_fields_that_only_it_reads() {
             "{change:?}"
         );
     }
+    assert!(!parse(&preset).unwrap().is_sensitive());
 }

@@ -343,14 +343,20 @@ impl OnePasswordConnect {
         Ok(Some(body))
     }
 
+    /// `{tail…}` of the vault: what the catalog says of it if there is one, else as
+    /// [`Self::connect_bytes`].
+    async fn vault_bytes(&self, tail: &[&str]) -> Result<Zeroizing<Vec<u8>>, PolicyError> {
+        match &self.catalog {
+            Some(catalog) => catalog.read(self, tail).await,
+            None => self.connect_bytes(tail).await,
+        }
+    }
+
     /// GET `/v1/vaults/{vault}/{tail…}`. On a 404 the vault id is resolved
     /// again; if the vault has a new id the request is repeated once with it.
     /// Otherwise (same id, or a second 404) the 404 is reported as it is, so
     /// a vault that is truly gone fails closed without a retry loop.
-    async fn vault_bytes(&self, tail: &[&str]) -> Result<Zeroizing<Vec<u8>>, PolicyError> {
-        if let Some(catalog) = &self.catalog {
-            return catalog.read(self, tail).await;
-        }
+    async fn connect_bytes(&self, tail: &[&str]) -> Result<Zeroizing<Vec<u8>>, PolicyError> {
         let mut vault_id = self.vault_id().await?;
         for retry in [true, false] {
             let mut segments = vec!["v1", "vaults", vault_id.as_str()];

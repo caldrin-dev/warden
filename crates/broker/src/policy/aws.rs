@@ -50,8 +50,8 @@ pub struct AwsTarget {
     pub regions: Vec<String>,
     /// The operations, as `service:Operation`, that are sent without a session policy.
     pub whole_role: Vec<String>,
-    /// What an approval is bound to: the item, the issuer's URL, the role and the regions. It
-    /// does not cover `whole_role` or a field that only a native controller reads.
+    /// What an approval is bound to: the item, the issuer's URL, the role, the regions and
+    /// `whole_role`, in any order. It does not cover a field that only a native controller reads.
     pub destination: String,
     /// The issuer that signs its passes.
     pub issuer: Arc<Issuer>,
@@ -161,6 +161,8 @@ impl AwsTarget {
             _ => return Err(bad("return_body")),
         };
         let (name, id) = (name.clone(), id.to_owned());
+        let mut sorted = whole_role.clone();
+        sorted.sort_unstable();
         Ok(Box::new(move |issuer, client| {
             let bound_to = [
                 "aws-v2",
@@ -168,6 +170,7 @@ impl AwsTarget {
                 issuer.url(),
                 role.as_str(),
                 &regions.join(" "),
+                &sorted.join(" "),
             ];
             Self {
                 destination: digest_parts(bound_to),
@@ -276,10 +279,10 @@ fn operations(text: &str) -> Option<Vec<String>> {
         .then(|| distinct(&found))?
 }
 
-/// `texts`, unless two are the same.
+/// `texts`, unless two are the same in any case, as IAM reads the name of an action.
 fn distinct(texts: &[&str]) -> Option<Vec<String>> {
-    let is_distinct = texts.iter().collect::<BTreeSet<_>>().len() == texts.len();
-    is_distinct.then(|| texts.iter().map(|text| (*text).to_owned()).collect())
+    let lower: BTreeSet<_> = texts.iter().map(|text| text.to_ascii_lowercase()).collect();
+    (lower.len() == texts.len()).then(|| texts.iter().map(|text| (*text).to_owned()).collect())
 }
 
 /// Whether `text` can be the prefix of a service's regional host. It is then one label of it.

@@ -14,7 +14,7 @@ use serde_json::{Map, json};
 use warden_broker_proto::aws_policy::PolicyDocument;
 use zeroize::Zeroizing;
 
-use crate::github_http;
+use crate::github_http::{self, Failure};
 use crate::policy::AwsTarget;
 
 /// Whom a pass is for. The identity provider in the AWS account names the same.
@@ -70,8 +70,10 @@ pub(crate) struct Names<'a> {
 pub(crate) enum LoginError {
     /// AWS answered with this status.
     Refused(u16),
-    /// There was no pass, no answer, or none that warden can use.
-    Unavailable,
+    /// AWS did not answer, or not to the end.
+    Unanswered,
+    /// There was no pass to send, or no credential that warden can use in the answer.
+    Unusable,
 }
 
 #[derive(Deserialize)]
@@ -99,7 +101,7 @@ struct Temporary<'a> {
 
 /// Where STS is in `region`, which is the name of a region.
 pub(crate) fn endpoint(region: &str) -> Result<Url, LoginError> {
-    Url::parse(&format!("https://sts.{region}.amazonaws.com/")).map_err(|_| LoginError::Unavailable)
+    Url::parse(&format!("https://sts.{region}.amazonaws.com/")).map_err(|_| LoginError::Unusable)
 }
 
 /// Log in to the role of `target` at STS in `region`. The session can do what both the role and
@@ -126,7 +128,7 @@ pub(crate) async fn login(
     ];
     fields.extend(policy.map(|policy| ("Policy", policy.canonical())));
     let answer = post(&target.client, endpoint(region)?, form(&fields)).await?;
-    session(&answer, now).ok_or(LoginError::Unavailable)
+    session(&answer, now).ok_or(LoginError::Unusable)
 }
 
 /// The pass for one login to `target`.
@@ -145,7 +147,7 @@ fn pass(target: &AwsTarget, names: Names<'_>, now: i64) -> Result<Zeroizing<Stri
     target
         .issuer
         .pass_with(&subject, AUDIENCE, now, &claims)
-        .map_err(|_| LoginError::Unavailable)
+        .map_err(|_| LoginError::Unusable)
 }
 
 /// `fields` as a form, in memory that is wiped.
@@ -169,13 +171,16 @@ async fn post(
         .body(Bytes::from_owner(form))
         .send()
         .await;
-    let response = sent.map_err(|_| LoginError::Unavailable)?;
+    let response = sent.map_err(|_| LoginError::Unanswered)?;
     if !response.status().is_success() {
         return Err(LoginError::Refused(response.status().as_u16()));
     }
     github_http::read_answer(response, MAX_BYTES)
         .await
-        .map_err(|_| LoginError::Unavailable)
+        .map_err(|failure| match failure {
+            Failure::Unreachable => LoginError::Unanswered,
+            Failure::Key | Failure::TooLarge | Failure::Encoded => LoginError::Unusable,
+        })
 }
 
 /// The credential in STS's `answer`, if it is temporary and ends when it should.

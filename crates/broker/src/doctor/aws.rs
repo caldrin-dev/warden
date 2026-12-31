@@ -37,30 +37,54 @@ struct Caller {
     account: String,
 }
 
+/// The step that failed. It holds nothing that AWS said but a status.
+enum Failed {
+    Login(LoginError),
+    /// AWS refused to say whose session it is, with this status.
+    Refused(u16),
+    /// AWS gave no answer to that, or none that warden can use.
+    Unknown,
+}
+
+impl From<LoginError> for Failed {
+    fn from(error: LoginError) -> Self {
+        Self::Login(error)
+    }
+}
+
 /// The check for each AWS target of `backend`.
 pub(super) async fn ask(backend: &dyn SecretBackend, clock: &dyn Clock) -> Vec<Check> {
     let targets = match backend.list_aws().await {
         Ok(targets) => targets,
-        Err(PolicyError::Unavailable(detail)) => {
-            return vec![Check::could_not_check(
-                NAME,
-                format!("The AWS targets could not be read: {detail}."),
-                "Make sure that 1Password Connect answers, then run doctor again.",
-            )];
-        }
-        Err(_) => {
-            return vec![Check::fail(
-                NAME,
-                "There is no usable item tagged `warden:issuer`, so warden cannot log in to AWS.",
-                "Add or correct the item: see \"Issuer\" in docs/1password-items.md.",
-            )];
-        }
+        Err(error) => return vec![unlisted(&error)],
     };
     let mut checks = Vec::new();
     for (_, target) in targets {
         checks.push(role(&target, clock).await);
     }
     checks
+}
+
+/// Why there are no targets to log in to. An item with another key can be the cause, because the
+/// issuer's key is compared with it: `error` names the item.
+fn unlisted(error: &PolicyError) -> Check {
+    match error {
+        PolicyError::Unavailable(detail) => Check::could_not_check(
+            NAME,
+            format!("The AWS targets could not be read: {detail}."),
+            "Make sure that 1Password Connect answers, then run doctor again.",
+        ),
+        PolicyError::NotFound(_) => Check::fail(
+            NAME,
+            "There is no item tagged `warden:issuer`, so warden cannot log in to AWS.",
+            "Add the item: see \"Issuer\" in docs/1password-items.md.",
+        ),
+        error => Check::fail(
+            NAME,
+            format!("warden cannot log in to AWS: {error}."),
+            "Correct the item that this names: the rules are in docs/1password-items.md.",
+        ),
+    }
 }
 
 /// Log in to the role of `target`, and see that the session is of that role.
@@ -81,23 +105,62 @@ async fn role(target: &AwsTarget, clock: &dyn Clock) -> Check {
             format!("{name}: AWS says that the session is not of the role in the item."),
             format!("Compare the item's `role_arn` with the role in the AWS account. {SETUP}"),
         ),
-        Err(LoginError::Refused(status @ 400..=499)) => Check::fail(
+        Err(failed) => failure(target, &failed),
+    }
+}
+
+/// What to say of the step that failed for `target`.
+fn failure(target: &AwsTarget, failed: &Failed) -> Check {
+    const AGAIN: &str = "Run doctor again in a few minutes.";
+    let name = &target.name;
+    let region = target.regions.first().map_or("", String::as_str);
+    match failed {
+        Failed::Login(LoginError::Refused(status @ 400..=499)) => Check::fail(
             NAME,
             format!(
                 "AWS refused warden's login for the target {name} ({status}): check the identity \
-                 provider and the role's trust policy"
+                 provider, the role's trust policy and the broker's clock"
             ),
             format!(
                 "See that `issuer.files` passes, that the identity provider in the AWS account has \
-                 the issuer's URL and the audience `sts.amazonaws.com`, and that the role's trust \
-                 policy names the subject `warden:aws:{name}`. {SETUP}"
+                 the issuer's URL and the audience `sts.amazonaws.com`, that the role's trust \
+                 policy names the subject `warden:aws:{name}`, and that the broker's host has the \
+                 right time: a pass lives for 60 seconds. {SETUP}"
             ),
         ),
-        Err(LoginError::Refused(_) | LoginError::Unavailable) => Check::could_not_check(
+        Failed::Login(LoginError::Refused(status)) => Check::could_not_check(
             NAME,
-            format!("{name}: AWS gave no answer that warden can use."),
-            "Make sure that warden can reach the STS host of the target's first region on port \
-             443, then run doctor again.",
+            format!(
+                "{name}: AWS answered warden's login with status {status}, not with a session."
+            ),
+            AGAIN,
+        ),
+        Failed::Login(LoginError::Unusable) => Check::could_not_check(
+            NAME,
+            format!("{name}: the login gave no credential that warden can use."),
+            format!(
+                "See that the broker's host has the right time: warden uses no credential that \
+                 seems to have ended or to last too long. {AGAIN}"
+            ),
+        ),
+        Failed::Login(LoginError::Unanswered) => Check::could_not_check(
+            NAME,
+            format!("{name}: sts.{region}.amazonaws.com did not answer warden's login."),
+            "Make sure that warden can reach that host on port 443, then run doctor again.",
+        ),
+        Failed::Refused(status) => Check::could_not_check(
+            NAME,
+            format!(
+                "{name}: warden logged in, but AWS refused to say whose session it is ({status})."
+            ),
+            format!("See that the broker's host has the right time. {AGAIN}"),
+        ),
+        Failed::Unknown => Check::could_not_check(
+            NAME,
+            format!(
+                "{name}: warden logged in, but AWS gave no usable answer to whose session it is."
+            ),
+            AGAIN,
         ),
     }
 }
@@ -112,10 +175,9 @@ fn expected(target: &AwsTarget) -> Caller {
 }
 
 /// Log in to the role of `target`, and ask AWS whose session it is.
-async fn caller(target: &AwsTarget, clock: &dyn Clock) -> Result<Caller, LoginError> {
-    let unusable = || LoginError::Unavailable;
-    let region = target.regions.first().ok_or_else(unusable)?;
-    let policy: PolicyDocument = only(&[ACTION], "*").map_err(|_| unusable())?;
+async fn caller(target: &AwsTarget, clock: &dyn Clock) -> Result<Caller, Failed> {
+    let region = target.regions.first().ok_or(LoginError::Unusable)?;
+    let policy: PolicyDocument = only(&[ACTION], "*").map_err(|_| LoginError::Unusable)?;
     let names = Names {
         source_identity: SESSION,
         session_name: SESSION,
@@ -127,21 +189,18 @@ async fn caller(target: &AwsTarget, clock: &dyn Clock) -> Result<Caller, LoginEr
         .header(reqwest::header::CONTENT_TYPE, FORM)
         .body(format!("Action=GetCallerIdentity&Version={VERSION}"))
         .build()
-        .map_err(|_| unusable())?;
+        .map_err(|_| Failed::Unknown)?;
     let request = signed(request, region, "sts", session.credentials(), clock.now())
-        .map_err(|_| unusable())?;
-    let response = target
-        .client
-        .execute(request)
-        .await
-        .map_err(|_| unusable())?;
+        .map_err(|_| Failed::Unknown)?;
+    let sent = target.client.execute(request).await;
+    let response = sent.map_err(|_| Failed::Unknown)?;
     if !response.status().is_success() {
-        return Err(unusable());
+        return Err(Failed::Refused(response.status().as_u16()));
     }
     let body = github_http::read_answer(response, MAX_BYTES)
         .await
-        .map_err(|_| unusable())?;
-    let text = std::str::from_utf8(&body).map_err(|_| unusable())?;
-    let answer: Answer = quick_xml::de::from_str(text).map_err(|_| unusable())?;
+        .map_err(|_| Failed::Unknown)?;
+    let text = std::str::from_utf8(&body).map_err(|_| Failed::Unknown)?;
+    let answer: Answer = quick_xml::de::from_str(text).map_err(|_| Failed::Unknown)?;
     Ok(answer.get_caller_identity_result)
 }

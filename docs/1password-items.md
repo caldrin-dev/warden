@@ -174,14 +174,15 @@ a to z, digits and hyphens, starting with a letter or digit, up to 32
 characters. The role's trust policy names that title. Do not put another Warden tag on the item. It holds
 no secret, and a field that is not in this table refuses it.
 
-An item tagged `warden:aws`, which held an IAM user's access key in 0.45.0 and earlier, is an error:
-delete the item and its IAM user.
+**An item tagged `warden:aws` held an IAM user's access key in 0.45.0 and earlier: delete the item and its IAM
+user.** warden never reads the key. A catalog that has the item is refused, so the broker does not start with it. After
+you take it out of the catalog, `connect.items` in `warden-server doctor` fails for as long as the item is in the vault.
 
 | Field | Meaning |
 | --- | --- |
 | `role_arn` | Exact commercial IAM role ARN including its path. |
 | `regions` | Required. The commercial regions that calls may go to, 1 to 16, with one space between them, such as `eu-west-1 us-east-1`. A native controller calls the first. |
-| `whole_role` | Optional. The operations that are to be sent without a session policy, limited by the role alone, 1 to 64, one on each line or with spaces between them, such as `cloudformation:CreateStack`. Nothing uses it yet: a native controller's operation always has a session policy. |
+| `whole_role` | Optional. The operations that are to be sent without a session policy, limited by the role alone, 1 to 64, one on each line or with spaces between them, such as `cloudformation:CreateStack`. Two that differ only by case are the same, and refused. A change of the list ends the approvals for the target. Nothing uses it yet: a native controller's operation always has a session policy. |
 | `max_window` | One of `15m`, `30m`, `1h`, `4h`, `1d`, `7d`, `30d`. |
 | `policy` | Optional IAM session policy. Leave absent to select the role without a preset restriction. A blank policy is invalid. |
 | `custom` | Only `allow` opts into custom requests. |

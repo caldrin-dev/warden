@@ -33,6 +33,9 @@ impl SecretBackend for FakeBackend {
     }
 
     async fn list_aws(&self) -> Result<Vec<(TargetName, AwsTarget)>, PolicyError> {
+        if let Some(fault) = self.aws_fault.lock().unwrap().clone() {
+            return Err(fault);
+        }
         let targets = self.aws.lock().unwrap();
         let named = |(name, target): (&String, &AwsTarget)| (name.parse().unwrap(), target.clone());
         Ok(targets.iter().map(named).collect())

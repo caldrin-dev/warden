@@ -87,6 +87,12 @@ this order:
 2. **The identity provider:** its URL is the issuer's, without a slash at the end, and its audience is
    `sts.amazonaws.com`.
 3. **The trust policy:** the provider's ARN, and a subject that ends with the item's title.
+4. **The clock of the broker's host:** a pass says when it was signed and lives for 60 seconds, so AWS refuses it if
+   the clock is wrong.
+
+For any other failure, the check says which step it was and the status that AWS gave: no answer from the STS host, an answer
+to the login without a usable credential, or a refusal to say whose session it is. If the targets cannot be read, it
+names the item to correct, which can be another one with a key: the issuer's key is compared with those.
 
 ## What CloudTrail shows
 

@@ -20,9 +20,14 @@ GitHub and choose **Custom**, then **Releases**.
 **The next release needs [migration 0027](postgres.md#migration-0027), applied while the broker is
 stopped.** Without it the new broker does not start, and says so. It deletes nothing, and changes the state
 version from 17 to 18. **0.45.0 and earlier then refuse the database**, so the way back is the backup that you make
-in step 1. From 0.37.0 to 0.44.0, follow the steps for your version below first, then these. Or do it in one stop:
+in step 2. From 0.37.0 to 0.44.0, follow the steps for your version below first, then these. Or do it in one stop:
 apply 0027 after 0026, before you start the new broker. From 0.36.0 or earlier, follow the steps for your version below
 instead: they apply this migration too.
+
+**If your catalog has an entry of the kind `warden:aws` or `warden:aws-target`, the new broker does not start until you
+replace the catalog**, which steps 1, 4 and 5 do. warden now [logs in to AWS with its own issuer](aws.md) and no longer
+uses an access key, and a target needs the new field `regions`. With such an entry, upgrade to 0.45.0 first, whatever
+version you run, and start it: step 1 needs it running.
 
 Let running `warden launch` commands and the calls of your trusted apps end first: an operation in progress is
 cut off, and may have been carried out.
@@ -37,10 +42,47 @@ one without moving the link. Get the migration at the tag of the new release, be
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0027_dedupe_key_index.sql"
 ```
 
-**1. Stop the broker, check the log and back up**, as in steps 1 and 2 of [Upgrading from
-0.36.0](#upgrading-from-0360). Go on only after `the backup is complete`.
+**1. Only with AWS entries: prepare, with 0.45.0.** Run each `stage-catalog` command as the schema owner, with the
+settings of Connect, as for every change of the catalog.
 
-**2. Apply the migration**, once, as the schema owner. It adds an index, so there is no new grant:
+1. **The issuer.** If the catalog has no `warden:issuer` entry, make [the item](1password-items.md#issuer) and add it with
+   0.45.0: stop the broker, run `warden-server stage-catalog --from FILE --extend OLD_DIGEST`, set
+   `WARDEN_CATALOG_REVISION` to the new digest and start 0.45.0 again, as [Adding to a pinned
+   catalog](postgres.md#adding-to-a-pinned-catalog) says. Do not leave it for step 4: AWS must be able to read the
+   issuer's files before then, and `issuer files` writes them only for an issuer in the approved catalog. If
+   `--extend` refuses because the catalog has a Tailscale target and no issuer, use `--replace` with 0.45.0, which needs
+   what is in force to be ended, as below.
+2. **Its files.** Run `warden-server issuer files <dir>` and [publish them](deployment.md#publish-the-issuers-files).
+   `warden-server doctor` must pass `issuer.files`.
+3. **The AWS account.** Add the [identity provider](aws.md#1-the-identity-provider). Add the statement of [the new trust
+   policy](aws.md#2-the-role) to the trust policy of each role, **beside the statement for the IAM user**, with which
+   0.45.0 still logs in.
+4. **The new catalog.** Export the catalog with 0.45.0: `warden-server stage-catalog --verify DIGEST --export FILE`, where
+   `DIGEST` is your `WARDEN_CATALOG_REVISION`. The new version cannot: it refuses the old entries. In a copy,
+   remove the `warden:aws` entry and add `regions` to the `policy` of each `warden:aws-target` entry, such as
+   `"regions": "eu-west-1"`. Put the `region` of the `warden:aws` entry first: that is the one that native controllers
+   call. Set the same field in the 1Password item of the target.
+5. **What is in force.** `--replace` refuses while anything is, for any target. Close traffic. Revoke every grant, deny every
+   pending request, pause or remove every automatic rule, and let the requests of native controllers end, within 5
+   minutes. The only way to end a device's read access is `warden-server agent revoke DEVICE`, which ends all that the
+   device has, and its name cannot be used again. Then ask the database:
+
+   ```sh
+   psql -XAtq -c "SET search_path TO $schema" -c "SELECT
+     (SELECT count(*) FROM grants WHERE revoked_at IS NULL AND not_after > extract(epoch FROM now())),
+     (SELECT count(*) FROM requests WHERE status = 'pending'),
+     (SELECT count(*) FROM automatic_rules WHERE state = 'enabled'),
+     (SELECT count(*) FROM native_requests WHERE state IN ('pending', 'approved')),
+     (SELECT count(*) FROM device_reads d JOIN agents a ON a.name = d.agent WHERE a.revoked_at IS NULL)"
+   ```
+
+   *Check:* it prints `0|0|0|0|0`: grants, requests, rules, requests of native controllers, and devices' reads.
+
+**2. Stop the broker, check the log and back up**, as in steps 1 and 2 of [Upgrading from
+0.36.0](#upgrading-from-0360). Go on only after `the backup is complete`. With AWS entries, ask the database again as in
+step 1. If it does not print `0|0|0|0|0`, start 0.45.0 again and end the rest: after step 3 it does not start any more.
+
+**3. Apply the migration**, once, as the schema owner. It adds an index, so there is no new grant:
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 --single-transaction \
@@ -58,21 +100,47 @@ version is `17`. Do what the error says and run it again, or start the release t
 - `canceling statement due to lock timeout`: another session uses a table. Close that session.
 - `put the state schema … first`: `schema` is not set, or not to this installation's.
 - `lacks migration 0026`: this is a database of 0.44.0 or earlier. Follow the steps for that version first.
-- `already applied`: it is done. Go on with step 3.
+- `already applied`: it is done. Go on with step 4.
 
-**3. Pin the new release**, and for Nomad set `image` to it in your shell too, or with systemd [move the
-link](deployment-systemd.md#9-upgrades-and-rollback). **Start it with traffic closed**, then check it as in step 5
-of [Upgrading from 0.36.0](#upgrading-from-0360) before you open traffic. Change no other setting. Upgrade the
-CLIs after the broker.
+**4. Pin the new release**, and for Nomad set `image` to it in your shell too, or with systemd [move the
+link](deployment-systemd.md#9-upgrades-and-rollback). Change no other setting. **With AWS entries, now replace the
+catalog**, with the new version, before you start it. `FILE` is the changed copy of step 1:
+
+```sh
+warden-server stage-catalog --from FILE --replace OLD_DIGEST
+```
+
+This is a preview: it changes nothing and prints the new revision. Run it again with `--commit`, and set
+`WARDEN_CATALOG_REVISION` to the revision that it prints, which must be the same.
+
+*If it fails*, the catalog has not changed:
+
+- `the catalog cannot be used: …` names the item and the field to correct in `FILE` or in 1Password. Run it again.
+- `catalog change refused or interrupted` most often says that something is still in force: ask the database as in step
+  1.
+- `the catalog in the database has another revision than the one given`: `OLD_DIGEST` is not your
+  `WARDEN_CATALOG_REVISION`, or the change was made already.
+
+**5. Start it with traffic closed**, then check it as in step 5 of [Upgrading from
+0.36.0](#upgrading-from-0360) before you open traffic. Upgrade the CLIs after the broker.
+
+With AWS entries, `aws.login` must pass for each target, and `connect.items` fails until the old key is gone. **Then delete
+the old access key. It works until you do:**
+
+- **delete the IAM user in AWS**, and its statement in the trust policy of each role;
+- **delete the item tagged `warden:aws` in 1Password**.
+
+Run `warden-server doctor` once more: `connect.items` must pass. It names every such item that is left in the vault. It
+cannot see the IAM user.
 
 ### Going back to 0.45.0
 
-While step 2 of the upgrade has not succeeded, start 0.45.0 again: nothing has changed. After that, 0.45.0 and
+While step 3 of the upgrade has not succeeded, start 0.45.0 again: nothing has changed. After that, 0.45.0 and
 earlier say that the database `belongs to another deployment or a later version of warden`, and change nothing. The
-way back is the backup of step 1, in a **new database**: follow [Going back to 0.36.0](#going-back-to-0360) with it,
+way back is the backup of step 2, in a **new database**: follow [Going back to 0.36.0](#going-back-to-0360) with it,
 and read 0.45.0 for 0.36.0 there. In its step 2, the restored database prints `17`. **You lose what happened since the
-backup**, as that section says. If you came from 0.44.0 or earlier in the same stop, follow the way back in the steps
-for that version instead.
+backup**, as that section says. With AWS entries, 0.45.0 starts only while the item tagged `warden:aws` exists. If you
+came from 0.44.0 or earlier in the same stop, follow the way back in the steps for that version instead.
 
 ### Launches across 0.45.0 and the next release
 
@@ -82,23 +150,6 @@ launch to AWS can be set up yet. One needs both the broker and the launcher to b
 refused and nothing is sent. The words do not say which side to upgrade, so upgrade both. A newer launcher against an
 older broker is refused at registration, with `broker refused the launch operation (403 Forbidden): launch refused`. An
 older launcher refuses the tool's connection itself, with `unauthorized tunnel`, and the call never reaches the broker.
-
-**If the catalog has an item tagged `warden:aws` or `warden:aws-target`, change it before you start the new
-broker, which does not start with it as it is.** Without such an item, skip this. warden now [logs in to AWS with its own
-issuer](aws.md) and no longer uses an access key. A target needs the new field `regions`, and is invalid
-until it has it.
-
-1. While the old broker runs, set up the [issuer](1password-items.md#issuer) if you have none, and publish its files. In
-   the AWS account, add the [identity provider](aws.md#1-the-identity-provider) and replace the trust policy of each
-   role with [the new one](aws.md#2-the-role). Operations of native controllers on AWS fail from then until the upgrade
-   is done.
-2. In a copy of the [catalog's document](postgres.md#catalog), remove the `warden:aws` entry, add the issuer's entry if it
-   is new, and add `regions` to each `warden:aws-target` entry. Put the region that the `warden:aws` entry had
-   first: that is the one native controllers call. Set the same field in the 1Password item.
-3. Stop the broker. With the new version, run `warden-server stage-catalog --from FILE --replace OLD_DIGEST`. Like
-   every `--replace`, it needs what is in force to be ended first. Start the new broker with the new revision.
-4. Run `warden-server doctor`: `aws.login` must pass for each target. Then **delete the `warden:aws` item in 1Password and
-   its IAM user in AWS**.
 
 ## Upgrading from 0.44.0
 

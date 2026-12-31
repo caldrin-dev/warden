@@ -273,7 +273,8 @@ impl Inner {
         };
         call.policy.clone_from(&session.policy);
         let token = session.token.clone();
-        if is_sts && call.form("Action").as_deref() == Some("GetCallerIdentity") {
+        let asks_whose = is_sts && call.form("Action").as_deref() == Some("GetCallerIdentity");
+        if asks_whose && self.answers.is_empty() {
             let body = format!(
                 "<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>{}</Arn>\
                  <UserId>AROAEXAMPLE</UserId><Account>{}</Account></GetCallerIdentityResult>\

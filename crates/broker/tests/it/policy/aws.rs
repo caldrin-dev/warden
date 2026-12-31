@@ -130,6 +130,24 @@ async fn a_target_needs_wardens_own_issuer() {
     }
 }
 
+/// Nothing says which of the two roles a request means.
+#[tokio::test]
+async fn two_targets_with_one_title_are_both_refused() {
+    let mut other = target();
+    other["id"] = json!("target2");
+    other["fields"][0]["value"] = json!("arn:aws:iam::123456789012:role/other");
+    let (_server, connect) = with_items(&[&issuer(), &target(), &other]).await;
+    let refused = connect.aws_target(&build()).await.unwrap_err();
+    assert!(
+        matches!(&refused, PolicyError::Invalid { item, field, .. }
+            if item == "build" && field == "title"),
+        "{refused}"
+    );
+    assert!(connect.list_aws().await.unwrap().is_empty());
+    let result = connect.probe_items().await;
+    assert_eq!((result.aws_targets, result.problems.len()), (0, 1));
+}
+
 #[tokio::test]
 async fn a_key_item_is_an_error_that_says_to_delete_it() {
     let secret = "x".repeat(40);

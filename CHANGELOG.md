@@ -31,13 +31,13 @@ before is the only way back.**
 
 - **Breaking, if you use AWS:** warden [logs in to AWS without a stored
   key](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md). It signs a pass with its own issuer, which AWS
-  exchanges for a credential of 15 minutes. An item tagged `warden:aws` is now an error: delete it and its IAM user. An
-  AWS target needs the new field `regions` and a new trust policy on its role. The new broker does not start until the
-  catalog is changed: follow [the upgrade
-  steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0450) first.
-
-### Changed
-
+  exchanges for a credential of 15 minutes. An AWS target needs the new field `regions` and a new trust policy on its
+  role, and a catalog with an item tagged `warden:aws` is refused. The new broker does not start until the catalog is
+  changed, which starts before you stop 0.45.0: follow [the upgrade
+  steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0450). **Then delete that item
+  and its IAM user**: `warden-server doctor` fails while the item is in the vault.
+- When the catalog cannot be used, the broker's start and `stage-catalog --from`, also with `--replace`, now name the item
+  and the field that are wrong.
 - A rule for the next releases of a repository finds the earlier grants of a release by an index, added by migration
   0027, instead of reading every stored request while other writes wait.
 

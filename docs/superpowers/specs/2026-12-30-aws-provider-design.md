@@ -159,8 +159,8 @@ The fields that only the native controller reads (`service`, `custom`, `policy`,
 to a launch. A target item of an earlier version has no `regions` and is invalid
 until the owner adds them: `upgrading.md` says so, and doctor names the item.
 
-What an approval is bound to, the target's destination, is a digest of the issuer's
-URL, the role and the regions. It replaces the one that hashed the key.
+What an approval is bound to, the target's destination, is a digest of the item, the
+issuer's URL, the role, the regions and the operations of `whole_role`, sorted. It replaces the one that hashed the key.
 
 A launcher is enrolled for the target with the fixed origin `https://amazonaws.com`,
 which stands for every AWS host that the target's regions allow.

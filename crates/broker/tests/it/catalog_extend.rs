@@ -210,6 +210,32 @@ async fn a_refused_extension_says_why_and_changes_nothing() {
     assert_eq!(self::approved(&deployment).await, approved);
 }
 
+/// An AWS target of 0.45.0 has no `regions`: whoever replaces the catalog reads what to add.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_that_cannot_be_used_names_the_item_and_the_field() {
+    let deployment = Deployment::with(&[]).await;
+    let own = issuer(&rsa());
+    deployment.hold(&own).await;
+    let role = "arn:aws:iam::123456789012:role/warden-build";
+    let target = |more: &[(&str, &str, &str)]| {
+        let old = [("a", "role_arn", role), ("b", "max_window", "1h")];
+        item("aws1", "warden:aws-target", "build", &[&old, more].concat())
+    };
+    let replace = |target: &Value| {
+        let args = ["--replace", &deployment.pin, "--commit"];
+        deployment.stage(&[&own, target], &args)
+    };
+    let refused = replace(&target(&[]));
+    let text = said(&refused);
+    assert!(!refused.status.success(), "{text}");
+    assert!(text.contains("item \"build\": field \"regions\""), "{text}");
+    assert!(!text.contains(role), "{text}");
+    assert_eq!(deployment.pinned().await, deployment.pin);
+
+    let next = revision(&replace(&target(&[("c", "regions", "eu-west-1")])));
+    assert_eq!(deployment.pinned().await, next);
+}
+
 /// The broker pins the catalog at its first start. Until then no change can be bound to the
 /// deployment, and both ways to change it say what to do.
 #[tokio::test(flavor = "multi_thread")]

@@ -196,8 +196,10 @@ the service before retrying.
 The broker signs a pass with its own issuer and requests
 [AssumeRoleWithWebIdentity](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html)
 in the first of the target's `regions`, for 900 seconds, with the verified session UUID as source identity and
-the request fingerprint as role session name. An approval ends if the item's role, regions or native
-fields, or the issuer's URL, change. It supplies an allow for
+the request fingerprint as role session name. Each operation compares the issuer's key with those of every Nomad
+and GitHub App item, so one such item that cannot be read or used stops all AWS operations until it is corrected.
+An approval ends if the item's role, regions, `whole_role` or native
+fields, or the issuer's URL, change. The broker supplies an allow for
 the exact actions and resource, an explicit deny outside those actions
 and, for a restricted resource, an explicit deny outside that resource.
 The compact policy must fit 1,800 characters. The broker uses the

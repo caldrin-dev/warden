@@ -102,7 +102,7 @@ async fn a_refusal_keeps_its_status() {
 }
 
 #[tokio::test]
-async fn a_credential_that_is_not_temporary_is_unavailable() {
+async fn a_credential_that_is_not_temporary_is_unusable() {
     const KEY: &str = "ASIAEXAMPLEEXAMPLE12";
     let aws = fake().await;
     let good = login_answer(KEY, "token", TEST_START + 960);
@@ -119,7 +119,7 @@ async fn a_credential_that_is_not_temporary_is_unavailable() {
     ] {
         aws.answer_login(&bad);
         let refused = log_in(&aws, None).await.err();
-        assert_eq!(refused, Some(LoginError::Unavailable), "{bad:.200}");
+        assert_eq!(refused, Some(LoginError::Unusable), "{bad:.200}");
     }
     aws.answer_login(&good);
     assert!(log_in(&aws, None).await.is_ok());

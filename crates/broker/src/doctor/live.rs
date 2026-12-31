@@ -135,7 +135,7 @@ impl Environment for Live {
 
     async fn items(&self) -> ItemsProbe {
         match self {
-            Self::OnePassword(connect) => connect.probe_items().await,
+            Self::OnePassword(connect) => connect.probe_vault_items().await,
             Self::Local(_) => ItemsProbe {
                 unread: vec![NOT_CONFIGURED.to_owned()],
                 ..ItemsProbe::default()
