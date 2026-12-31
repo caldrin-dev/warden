@@ -16,13 +16,17 @@ pub(super) struct Bytes {
 
 impl Bytes {
     pub(super) fn decode(raw: &launch::Request) -> Result<Self, Failure> {
+        Self::bounded(raw, 1024 * 1024)
+    }
+
+    pub(super) fn bounded(raw: &launch::Request, limit: usize) -> Result<Self, Failure> {
         let path: PathAndQuery = raw.path_and_query.parse().map_err(|_| denied())?;
         let body = Zeroizing::new(STANDARD.decode(&raw.body_b64).map_err(|_| denied())?);
         if raw.method.len() > 32
             || !raw.headers.iter().any(|(name, _)| name == "accept")
             || !raw.path_and_query.is_ascii()
             || path.as_str() != raw.path_and_query
-            || body.len() > 1024 * 1024
+            || body.len() > limit
             || raw.headers.len() > 100
             || !raw.headers.is_sorted_by(|a, b| a.0 <= b.0)
         {
@@ -81,8 +85,17 @@ impl Bytes {
             details.extend(value.as_bytes().escape_ascii().map(char::from));
             details.push('\n');
         }
-        details.push_str("Body: ");
-        details.extend(self.body.escape_ascii().map(char::from));
+        if self.body.len() > 1024 * 1024
+            && self.body.escape_ascii().take(8 * 1024 * 1024 + 1).count() > 8 * 1024 * 1024
+        {
+            // An escaped binary upload can expand fourfold, beyond the review budget.
+            // Preserve all bytes and distinguish the encoding from literal body text.
+            details.push_str("Body (base64): ");
+            STANDARD.encode_string(&*self.body, &mut details);
+        } else {
+            details.push_str("Body: ");
+            details.extend(self.body.escape_ascii().map(char::from));
+        }
         details
     }
 }

@@ -5,6 +5,9 @@ use std::sync::OnceLock;
 
 const ROUTES: &str = include_str!("cloudflare/routes.tsv");
 
+/// Five MiB fits the signed agent's eight MiB share after base64 and framing.
+pub const MAX_UPLOAD: usize = 5 * 1024 * 1024;
+
 /// An operation in the pinned schema. The template is never a rule by itself.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Route {

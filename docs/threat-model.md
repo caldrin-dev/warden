@@ -1,5 +1,9 @@
 # Threat model
 
+Selecting a Wrangler project shares every visible file in that directory with the tool.
+Keep secrets outside it. Warden skips hidden entries and rejects links, bounds the copy,
+and grants write access only to the private staging directory. Build outputs there are discarded.
+
 Treat the Cloudflare token issuer as account administration. The trusted Node installation is readable by the tool. Wrangler can fork and run bundled esbuild under the same sandbox. The supervisor still checks socket ownership against the original process. See [Cloudflare](cloudflare.md).
 
 [Deployment approvals](proxy-operation.md#approved-deployments) rely on
@@ -153,6 +157,24 @@ end. For now, an app can read its own roles. One with the role `approval_screen`
 decision of an approver device that it enrolled. It cannot approve by itself. The role `launcher` lets
 an app register, renew and close launches of its own, for the projects that the operator enrolled. A launch gives no
 access by itself.
+
+With that role the app can also [read its own rules and requests](launchers.md#reading-rules-and-requests-back), signed
+by its key and not by a launch's credential. That gives no access. Whoever holds the app's key learns from it what you
+let the app do without asking, and what every session of the app asked for and how each call was decided: the labels of
+the projects and sessions, repository names, methods and paths, targets and users. No query, header, body, command or
+commit is in it, nothing of an agent or of another app, and nothing of an earlier app of the same name.
+
+The app can also [pause or remove](launchers.md#a-launcher-stops-its-own-rule) one of those rules while it is enabled,
+by the same key. That only reduces what is allowed: no request of an app resumes, edits or adds a rule, and the write
+itself names the app's ID and the state. **An app cannot undo your pause by removing the rule**, nor take one that needs
+review out of your sight: only you remove a stopped rule, so it goes on keeping an approver device from [saving a rule for
+the same calls](approver-devices.md#rules-that-share-a-call). Whoever holds the app's key can use this to stop its rules
+and cut the calls that they approved, so that it must ask you again. It can also remove an enabled rule before you pause
+it. An approver device can then save that rule again, with your approval of a call, as after a removal of yours.
+Warden marks a rule as needing review only at the next call that the rule covers. So after the destination or the
+enrolment that a rule was saved for has changed, the app can remove the still enabled rule first, and an approver
+device can then save a rule for the new destination without the passkey. That still needs your own device's signature
+on a statement that holds that destination.
 
 The broker can store one **call** of such an app among the requests: a method, path and permissions on one
 repository, for one launch. The owner sees it on Pending, Access and History
@@ -1287,7 +1309,7 @@ These were recorded during implementation and are accepted for this release.
   A stolen or misused device key that can reach warden through an approval screen can so turn one waiting call into
   standing access up to its whole project, and only your reading the notification ends it. Pause such a rule, and do
   not only remove it: a paused one keeps the key from [saving it again](approver-devices.md#rules-that-share-a-call),
-  with any call, and a removed one does not.
+  with any call, and a removed one does not. The launcher that the rule is for cannot remove it once it is paused.
 - **Confirming on the approver device that is being enrolled catches a wrong or malicious app, not a
   compromised system.** The system shows both the code and the page, and can change either. The passkey on
   another device does not help against an approver device that lies about its own code: it helps against one
@@ -1611,7 +1633,7 @@ These were recorded during implementation and are accepted for this release.
     owner's pages say that the clock is wrong and list what can be ended, without a way
     to approve or renew. Some limits remain:
     - An agent that signs its requests cannot end its own access, as its timestamp
-        cannot be judged. The owner can.
+        cannot be judged, and a trusted app cannot stop a rule of its own. The owner can.
     - SSH certificates and GitHub tokens already issued work until they end, as at any
         other time: their targets and GitHub check them, not warden. The Access page says so.
     - The Access page then also lists grants that ran out by themselves, as nothing

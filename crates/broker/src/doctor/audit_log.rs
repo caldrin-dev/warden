@@ -296,7 +296,7 @@ mod tests {
             "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
                  UPDATE broker_identity SET version = 17",
             "0027_dedupe_key_index.sql",
-            "Upgrading from 0.44.0",
+            "Upgrading from 0.45.0",
         ),
     ];
 

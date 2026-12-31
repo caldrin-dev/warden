@@ -100,5 +100,54 @@ async fn sandboxed_curl_uses_the_approved_cloudflare_route() {
     ended(asking, 0).await;
     agent.run(&check, 0).await;
     assert_eq!(api.received().len(), 4);
+    worker_upload(&agent, &api, &tokens).await;
     agent.end().await;
+}
+
+async fn worker_upload(agent: &Agent, api: &HttpsUpstream, tokens: &str) {
+    let path = format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/example");
+    api.script_route(&format!("{tokens}/permission_groups"),Scripted::with_body(200,json!({"success":true,"result":[{"name":"Workers Scripts Write","id":"55555555555555555555555555555555"}]}).to_string()));
+    api.script_route(&path, Scripted::with_body(200, "uploaded"));
+    api.script_route(
+        &format!("{tokens}/44444444444444444444444444444444"),
+        Scripted::with_body(
+            200,
+            json!({"success":true,"result":{"id":"44444444444444444444444444444444"}}).to_string(),
+        ),
+    );
+    let file = agent.checkout.canonicalize().unwrap().join("upload.bin");
+    let bytes = vec![0xff; 5 * 1024 * 1024];
+    std::fs::write(&file, &bytes).unwrap();
+    let input = file.to_str().unwrap();
+    let mut child = agent.start(&[
+        "launch",
+        "--target",
+        "cloud",
+        "--goal",
+        "upload Worker",
+        "--input",
+        input,
+        "--",
+        "curl",
+        "-q",
+        "-fsS",
+        "-H",
+        "Expect:",
+        "--upload-file",
+        input,
+        &format!("https://api.cloudflare.com{path}"),
+    ]);
+    let token = tokio::select! {
+        token=agent.rung()=>token,
+        status=child.wait()=>panic!("upload ended before approval: {status:?} {:?}",child.wait_with_output().await)
+    };
+    agent.approve(&token, Window::M15).await;
+    let (out, _) = ended(child, 0).await;
+    assert_eq!(out, "uploaded");
+    let sent = api.received();
+    assert!(
+        sent.iter()
+            .any(|call| call.method == "PUT" && call.body == bytes)
+    );
+    assert_eq!(sent.last().unwrap().method, "DELETE");
 }

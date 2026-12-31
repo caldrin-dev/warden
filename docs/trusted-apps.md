@@ -16,14 +16,16 @@ you](approver-devices.md#who-notifies-the-owner).
 The role `launcher` lets an app register, renew and close launches of the projects that you
 [enrolled for it](#what-a-launcher-may-ask-for), and ask you for [calls](launchers.md#asking-for-a-call) of GitHub
 and of the services that warden has a credential for, commands on the SSH targets that it can log in to, and signatures on commits, within that list. You can [approve or deny](launchers.md#deciding-a-call) such a call, and warden then [sends an approved
-one once](launchers.md#using-a-call), with a credential that the app never gets. See [Launchers](launchers.md). You [see and remove the
+one once](launchers.md#using-a-call), with a credential that the app never gets. The app can also [read its own rules and
+requests](launchers.md#reading-rules-and-requests-back), and [pause or remove a rule of its
+own](launchers.md#a-launcher-stops-its-own-rule) that is enabled. See [Launchers](launchers.md). You [see and remove the
 apps](#seeing-and-removing-apps) on a page of their own.
 
 ## Roles
 
 | Role | What it is for | What it never allows |
 |---|---|---|
-| `launcher` | It says which session and project a call comes from, and warden believes it. If it is also an approval screen, it can stop warden notifying you of its own launches' calls. | Approving, or making a rule |
+| `launcher` | It says which session and project a call comes from, and warden believes it. It can read its own rules and requests, and pause or remove its enabled rules. If it is also an approval screen, it can stop warden notifying you of its own launches' calls. | Approving, making a rule, turning one on again, or removing a stopped one |
 | `approval_screen` | It can read every waiting request, with its commands and data, deny requests, and carry the answers of your [approver devices](approver-devices.md). If it is also a launcher, it can stop warden notifying you of its own launches' calls, to tell you of them [in warden's place](approver-devices.md#who-notifies-the-owner). | Approving |
 
 One request is for one role. For a second role, or a later end, the agent asks again. If the app has the other role as

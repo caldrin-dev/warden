@@ -638,9 +638,9 @@ It changes no row and needs no new grant. Writes to `requests` wait while the in
 broker stopped.
 
 Last, it changes `broker_identity.version` from 17, which 0026 sets, to 18, the only value that the table then takes.
-Fresh installations and offline SQLite imports apply it themselves. For an existing installation, apply it in the same
-stop as 0026, right after it, as [Upgrading from 0.44.0](upgrading.md#upgrading-from-0440) says. Without it, the new release
-refuses what it refuses [without 0010](#migration-0010), and names this file.
+Fresh installations and offline SQLite imports apply it themselves. For an existing installation, apply it with the
+broker stopped, after 0026, as [Upgrading from 0.45.0](upgrading.md#upgrading-from-0450) says. Without it, the new
+release refuses what it refuses [without 0010](#migration-0010), and names this file.
 
 ## Proxy operation records
 

@@ -383,8 +383,10 @@ impl Server {
             "\"Upgrading from 0.39.0\" in docs/upgrading.md"
         } else if file.starts_with("0022") {
             "\"Upgrading from 0.41.0\" in docs/upgrading.md"
-        } else if ["0025", "0026", "0027"].contains(&&file[..4]) {
+        } else if ["0025", "0026"].contains(&&file[..4]) {
             "\"Upgrading from 0.44.0\" in docs/upgrading.md"
+        } else if file.starts_with("0027") {
+            "\"Upgrading from 0.45.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
         };

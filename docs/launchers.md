@@ -434,8 +434,8 @@ has an end date. The passkey approves the call that is waiting too. That call, a
 [this session, this repository or this project](approver-devices.md#saving-a-rule-with-an-approval). It cannot save one
 for all sessions: only the passkey can. A rule saved from a device has no end until you remove it. warden tells you
 once, with [a notification](notifications.md), and the rule shows on **Access** and **Automatic approvals** like any
-other. A device is offered no rule that [shares a call](approver-devices.md#rules-that-share-a-call) with one that you
-paused or that needs review, whatever call is waiting.
+other. A device is offered no rule that [shares a call](approver-devices.md#rules-that-share-a-call) with one that is
+paused or needs review, whatever call is waiting.
 
 **Under a rule nobody sees the calls.** Warden rings nobody and shows no page. Of what was sent it keeps the digest, and
 the line that Access and History have for any call: never a query, a header, a body, a command or a commit. So save a
@@ -487,6 +487,8 @@ What stops a rule:
 
 - You pause or remove it on **Automatic approvals**, or it reaches its end date. What it approved and was not used ends
   with it.
+- The launcher pauses or removes it, [by a request that its key signs](#a-launcher-stops-its-own-rule). It cannot turn it
+  on again, and only you remove a rule that is stopped.
 - What the call goes to changes: the GitHub App, the address of the service, the SSH target or the commit signing key.
   The rule then needs review.
 - You remove the app. An app that you trust later under the same name gets nothing from the rule.
@@ -507,6 +509,141 @@ further call until 00:00 UTC, and are told so once that day. The [other limits](
 The one on [lookups](#registering) comes first: 1,024 in 15 minutes for all sessions of an app together. So one session
 that calls in a loop under a rule can use them up, and then warden refuses the calls of every session of the app until
 lookups are older than 15 minutes.
+
+### Reading rules and requests back
+
+A launcher can show you its own rules and requests in its own interface. It signs these two requests with its own key,
+while it holds the role `launcher`. A launch's credential cannot make them. They only read: they give no access and
+change nothing. To stop a rule, see [A launcher stops its own rule](#a-launcher-stops-its-own-rule).
+
+`GET /v1/launch/rules` lists the rules for the app's calls that are not removed, the last saved first:
+
+```text
+{"rules":[{"id":"<id>","state":"enabled",
+           "scope":{"scope":"repository","project":"<id>","repository":"example/service","repository_id":1001},
+           "permission":{"kind":"github","rights":"issues:write,metadata:read"},
+           "allows":"desk-app can change issues of example/service in any session of this project",
+           "saved_at":1800000000,"saved_by":"passkey","ends_at":1800086400,"last_used_day":20833}]}
+```
+
+| Field of a rule | What it is |
+|---|---|
+| `id` | The ID of the rule, which `rule` of a request names too |
+| `state` | `enabled`: it approves calls. `expired`: its end has passed. `paused`: you or the app paused it. `needs_review`: warden stopped it, as [what you reviewed changed](#pausing-and-removing-a-rule). Only an `enabled` rule approves calls |
+| `scope` | How far it reaches, as below |
+| `permission` | Which calls it covers, as below |
+| `allows` | Both in the words of warden's pages |
+| `saved_at` | When its present version was saved, in Unix seconds |
+| `saved_by` | `passkey`, or `device` for an [approver device](approver-devices.md#saving-a-rule-with-an-approval) |
+| `ends_at` | When it ends, in Unix seconds. Left out if it lasts until it is removed |
+| `last_used_day` | The last UTC day on which it approved a call, in days since 1970-01-01. Left out if it approved none |
+
+`scope` has a field `scope` that says [how far the rule reaches](#how-far-a-rule-reaches), and what that is limited to:
+
+| `scope` | Other fields |
+|---|---|
+| `session` | `project`, `repository`, `repository_id`, `session` |
+| `repository` | `project`, `repository`, `repository_id` |
+| `project` | `project`, `account` |
+| `all_sessions` | `account` |
+
+`project` and `session` are the IDs that the launcher registered, and `repository` is `owner/name`. `repository_id` is
+GitHub's number of the repository and `account` the GitHub account that the rule stays in. Both are there only for the
+kinds `github`, `fetch` and `push`.
+
+`permission` has a field `kind`, and what else [a rule for that kind](#always-approving-a-kind-of-call) is limited to:
+
+| `kind` | Other fields |
+|---|---|
+| `github` | `rights`: the GitHub permissions, each as `name:level`, with commas between them. The level is `read`, `write` or `admin` |
+| `fetch` | None |
+| `push` | `prefixes`: a list of what the names of the branches begin with |
+| `api` | `service`: the name of the service, `method` and `path`: the one method and the exact path |
+| `ssh` | `target` and `user`: the SSH target and the user on it |
+| `commit` | None |
+
+`GET /v1/launch/requests?limit=<1..=100>&before=<request id>` lists the app's requests, the newest first, those that
+wait included. Both parameters can be left out, and `limit` is then 100. To read on, give the ID of the last request as
+`before` while `more` is `true`. No request is then listed twice, and none that was there at the start is left out. A
+`before` that is no request of the app is a `404`.
+
+```text
+{"requests":[{"id":"<id>","at":1800000000,"status":"approved","by":"rule","rule":"<id>",
+              "project":"service","repository":"example/service","session":"fix the build",
+              "action":"POST /repos/example/service/issues","allows":"One call"}],
+ "more":false}
+```
+
+| Field of a request | What it is |
+|---|---|
+| `id` | The ID of the request, as in the answer to [asking for the call](#asking-for-a-call) |
+| `at` | When it was asked for, in Unix seconds |
+| `status` | Where it stands, as below |
+| `by` | What decided it, as below. Left out while nothing did, and if it ended without a decision |
+| `rule` | The ID of the rule that approved it. Left out if none did |
+| `project`, `session` | The app's own labels for them, not their IDs |
+| `repository` | The repository, as `owner/name` |
+| `action` | What the call does, in one line, such as the method and the path. It is without the query, the headers, the body, the command or the commit, which warden does not keep |
+| `allows` | How much an approval allows: `One call`, `One command` or `One signature` |
+
+| `status` | What it means |
+|---|---|
+| `pending` | It waits for your answer |
+| `approved` | It was approved, and the approval did not end unused. The [status of the call](#watching-and-withdrawing-a-call) says what became of it |
+| `denied` | It was denied |
+| `cancelled` | Before an answer: the launcher withdrew it, its launch was closed or its lease was not renewed, warden restarted, or another app's call with the same nonce was approved |
+| `caller_timeout` | Its command stopped waiting for an answer, which ended a call in 0.44.0 and earlier. Now [the request waits on](#when-the-command-stops-waiting) |
+| `expired` | Nobody answered in time, or the approved call was not sent in time |
+| `revoked` | It was approved, and the approval was ended before the call was done |
+| `error` | You could not be notified |
+
+| `by` | What it means |
+|---|---|
+| `rule` | A rule approved it, which `rule` names |
+| `passkey` | You approved it with your passkey |
+| `device` | You approved it with an approver device |
+| `earlier_answer` | Your answer to an earlier, same call whose [command stopped waiting](#when-the-command-stops-waiting) approved it |
+| `owner` | You denied it on warden's page |
+| `app` | It was denied in a trusted app |
+
+Both lists go by the app as you trusted it: an app that you trust again under the name of a removed one reads nothing of
+that one. **If warden cannot read one of the rows that an answer would hold, it answers `500` and no list**, as a list
+without that row would look complete. That takes a damaged database. A damaged rule keeps the list of rules from the app
+until you remove the rule on **Automatic approvals**. A damaged request does so for each page that it is on, and the app
+cannot page past it. Neither keeps you from your own pages, or the app from stopping a rule whose ID it knows.
+
+An app can have 2 of these answers under way at a time. One more is a `429` with the code `busy`. A query that is not as
+above is a `400` with the code `invalid`.
+
+### A launcher stops its own rule
+
+A launcher can stop one of its own rules, signed with its own key while it holds the role `launcher`. This only reduces
+what is allowed: no request of a launcher resumes, edits or adds a rule.
+
+| Request, with the body `{}` | What it does to an enabled rule, also one whose end has passed |
+|---|---|
+| `POST /v1/launch/rules/{id}/pause` | The rule approves nothing until you approve it again, as after **Pause** on **Access** |
+| `POST /v1/launch/rules/{id}/remove` | The rule is removed, as after **Remove rule** |
+
+Either ends what the rule approved, as on warden's page: a call that was not sent is not sent, and one that is under way
+is cut off. The audit log names the app in `automatic_rule_stopped`.
+
+**Only you remove a rule that is stopped**, on **Access** or **Automatic approvals**, whoever stopped it: you, warden for
+a review, or the app. A paused rule keeps an approver device from [saving a rule for the same
+calls](approver-devices.md#rules-that-share-a-call), and a removed one does not, so an app cannot undo your pause by
+removing the rule. An app that pauses its rule cannot remove it afterwards either.
+
+| Answer | When |
+|---|---|
+| `204` | The rule is stopped as asked. Also if nothing changed: for a pause of a rule that is paused or needs your review, and for the removal of a removed one |
+| `400` `invalid` | The body is not `{}` |
+| `404` `not_found` | The app has no such rule: also for a rule of an agent, of another app or of an earlier app of the same name, and for a pause of a removed rule |
+| `409` `rule_stopped` | The app would remove a rule that is paused or needs your review. Nothing changed |
+| `429` `busy` | The app has 2 of these requests under way. Reading the lists does not count |
+| `503` | Warden cannot do it now, or, with the code `unconfirmed`, the database did not say whether it was done: the list of rules says so |
+
+Both work while the audit log takes no entry: the entry waits in the database. While warden's clock is unusable, warden
+cannot judge a signature and answers `503`, so stop the rule on **Access**.
 
 ### Calls that never ask you
 

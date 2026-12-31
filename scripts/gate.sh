@@ -64,7 +64,8 @@ run_deny() {
   done
 }
 
-# Lints and tests .github/scripts, with ruff at its pinned hash.
+# Lints and tests .github/scripts, with ruff at its pinned hash, and tests the
+# generator of the AWS catalog.
 run_scripts() {
   lint_env=$(mktemp -d)
   python -m venv "$lint_env"
@@ -73,6 +74,7 @@ run_scripts() {
   "$lint_env/bin/ruff" check .github/scripts
   "$lint_env/bin/ruff" format --check .github/scripts
   python -m unittest discover -s .github/scripts -p 'test_*.py'
+  python -m unittest discover -s scripts -p test_aws_catalog.py
 }
 
 run() {

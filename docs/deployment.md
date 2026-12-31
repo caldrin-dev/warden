@@ -269,8 +269,10 @@ give agents `https://warden-api.example.ts.net` as the server URL.
 Behaviour to know:
 
 - **Blocking requests.** On a reverse proxy in front of the API, allow
-  305 seconds for the upstream response on `POST /v1/launch/use` and
-  `POST /v1/launch/use/{operation}` only.
+  305 seconds for the upstream response on `POST /v1/launch/use`,
+  `POST /v1/launch/cloudflare/use` and `POST /v1/launch/use/{operation}` only.
+  Allow 7 MiB request envelopes on `POST /v1/launch/cloudflare/create` and
+  `POST /v1/launch/cloudflare/use` for Cloudflare uploads.
   This covers the five-minute operation limit and leaves room for the
   [launcher deadline](agent-protocol.md#launcher-operations). Preserve
   the normal authentication checks and disable automatic retries: an
@@ -624,8 +626,8 @@ original publisher when verifying those images.
 Verify it, and pin the digest you verified:
 
 ```sh
-gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.44.0 --owner caldrin-dev
-docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.44.0
+gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.45.0 --owner caldrin-dev
+docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.45.0
 ```
 
 The second command prints the digest.
@@ -668,7 +670,7 @@ name: warden
 
 services:
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.44.0@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.45.0@sha256:<digest>
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -1275,7 +1277,10 @@ at once, including database session limits and support for concurrent Connect in
 
 ### Upgrades
 
-The release after 0.44.0 needs the migrations 0025, 0026 and 0027, applied while the broker is stopped: follow
+The release after 0.45.0 needs migration 0027, applied while the broker is stopped: follow
+[Upgrading from 0.45.0](upgrading.md#upgrading-from-0450), which also has the way back.
+
+0.45.0 needs the migrations 0025 and 0026, applied while the broker is stopped: follow
 [Upgrading from 0.44.0](upgrading.md#upgrading-from-0440), which also has the way back.
 
 0.44.0 has no migration. Follow [Upgrading from 0.43.0](upgrading.md#upgrading-from-0430), which also
@@ -1463,7 +1468,7 @@ services:
         ipv4_address: 172.31.251.10
 
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.44.0@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.45.0@sha256:<digest>
     restart: unless-stopped
     # warden's network is the sidecar's: no networks of its own, and the
     # listeners stay on their loopback defaults (127.0.0.1:8080, :8081,

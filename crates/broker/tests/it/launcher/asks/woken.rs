@@ -75,6 +75,8 @@ async fn many_messages_are_one_read() {
     let first = waits(&broker, &launch, &asked).await;
     let second = waits(&broker, &launch, &again(&launch, &asked)).await;
     let mut asks = app.asks().await;
+    // A change can arrive between subscription and the initial poll (warden-pdzg).
+    wake(&broker);
     // Those of one second have no order.
     for _ in 0..2 {
         assert_eq!(asks.next().await.unwrap().name, "waiting");

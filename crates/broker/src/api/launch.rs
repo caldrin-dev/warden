@@ -9,6 +9,7 @@ pub(super) mod app;
 mod auth;
 pub(super) mod call;
 mod operation;
+pub(super) mod read;
 mod reviews;
 use crate::{
     AppState,
@@ -27,7 +28,7 @@ use axum::{
     response::Response,
 };
 pub(crate) use operation::Step;
-pub(super) use operation::{deploy, execute, stream};
+pub(super) use operation::{deploy, execute, stream, upload};
 pub(crate) use reviews::{APP_COUNT, AppCall, Review, Reviews};
 #[cfg(test)]
 pub(crate) use reviews::{Extent, Texts};

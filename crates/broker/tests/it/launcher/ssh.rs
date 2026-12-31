@@ -39,12 +39,12 @@ fn logins(log: &str) -> usize {
     log.matches("Accepted publickey for").count()
 }
 
-fn random_key() -> PrivateKey {
+pub(super) fn random_key() -> PrivateKey {
     PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap()
 }
 
 /// The target of these tests at `port` of this machine.
-fn target(port: u16, mode: SshMode, host: &PrivateKey) -> SshTarget {
+pub(super) fn target(port: u16, mode: SshMode, host: &PrivateKey) -> SshTarget {
     SshTarget {
         name: TARGET.parse().unwrap(),
         host: "127.0.0.1".to_owned(),

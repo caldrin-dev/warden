@@ -905,6 +905,12 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   `GET /v1/job/<id>?namespace=default` against the registered revision.
   Deletion requires ordinary approval with no deployment field.
 
+- For larger Cloudflare HTTP POST, PUT and PATCH requests, use
+  `POST /v1/launch/cloudflare/create` and `POST /v1/launch/cloudflare/use`.
+  These signed endpoints use the same messages and checks as create and use below.
+  Each accepts a 7 MiB JSON envelope with up to 5 MiB of decoded body. Two concurrent
+  uploads share the broker, with HTTP 429 when both slots are busy.
+  Reviews preserve larger binary bodies as labelled base64.
 - `POST /v1/launch/create` takes `generation` and `request`. The request
   includes `transport` (`http`), `method`, exact `path_and_query`, `headers`
   (at most 100 pairs of lowercase name and base64 value, stably sorted by

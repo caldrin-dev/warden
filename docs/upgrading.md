@@ -15,16 +15,78 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading from 0.45.0
+
+**The next release needs [migration 0027](postgres.md#migration-0027), applied while the broker is
+stopped.** Without it the new broker does not start, and says so. It deletes nothing, and changes the state
+version from 17 to 18. **0.45.0 and earlier then refuse the database**, so the way back is the backup that you make
+in step 1. From 0.37.0 to 0.44.0, follow the steps for your version below first, then these. Or do it in one stop:
+apply 0027 after 0026, before you start the new broker. From 0.36.0 or earlier, follow the steps for your version below
+instead: they apply this migration too.
+
+Let running `warden launch` commands and the calls of your trusted apps end first: an operation in progress is
+cut off, and may have been carried out.
+
+Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, with the same variables and
+functions, up to its list of migrations, which you do not need. There, `broker_identity` must show `17|`
+instead of `2|`, and read the version that you run for 0.36.0. [Verify the new image](verifying-releases.md) and
+pull it, or with systemd [install the new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old
+one without moving the link. Get the migration at the tag of the new release, before you stop anything:
+
+```sh
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0027_dedupe_key_index.sql"
+```
+
+**1. Stop the broker, check the log and back up**, as in steps 1 and 2 of [Upgrading from
+0.36.0](#upgrading-from-0360). Go on only after `the backup is complete`.
+
+**2. Apply the migration**, once, as the schema owner. It adds an index, so there is no new grant:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 --single-transaction \
+  -c "SET search_path TO $schema" -f 0027_dedupe_key_index.sql
+```
+
+*Check:* it ends with `DO`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints `18`. The
+migration first waits 5 seconds, so that a broker that just lost its connection has ended.
+
+*If it fails:* it is applied whole or not at all, also when it is interrupted, so nothing has changed while the
+version is `17`. Do what the error says and run it again, or start the release that you ran again:
+
+- `a broker … is running`: it has not stopped yet, or something started it again. A run of this migration that was
+  just cut off gives the same error for a few seconds, until the server has ended its session.
+- `canceling statement due to lock timeout`: another session uses a table. Close that session.
+- `put the state schema … first`: `schema` is not set, or not to this installation's.
+- `lacks migration 0026`: this is a database of 0.44.0 or earlier. Follow the steps for that version first.
+- `already applied`: it is done. Go on with step 3.
+
+**3. Pin the new release**, and for Nomad set `image` to it in your shell too, or with systemd [move the
+link](deployment-systemd.md#9-upgrades-and-rollback). **Start it with traffic closed**, then check it as in step 5
+of [Upgrading from 0.36.0](#upgrading-from-0360) before you open traffic. Change no other setting. Upgrade the
+CLIs after the broker.
+
+### Going back to 0.45.0
+
+While step 2 of the upgrade has not succeeded, start 0.45.0 again: nothing has changed. After that, 0.45.0 and
+earlier say that the database `belongs to another deployment or a later version of warden`, and change nothing. The
+way back is the backup of step 1, in a **new database**: follow [Going back to 0.36.0](#going-back-to-0360) with it,
+and read 0.45.0 for 0.36.0 there. In its step 2, the restored database prints `17`. **You lose what happened since the
+backup**, as that section says. If you came from 0.44.0 or earlier in the same stop, follow the way back in the steps
+for that version instead.
+
 ## Upgrading from 0.44.0
 
-**The next release needs the migrations [0025](postgres.md#migration-0025), [0026](postgres.md#migration-0026) and
-[0027](postgres.md#migration-0027), applied while the broker is stopped.** Without them the new broker does not start,
-and says so. They delete nothing, and change the state version from 15 to 18. **0.44.0 and earlier then refuse the
-database**, so the way back is the backup that you make in step 1. From 0.43.0, follow these steps too: 0.44.0 has no
-migration, so there is nothing to do in between. Read what [Upgrading from 0.43.0](#upgrading-from-0430) says about
-releases that are asked for ahead. From 0.37.0 to 0.42.0, follow the steps for your version below first, then these. Or
-do it in one stop: apply 0025, 0026 and 0027 after 0024, with their grant, before you start the new broker. From 0.36.0
-or earlier, follow the steps for your version below instead: they apply these migrations too.
+**0.45.0 needs the migrations [0025](postgres.md#migration-0025) and [0026](postgres.md#migration-0026),
+applied while the broker is stopped.** Without them the new broker does not start, and says so. They delete nothing, and
+change the state version from 15 to 17. **0.44.0 and earlier then refuse the database**, so the way back is the backup that you make
+in step 1. From 0.43.0, follow these steps too: 0.44.0 has no migration, so there is nothing to do in between. Read
+what [Upgrading from 0.43.0](#upgrading-from-0430) says about releases that are asked for ahead. From 0.37.0 to
+0.42.0, follow the steps for your version below first, then these. Or do it in one stop: apply 0025 and
+0026 after 0024, with their grant, before you start the new broker. From 0.36.0 or earlier, follow the steps for your version below
+instead: they apply these migrations too.
+
+These steps are for 0.45.0. For a later release, go on with [Upgrading from 0.45.0](#upgrading-from-0450) in the
+same stop, before you start the new broker.
 
 **Update each launcher before the broker, or in the same stop**: build it with the `warden-broker-proto` crate of the
 new release, which also reads every answer of 0.44.0 and 0.43.0. The answers of `POST /v1/launch/status`, `/v1/launch/cancel` and
@@ -48,12 +110,11 @@ Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, wi
 functions, up to its list of migrations, which you do not need. There, `broker_identity` must show `15|`
 instead of `2|`, and read the version that you run for 0.36.0. [Verify the new image](verifying-releases.md) and
 pull it, or with systemd [install the new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old
-one without moving the link. Get the three migrations at the tag of the new release, before you stop anything:
+one without moving the link. Get both migrations at the tag of the new release, before you stop anything:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0025_left_calls.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0026_launch_asks.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0027_dedupe_key_index.sql"
 ```
 
 **1. Stop the broker, check the log and back up**, as in steps 1 and 2 of [Upgrading from
@@ -63,14 +124,14 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 --single-transaction \
-  -c "SET search_path TO $schema" -f 0025_left_calls.sql -f 0026_launch_asks.sql -f 0027_dedupe_key_index.sql \
+  -c "SET search_path TO $schema" -f 0025_left_calls.sql -f 0026_launch_asks.sql \
   -c "GRANT SELECT, INSERT, UPDATE ON launch_passes, launch_asks TO \"$runtime\""
 ```
 
-*Check:* it prints `DO` three times and ends with `GRANT`, and `psql -XAt -c "SELECT version FROM
-$schema.broker_identity"` prints `18`. Each migration first waits 5 seconds, so that a broker that just lost its connection has ended.
+*Check:* it prints `DO` twice and ends with `GRANT`, and `psql -XAt -c "SELECT version FROM
+$schema.broker_identity"` prints `17`. Each migration first waits 5 seconds, so that a broker that just lost its connection has ended.
 
-*If it fails:* all three are applied, or none is, also when it is interrupted, so nothing has changed while the
+*If it fails:* both are applied, or none is, also when it is interrupted, so nothing has changed while the
 version is `15`. Do what the error says and run it again, or start the release that you ran again:
 
 - `a broker … is running`: it has not stopped yet, or something started it again. A run of these migrations that was
@@ -79,8 +140,7 @@ version is `15`. Do what the error says and run it again, or start the release t
 - `put the state schema … first`: `schema` is not set, or not to this installation's.
 - `lacks migration 0023`: this is a database of 0.42.0 or earlier. Follow the steps for that version first.
 - `migration 0025 … already applied`: if the version is `16`, run the command again without `-f 0025_left_calls.sql`.
-  If it is `17`, run it without `-f 0025_left_calls.sql -f 0026_launch_asks.sql`. If it is `18`, run it without all
-  three files, for the grant. Then go on with step 3.
+  If it is `17`, run it without both files, for the grant. Then go on with step 3.
 
 **3. Pin the new release**, and for Nomad set `image` to it in your shell too, or with systemd [move the
 link](deployment-systemd.md#9-upgrades-and-rollback). **Start it with traffic closed**, then check it as in step 5
@@ -149,9 +209,9 @@ pull it, or with systemd [install the new binary](deployment-systemd.md#9-upgrad
 one without moving the link. Get the migrations at the new release tag, before you stop anything:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.44.0/crates/broker/postgres/0022_launcher_rules.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.44.0/crates/broker/postgres/0023_cloudflare_tokens.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.44.0/crates/broker/postgres/0024_cloudflare_catalog.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.45.0/crates/broker/postgres/0022_launcher_rules.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.45.0/crates/broker/postgres/0023_cloudflare_tokens.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.45.0/crates/broker/postgres/0024_cloudflare_catalog.sql"
 ```
 
 **1. Stop the broker, check the log and back up**, as in steps 1 and 2 of [Upgrading from
@@ -227,10 +287,10 @@ and functions, `runtime` included. There, `broker_identity` must show `12|` inst
 0.39.0 for 0.36.0. [Verify the new image](verifying-releases.md) and pull it, or with systemd [install the
 new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Stop the
 broker and back up, as in steps 1 and 2 there. Review [the new launcher
-permissions](#upgrading-from-0400). Get the migration at the tag of 0.44.0, where it is the same file as in 0.40.0:
+permissions](#upgrading-from-0400). Get the migration at the tag of 0.45.0, where it is the same file as in 0.40.0:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.44.0/crates/broker/postgres/0021_launch_call_uses.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.45.0/crates/broker/postgres/0021_launch_call_uses.sql"
 ```
 
 Apply it, once, as the schema owner, with the grant that [the documents of 0.39.0
@@ -649,9 +709,9 @@ changed. Do what the error says and run it again, or start 0.36.0 again:
   of [Upgrading from 0.37.0](#upgrading-from-0370), then 0012 to 0020, as in step 2 of [Upgrading
   from 0.38.0](#upgrading-from-0380), which also says what to do if 0012 is `already applied`, then 0021, as
   in [Upgrading from 0.39.0](#upgrading-from-0390), 0022, as in [Upgrading from
-  0.41.0](#upgrading-from-0410), with 0023 and 0024, and 0025 to 0027, as in [Upgrading from
-  0.44.0](#upgrading-from-0440). If 0011, 0021, 0022, 0023, 0025, 0026 or 0027 says that, it is done. Then go on with
-  step 4.
+  0.41.0](#upgrading-from-0410), with 0023 and 0024, 0025 and 0026, as in [Upgrading from
+  0.44.0](#upgrading-from-0440), and 0027, as in [Upgrading from 0.45.0](#upgrading-from-0450). If 0011, 0021,
+  0022, 0023, 0025, 0026 or 0027 says that, it is done. Then go on with step 4.
 
 **From here on, the database refuses 0.36.0**, whose server and commands say that it `belongs to
 another deployment or a later version of warden`, and change nothing.
