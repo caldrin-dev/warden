@@ -4,6 +4,7 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::policy::SecretBackend as _;
 use warden_broker::testkit::CapturingNotifier;
+use warden_broker::testkit::wait::within_hang;
 use warden_broker_proto::Window;
 
 use super::calls::{Calls, SCOPES, auth_key, bearer, devices, request, target};
@@ -86,6 +87,41 @@ async fn a_call_already_waiting_when_a_rule_is_saved_still_has_its_own_decision(
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
     let sent = calls.send(&operation, &devices()).await;
     assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+}
+
+#[tokio::test]
+async fn a_call_expiring_as_the_rule_review_opens_still_returns_an_html_page() {
+    // warden-dq4y: the call is pending when the browser asks but ends before review.
+    let calls = Box::pin(Calls::new(SCOPES)).await;
+    calls.broker.enroll_soft_passkey().await;
+    let (_, token) = calls.propose(&devices()).await;
+    let path = format!("/approve/{token}/automatic");
+    let mut lock = calls.broker.operator().begin().await.unwrap();
+    sqlx::query("LOCK TABLE requests IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let expire = async {
+        // Hold the first read, which already has the time the page was opened.
+        within_hang("reading the waiting call", async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
+                 AND mode = 'AccessShareLock' AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+            )
+            .fetch_one(&mut *lock)
+            .await
+            .unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        calls.broker.clock.advance(3600);
+        lock.rollback().await.unwrap();
+    };
+    let (page, ()) = tokio::join!(calls.broker.get(&path), expire);
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+    assert!(page.header("content-type").starts_with("text/html"));
 }
 
 #[tokio::test]

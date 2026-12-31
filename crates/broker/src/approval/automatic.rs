@@ -23,7 +23,8 @@ use crate::AppState;
 use crate::api::launch::AppCall;
 use crate::launcher::words::{LEFT_SINCE, RULE_SAVED, SAVED_TOO};
 use crate::requests::automatic::{
-    Eligibility, REVIEWED_RULE_CHANGED, ReachKind, Rule, RuleInput, RuleList, RulePlan,
+    Eligibility, REVIEWED_RULE_CHANGED, RULE_ALREADY_EXISTS, ReachKind, Rule, RuleInput, RuleList,
+    RulePlan, SAVED_OPERATION,
 };
 use crate::requests::{
     AuditOutcome, Destination, Extent, LinkHash, PendingView, RequestError, is_unusable, sha256_hex,
@@ -288,21 +289,21 @@ pub(super) async fn for_request(
         rule,
         approval: Some(RequestApproval { token, window }),
     };
-    match prepare(&state, &input).await {
-        Ok(reviewed) => render_prepared(&input, &reviewed),
-        // The offer can go stale right up to the plan check. Return to the
-        // request at its own URL so its one-time decision still works.
-        Err(RequestError::Rejected(_))
-            if view.operation.is_some()
-                && let Some(approval) = &input.approval
-                && matches!(
-                    state.requests.rule_eligibility(&view).await,
-                    Ok(Eligibility::SavedOperation)
-                ) =>
+    let call = input.approval.as_ref().filter(|_| view.operation.is_some());
+    match (prepare(&state, &input).await, call) {
+        (Ok(reviewed), _) => render_prepared(&input, &reviewed),
+        // The call can end between reading the link and preparing its review.
+        (Err(e @ RequestError::NotFound), Some(approval)) => {
+            no_page(&state, &approval.token, e).await
+        }
+        // Either eligibility or the later plan check found a duplicate. Let
+        // the original page show the current choices, even if the rule changes again.
+        (Err(RequestError::Rejected(why)), Some(approval))
+            if matches!(why.as_str(), SAVED_OPERATION | RULE_ALREADY_EXISTS) =>
         {
             Redirect::to(&format!("/approve/{}", approval.token)).into_response()
         }
-        Err(e) => not_prepared(&state, &input, &e).await,
+        (Err(e), _) => not_prepared(&state, &input, &e).await,
     }
 }
 

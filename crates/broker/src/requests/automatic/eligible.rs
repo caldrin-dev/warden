@@ -7,6 +7,10 @@ use crate::requests::{Destination, PendingView, RequestError, Requests};
 /// Why no rule can be made of a request to trust an app.
 pub(crate) const PASSKEY_ONLY: &str = "Trusting an app needs your passkey each time.";
 
+/// A saved rule prevents offering a new one for this call.
+pub(crate) const SAVED_OPERATION: &str =
+    "You already have a rule for these calls in Access. Decide this request separately.";
+
 /// Why there is no rule to offer beside approving a permission for the next releases.
 const SAVES_ITS_RULE: &str =
     "Approving this saves the rule, with the number and the end that you choose here.";
@@ -52,10 +56,7 @@ impl Eligibility {
             Self::PasskeyOnly => Some(PASSKEY_ONLY.to_owned()),
             Self::NotShown => Some(NO_RULE_UNSHOWN.to_owned()),
             Self::SavesItsRule => Some(SAVES_ITS_RULE.to_owned()),
-            Self::SavedOperation => Some(
-                "You already have a rule for these calls in Access. Decide this request separately."
-                    .to_owned(),
-            ),
+            Self::SavedOperation => Some(SAVED_OPERATION.to_owned()),
         }
     }
 
