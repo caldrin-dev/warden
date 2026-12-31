@@ -182,7 +182,7 @@ impl Requests {
                     }
                 ) && rule.state == "enabled"
                 {
-                    self.mark_rule_for_review(rule).await?;
+                    self.mark_rule_for_review(rule.id, rule.generation).await?;
                 }
             }
         }

@@ -80,6 +80,7 @@ macro_rules! rules_where {
     };
 }
 
+mod aws;
 mod by_device;
 mod call;
 mod current;
@@ -679,10 +680,11 @@ impl Requests {
         }
     }
 
-    async fn mark_rule_for_review(&self, rule: Rule) -> Result<(), RequestError> {
+    /// Stop the rule `id` for review, if it is still enabled and of `generation`.
+    async fn mark_rule_for_review(&self, id: Id, generation: i64) -> Result<(), RequestError> {
         let this = self.clone();
         let applied = detached(&self.background, async move {
-            this.stop_rule_now(&rule.id, NEEDS_REVIEW, Some(rule.generation), None)
+            this.stop_rule_now(&id, NEEDS_REVIEW, Some(generation), None)
                 .await
         })
         .await;

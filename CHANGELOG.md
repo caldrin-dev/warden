@@ -12,9 +12,14 @@ All notable changes to this project are recorded here. The format follows
   [Stop the broker and back up the database](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0460)
   before applying migration 0029 and granting the service role read access. State version 20
   requires restoring the backup to return to 0.46.0.
+- The broker can [send approved calls of a launch to
+  AWS](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#aws-calls). Each logs in for itself with a
+  credential that is limited to the actions the owner approved. `warden launch` cannot make such calls yet.
 
 ### Fixed
 
+- An automatic approval rule for calls that this version cannot read is put in review, and the call asks the owner.
+  Until now every call that it could cover failed.
 - Cloudflare R2 S3 clients under `warden launch` receive object length on HEAD
   and byte range information on partial GET responses.
 - Cloudflare calls covered by a saved rule or temporary approval now use the

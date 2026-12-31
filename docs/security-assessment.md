@@ -1,5 +1,17 @@
 # Security assessment
 
+**2026-12-31, the broker sends approved calls of a launch to AWS.** Each call logs in for itself with the session policy
+that the owner read, is signed by warden as the bytes that were approved, and is sent once. Reviewed: that the call is
+classified again from its bytes and the target is read again right before the login and before the call is sent; that a
+caller's own signature or credential is refused; that an operation that AWS takes unsigned gets no login; that the
+credential is in the memory of that one call and wiped, and is in no log, error or audit entry; that an answer that
+repeats the token, the secret key or the signature is withheld, and that the ID of the key is replaced; that a rule is
+used only while the target is as it was when the rule was saved, and stays in review once warden saw it change; and that a
+rule that cannot be read approves nothing. New points: **a session gets AWS's whole answer, with any secret in it**; the
+credential works at AWS for 15 minutes, also after its call was revoked; and warden sees a change of a target only at the
+next proposed call. No launcher can make such a call yet. Signatures were compared with AWS's published example and with
+botocore's. The broker's code was tested against a fake and has made no call at AWS. No rating changes.
+
 **2026-12-31, per-agent request limits.** Only the schema owner changes the
 stored policy. The higher default increases the possible notification load
 and secret backend work, especially when agents cancel and reissue sets.

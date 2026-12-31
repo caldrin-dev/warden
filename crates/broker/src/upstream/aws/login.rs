@@ -205,5 +205,13 @@ fn session(answer: &[u8], now: i64) -> Option<Session> {
     })
 }
 
+/// The parts of what [`session`] takes from `answer`, for the fuzz target.
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_session(answer: &[u8], now: i64) -> Option<[String; 3]> {
+    let found = session(answer, now)?;
+    let parts = [found.access_key_id, found.secret_access_key, found.token];
+    Some(parts.map(|part| part.as_str().to_owned()))
+}
+
 #[cfg(test)]
 mod tests;

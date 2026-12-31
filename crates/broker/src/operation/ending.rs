@@ -52,8 +52,8 @@ pub(crate) enum EndedBy {
     NotSent,
     /// The provider refused warden's own login or setup, so the approved call was never sent.
     LoginRefused,
-    /// One of warden's checks refused the approved call of a trusted app right before it was sent,
-    /// or warden could not prepare it, so it was never sent.
+    /// One of warden's checks refused the approved call of a trusted app, or one to AWS, right before
+    /// it was sent, or warden could not prepare it, so it was never sent.
     NotPrepared,
     /// The approver device or the passkey that approved the call of a trusted app was removed before
     /// the call was sent.

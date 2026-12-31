@@ -222,7 +222,8 @@ impl Requests {
     }
 
     /// The enabled rule of `agent` with `key` for exactly the type `call`, if it has not
-    /// ended.
+    /// ended. One that this version cannot read matches nothing: it is stopped for review, which
+    /// is audited, and the call asks the owner.
     async fn rule_for_call(
         &self,
         agent: &AgentName,
@@ -230,9 +231,41 @@ impl Requests {
         call: CallType<'_>,
     ) -> Result<Option<Rule>, RequestError> {
         let index = (call.slot()?, extras_slot(None));
-        let found = self.rule_in_slot(agent, index).await?;
+        let found = match self.rule_in_slot(agent, index.clone()).await {
+            Err(RequestError::Corrupt(_) | RequestError::Encoding(_)) => {
+                self.stop_unreadable_rule(agent, &index).await?;
+                None
+            }
+            read => read?,
+        };
         let now = self.clock.now();
         Ok(found.filter(|rule| rule.scope.key_fingerprint == key && !rule.ended(now)))
+    }
+
+    /// Stop the enabled rule of `agent` in the slot `index` for review without reading what it
+    /// covers. One with a damaged ID stays, and matches nothing either.
+    async fn stop_unreadable_rule(
+        &self,
+        agent: &AgentName,
+        index: &(String, String),
+    ) -> Result<(), RequestError> {
+        let found: Option<(String, i64)> = sqlx::query_as(
+            "SELECT id, generation FROM automatic_rules
+             WHERE agent = $1 AND repository = $2 AND extras = $3 AND state = 'enabled'",
+        )
+        .bind(agent.as_str())
+        .bind(&index.0)
+        .bind(&index.1)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((id, generation)) = found else {
+            return Ok(());
+        };
+        tracing::error!(%agent, "an automatic approval rule cannot be read, and approves nothing");
+        match id.parse() {
+            Ok(id) => self.mark_rule_for_review(id, generation).await,
+            Err(_) => Ok(()),
+        }
     }
 
     /// The refusal of a call whose rules have no room today.
@@ -259,7 +292,7 @@ impl Requests {
         if covers {
             return Ok(Some(rule));
         }
-        self.mark_rule_for_review(rule).await?;
+        self.mark_rule_for_review(rule.id, rule.generation).await?;
         Ok(None)
     }
 
@@ -273,10 +306,9 @@ impl Requests {
         saved: &RuleScope,
         scope: &OperationScope,
     ) -> Result<OperationScope, RequestError> {
-        let place = (&scope.project, &scope.repository, &scope.target);
-        let tailnet = scope.place.tailnet.as_deref();
+        let to = (&scope.project, &scope.repository, &scope.target);
         let launches = self
-            .launches_to(&saved.agent, place, tailnet, &scope.permission)
+            .launches_to(&saved.agent, to, &scope.place, &scope.permission)
             .await?;
         let (policy_revision, origin, destination) =
             launches.ok_or_else(|| refused(NOT_ALLOWED))?;
@@ -288,42 +320,45 @@ impl Requests {
         })
     }
 
-    /// Where the launches of `agent` in `place` go now: the revision and the origin of the
-    /// launcher policy that lets it launch there, and the destination of the target, which is
-    /// `tailnet` or a Nomad cluster. `None` if no policy does, or the target has another origin
-    /// or is another tailnet.
+    /// Where the launches of `agent` in `to` go now: the revision and the origin of the
+    /// launcher policy that lets it launch there, and the destination of the target. `None` if no
+    /// policy does, or the target has another origin or cannot have the calls of `permission` in
+    /// `place` any more.
     ///
     /// # Errors
     /// Failures of the storage or of the secret backend.
     pub(super) async fn launches_to(
         &self,
         agent: &AgentName,
-        place: (&Id, &RepoName, &TargetName),
-        tailnet: Option<&str>,
+        to: (&Id, &RepoName, &TargetName),
+        place: &Place,
         permission: &Permission,
     ) -> Result<Option<(i64, String, Digest)>, RequestError> {
         let mut conn = self.pool.acquire().await?;
         let Some(key) = enrolled_key(&mut conn, agent).await? else {
             return Ok(None);
         };
-        let Some((revision, origin)) = launcher_policy(&mut conn, agent, &key, place).await? else {
+        let Some((revision, origin)) = launcher_policy(&mut conn, agent, &key, to).await? else {
             return Ok(None);
         };
         drop(conn);
+        if origin == warden_broker_proto::aws::ORIGIN {
+            let found = self.aws_leads_to(to.2, place, permission).await?;
+            return Ok(found.map(|found| (revision, origin, found)));
+        }
         let (is_enrolled, destination) = if origin == crate::policy::cloudflare::ORIGIN {
-            let account = self.backend.cloudflare(place.2).await?;
+            let account = self.backend.cloudflare(to.2).await?;
             (
                 crate::operation::cloudflare::covers(&account.binding, &permission.action),
                 account.binding.destination.parse(),
             )
         } else if matches!(
             permission.action,
-            // No launcher can be enrolled for AWS yet.
             Action::Cloudflare { .. } | Action::Aws(_)
         ) {
             return Ok(None);
-        } else if let Some(tailnet) = tailnet {
-            let target = match self.backend.tailscale(place.2).await {
+        } else if let Some(tailnet) = place.tailnet.as_deref() {
+            let target = match self.backend.tailscale(to.2).await {
                 Ok(target) => target,
                 // It can be a cluster, or gone.
                 Err(PolicyError::NotFound(_)) => return Ok(None),
@@ -335,7 +370,7 @@ impl Requests {
                 target.destination.parse(),
             )
         } else {
-            let management = self.backend.nomad_management(place.2).await?;
+            let management = self.backend.nomad_management(to.2).await?;
             (
                 management.origin() == origin,
                 management.destination().parse(),

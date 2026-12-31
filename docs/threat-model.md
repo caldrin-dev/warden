@@ -509,6 +509,13 @@ to a credential-producing operation can confer independent authority.
 Trust the controller to inspect the exact operation and the operator to
 restrict the underlying role.
 
+A [call of a launch](proxy-operation.md#aws-calls) is signed only as the bytes that were approved, and logs in for itself
+alone. The session gets AWS's whole answer, with any secret that AWS puts in it: the page warns of those that warden knows.
+An answer that repeats the credential of the call is withheld. Warden looks for its usual encodings, so a service that
+returned it changed in another way could pass it on, and it works for 15 minutes at most. A rule for such calls stands only
+for the target as the owner saw it. Warden compares at each proposed call, so it does not see a target that was changed and
+changed back between two of them.
+
 For [Nomad](native-controller.md#nomad), trust the operator controlling the
 cluster, auth method, bindings, server CA and job definitions. The
 broker checks the exact returned policy and role names. Cluster operators

@@ -137,10 +137,10 @@ more about the operation or because you changed `whole_role`, the rule does not 
 
 ## What CloudTrail shows
 
-| | A native controller's operation | Doctor |
-| --- | --- | --- |
-| Source identity | The verified session's UUID | `warden-doctor` |
-| Role session name | The fingerprint of the request | `warden-doctor` |
+| | A call of a launch | A native controller's operation | Doctor |
+| --- | --- | --- | --- |
+| Source identity | `warden-` and the ID of the request | The verified session's UUID | `warden-doctor` |
+| Role session name | The same | The fingerprint of the request | `warden-doctor` |
 
 ## Ending access
 

@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use http_body_util::BodyExt as _;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -79,6 +79,7 @@ impl Seen {
 }
 
 /// A session that the fake gave.
+#[derive(Clone)]
 struct Session {
     access_key_id: String,
     token: String,
@@ -96,13 +97,50 @@ struct Inner {
     roles: Vec<(String, String)>,
     refused: Option<u16>,
     logins: VecDeque<String>,
-    answers: VecDeque<(u16, String)>,
+    answers: VecDeque<Answer>,
     sessions: Vec<Session>,
     calls: Vec<Seen>,
 }
 
 type Shared = Arc<Mutex<Inner>>;
-type Answer = (u16, String);
+
+#[derive(Default)]
+struct Answer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+    /// The connection ends within the body.
+    is_cut: bool,
+}
+
+impl Answer {
+    fn new(status: u16, body: String) -> Self {
+        Self {
+            status,
+            body,
+            ..Self::default()
+        }
+    }
+
+    /// With what the test cannot know of `session` in the place of its markers.
+    fn of(mut self, session: &Session) -> Self {
+        let filled = |text: &str| {
+            text.replace("<token>", &session.token)
+                .replace("<key id>", &session.access_key_id)
+                .replace("<secret>", &secret())
+        };
+        self.body = filled(&self.body);
+        for (_, value) in &mut self.headers {
+            *value = filled(value);
+        }
+        self
+    }
+}
+
+/// The secret key of every session.
+fn secret() -> String {
+    "y".repeat(40)
+}
 
 /// The fake service, on a port of this host until dropped.
 pub struct FakeAws {
@@ -135,6 +173,14 @@ impl FakeAws {
     /// If the file of keys is not JSON, or the server cannot start.
     pub async fn start(issuer_jwks: &str) -> Self {
         let clock = Arc::new(ManualClock::new(super::TEST_START));
+        Self::start_at(issuer_jwks, clock).await
+    }
+
+    /// [`Self::start`], with the time of `clock`.
+    ///
+    /// # Panics
+    /// As [`Self::start`].
+    pub async fn start_at(issuer_jwks: &str, clock: Arc<ManualClock>) -> Self {
         let local = std::net::Ipv4Addr::LOCALHOST;
         let names = ["*.eu-west-1", "*.eu-central-1", "*.us-east-1", "*"];
         let names = names.map(|name| format!("{name}.amazonaws.com"));
@@ -194,12 +240,23 @@ impl FakeAws {
     /// If `name` is no name of a target.
     #[must_use]
     pub fn target(&self, name: &str) -> AwsTarget {
+        self.target_with(name, &[])
+    }
+
+    /// [`Self::target`], with `fields` of its item in the place of its own, by their labels.
+    ///
+    /// # Panics
+    /// If that is no valid target.
+    #[must_use]
+    pub fn target_with(&self, name: &str, fields: &[(&str, &str)]) -> AwsTarget {
         let make = AwsTarget::parse(&name.parse().expect("a name"), "item", |label| {
-            let value = match label {
-                "role_arn" => ROLE,
-                "regions" => "eu-west-1",
-                "max_window" => "1h",
-                _ => return Ok(None),
+            let given = fields.iter().find(|(field, _)| *field == label);
+            let value = match (given, label) {
+                (Some((_, value)), _) => value,
+                (None, "role_arn") => ROLE,
+                (None, "regions") => "eu-west-1",
+                (None, "max_window") => "1h",
+                (None, _) => return Ok(None),
             };
             Ok(Some(Zeroizing::new(value.to_owned())))
         });
@@ -225,9 +282,26 @@ impl FakeAws {
     }
 
     /// Answer the next call to a service that has a live session with `status` and `body`, in
-    /// which `<token>` becomes the token of the session.
+    /// which `<token>`, `<secret>` and `<key id>` become those of the session.
     pub fn answer_next(&self, status: u16, body: &str) {
-        self.inner().answers.push_back((status, body.to_owned()));
+        self.answer_with(status, &[], body);
+    }
+
+    /// [`Self::answer_next`], with `headers`, in which the same is replaced.
+    pub fn answer_with(&self, status: u16, headers: &[(&str, &str)], body: &str) {
+        let owned = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
+        self.inner().answers.push_back(Answer {
+            headers: headers.iter().map(owned).collect(),
+            ..Answer::new(status, body.to_owned())
+        });
+    }
+
+    /// End the connection of the next call to a service within its answer.
+    pub fn cut_next(&self) {
+        self.inner().answers.push_back(Answer {
+            is_cut: true,
+            ..Answer::new(200, String::new())
+        });
     }
 
     /// Every call that arrived so far, oldest first.
@@ -250,7 +324,7 @@ pub fn login_answer(access_key_id: &str, token: &str, expires: i64) -> String {
          <AccessKeyId>{access_key_id}</AccessKeyId><SecretAccessKey>{}</SecretAccessKey>\
          <SessionToken>{token}</SessionToken><Expiration>{expires}</Expiration></Credentials>\
          </AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>",
-        "y".repeat(40)
+        secret()
     )
 }
 
@@ -259,7 +333,7 @@ fn error(status: u16, code: &str, message: &str) -> Answer {
         "<ErrorResponse><Error><Code>{code}</Code><Message>{message}</Message></Error>\
          </ErrorResponse>"
     );
-    (status, body)
+    Answer::new(status, body)
 }
 
 impl Inner {
@@ -268,11 +342,14 @@ impl Inner {
         if is_sts && call.form("Action").as_deref() == Some("AssumeRoleWithWebIdentity") {
             return self.log_in(call);
         }
+        // Of its operations, the tests call one that nobody signs.
+        if call.host.starts_with("cognito-idp.") && !call.headers.contains_key("authorization") {
+            return Answer::new(200, "{}".to_owned());
+        }
         let Some(session) = self.session(call) else {
             return error(403, "InvalidClientTokenId", "no live session");
         };
         call.policy.clone_from(&session.policy);
-        let token = session.token.clone();
         let asks_whose = is_sts && call.form("Action").as_deref() == Some("GetCallerIdentity");
         if asks_whose && self.answers.is_empty() {
             let body = format!(
@@ -281,13 +358,12 @@ impl Inner {
                  </GetCallerIdentityResponse>",
                 session.arn, session.account
             );
-            return (200, body);
+            return Answer::new(200, body);
         }
-        let (status, body) = self
-            .answers
-            .pop_front()
-            .unwrap_or_else(|| (200, "{}".to_owned()));
-        (status, body.replace("<token>", &token))
+        let session = session.clone();
+        let next = self.answers.pop_front();
+        next.unwrap_or_else(|| Answer::new(200, "{}".to_owned()))
+            .of(&session)
     }
 
     /// The live session that signed `call` for the region of its host.
@@ -312,7 +388,7 @@ impl Inner {
             return error(status, "AccessDenied", &pass);
         }
         if let Some(body) = self.logins.pop_front() {
-            return (200, body);
+            return Answer::new(200, body);
         }
         if call.headers.contains_key(header::AUTHORIZATION) || field("Version") != "2011-06-15" {
             return error(400, "InvalidAction", "not an unsigned call");
@@ -359,7 +435,7 @@ impl Inner {
         };
         let body = login_answer(&session.access_key_id, &session.token, session.expires);
         self.sessions.push(session);
-        (200, body)
+        Answer::new(200, body)
     }
 }
 
@@ -379,8 +455,20 @@ async fn handle(State(shared): State<Shared>, request: Request) -> Response {
         policy: None,
     };
     let mut inner = shared.lock().expect("fake AWS poisoned");
-    let (status, body) = inner.answer(&mut call);
+    let answer = inner.answer(&mut call);
     inner.calls.push(call);
-    let status = StatusCode::from_u16(status).expect("a status");
-    (status, body).into_response()
+    drop(inner);
+    let status = StatusCode::from_u16(answer.status).expect("a status");
+    if answer.is_cut {
+        let cut = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        let body = futures_util::stream::iter([Err::<Vec<u8>, _>(cut)]);
+        return (status, axum::body::Body::from_stream(body)).into_response();
+    }
+    let mut response = (status, answer.body).into_response();
+    for (name, value) in answer.headers {
+        let name: HeaderName = name.parse().expect("the name of a header");
+        let value = value.parse().expect("the value of a header");
+        response.headers_mut().insert(name, value);
+    }
+    response
 }

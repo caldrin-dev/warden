@@ -39,6 +39,8 @@ mod audit_stall;
 #[cfg(test)]
 mod audit_unwritable;
 #[cfg(test)]
+mod aws;
+#[cfg(test)]
 mod catalog_extend;
 #[cfg(test)]
 mod catalog_remove;

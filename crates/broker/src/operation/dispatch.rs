@@ -4,6 +4,7 @@ use super::{EndedBy, Error, Ledger};
 use futures_util::future::BoxFuture;
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
+use warden_broker_proto::Id;
 use warden_broker_proto::operation::{Digest, Operation, Request, Scope};
 use zeroize::Zeroizing;
 
@@ -31,6 +32,18 @@ impl<'a> Guard<'a> {
     #[must_use]
     pub const fn live_until(&self) -> i64 {
         self.live_until
+    }
+
+    /// The request that the owner, or a rule, approved for this call. `None` also if it cannot be
+    /// read.
+    pub(crate) async fn request(&self) -> Option<Id> {
+        let found: Option<String> =
+            sqlx::query_scalar("SELECT request_id FROM proxy_operations WHERE operation=$1")
+                .bind(self.scope().operation.as_str())
+                .fetch_optional(&self.ledger.0.pool)
+                .await
+                .ok()?;
+        found?.parse().ok()
     }
 
     /// Recheck after credential exchange, immediately before sending.
@@ -126,8 +139,8 @@ pub enum Sent<T> {
     /// The call was never sent: warden's own login or setup failed. The status is that of the
     /// provider's refusal, if it gave one.
     Never(Option<u16>),
-    /// The call of a trusted app was never sent, and warden's own login did not fail: one of
-    /// warden's checks refused the call, or warden could not prepare it.
+    /// The call of a trusted app, or one to AWS, was never sent, and the provider did not refuse
+    /// warden's own login: one of warden's checks refused the call, or warden could not prepare it.
     NotPrepared,
     /// The call may have been sent.
     Unknown,
@@ -137,6 +150,8 @@ pub enum Sent<T> {
 pub(super) enum Unready {
     /// Warden's own login or setup failed, with the provider's status if it refused.
     Refused(Option<u16>),
+    /// As [`Sent::NotPrepared`].
+    NotPrepared,
     /// The call or its launch is over, or warden could not tell whether it is. The call is then
     /// recorded as one that may have been sent, as any other that ends under way.
     Over,
@@ -146,6 +161,7 @@ impl<T> From<Unready> for Sent<T> {
     fn from(why: Unready) -> Self {
         match why {
             Unready::Refused(status) => Self::Never(status),
+            Unready::NotPrepared => Self::NotPrepared,
             Unready::Over => Self::Unknown,
         }
     }
