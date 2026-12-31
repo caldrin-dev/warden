@@ -1,5 +1,10 @@
 # Security assessment
 
+**2026-12-30, Wrangler projects and uploads.** A selected project may include sensitive visible
+files. Staging checks opened paths and link counts and bounds depth, entries and bytes.
+The larger signed routes are restricted to Cloudflare uploads, share two processing slots,
+and retain the complete request for review under the existing approval memory budget.
+
 **2026-12-30, an approval of a launcher's call can cover the next identical one.** When the command behind a call stops
 waiting, an approval for one time becomes a pass: the same call from the same session goes through once, within 10
 minutes of the answer. Reviewed: that the pass is compared by a digest of all that the owner is shown of what the call

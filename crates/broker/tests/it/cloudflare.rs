@@ -19,6 +19,24 @@ const TOKEN: &str = "44444444444444444444444444444444";
 const ISSUER: &str = "cfat_example_issuer_for_local_test_only";
 const CHILD: &str = "cfat_example_child_for_local_test_only";
 
+fn invalid_uploads() -> impl Iterator<Item = (&'static str, Value)> {
+    [
+        ("create", 1024 * 1024 + 1, 1),
+        ("cloudflare/create", 5 * 1024 * 1024 + 1, 1),
+        ("cloudflare/create", 1, 101),
+    ]
+    .into_iter()
+    .map(|(endpoint, size, count)| {
+        (
+            endpoint,
+            json!({"transport":"http","method":"PUT",
+            "path_and_query":format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/example"),
+            "headers":vec![["accept","Ki8q"];count],
+            "body_b64":STANDARD.encode(vec![0;size])}),
+        )
+    })
+}
+
 fn answer(value: Value) -> Scripted {
     let mut envelope = json!({"success":true});
     envelope["result"] = value;
@@ -113,6 +131,16 @@ async fn only_the_approved_zone_gets_a_dns_read_token_and_it_is_deleted() {
     .await;
     assert!(rejected.status.is_client_error());
     let raw = request(ZONE);
+    let wrong_method = post(
+        "cloudflare/create",
+        json!({"generation":generation,"request":raw}),
+    )
+    .await;
+    assert!(wrong_method.status.is_client_error());
+    for (endpoint, upload) in invalid_uploads() {
+        let refused = post(endpoint, json!({"generation":generation,"request":upload})).await;
+        assert!(refused.status.is_client_error(), "{endpoint}");
+    }
     let created = post("create", json!({"generation":generation,"request":raw})).await;
     assert_eq!(created.status, StatusCode::OK, "{}", created.body);
     assert!(api.received().is_empty());

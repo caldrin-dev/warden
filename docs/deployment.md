@@ -269,8 +269,10 @@ give agents `https://warden-api.example.ts.net` as the server URL.
 Behaviour to know:
 
 - **Blocking requests.** On a reverse proxy in front of the API, allow
-  305 seconds for the upstream response on `POST /v1/launch/use` and
-  `POST /v1/launch/use/{operation}` only.
+  305 seconds for the upstream response on `POST /v1/launch/use`,
+  `POST /v1/launch/cloudflare/use` and `POST /v1/launch/use/{operation}` only.
+  Allow 7 MiB request envelopes on `POST /v1/launch/cloudflare/create` and
+  `POST /v1/launch/cloudflare/use` for Cloudflare uploads.
   This covers the five-minute operation limit and leaves room for the
   [launcher deadline](agent-protocol.md#launcher-operations). Preserve
   the normal authentication checks and disable automatic retries: an

@@ -548,7 +548,12 @@ fn cloudflare_child(method: &http::Method, path: &str, body: &[u8]) -> Option<Sc
         result["id"] = serde_json::json!("44444444444444444444444444444444");
         result["status"] = serde_json::json!("active");
         result["value"] = serde_json::json!("cfat_example_child_for_local_test_only");
-        result["policies"][0]["permission_groups"][0]["name"] = serde_json::json!("DNS Read");
+        let group = &mut result["policies"][0]["permission_groups"][0];
+        group["name"] = if group["id"] == "55555555555555555555555555555555" {
+            serde_json::json!("Workers Scripts Write")
+        } else {
+            serde_json::json!("DNS Read")
+        };
         return Some(Scripted::with_body(
             200,
             serde_json::json!({"result":result,"success":true}).to_string(),
