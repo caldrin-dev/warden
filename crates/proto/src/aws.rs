@@ -1,6 +1,11 @@
-//! Commercial AWS IAM role identifiers and operator-selected grant limits.
+//! Commercial AWS IAM role identifiers, operator-selected grant limits and the
+//! catalog of services and operations.
 use crate::{ParseError, Window};
 use std::str::FromStr;
+
+pub mod catalog;
+#[cfg(test)]
+mod tests;
 
 /// An IAM role in the commercial AWS partition.
 #[derive(Clone, PartialEq, Eq, Debug)]
