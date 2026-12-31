@@ -95,6 +95,7 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA warden TO run_warden;
 REVOKE USAGE ON SEQUENCE warden.proxy_launcher_policy_revision_seq FROM run_warden;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA warden TO run_warden;
 REVOKE INSERT, UPDATE, DELETE ON warden.broker_identity FROM run_warden;
+REVOKE INSERT, UPDATE, DELETE ON warden.request_limits FROM run_warden;
 GRANT USAGE ON SCHEMA warden_catalog TO run_warden;
 GRANT SELECT ON warden_catalog.entries, warden_catalog.bindings TO run_warden;
 ```
