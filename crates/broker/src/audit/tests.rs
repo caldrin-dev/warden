@@ -143,20 +143,30 @@ async fn an_entry_longer_than_the_log_can_read_back_is_refused_unwritten() {
     assert_eq!(verify(&pool).await.unwrap().seq, 2);
 }
 
+/// Append `event` as [`AuditLog::append`] does, in a transaction that the database does not end
+/// while the entry is worked out. It allows 10 s between two statements of a change, and a test
+/// build on a busy machine can take that long to hash 16 MiB.
+async fn append_unhurried(pool: &PgPool, log: &AuditLog, event: &AuditEvent) {
+    let mut tx = crate::testkit::hold_write_lock(pool).await;
+    let appended = log.append_in(&mut tx, event).await.unwrap();
+    tx.commit().await.unwrap();
+    appended.log();
+}
+
 /// The bound is per line, not per log: an entry after one of 16 MiB is read too.
 #[tokio::test]
 async fn an_entry_exactly_as_long_as_the_bound_is_written_and_reads_back() {
     let (dir, pool, log) = log().await;
     log.set_clock(Arc::new(At(5)));
     let longest = error_event_of_line_len(&KnownEntry::genesis(), MAX_LINE_BYTES);
-    log.append(longest).await.unwrap();
+    append_unhurried(&pool, &log, &longest).await;
     assert_eq!(verify(&pool).await.unwrap().seq, 1);
     let stored: i32 = sqlx::query_scalar("SELECT octet_length(line) FROM audit_entries")
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(usize::try_from(stored).unwrap(), MAX_LINE_BYTES);
-    log.append(denied()).await.unwrap();
+    append_unhurried(&pool, &log, &denied()).await;
     let end = verify(&pool).await.unwrap();
     assert_eq!(end.seq, 2);
 
