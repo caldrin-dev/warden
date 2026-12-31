@@ -6,9 +6,6 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-### Changed
-
-- For warden's own releases, `AGENTS.md` and `docs/releasing.md` accept a rule that the owner saved for the next releases of the repository as the maintainer's yes, for a release that the maintainer asked for.
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0025, then start the new
 version. Follow [the upgrade
 steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0440) in order. The migration
@@ -27,6 +24,10 @@ steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgradi
   through one time within 10 minutes. **Access** shows such an approval and ends it, and **History** links it with
   the call that used it. A launcher says that its command left with `POST /v1/launch/abandon`. A page or an approver
   device that showed the request before the command left cannot approve it: load it again.
+
+### Changed
+
+- For warden's own releases, `AGENTS.md` and `docs/releasing.md` accept a rule that the owner saved for the next releases of the repository as the maintainer's yes, for a release that the maintainer asked for.
 
 ## [0.44.0] - 2026-12-30
 
