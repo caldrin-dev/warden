@@ -260,7 +260,11 @@ Every point of the design held:
 - Observed: `AccessDenied` does not say whether the subject, the audience condition or the
   missing `sts:SetSourceIdentity` was the cause. Doctor can therefore name the candidates,
   not the one.
-CLOUDTRAIL
+- Observed: 17 minutes later, CloudTrail's event history had both EC2 calls, the refused
+  one too. Each names the user as the session name, the identity as
+  `arn:aws:sts::<account>:assumed-role/warden-live-test/<session name>` and, in
+  `sessionContext.sourceIdentity`, the source identity of the pass. So `warden-<request
+  id>` in a trail leads back to one request of warden's record.
 
 Not observed: another partition, an issuer URL with a path, a role with a permissions
 boundary, and an account under a service control policy that touches STS.
