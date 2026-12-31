@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0027, then start the new
+version. Follow [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0450) in order. The migration
+takes the state version from 17 to 18, and 0.45.0 and earlier refuse the database once it is applied. **The backup made
+before is the only way back.**
+
 ### Added
 
 - A call of `warden launch` can [name its host](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#request-and-operation-hashes),
@@ -19,6 +25,11 @@ All notable changes to this project are recorded here. The format follows
   rules](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#a-launcher-stops-its-own-rule) that is
   enabled, with `POST /v1/launch/rules/{id}/pause` and `/remove`. This only ends access, and the audit log names the
   app. Only you remove a rule that is paused or needs review.
+
+### Changed
+
+- A rule for the next releases of a repository finds the earlier grants of a release by an index, added by migration
+  0027, instead of reading every stored request while other writes wait.
 
 ### Fixed
 
