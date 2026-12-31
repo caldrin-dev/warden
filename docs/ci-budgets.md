@@ -30,12 +30,16 @@ platform, toolchain, Dockerfile and packaging script. Cargo checks the locked
 graph and rebuilds changed dependencies. Only main saves the result after
 verification. Release builds never use this cache.
 
-`server tests (macos-arm64)` is not a required check. On 2026-12-31, without a cache, the
-3-core runner took 3.5 minutes to build the broker, 6.4 to build its tests and 25 to run
-all 4279 of them. The daily run does all of that. Every other run builds all the tests and
-leaves out the longest integration modules, which the workflow names: 2430 tests run in
-3.2 to 4.6 minutes, and the job took 9.0 and 13.7 without a cache, as the runners' speed
-varies.
+`server tests (macos-arm64)` is not a required check, and `critical-path` does not count
+it. On 2026-12-31, without a cache, the 3-core runner took 2.1 minutes to check the broker,
+6.3 to build its tests and 23.5 to run all 4279 of them: 32.4 for the job. The daily run
+does all of that, and so does one started by hand (`gh workflow run ci.yml --ref
+<branch>`). Every other run builds all the tests and leaves out most of the longest
+integration modules. The workflow names those, and the tests in them that depend on the
+machine, which every run has. Without a cache that job took 9.0, 13.7 and 12.7 minutes
+before those 61 tests were added, and 14.3 with them, 4.8 of which ran the tests: three of
+the four runs took longer than the 10 minutes in which a pull request should be green. The
+runners' speed varies. The time with a cache is not measured yet, as only main saves one.
 
 CodeQL runs all five analyses on PRs, on pushes to main and nightly. GitHub
 requires a report for each category on main. For prose-only PRs the Rust
@@ -57,7 +61,7 @@ The new workflow keeps the same analysis categories and default queries.
 | ci | `test-build` (includes doctests and upload) | 8 | not yet measured |
 | ci | `test part (*)` (includes download) | 8 | not yet measured |
 | ci | `test` (required) | 5 | not measured, it only reads the result of the parts |
-| ci | `server tests (macos-arm64)` | 18, and 55 for the daily run of the whole suite | 9.0 and 13.7, two runs without a cache, see below |
+| ci | `server tests (macos-arm64)` | 19, and 55 for a run of the whole suite | not yet measured: 9.0 to 14.3 in four runs without a cache, and 32.4 for the whole suite, see above |
 | ci | `image (*)` (required) | 9 | 5.4 |
 | ci | `cli (*)` (required), `server (*)` | 11 | 2.9, 5.6 |
 | coverage | `coverage` (manual dispatch only) | 9 | 6.8 |
