@@ -278,7 +278,10 @@ impl Requests {
         }
         let entries = commit_ending(&log, tx, events, now).await?;
         self.settle_entries(&entries).await;
-        if !waits_on {
+        if waits_on {
+            // It is another ask now, and the broker still holds the call.
+            self.bus.publish(request);
+        } else {
             self.publish_ended(request);
         }
         Ok(())

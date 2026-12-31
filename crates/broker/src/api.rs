@@ -30,13 +30,14 @@ use warden_broker_proto::release::MAX_MANIFEST_BYTES;
 
 use crate::AppState;
 use crate::identity::{AuthRejection, AuthedAgent, refuse_funnel, require_usable_clock};
-use crate::load::{ApiLoad, AppChecks, AppLookups, LaunchWaits, WaitSlots};
+use crate::load::{ApiLoad, AppChecks, AppLookups, AskStreams, LaunchWaits, WaitSlots};
 use crate::proxy::CallEnd;
 use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, KnownKinds, RequestError};
 use crate::signed;
 
 mod approver;
 mod apps;
+mod asks;
 mod coded;
 mod commit_signing;
 mod github_token;
@@ -282,6 +283,14 @@ fn approver_routes(
         .route(
             "/v1/approver/requests/{id}/deny",
             agent(post(approver::deny), BODY_LIMIT),
+        )
+        .route(
+            "/v1/approver/asks",
+            agent(get(asks::stream), BODY_LIMIT).layer(Extension(AskStreams::default())),
+        )
+        .route(
+            "/v1/approver/asks/{request}/ack",
+            agent(post(asks::acknowledge), BODY_LIMIT),
         )
 }
 

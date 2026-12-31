@@ -85,7 +85,7 @@ to the service. Example grants follow.
 GRANT USAGE ON SCHEMA warden TO run_warden;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO run_warden;
 REVOKE UPDATE, DELETE, TRUNCATE, TRIGGER ON warden.audit_entries FROM run_warden;
-REVOKE DELETE ON warden.trusted_apps, warden.trusted_app_roles, warden.tailscale_children, warden.approver_devices, warden.launch_passes FROM run_warden;
+REVOKE DELETE ON warden.trusted_apps, warden.trusted_app_roles, warden.tailscale_children, warden.approver_devices, warden.launch_passes, warden.launch_asks FROM run_warden;
 REVOKE DELETE ON warden.proxy_operations FROM run_warden;
 REVOKE UPDATE, DELETE ON warden.proxy_closed FROM run_warden;
 REVOKE INSERT, UPDATE, DELETE ON warden.proxy_launcher_policy FROM run_warden;
@@ -595,6 +595,32 @@ then takes. Fresh installations and offline SQLite imports apply it themselves. 
 installation, apply it as 0014 is, after 0024 and before you start the new broker, as [Upgrading from
 0.44.0](upgrading.md#upgrading-from-0440) says. Without it, the new release refuses what it refuses [without
 0010](#migration-0010), and names this file.
+
+### Migration 0026
+
+[0026_launch_asks.sql](../crates/broker/postgres/0026_launch_asks.sql) lets the approval screen of a launcher [read what
+the launches of the same app ask for](approver-devices.md#the-stream-of-asks). The new table `launch_asks` has one row
+for each call of a trusted app that had to wait for the owner, stored with its request:
+
+- `request_id`: the request.
+- `launcher_app`: the app whose launch asked. Only an approval screen of this app is told of it.
+- `ring_at` and `rung_at`: when the broker rings for it, and when it did. Both are the time of the request.
+- `acknowledged_at`: when the approval screen first said that it has the ask, or null.
+- `end_acknowledged_at`: when it said that it has the end, or null. It is not told of the request after that.
+
+The index `launch_asks_open` finds the rows whose end is not acknowledged.
+
+It deletes nothing. A call that waits when it is applied gets no row, and the start of the new broker cancels it, as every
+start does. The service role needs these privileges on the new table, and no DELETE:
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON warden.launch_asks TO run_warden;
+```
+
+Last, it changes `broker_identity.version` from 16, which 0025 sets, to 17, the only value that the table then takes.
+Fresh installations and offline SQLite imports apply it themselves. For an existing installation, apply it in the same
+stop as 0025, right after it, as [Upgrading from 0.44.0](upgrading.md#upgrading-from-0440) says. Without it, the new release
+refuses what it refuses [without 0010](#migration-0010), and names this file.
 
 ## Proxy operation records
 

@@ -6,10 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0025, then start the new
-version. Follow [the upgrade
-steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0440) in order. The migration
-takes the state version from 15 to 16, and 0.44.0 and earlier refuse the database once it is applied. **The backup made
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply the migrations 0025 and 0026, then start
+the new version. Follow [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0440) in order. The migrations
+take the state version from 15 to 17, and 0.44.0 and earlier refuse the database once they are applied. **The backup made
 before is the only way back.**
 
 **Update your launchers before the broker, or with it.** A launcher built with `warden-broker-proto` 0.44.0 or earlier
@@ -24,6 +24,10 @@ steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgradi
   through one time within 10 minutes. **Access** shows such an approval and ends it, and **History** links it with
   the call that used it. A launcher says that its command left with `POST /v1/launch/abandon`. A page or an approver
   device that showed the request before the command left cannot approve it: load it again.
+- A trusted app that is both a launcher and an approval screen can [read a stream of what its own launches ask
+  for](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#the-stream-of-asks), with
+  `GET /v1/approver/asks`: each call that waits, with the signed statement that an approver device needs, and how it
+  ended. After a lost connection it gets everything that is still open again. warden still notifies you of each call.
 
 ## [0.44.0] - 2026-12-30
 

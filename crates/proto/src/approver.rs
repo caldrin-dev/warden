@@ -20,6 +20,8 @@ use sha2::{Digest as _, Sha256};
 use crate::signing::Audience;
 use crate::{Fingerprint, Id, ParseError, Window};
 
+pub mod asks;
+
 /// The public key of an approver device: a P-256 point, SEC1 uncompressed, base64 on the wire.
 /// Only its length and first byte are checked here, so it may be no point of the curve. The
 /// broker's `CheckedDeviceKey` is made from one by checking that: store only that type, and

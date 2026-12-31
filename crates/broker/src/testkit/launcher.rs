@@ -9,9 +9,11 @@ use warden_broker_proto::{AppRole, Id, Window};
 use super::{TestBroker, TestResponse, TrustedAppKey};
 use crate::launcher::configure;
 
+mod asks;
 mod call;
 mod spend;
 
+pub use asks::{AskEvent, TestAsks};
 pub use call::{TestCall, github_payload};
 pub use spend::HandedOver;
 

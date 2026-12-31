@@ -572,6 +572,7 @@ impl Requests {
             .insert(&signer, request, &subject, &slot, &secret, attached)
             .await?;
         drop(change);
+        self.bus.publish(id);
         self.spawn_notify(vec![id.clone()], doorbell(&signer, &subject, request, link));
         Ok(Decided::Waiting {
             operation: scope.operation.clone(),

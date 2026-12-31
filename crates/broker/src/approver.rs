@@ -18,6 +18,7 @@ use self::challenge::Challenges;
 use self::enrolment::Enrolments;
 use crate::relay::host_key::{self, HostKeyError};
 
+pub(crate) mod asks;
 pub(crate) mod challenge;
 pub(crate) mod device_key;
 pub(crate) mod display;

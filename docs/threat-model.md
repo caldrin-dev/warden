@@ -747,8 +747,9 @@ could show one thing and have the passkey sign another, and needs no signature t
         does `warden-server approver-device remove`.
 - **An approval screen reads what the owner's page alone got until now.** An app with the role
   `approval_screen` can read [the text of any waiting request](approver-devices.md#getting-a-statement) whose
-  ID it knows, whichever agent made it: the goal, the session, the link, and all that a call through
-  `warden launch` sends, its query, headers and body included. Such a body can hold a secret that somebody
+  ID it knows, whichever agent made it, and [is
+  sent](approver-devices.md#the-stream-of-asks) those of its own launches as they come. The text has the goal, the session, the
+  link, and all that a call through `warden launch` sends, its query, headers and body included. Such a body can hold a secret that somebody
   put there. Whoever has the app's key, or can read its memory, its logs or its screen, can read the same.
   Trust an app as an approval screen only if it may see all of that, and keep secrets out of requests.
     - The app is not trusted with what it passes on. The receipt key signs the SHA-256 of the text with the
@@ -787,7 +788,9 @@ could show one thing and have the passkey sign another, and needs no signature t
   signed message and the signature, so they can be verified without the broker, and the answer is an outcome that the
   receipt key signs.
     - **A stolen key of an approval screen** reads the requests whose ID the thief knows, denies them, and can hold a
-        signature that it carries for up to 30 seconds. It never approves.
+        signature that it carries for up to 30 seconds. If the app is also a launcher, the thief is sent what its launches
+        ask for, and can acknowledge it, so that the app itself is not told how a call ended. That hides nothing from
+        the owner, whom warden notifies of each call. It never approves.
     - When an approver device saves a rule, the owner is notified. History names the approver device and its app for
         each approval, and the app for each denial that an app sent.
 - The approval page and the CLI both show a short fingerprint of the request

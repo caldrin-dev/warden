@@ -24,6 +24,8 @@ API, one request of a [git fetch](#fetching-with-git) or a [git push](#pushing-w
   label that the launcher gave. **Review** opens [the page of the call](#deciding-a-call), and you can deny it there
   or on Pending.
 - **Access**, for an approved one that can still do something: you can revoke it there.
+- **The app itself**, if it also has the role `approval_screen`: it gets each call of its own launches that waits, and how
+  it ended, from [the stream of asks](approver-devices.md#the-stream-of-asks). Warden notifies you all the same.
 - **History**, afterwards, and filtered by the app's name. "Trusted app" stands with that name. It shows the
   repository, method, path, permissions and project label, and whether you approved with the passkey or a phone.
   For a call to a service the name of the service stands before the method, and as **Credential** in place of the

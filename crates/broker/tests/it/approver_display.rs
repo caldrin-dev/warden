@@ -117,7 +117,7 @@ pub(crate) fn line<'a>(message: &'a str, name: &str) -> &'a str {
 }
 
 /// Whether the receipt key that a new approver device would learn signed the statement.
-async fn is_signed(broker: &TestBroker, app: &TrustedAppKey, answer: &Value) -> bool {
+pub(crate) async fn is_signed(broker: &TestBroker, app: &TrustedAppKey, answer: &Value) -> bool {
     let started = SoftDevice::new().start(broker, app).await.json();
     let receipt = VerifyingKey::from_bytes(&bytes_in(&started["receipt_key"])).unwrap();
     let signature = STANDARD.decode(text(answer, "signature")).unwrap();

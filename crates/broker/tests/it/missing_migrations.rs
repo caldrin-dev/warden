@@ -20,6 +20,7 @@ mod app_launches;
 mod approvals_by_device;
 mod approver_devices;
 mod catalog;
+mod launch_asks;
 mod launch_call_uses;
 mod launch_calls;
 mod launcher_enrolment;
@@ -43,10 +44,12 @@ const LAUNCH_CALL_USES: &str = include_str!("../../postgres/0021_launch_call_use
 const LAUNCHER_RULES: &str = include_str!("../../postgres/0022_launcher_rules.sql");
 const CLOUDFLARE_TOKENS: &str = include_str!("../../postgres/0023_cloudflare_tokens.sql");
 const LEFT_CALLS: &str = include_str!("../../postgres/0025_left_calls.sql");
-/// What 0025 changed but for the version. Its index goes with its table.
+const LAUNCH_ASKS: &str = include_str!("../../postgres/0026_launch_asks.sql");
+/// What 0025 changed but for the version, and what came after. Its index goes with its table, and so
+/// does that of 0026.
 macro_rules! undo_left_calls {
     () => {
-        "DROP TABLE launch_passes; \
+        "DROP TABLE launch_asks; DROP TABLE launch_passes; \
          ALTER TABLE requests DROP COLUMN left_at, DROP COLUMN pass_kind; "
     };
 }
@@ -326,6 +329,10 @@ impl Server {
                     .await
                     .unwrap();
             }
+            // They end with 0025, and a database that is whole has what came after.
+            if sql == LEFT_CALLS {
+                sqlx::raw_sql(LAUNCH_ASKS).execute(pool).await.unwrap();
+            }
         });
     }
 
@@ -371,7 +378,7 @@ impl Server {
             "\"Upgrading from 0.39.0\" in docs/upgrading.md"
         } else if file.starts_with("0022") {
             "\"Upgrading from 0.41.0\" in docs/upgrading.md"
-        } else if file.starts_with("0025") {
+        } else if ["0025", "0026"].contains(&&file[..4]) {
             "\"Upgrading from 0.44.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
@@ -404,6 +411,7 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
+            LAUNCH_ASKS => "0026",
             LEFT_CALLS => "0025",
             CLOUDFLARE_TOKENS => "0023",
             LAUNCHER_RULES => "0022",

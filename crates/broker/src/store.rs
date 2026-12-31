@@ -116,10 +116,10 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
                 // Migration 0009 makes version 2 of version 1, 0010 version 3 of that, 0011
                 // version 4, 0012 version 5, 0014 version 6, 0015 version 7, 0016 version 8, 0017
                 // version 9, 0018 version 10, 0019 version 11, 0020 version 12, 0021 version 13,
-                // 0022 version 14, 0023 version 15 and 0025 version 16. Some commands run before
-                // them: `missing_migration` stops the others.
+                // 0022 version 14, 0023 version 15, 0025 version 16 and 0026 version 17. Some
+                // commands run before them: `missing_migration` stops the others.
                 let ours = exists && sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16) AND deployment=$1)")
+                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17) AND deployment=$1)")
                     .bind(expected.id().as_str()).fetch_one(&mut *conn).await?;
                 if !ours {
                     // An unrecognized connection must never resolve a broker table, even
@@ -243,10 +243,13 @@ pub async fn initialize() -> Result<(PgPool, Deployment)> {
     sqlx::raw_sql(include_str!("../postgres/0025_left_calls.sql"))
         .execute(&mut *tx)
         .await?;
+    sqlx::raw_sql(include_str!("../postgres/0026_launch_asks.sql"))
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(16,$1,$2)")
+    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(17,$1,$2)")
         .bind(deployment.id().as_str())
         .bind(Audience::random().as_str())
         .execute(&mut *tx)
@@ -477,6 +480,14 @@ pub enum MissingMigration {
         self.upgrade_section()
     )]
     LeftCalls,
+    /// No table for what the approval screen of a launcher is told of its calls.
+    #[error(
+        "the database lacks migration 0026. With warden stopped, apply \
+         crates/broker/postgres/0026_launch_asks.sql as the owner of the schema: see \"{}\" \
+         in docs/upgrading.md",
+        self.upgrade_section()
+    )]
+    LaunchAsks,
 }
 
 impl MissingMigration {
@@ -497,7 +508,7 @@ impl MissingMigration {
             | Self::LaunchCalls => "Upgrading from 0.38.0",
             Self::LaunchCallUses => "Upgrading from 0.39.0",
             Self::LauncherRules | Self::CloudflareTokens => "Upgrading from 0.41.0",
-            Self::LeftCalls => "Upgrading from 0.44.0",
+            Self::LeftCalls | Self::LaunchAsks => "Upgrading from 0.44.0",
         }
     }
 }
@@ -544,7 +555,8 @@ pub(crate) async fn missing_migration(
             Some(13) => Some(MissingMigration::LauncherRules),
             Some(14) => Some(MissingMigration::CloudflareTokens),
             Some(15) => Some(MissingMigration::LeftCalls),
-            Some(16..) => None,
+            Some(16) => Some(MissingMigration::LaunchAsks),
+            Some(17..) => None,
         }
     })
 }
@@ -646,7 +658,8 @@ pub async fn open_audit_log(deployment: &Deployment, read_only: bool) -> Result<
             | MissingMigration::LaunchCallUses
             | MissingMigration::LauncherRules
             | MissingMigration::CloudflareTokens
-            | MissingMigration::LeftCalls,
+            | MissingMigration::LeftCalls
+            | MissingMigration::LaunchAsks,
         ) => Ok(pool),
     }
 }

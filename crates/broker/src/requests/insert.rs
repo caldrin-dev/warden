@@ -15,6 +15,7 @@ use super::{
     ActingApp, MAX_PENDING_SECS, ReleaseFacts, RequestError, Requests, begin_recorded,
     commit_recorded, parse, sha256_hex,
 };
+use crate::approver::asks;
 use crate::audit::AuditEvent;
 use crate::operation::{is_launcher, live_app_lease, principal};
 use warden_broker_proto::operation::{Digest, Principal};
@@ -340,6 +341,10 @@ impl Requests {
             set: None,
         };
         store_row(&mut tx, agent, &row).await?;
+        if let Some(by) = app {
+            // With the request, so that the approval screen of its app is told of it.
+            asks::store(&mut tx, &id, &by.app.id, now).await?;
+        }
         commit_recorded(&self.audit, tx, events).await?;
 
         Ok(CreatedResponse {

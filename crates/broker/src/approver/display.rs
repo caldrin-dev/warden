@@ -76,6 +76,21 @@ pub(crate) enum NeedsPasskey {
     TooLong,
 }
 
+impl NeedsPasskey {
+    /// Its name for a program.
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::Release => "release",
+            Self::ReleaseRule => "release_rule",
+            Self::TrustedApp => "trusted_app",
+            Self::SensitiveGithub => "sensitive_github",
+            Self::StoppedRule => "stopped_rule",
+            Self::NotShown => "not_shown",
+            Self::TooLong => "too_long",
+        }
+    }
+}
+
 /// Whether only the passkey can give `access`, whatever an approver device was shown. What stores
 /// a grant asks this by itself.
 pub(crate) fn keeps_passkey(access: &GrantAccess) -> bool {

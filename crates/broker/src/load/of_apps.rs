@@ -1,5 +1,5 @@
 //! What trusted apps can hold of a route for the calls of their launches: [`AppBodies`],
-//! [`LaunchWaits`], [`AppChecks`] and [`AppCommands`].
+//! [`LaunchWaits`], [`AppChecks`] and [`AppCommands`]. [`AskStreams`] are those of its approval screen.
 
 use warden_broker_proto::{AppName, Id};
 
@@ -102,6 +102,35 @@ impl AppChecks {
     pub fn try_acquire(&self, app: &Id) -> Option<AppCheck> {
         let count = self.0.try_take(app, 1)?;
         Some(AppCheck { _count: count })
+    }
+}
+
+/// Most streams of its asks that one app has open at once: one, and one that takes its place.
+pub const STREAMS_PER_APP: usize = 2;
+
+/// Counts the streams of asks that each app has open, by the ID of the app.
+#[derive(Clone, Debug)]
+pub struct AskStreams(Counts<Id>);
+
+/// The place of an open stream, given back when dropped.
+#[derive(Debug)]
+pub struct AskStream {
+    // Only held, for its drop.
+    _count: Count<Id>,
+}
+
+impl Default for AskStreams {
+    fn default() -> Self {
+        Self(Counts::new(STREAMS_PER_APP))
+    }
+}
+
+impl AskStreams {
+    /// Take a place for a stream of `app`, or `None` if it has as many as allowed.
+    #[must_use]
+    pub fn try_acquire(&self, app: &Id) -> Option<AskStream> {
+        let count = self.0.try_take(app, 1)?;
+        Some(AskStream { _count: count })
     }
 }
 
