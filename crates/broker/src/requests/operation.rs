@@ -312,6 +312,7 @@ impl Requests {
                 request: id,
                 generation: &scope.generation,
                 waits_until: review.waits_until,
+                is_screened: false,
             }),
             ..Attached::default()
         };

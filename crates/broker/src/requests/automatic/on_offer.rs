@@ -5,7 +5,9 @@
 use warden_broker_proto::Access;
 use warden_broker_proto::approver::DecisionScope;
 
-use super::{CallScope, Eligibility, ReachKind, RulePlan, StoppedRules, offered};
+use super::{
+    CallScope, Eligibility, ReachKind, RulePlan, RuleScope, RuleTarget, StoppedRules, offered,
+};
 use crate::requests::{Destination, PendingView, RequestError, Requests};
 
 /// What each scope of a decision about one request saves beside its approval, as the broker makes it
@@ -45,6 +47,19 @@ impl ReachKind {
             Self::Project => Some(DecisionScope::Project),
             Self::AllSessions => None,
         }
+    }
+}
+
+/// The reach of a rule for the calls of a trusted app, whose scope is `stored`.
+///
+/// # Errors
+/// [`RequestError::Corrupt`] if it is none, and [`RequestError::Encoding`].
+pub(crate) fn reach_of(stored: &str) -> Result<ReachKind, RequestError> {
+    match RuleScope::decode(stored)?.target {
+        RuleTarget::Call(scope) => Ok(scope.reach.kind()),
+        _ => Err(RequestError::Corrupt(
+            "a call was approved with a rule that is not for calls of an app".to_owned(),
+        )),
     }
 }
 

@@ -14,7 +14,9 @@ use warden_broker_proto::{
 use super::approve::approve_row;
 use super::launches::{Retired, close_launches_of};
 use super::transition::detached;
-use super::{LinkHash, RequestError, Requests, WriteTx, commit_recorded, parse, sha256_hex};
+use super::{
+    LinkHash, RequestError, Requests, WriteTx, commit_recorded, is_unusable, parse, sha256_hex,
+};
 use crate::agents::{AgentPublicKey, is_agent_key, is_agent_name};
 use crate::approval::passkeys::Assertion;
 use crate::audit::AuditEvent;
@@ -43,9 +45,20 @@ pub struct TrustedAppTerms {
     /// The app that has this name and key already, and until when it holds the role, or held it
     /// if that is over.
     pub existing: Option<(Id, Option<i64>)>,
+    /// Until when that app holds the other role, or held it if that is over. `None` if it never had
+    /// it, or if that was removed.
+    pub other_role_until: Option<i64>,
 }
 
 impl TrustedAppTerms {
+    /// Whether the app has both roles once this is approved at `now`. If that is no time to compare
+    /// with, the other role counts as one that it has.
+    #[must_use]
+    pub fn gives_both(&self, now: i64) -> bool {
+        self.other_role_until
+            .is_some_and(|until| until > now || is_unusable(now))
+    }
+
     /// Lowercase hex SHA-256 of its JSON, for the passkey to commit to.
     #[must_use]
     pub fn digest(&self) -> String {
@@ -55,6 +68,7 @@ impl TrustedAppTerms {
             role,
             key_fingerprint,
             existing,
+            other_role_until,
         } = self;
         let existing = existing
             .as_ref()
@@ -64,6 +78,7 @@ impl TrustedAppTerms {
             "role": role.as_str(),
             "key_fingerprint": key_fingerprint,
             "existing": existing,
+            "other_role_until": other_role_until,
         });
         sha256_hex(&json.to_string())
     }
@@ -106,15 +121,18 @@ fn key_of(asked: &TrustedAppAccess) -> Result<AgentPublicKey, RequestError> {
     AgentPublicKey::parse(&asked.public_key).map_err(|e| RequestError::Rejected(e.to_string()))
 }
 
-/// The app that has the name and the key of `asked` already, and the end of the role it asks
-/// for, if it has or had that. A read.
-async fn existing(
+/// What approving `asked`, whose key is `key`, gives by what is stored of its app. A read.
+async fn terms(
     conn: &mut PgConnection,
     asked: &TrustedAppAccess,
     key: &AgentPublicKey,
-) -> Result<Option<(Id, Option<i64>)>, RequestError> {
+) -> Result<TrustedAppTerms, RequestError> {
     let row = sqlx::query(
-        "SELECT a.id, r.ends_at FROM trusted_apps a
+        "SELECT a.id, r.ends_at,
+                (SELECT max(other.ends_at) FROM trusted_app_roles other
+                 WHERE other.app_id = a.id AND other.role <> $3 AND other.removed_at IS NULL)
+                    AS other_role_until
+         FROM trusted_apps a
          LEFT JOIN trusted_app_roles r ON r.app_id = a.id AND r.role = $3 AND r.removed_at IS NULL
          WHERE a.name = $1 AND a.key_fingerprint = $2 AND a.removed_at IS NULL",
     )
@@ -123,8 +141,20 @@ async fn existing(
     .bind(asked.role.as_str())
     .fetch_optional(conn)
     .await?;
-    row.map(|row| Ok((parse(&row, "id")?, row.try_get("ends_at")?)))
-        .transpose()
+    let (existing, other_role_until) = match row {
+        Some(row) => (
+            Some((parse(&row, "id")?, row.try_get("ends_at")?)),
+            row.try_get("other_role_until")?,
+        ),
+        None => (None, None),
+    };
+    Ok(TrustedAppTerms {
+        app: asked.app.clone(),
+        role: asked.role,
+        key_fingerprint: key.fingerprint().to_owned(),
+        existing,
+        other_role_until,
+    })
 }
 
 /// Check that whoever made `asked` has its key, and that neither the name nor the key is one of
@@ -310,12 +340,7 @@ impl Requests {
     ) -> Result<TrustedAppTerms, RequestError> {
         let key = key_of(asked)?;
         let mut conn = self.pool.acquire().await?;
-        Ok(TrustedAppTerms {
-            app: asked.app.clone(),
-            role: asked.role,
-            key_fingerprint: key.fingerprint().to_owned(),
-            existing: existing(&mut conn, asked, &key).await?,
-        })
+        terms(&mut conn, asked, &key).await
     }
 
     /// Trust the app of the pending request `id` behind `link`, as `terms` say, for `window`: the
@@ -387,13 +412,7 @@ impl Requests {
         approve_row(&mut tx, id, link.as_str(), None, stored_at).await?;
         let asked = asked_in(&mut tx, id).await?;
         let key = check(&mut tx, &asked).await?;
-        let current = TrustedAppTerms {
-            existing: existing(&mut tx, &asked, &key).await?,
-            app: asked.app,
-            role: asked.role,
-            key_fingerprint: key.fingerprint().to_owned(),
-        };
-        if current != *terms {
+        if self::terms(&mut tx, &asked, &key).await? != *terms {
             return Err(refused(CHANGED));
         }
         let enabling = Enabling {

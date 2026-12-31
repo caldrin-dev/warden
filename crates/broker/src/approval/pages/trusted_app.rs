@@ -22,6 +22,19 @@ const fn means(role: AppRole) -> &'static str {
     }
 }
 
+/// What both roles together allow, whichever of them came first: an approval screen that acknowledges
+/// what its own launches ask for has warden not notify the owner of it.
+const WITH_BOTH: &str = "With both roles it can stop warden notifying you of its own requests, even \
+                         ones it never shows you.";
+
+/// The role that an app has beside the one that it asks for, where it has both.
+const fn beside(role: AppRole) -> AppRole {
+    match role {
+        AppRole::ApprovalScreen => AppRole::Launcher,
+        AppRole::Launcher => AppRole::ApprovalScreen,
+    }
+}
+
 /// The question of the approval page.
 pub(super) fn question(terms: &TrustedAppTerms) -> Html {
     html! {
@@ -33,16 +46,20 @@ pub(super) fn question(terms: &TrustedAppTerms) -> Html {
     }
 }
 
-/// The red warning of what the role allows. It stays on the page whatever the owner decides, so it
-/// says what the request is for, not what will happen.
-pub(super) fn warning(role: AppRole) -> Html {
+/// The red warning of what the role allows, and of what it allows together with the other role that the
+/// app has at `now`. It stays on the page whatever the owner decides, so it says what the request is
+/// for, not what will happen.
+pub(super) fn warning(terms: &TrustedAppTerms, now: i64) -> Html {
     html! {
         div.sensitive-note role="note" {
             strong {
                 (icon(14, "2.4", &warning_icon()))
-                "Makes this app " (role.words())
+                "Makes this app " (terms.role.words())
             }
-            p { (means(role)) }
+            p { (means(terms.role)) }
+            @if terms.gives_both(now) {
+                p { "It is already " (beside(terms.role).words()) ". " (WITH_BOTH) }
+            }
         }
     }
 }
@@ -51,7 +68,7 @@ pub(super) fn warning(role: AppRole) -> Html {
 /// under it in view above Approve, and removes that line once the request is decided.
 pub(super) fn access(terms: &TrustedAppTerms, now: i64) -> Html {
     html! {
-        (warning(terms.role))
+        (warning(terms, now))
         span { "App " code { bdi { (terms.app) } } }
         span.detail.app-key { "Key " code { (terms.key_fingerprint) } }
         span.detail.app-standing {

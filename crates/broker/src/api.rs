@@ -37,6 +37,7 @@ use crate::signed;
 
 mod approver;
 mod apps;
+mod asks;
 mod coded;
 mod commit_signing;
 mod github_token;
@@ -282,6 +283,11 @@ fn approver_routes(
         .route(
             "/v1/approver/requests/{id}/deny",
             agent(post(approver::deny), BODY_LIMIT),
+        )
+        .route("/v1/approver/asks", agent(get(asks::stream), BODY_LIMIT))
+        .route(
+            "/v1/approver/asks/{request}/ack",
+            agent(post(asks::acknowledge), BODY_LIMIT),
         )
 }
 

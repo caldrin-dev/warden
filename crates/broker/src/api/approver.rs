@@ -70,7 +70,7 @@ fn no_device() -> Refused {
     Refused::Coded(StatusCode::NOT_FOUND, "not_found", why)
 }
 
-fn no_request() -> Refused {
+pub(super) fn no_request() -> Refused {
     let why = "no such request is waiting".to_owned();
     Refused::Coded(StatusCode::NOT_FOUND, "not_found", why)
 }
@@ -81,7 +81,7 @@ fn not_approvable(why: String) -> Refused {
 }
 
 /// The receipt key and its public half.
-fn receipt_of(state: &AppState) -> Result<(&ReceiptKey, [u8; 32]), Refused> {
+pub(super) fn receipt_of(state: &AppState) -> Result<(&ReceiptKey, [u8; 32]), Refused> {
     let receipt = state.approver.receipt().ok_or_else(|| {
         let why = "approver devices are off: the broker has no receipt key".to_owned();
         Refused::Coded(StatusCode::SERVICE_UNAVAILABLE, "unavailable", why)
@@ -293,22 +293,19 @@ fn destination_of(view: &PendingView) -> Result<[u8; 32], RequestError> {
 
 #[derive(Serialize)]
 pub(super) struct Shown {
-    display: String,
-    statement: String,
-    signature: String,
+    pub(super) display: String,
+    pub(super) statement: String,
+    pub(super) signature: String,
 }
 
-/// `GET /v1/approver/requests/{id}/display`: what an approver device shows of a waiting request,
-/// and the broker's word for what may be chosen. It names no approver device, so any can use it.
-pub(super) async fn show(
-    WithRole { .. }: WithRole<ApprovalScreen>,
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Json<Shown>, Refused> {
-    let (receipt, _) = receipt_of(&state)?;
-    let id: Id = id.parse().map_err(|_| no_request())?;
-    let (view, shown) = described(&state, &id).await?;
-    let destination = destination_of(&view)?;
+/// What an approver device shows of `view`, which is `shown`, with the broker's signed word for what
+/// may be chosen.
+pub(super) fn signed(
+    state: &AppState,
+    view: &PendingView,
+    shown: Display,
+) -> Result<Shown, RequestError> {
+    let destination = destination_of(view)?;
     let nothing_offered = |_| RequestError::Internal("nothing to choose for a request");
     let statement = Statement {
         audience: &state.audience,
@@ -322,14 +319,28 @@ pub(super) async fn show(
             .map_err(|_| RequestError::Internal("a request that expired before 1970"))?,
     }
     .message();
+    let receipt = state.approver.receipt();
     let signature = receipt
-        .sign(&statement)
-        .ok_or(RequestError::Internal("the receipt key is not Ed25519"))?;
-    Ok(Json(Shown {
+        .and_then(|receipt| receipt.sign(&statement))
+        .ok_or(RequestError::Internal("no receipt key that signs"))?;
+    Ok(Shown {
         display: shown.text,
         statement,
         signature,
-    }))
+    })
+}
+
+/// `GET /v1/approver/requests/{id}/display`: what an approver device shows of a waiting request,
+/// and the broker's word for what may be chosen. It names no approver device, so any can use it.
+pub(super) async fn show(
+    WithRole { .. }: WithRole<ApprovalScreen>,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Shown>, Refused> {
+    receipt_of(&state)?;
+    let id: Id = id.parse().map_err(|_| no_request())?;
+    let (view, shown) = described(&state, &id).await?;
+    Ok(Json(signed(&state, &view, shown)?))
 }
 
 /// What the owner chose on an approver device.

@@ -190,7 +190,7 @@ mod tests {
 
     /// What leaves a database as if a migration was not applied, its file and the section that
     /// says how to apply it.
-    const LACKING: [(&str, &str, &str); 16] = [
+    const LACKING: [(&str, &str, &str); 17] = [
         (
             "ALTER TABLE unwritten_audit DROP COLUMN counted",
             "0009_audit_cutover.sql",
@@ -284,6 +284,12 @@ mod tests {
             "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
                  UPDATE broker_identity SET version = 15",
             "0025_left_calls.sql",
+            "Upgrading from 0.44.0",
+        ),
+        (
+            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+                 UPDATE broker_identity SET version = 16",
+            "0026_launch_asks.sql",
             "Upgrading from 0.44.0",
         ),
     ];

@@ -138,7 +138,9 @@ WCAG AA contrast in both modes.
 - **Trusted app**: a request to trust an app asks "Trust desk-app as an approval screen?". The same
   note comes right under the question, before the agent's reason, on Pending too: its heading says
   what is asked ("Makes this app an approval screen"), which stays true once the request is denied or over,
-  and its line says what the role allows and what it does not. The app's name and the whole fingerprint of its key follow, and
+  and its line says what the role allows and what it does not. A second paragraph says what both roles allow together, only
+  when the app has the other one already. On a screen up to 700 px tall the note is then smaller and closer together, so that
+  the buttons stay in view as they do for one role. The app's name and the whole fingerprint of its key follow, and
   whether warden knows the app. The key and that line are what the owner checks, so like a warning they are
   never out of sight while Approve is not. The duration row reads **Trusted for**. There is one button to approve,
   **Approve**, and the reason that no rule can. The receipt keeps the key, drops the line on what warden

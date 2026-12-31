@@ -12,6 +12,8 @@
 //! - [`AppChecks`]: the checks of trusted apps under way. One more is a 429.
 //! - [`AppCommands`]: the commands over SSH that run for trusted apps. One more is
 //!   a 429.
+//! - [`AskStreams`]: the streams of asks that approval screens read. One more is
+//!   a 429.
 //!
 //! The listeners' connection caps are in [`crate::serve`].
 
@@ -26,8 +28,9 @@ mod app_lookups;
 mod of_apps;
 
 pub use self::of_apps::{
-    AppBodies, AppBody, AppCheck, AppChecks, AppCommand, AppCommands, CHECKS_PER_APP, COMMANDS,
-    COMMANDS_PER_APP, LaunchWait, LaunchWaits, MAX_WAITS_PER_LAUNCH,
+    AppBodies, AppBody, AppCheck, AppChecks, AppCommand, AppCommands, AskStream, AskStreams,
+    CHECKS_PER_APP, COMMANDS, COMMANDS_PER_APP, LaunchWait, LaunchWaits, MAX_WAITS_PER_LAUNCH,
+    STREAMS_PER_APP,
 };
 
 pub use self::app_lookups::{
@@ -124,6 +127,12 @@ impl<K: Eq + Hash + Clone> Counts<K> {
             holder: holder.clone(),
             amount,
         })
+    }
+
+    /// Whether `holder` has taken anything.
+    fn holds(&self, holder: &K) -> bool {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.contains_key(holder)
     }
 }
 

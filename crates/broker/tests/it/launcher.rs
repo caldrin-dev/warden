@@ -8,6 +8,7 @@ use warden_broker::testkit::{TestBroker, TrustedAppKey, hold_write_lock};
 use warden_broker_proto::{AppRole, Window};
 
 mod asking;
+mod asks;
 mod devices;
 mod endings;
 mod enrolment;
@@ -21,6 +22,7 @@ mod left_pages;
 mod lookups;
 mod never_ask;
 mod push;
+mod ringing;
 mod rules;
 mod services;
 mod signing;

@@ -46,6 +46,8 @@ specified. Interfaces with a reference of their own are linked, not repeated.
 | `POST /v1/approver/challenges` on the agent API | Trusted apps with the role `approval_screen`: the challenge that an approver device they enrolled signs over, for what the owner chose | [Getting a challenge](approver-devices.md#getting-a-challenge) |
 | `POST /v1/approver/decisions` on the agent API | Trusted apps with the role `approval_screen`: they carry the decision that an approver device signed, and get the signed outcome | [Sending a decision](approver-devices.md#sending-a-decision) |
 | `POST /v1/approver/requests/{id}/deny` on the agent API | Trusted apps with the role `approval_screen`: deny a waiting request | [Denying](approver-devices.md#denying) |
+| `GET /v1/approver/asks` on the agent API | Trusted apps with the role `approval_screen`: a stream (`text/event-stream`) of the calls of the app's own launches that wait for the owner, each with its signed statement, and of how each ended. 429 beyond 2 streams of the app | [The stream of asks](approver-devices.md#the-stream-of-asks) |
+| `POST /v1/approver/asks/{request}/ack` on the agent API | Trusted apps with the role `approval_screen`: that they have an event of that stream. Decides nothing. 404 for a request that is not of the app's own launches | [Acknowledging](approver-devices.md#acknowledging) |
 | SSH relay (SSH, through a Serve TCP forward) | Agents | [Below](#ssh-relay), and [using a relay grant](agent-protocol.md#relay-grants-kindrelay) |
 | Approval UI (HTTPS, through Serve) | The owner's browser | [Below](#approval-ui) |
 | `warden-server` commands | The operator | [Server commands](configuration.md#server-commands) |

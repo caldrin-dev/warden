@@ -6,7 +6,8 @@ the broker sign, and the rules for accepting them, for whoever writes the approv
 
 An approver device is [enrolled](#enrolling) once. Then, for each request, it shows [the
 statement](#getting-a-statement), signs over [a challenge](#getting-a-challenge) for what the owner chose,
-and verifies [the outcome](#sending-a-decision). A trusted app carries all of it and can approve nothing
+and verifies [the outcome](#sending-a-decision). An app that also starts the agents [is sent
+each statement](#the-stream-of-asks) as its launches ask. A trusted app carries all of it and can approve nothing
 itself. It can only [deny](#denying).
 
 An approver device is not a [trusted device](trusted-devices.md), which is a machine that
@@ -314,6 +315,116 @@ These are `{"error","code"}`. Any other refusal has only `error`, [as for an enr
 `503` without a `code` while the broker cannot read its policy, which includes a target that was removed from it, or
 the GitHub App that would make a launcher's call, or while GitHub does not answer. The request still waits then. A
 call whose bytes the broker no longer holds is a `400`.
+
+## The stream of asks
+
+`GET /v1/approver/asks`, a call that [the app signs](trusted-apps.md#calling-warden), needs the role `approval_screen`, and
+is useful only to an app that is also a [launcher](launchers.md): another gets a stream without events. It answers with a stream of server-sent events (`text/event-stream`) about
+each call of its **own launches** that has to wait for the owner. A call that [a rule approves](launchers.md#always-approving-a-kind-of-call)
+is not among them, and neither is a request of an agent, a call through `warden launch` or a call of another app.
+
+First come all calls that are open now, then what changes:
+
+```text
+event: waiting
+data: {"request":"…","launch":{"session":"…","generation":"…","project":"…","provider":"claude"},"expires_at":1800000600,"left":false,"display":"warden-display-v1\n…","statement":"warden-device-display-v1\n…","signature":"<base64>"}
+
+event: ended
+data: {"request":"…","status":"approved","by":"owner","rule":"…","scope":"session"}
+```
+
+- **`waiting`**: the stream tells of this call for the first time. `launch` says which launch asked, and its `provider`
+  is the tool that runs the session, as the launcher registered it. `expires_at` is in Unix seconds, and `left` says whether [the command stopped waiting](launchers.md#when-the-command-stops-waiting). `display`,
+  `statement` and `signature` are what [getting a statement](#getting-a-statement) gives, so the approver device can go on
+  with [a challenge](#getting-a-challenge). In their place there is `needs_passkey` if only the passkey can approve the call.
+- **`changed`**: the same fields, with what they are now. The text differs once the command stopped waiting, or once the
+  rules that can be saved are others. A statement from before is refused where its text differs.
+- **`ended`**: how the call ended. It can come for a `request` that the stream never sent as `waiting`: the call ended
+  before the app connected, or it could not be shown. `scope` comes only with `approved` and `revoked`, and `rule` only if
+  a rule was saved too. `status` is one of these:
+
+| `status` | Meaning |
+|---|---|
+| `approved` | The owner approved it. `scope` is `once`, or how far the rule reaches that was saved with the approval: `session`, `repository`, `project`, or `all_sessions`, which only the passkey page can save. `rule` is the ID of that rule. |
+| `denied` | The owner denied it, on a page of warden or in an app. |
+| `expired` | Nobody answered in time. |
+| `cancelled` | The launcher withdrew it, or its launch, the app or the broker stopped. |
+| `revoked` | It was approved, and the approval was taken back before the call was sent, as warden stored it. `rule` and `scope` are as for `approved`. It does not come if the `ended` with `approved` was already acknowledged. |
+| `error` | Warden could not notify the owner, and gave the call up. `by` is `not notified`. |
+
+`by` says what ended the call, in warden's words for people. Do not decide anything by it. The signed proof of a decision is
+[the outcome](#sending-a-decision), not this event, which is not signed. Neither is `needs_passkey`, which has one of these
+words:
+
+| `needs_passkey` | Why |
+|---|---|
+| `not_shown` | The call has a part that the device cannot show |
+| `too_long` | Its text is over 16 KiB |
+| `release`, `release_rule`, `trusted_app`, `sensitive_github`, `stopped_rule` | For requests of agents, which this stream does not have |
+
+**`revoked` comes only once warden has stored that the approval was taken back.** A
+revocation, a removal, the launcher's cancel and the close of a launch are stored as they happen. A lease that ran out or a role
+whose time is over is stored by a sweep, which runs every 15 seconds, so that **History** says it earlier than the stream. An
+end that warden could not store, such as the close of a launch while its clock could not be used, never comes: the stream then
+still says `approved`. So it does of a call that was sent, of one that warden refused to send right before, and of an approval
+whose time ran out unused. So `approved` does not say that the call can still be sent.
+
+**Every event can come again, and there is no history.** What is open is all that the broker keeps, so a new
+connection starts with every call that waits, as `waiting`, and every `ended` that was not [acknowledged](#acknowledging).
+Changes in between are not told one by one: only how the call stands now. Key everything by `request`, and let a later
+event replace an earlier one. The order of events about different calls means nothing. An `ended` that nobody
+acknowledges is dropped 7 days after the end.
+
+**Acknowledge every `ended`.** The stream has every call that waits, but only the 256 newest calls whose `ended` was not
+acknowledged. An older end comes once enough of those are acknowledged, if that is within its 7 days.
+
+A new call, a command that stopped waiting and an end can take about a second to arrive, and a taken back approval or other
+rules up to 15 seconds. A comment, a line that starts with `:`, comes every 15 seconds. If none comes for a minute,
+connect again. The stream also ends when the app loses the role, when the broker stops, when its
+clock cannot be used, and when it cannot read its database. After the loss of the role that takes at most 15 seconds if you
+read the stream. One that nobody reads stays open and keeps its place until its connection ends, but is sent nothing more. An app has at most 2 streams at once: a third is refused with `429` and the code `busy`.
+Close a stream that you do not read: one whose connection broke unnoticed keeps its place until the broker's system gives
+the connection up. If `busy` stays while the app has no stream open, someone else may have its key. Without a [receipt
+key](#the-receipt-key) the answer is `503` with the code `unavailable`.
+
+A statement in the stream can be one that the owner cannot approve any more, such as after a change of the policy: the
+broker looks at that when the device asks for the challenge, and again at the decision.
+
+### Who notifies the owner
+
+While a stream of the app is open, warden does not [notify](notifications.md) the owner of a new call of the app's
+launches at once. It gives the app 10 seconds to [acknowledge](#acknowledging) it with `waiting`, and notifies the owner
+of each call that nobody acknowledged, also of one that the stream could not show and so never sent. warden looks for
+those every 15 seconds, so such a notification can come up to 25 seconds after the call. Without an open stream, without
+the role, or if the call can wait for less than 60 seconds, warden notifies the owner right away, as for any request. A
+call is notified of once at most, and one that is over by then not at all.
+
+So **acknowledge a call only once you have put it where the owner will see it.** After the acknowledgement warden does
+not notify the owner of that call, and its audit log has `ask_acknowledged` with the request and the name of the app in
+the place of `notified`. The call is on **Pending** all the same, and waits as long as any other. Warden does not check
+whether the stream sent the call before it was acknowledged, or what the app did with it.
+
+An acknowledgement counts only while the app has the role. Once the role is over or removed, warden also notifies the owner
+of the calls that were acknowledged and still wait. While warden's clock cannot be used, it cannot tell who has the role
+and ends each stream, so it notifies the owner of every call that waits.
+
+### Acknowledging
+
+`POST /v1/approver/asks/{request}/ack`, also signed by the app, says that it has an event:
+
+```json
+{"event":"waiting"}
+```
+
+`event` is `waiting`, also for a `changed`, or `ended`. The answer is `204`, the same when it is repeated. **It approves,
+denies and prolongs nothing.** An acknowledged `ended` does not come again, so send that once the app has stored the
+end. `waiting` after the end is answered with `204` too, and changes nothing. A `waiting` that comes after warden has
+notified the owner is stored, and does not take the notification back.
+
+| `code` | Status | Meaning |
+|---|---|---|
+| `not_found` | 404 | No launch of this app has such a call |
+| `waiting` | 409 | `ended` for a call that still waits. Nothing was stored, so its end will come |
 
 ## Getting a challenge
 

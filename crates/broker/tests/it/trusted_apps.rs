@@ -20,6 +20,7 @@ use warden_broker_proto::{
     Access, AgentName, AppRole, CreateRequest, ENROLMENT_NAMESPACE, Id, RequestStatus, Window,
 };
 
+mod both_roles;
 mod removal;
 
 const AGENT: &str = "build-agent";

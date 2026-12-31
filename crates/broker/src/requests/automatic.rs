@@ -116,7 +116,7 @@ pub use release_permission::ReleasePermissionTerms;
 pub(super) use release_permission::release_permission_slot;
 
 pub(crate) use listed::{RuleList, UnreadableRule};
-pub(crate) use on_offer::OnOffer;
+pub(crate) use on_offer::{OnOffer, reach_of};
 pub(crate) use releases::ReleasesScope;
 pub(super) use releases::approved_count;
 use releases::left_of;

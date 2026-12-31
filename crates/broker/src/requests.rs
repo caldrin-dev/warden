@@ -172,6 +172,7 @@ mod expiry;
 mod grants;
 pub(crate) mod history;
 mod insert;
+mod ringing;
 mod set_decision;
 
 pub use self::expiry::sweep_loop;
@@ -408,6 +409,8 @@ pub struct Requests {
     pub(crate) device_tokens: Arc<device_tokens::Cache>,
     /// The calls through `warden launch`, by the request for each.
     pub(crate) reviews: Arc<crate::api::launch::Reviews>,
+    /// The streams of asks that approval screens have open.
+    ask_streams: Arc<crate::load::AskStreams>,
     /// What warden can give a call to each tailnet, which the sweep reads.
     ceilings: Arc<crate::tailscale::Ceilings>,
     /// Failed rule checks for permissions without a GitHub refusal record.
@@ -572,6 +575,7 @@ impl Requests {
             token_calls: Arc::new(github_token::token_calls()),
             device_tokens: Arc::default(),
             reviews: Arc::default(),
+            ask_streams: Arc::default(),
             ceilings: Arc::default(),
             automatic_refusals,
             signing_refusals,
