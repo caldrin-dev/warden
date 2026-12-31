@@ -42,8 +42,9 @@ steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgradi
 ### Fixed
 
 - An agent that asks for several permissions at once, one of them the next releases of a repository, is told `allowed`
-  when your rule allows them already, also while another request for that repository waits. Such an answer no longer
-  uses up [the agent's limits](https://github.com/caldrin-dev/warden/blob/main/docs/configuration.md#request-limits).
+  when your rule allows them already, also while another request for that repository waits. If nothing else had to be
+  looked up, asking no longer uses up
+  [the agent's limits](https://github.com/caldrin-dev/warden/blob/main/docs/configuration.md#request-limits).
 - An open approval page for the next releases of a repository no longer shows the number that was asked for beside
   "Approved" when you approved another number elsewhere.
 
