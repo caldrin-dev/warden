@@ -8,8 +8,11 @@
 //! keeps it whatever comes of it. Storing the request puts its row in `requests`
 //! in the place's stead, so it counts once; one refused by the policy, or that finds
 //! the backend down, leaves the place behind. Cancelling and asking again therefore
-//! gains nothing. Counts are per agent: an agent can only ever use up its own
-//! allowance.
+//! gains nothing. Only two reads give it back once they succeeded
+//! ([`Requests::give_place_up`]): of the tailnet that a launch goes to, which is known from then
+//! on, and of the release policy, to compare it with a rule that allows the next releases by what
+//! is stored of it, if nothing else of the set had to be looked up. Counts are per agent: an agent
+//! can only ever use up its own allowance.
 //!
 //! A mint is a GitHub token call that checks an automatic approval by itself, with no
 //! request made. Mints have an allowance of their own, of the same size, so that those

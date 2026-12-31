@@ -1553,12 +1553,19 @@ requests were made, `200` if none was, with a result for each need in order:
   that waited already: compare its `fingerprint` with your own before you wait for it.
   A release can have a `rule_note`, as in the answer of `POST /v1/requests`.
 - `allowed`: as the check answers, and for a `release_permission` only while the release policy is still as
-  the owner saw it. No request was made. A `release_permission` differs from the check in two ways: while a
-  request for the same repository waits, it answers `waiting` with that request, whatever a rule allows
-  already; and it takes a place in the agent's limits even when the answer is `allowed`.
+  the owner saw it, also while a request for the same repository waits. No request was made.
 - `approved`: a rule approved its request. `GET /v1/requests/{id}` has the grant.
 - `impossible`: no approval gives it, for the `reason` stated. The others are
   requested all the same.
+
+The broker answers from its database for what a live grant or a rule allows and for what is requested already, an
+API need only in the same words. If that answers all needs, the call takes no place in the agent's limits. A
+`release_permission` that a rule allows by what is stored of it is the exception, also while a request for the same
+repository waits: the broker first compares the rule with the release policy, in the secret backend. That needs a free place, so at the limits all of
+the call gets a `429`, and a `503` if the backend cannot be read. After a `503` the place stays taken. Otherwise it is
+given back at once, whether the answer is `allowed` or `waiting` for a request that waited already, unless another need
+had to be looked up in the policy.
+Then it counts, even if that need turns out to wait already.
 
 `set` is absent if no request was made for the owner. `POST
 /v1/requests/{set}/cancel` withdraws all of the set that is pending. A wait for one

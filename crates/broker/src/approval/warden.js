@@ -298,7 +298,7 @@
       approval.querySelector('.receipt-row')?.remove();
       approval.querySelector('.app-standing')?.remove();
       approval.querySelector('.call-length')?.remove();
-      // The first line keeps the number: the one approved, or else the one asked for.
+      // The first line keeps the number: the one approved here, or else the one asked for.
       if (releases && !approved) {
         releases.value = releases.defaultValue;
         sayReleases();
@@ -313,6 +313,8 @@
       const panel = approval.lastElementChild;
       const focused = panel.contains(document.activeElement);
       close(ended.title, false);
+      // Another page may have approved another number, which this one does not know.
+      if (releases) approval.querySelector('.release-words').textContent = 'The next releases';
       document.title = document.title.replace('Approve access', 'Request ended');
       for (const gone of panel.querySelectorAll('.caller-left, .btns, .duration, #grant-window, #set-up-rule, #no-rule')) {
         gone.remove();

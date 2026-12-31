@@ -17,6 +17,17 @@ All notable changes to this project are recorded here. The format follows
   enabled, with `POST /v1/launch/rules/{id}/pause` and `/remove`. This only ends access, and the audit log names the
   app. Only you remove a rule that is paused or needs review.
 
+### Fixed
+
+- An agent that asks for several permissions at once, one of them the next releases of a repository, is told `allowed`
+  when your rule allows them already, also while another request for that repository waits. If nothing else had to be
+  looked up, asking no longer uses up
+  [the agent's limits](https://github.com/caldrin-dev/warden/blob/main/docs/configuration.md#request-limits).
+  Because the broker now compares your rule with the release policy first, such a call gets a `429` at the agent's
+  limits and a `503` if the secret backend cannot be read, where it was answered `waiting` before.
+- An open approval page for the next releases of a repository no longer shows the number that was asked for beside
+  "Approved" when you approved another number elsewhere.
+
 ## [0.45.0] - 2026-12-31
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply the migrations 0025 and 0026, then start

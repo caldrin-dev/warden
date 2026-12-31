@@ -2,8 +2,8 @@
 
 Run scripts/playwright-run.sh scripts/check-release-count.py <rendered pages>, with the directory
 that scripts/screenshot-pages.sh wrote (<out-dir>/warden-pages). The first line of the request must
-always say the number that Approve sends, and the field must go once nothing is left to decide. The
-server and the passkey are mocked: no broker is involved.
+always say the number that Approve sends, and no number once the request ended elsewhere. The field
+must go once nothing is left to decide. The server and the passkey are mocked: no broker is involved.
 """
 import sys
 from pathlib import Path
@@ -85,10 +85,12 @@ def denied(page, broker):
 
 
 def ended_elsewhere(page, broker):
+    """Another page may have approved another number, so this one says none."""
     page.locator(FIELD).fill("")
     request = page.locator("#approval").get_attribute("data-request")
-    broker.ended = [{"id": request, "title": "Request expired", "text": "Nobody answered."}]
-    closed(page, "The next 2 releases")
+    broker.ended = [{"id": request, "title": "Approved", "text": "It was approved."}]
+    closed(page, "The next releases")
+    expect(page.locator(".receipt-status")).to_have_text("Approved")
 
 
 def main(root):

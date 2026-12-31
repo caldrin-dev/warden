@@ -143,13 +143,21 @@ impl Requests {
         let mut set = None;
         if answers.iter().any(Option::is_none) {
             let place = self.take_place(agent).await?;
-            // The place counts for all of them until those that wait are stored.
-            let missing = self
-                .missing(agent, requests, &mut answers, key, place.shared())
+            let once = self.reading_once();
+            once.answer_held_releases(agent, &requests, &mut answers, key)
                 .await?;
-            set = self
-                .store_missing(agent, missing, &mut answers, place, accepts_partial)
-                .await?;
+            if answers.iter().all(Option::is_some) {
+                self.give_place_up(agent, place).await?;
+            } else {
+                // The policy is read for the others, so the place counts from here on, also if
+                // they turn out to wait already. Storing a set puts its rows in its stead.
+                let missing = self
+                    .missing(&once, agent, requests, &mut answers, key, place.shared())
+                    .await?;
+                set = self
+                    .store_missing(agent, missing, &mut answers, place, accepts_partial)
+                    .await?;
+            }
         }
         let results = answers
             .into_iter()
@@ -160,7 +168,7 @@ impl Requests {
 
     /// The answer for `need` if it is allowed for all of the asked time or requested already,
     /// from the database. That a rule allows the next releases of a repository is left to
-    /// [`Self::missing`].
+    /// [`Self::answer_held_releases`].
     ///
     /// # Errors
     /// As [`Self::repeated`].
@@ -172,9 +180,13 @@ impl Requests {
         grants: &Grants,
     ) -> Result<Option<Requested>, RequestError> {
         match Box::pin(self.check_need(agent, key, need, grants)).await {
-            // `missing` compares the rule with the release policy, which is not in the database.
+            // `answer_held_releases` compares the rule with the release policy, which is not in
+            // the database.
             Ok(Answer::Allowed { .. })
-                if matches!(need.access, Access::ReleasePermission { .. }) => {}
+                if matches!(need.access, Access::ReleasePermission { .. }) =>
+            {
+                return Ok(None);
+            }
             Ok(Answer::Allowed { until }) => return Ok(Some(Requested::Allowed { until })),
             // The checks of a real request say what becomes of it.
             Ok(Answer::Pending { .. } | Answer::NeedsApproval | Answer::Impossible { .. })
@@ -186,10 +198,43 @@ impl Requests {
         Ok(repeated.map(answer))
     }
 
-    /// Check each of `requests` that has no answer yet, and answer those that need no owner.
-    /// Returns the others.
+    /// Answer each of `requests` for the next releases of a repository that has no answer yet and
+    /// that a rule allows under the release policy as it is now, or else that waits already. The
+    /// release policy is read only for one that a rule allows by what is stored of it.
+    ///
+    /// # Errors
+    /// As [`Self::release_permission_held`] and [`Self::repeated`], but for a refusal: the checks
+    /// of [`Self::missing`] say why it can never be given.
+    async fn answer_held_releases(
+        &self,
+        agent: &AgentName,
+        requests: &[CreateRequest],
+        answers: &mut [Option<Requested>],
+        key: &str,
+    ) -> Result<(), RequestError> {
+        for (request, answered) in requests.iter().zip(answers) {
+            if answered.is_some() || !matches!(request.access, Access::ReleasePermission { .. }) {
+                continue;
+            }
+            *answered = match self.release_permission_held(agent, key, request).await {
+                Ok(Answer::Allowed { until }) => Some(Requested::Allowed { until }),
+                // `known` left out the request that waits if a rule seemed to allow this.
+                Ok(Answer::Pending { .. } | Answer::NeedsApproval | Answer::Impossible { .. })
+                | Err(RequestError::Rejected(_)) => self
+                    .repeated(agent, &request.access, Some(key))
+                    .await?
+                    .map(answer),
+                Err(error) => return Err(error),
+            };
+        }
+        Ok(())
+    }
+
+    /// Check each of `requests` that has no answer yet against the policy that `once` reads, and
+    /// answer those that need no owner. Returns the others.
     async fn missing(
         &self,
+        once: &Self,
         agent: &AgentName,
         requests: Vec<CreateRequest>,
         answers: &mut [Option<Requested>],
@@ -197,20 +242,9 @@ impl Requests {
         place: Place,
     ) -> Result<Vec<Missing>, RequestError> {
         let mut missing = Vec::new();
-        let once = self.reading_once();
         for (need, request) in requests.into_iter().enumerate() {
             if answers[need].is_some() {
                 continue;
-            }
-            match once.release_permission_held(agent, key, &request).await {
-                Ok(Answer::Allowed { until }) => {
-                    answers[need] = Some(Requested::Allowed { until });
-                    continue;
-                }
-                // The checks below say why, if it can never be given.
-                Ok(Answer::Pending { .. } | Answer::NeedsApproval | Answer::Impossible { .. })
-                | Err(RequestError::Rejected(_)) => {}
-                Err(error) => return Err(error),
             }
             match once.check_against_policy(agent, &request, place).await {
                 Ok(checked) => missing.push(Missing {
