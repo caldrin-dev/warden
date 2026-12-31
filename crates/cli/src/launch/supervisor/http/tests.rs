@@ -4,9 +4,11 @@ use hyper::{
     StatusCode,
     header::{HeaderMap, HeaderName, HeaderValue},
 };
+use tokio::io::AsyncWriteExt as _;
 use warden_broker_proto::launch::Reply;
 
-use super::{Gone, Refused, Rules, denial, kept, response};
+use super::{Gone, Refused, Rules, denial, kept, preview, response};
+use crate::launch::tls;
 
 const NOMAD: Option<&str> = None;
 const TAILNET: Option<&str> = Some("example.ts.net");
@@ -17,6 +19,25 @@ fn sent(tailnet: Option<&str>, name: &str, value: &str) -> anyhow::Result<Vec<(S
     let name: HeaderName = name.parse().unwrap();
     headers.insert(name, HeaderValue::from_str(value).unwrap());
     kept(&headers, false, Rules::of(tailnet))
+}
+
+/// The broker is told the host of the tunnel, which is also the only one that a call in it may name.
+#[tokio::test]
+async fn a_call_to_aws_keeps_its_host() {
+    const NAME: &str = "iam.amazonaws.com";
+    let endpoint = tls::tests::aws();
+    for (host, is_kept) in [(NAME, true), ("ec2.eu-west-1.amazonaws.com", false)] {
+        let (channel, client) = tls::tests::tunnel(&endpoint, "iam.amazonaws.com:443", NAME).await;
+        let call = format!("GET /?Action=ListUsers HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        let mut client = client.unwrap();
+        client.write_all(call.as_bytes()).await.unwrap();
+        let captured = preview(channel.unwrap()).await;
+        assert_eq!(captured.is_ok(), is_kept, "{host}");
+        if let Ok(request) = captured {
+            assert_eq!(request.host.as_deref(), Some(NAME));
+            assert_eq!(request.path_and_query, "/?Action=ListUsers");
+        }
+    }
 }
 
 /// Whatever the tool has for a credential, also a real one.

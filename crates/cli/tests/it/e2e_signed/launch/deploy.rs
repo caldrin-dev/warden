@@ -70,6 +70,7 @@ impl Broker {
             operation::Request {
                 transport: operation::Transport::Http,
                 method: &request.method.parse().unwrap(),
+                host: None,
                 path_and_query: &request.path_and_query.parse().unwrap(),
                 headers: &pairs,
                 body: &STANDARD.decode(&request.body_b64).unwrap(),

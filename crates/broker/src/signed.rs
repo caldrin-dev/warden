@@ -621,6 +621,7 @@ pub mod fuzzing {
         let request = Request {
             transport: Transport::Http,
             method: &method.parse().ok()?,
+            host: None,
             path_and_query: &target.parse().ok()?,
             headers: &[],
             body: body.get(1..)?,

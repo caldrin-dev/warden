@@ -949,6 +949,13 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   before catalog lookup. Cancellation and failed delivery leave the rate charge intact. One that
   a rule approves counts against the [daily limit of that
   rule](configuration.md#calls-that-a-rule-approves) instead.
+  A launch whose registration returned the origin `https://amazonaws.com` calls many hosts, so
+  its `request` must also have `host`: the host that the tool called, under `amazonaws.com`,
+  lower-case and without a port, which the [request hash](proxy-operation.md#request-and-operation-hashes) covers. The answer is `400`,
+  and nothing is stored, when such a call has no valid `host`, or when a call of any other launch
+  has one, in `deploy` too. Leave the field out there. This version sends no call to AWS yet, and
+  answers one with `403`. A broker whose [`/v1/info`](#get-v1info) has no `launch_hosts` refuses every
+  call with a `host`: upgrade it.
   Omit `accept-encoding`, `sec-websocket-*`
   and [reserved headers](proxy-operation.md#request-and-operation-hashes).
   All base64 uses standard padding. The result contains `operation_b64`
@@ -1059,7 +1066,7 @@ Not signed. `200` with the plain-text body `ok`.
 Not signed (the tailnet policy still decides who can reach it). `200`:
 
 ```json
-{"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a","github_token_max_window":"30d","scoped_github_tokens":true,"github_token_permissions":true,"launch_protocol":3,"trusted_apps":true}
+{"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a","github_token_max_window":"30d","scoped_github_tokens":true,"github_token_permissions":true,"launch_protocol":3,"trusted_apps":true,"launch_hosts":["amazonaws.com"]}
 ```
 
 `protocols` lists the signing protocols the broker accepts; `audience` is
@@ -1072,7 +1079,8 @@ leaves it out or says `false`). `github_token_permissions` is `true` when a requ
 `false` refuses bodies that hold them, and a client must not send them. `launch_protocol` is the
 latest `protocol` that a [launch](#trusted-launcher-registration) can register with; a broker that leaves
 it out knows only launches without the field. `trusted_apps` is `true` when an agent can ask the owner to
-[trust an app](trusted-apps.md); a broker that leaves it out refuses such a request. Brokers older than
+[trust an app](trusted-apps.md); a broker that leaves it out refuses such a request. `launch_hosts` lists the domains under
+which a call of a [launch](#trusted-launcher-registration) can name its `host`; a broker that leaves it out refuses a call that does. Brokers older than
 GitHub tokens leave `github_token_max_window` out; ignore any field you do not know.
 
 ### `POST /v1/requests`
@@ -1582,12 +1590,19 @@ requests were made, `200` if none was, with a result for each need in order:
   that waited already: compare its `fingerprint` with your own before you wait for it.
   A release can have a `rule_note`, as in the answer of `POST /v1/requests`.
 - `allowed`: as the check answers, and for a `release_permission` only while the release policy is still as
-  the owner saw it. No request was made. A `release_permission` differs from the check in two ways: while a
-  request for the same repository waits, it answers `waiting` with that request, whatever a rule allows
-  already; and it takes a place in the agent's limits even when the answer is `allowed`.
+  the owner saw it, also while a request for the same repository waits. No request was made.
 - `approved`: a rule approved its request. `GET /v1/requests/{id}` has the grant.
 - `impossible`: no approval gives it, for the `reason` stated. The others are
   requested all the same.
+
+The broker answers from its database for what a live grant or a rule allows and for what is requested already, an
+API need only in the same words. If that answers all needs, the call takes no place in the agent's limits. A
+`release_permission` that a rule allows by what is stored of it is the exception, also while a request for the same
+repository waits: the broker first compares the rule with the release policy, in the secret backend. That needs a free place, so at the limits all of
+the call gets a `429`, and a `503` if the backend cannot be read. After a `503` the place stays taken. Otherwise it is
+given back at once, whether the answer is `allowed` or `waiting` for a request that waited already, unless another need
+had to be looked up in the policy.
+Then it counts, even if that need turns out to wait already.
 
 `set` is absent if no request was made for the owner. `POST
 /v1/requests/{set}/cancel` withdraws all of the set that is pending. A wait for one

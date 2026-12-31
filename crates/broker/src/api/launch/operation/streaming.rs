@@ -3,7 +3,7 @@
 //! authenticated, and the nonce of a signed request consumed, before switching
 //! protocols.
 use super::{
-    AppState, Bytes, Caller, Digest, Execute, Failure, Request, Transport, consume, denied, nomad,
+    AppState, Caller, Digest, Execute, Failure, Request, Transport, consume, denied, nomad,
     release, unavailable,
 };
 use crate::{
@@ -121,7 +121,7 @@ async fn run(
         .reviews
         .authenticated(caller, &operation_b64)
         .ok()?;
-    let bytes = Bytes::decode(&request).ok()?;
+    let bytes = review.launch.decode(&request, false).ok()?;
     let mut headers = Vec::new();
     let request = bytes.request(&mut headers);
     // Keep the same spend and deadline across heartbeats. No application

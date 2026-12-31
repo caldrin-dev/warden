@@ -15,6 +15,7 @@ fn request() -> Request<'static> {
     Request {
         transport: Transport::Http,
         method: &POST,
+        host: None,
         path_and_query: &PATH,
         headers: &HEADERS,
         body: b"{}",
@@ -23,6 +24,83 @@ fn request() -> Request<'static> {
 
 fn approved() -> Operation {
     Operation::parse(VECTOR.trim_end().as_bytes(), NOW).unwrap()
+}
+
+/// The digests are those of the version before requests had a host.
+#[test]
+fn a_request_without_a_host_hashes_as_before() {
+    let exec = Request {
+        transport: Transport::WebSocket,
+        method: &Method::GET,
+        path_and_query: &PathAndQuery::from_static("/v1/client/allocation/a/exec?task=web"),
+        headers: &[],
+        body: b"",
+        ..request()
+    };
+    for (request, digest) in [
+        (
+            request(),
+            "07eea9ee6b7b47bb27878cd918511e8dd771bbdcd9f0c8739811529406b1e598",
+        ),
+        (
+            exec,
+            "208c7bda32e41fa248a7cf48bb494cabd4994250753824bbf169499687464938",
+        ),
+    ] {
+        assert_eq!(request.digest().unwrap().as_str(), digest);
+    }
+}
+
+#[test]
+fn the_host_is_bound() {
+    let to = |host| {
+        Request {
+            host: Some(host),
+            ..request()
+        }
+        .digest()
+    };
+    // Computed apart from this code, as docs/proxy-operation.md describes it.
+    assert_eq!(
+        to("ec2.eu-west-1.amazonaws.com").unwrap().as_str(),
+        "734922507e9f92d6737c15c242af3ef4de3e9639bcba92e51b339ae4b29b7bb4"
+    );
+    // 253 bytes, of labels of at most 63.
+    let label = "a".repeat(63);
+    let longest = format!("{label}.{label}.{label}.{}", "a".repeat(61));
+    let widest = format!("{label}.amazonaws.com");
+    let hosts = [
+        "ec2.eu-west-1.amazonaws.com",
+        "iam.amazonaws.com",
+        &longest,
+        &widest,
+    ];
+    let mut digests = std::collections::HashSet::from([request().digest().unwrap().to_string()]);
+    for host in hosts {
+        assert!(digests.insert(to(host).unwrap().to_string()), "{host}");
+    }
+    for host in [
+        "",
+        "EC2.amazonaws.com",
+        "ec2.amazonaws.com:443",
+        "ec2.amazonaws.com.",
+        ".amazonaws.com",
+        "ec2..amazonaws.com",
+        "-ec2.amazonaws.com",
+        "ec2.amazonaws.com-",
+        "ec2-.amazonaws.com",
+        "ec2_a.amazonaws.com",
+        "*.amazonaws.com",
+        "ec2.amazonaws.com/",
+        "user@ec2.amazonaws.com",
+        "ec2.amazonaws.com\n",
+        "\u{e9}c2.amazonaws.com",
+        "[::1]",
+        &format!("{longest}a"),
+        &format!("a{widest}"),
+    ] {
+        assert!(to(host).is_err(), "{host:?}");
+    }
 }
 
 #[test]

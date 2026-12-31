@@ -1,7 +1,7 @@
 //! Only the owner-approved plan can start a workflow. A successful response
 //! adds authority only for IDs read on the broker's authenticated connection.
 use super::{
-    Bytes, Digest, Failure, Method, Operation, Policy, Request, Review, Transport, answered,
+    Digest, Failure, Launch, Method, Operation, Policy, Request, Review, Transport, answered,
     denied, launch, nomad, unfit,
 };
 use crate::operation::Reply;
@@ -151,10 +151,11 @@ impl Workflow {
     pub(super) fn new(
         deploy: &launch::Deploy,
         plan: Request<'_>,
+        launch: &Launch,
         policy: &mut Policy,
         details: &mut Zeroizing<String>,
     ) -> Result<Self, Failure> {
-        let run_bytes = Bytes::decode(&deploy.run)?;
+        let run_bytes = launch.decode(&deploy.run, false)?;
         let mut headers = Vec::new();
         let run = run_bytes.request(&mut headers);
         let run_policy = nomad::classify(run).map_err(|_| denied())?;

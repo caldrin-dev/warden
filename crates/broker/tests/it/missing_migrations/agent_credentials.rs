@@ -1,4 +1,4 @@
-//! A database without 0027, which lets the launch of an agent have a credential.
+//! A database without 0028, which lets the launch of an agent have a credential.
 
 use sha2::{Digest as _, Sha256};
 use warden_broker_proto::Id;
@@ -12,16 +12,16 @@ use super::{
 const UNDO_AGENT_CREDENTIALS: &str = concat!(
     undo_agent_credentials!(),
     "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-     UPDATE broker_identity SET version = 17; \
+     UPDATE broker_identity SET version = 18; \
      ALTER TABLE broker_identity \
-         ADD CONSTRAINT broker_identity_version_check CHECK (version = 17)"
+         ADD CONSTRAINT broker_identity_version_check CHECK (version = 18)"
 );
 
 #[test]
-fn without_0027_a_change_that_gives_access_names_it_and_the_others_work() {
+fn without_0028_a_change_that_gives_access_names_it_and_the_others_work() {
     let server = Server::new(&[UNDO_AGENT_CREDENTIALS]);
     for args in GIVING {
-        server.names(args, "0027_agent_launch_credentials.sql");
+        server.names(args, "0028_agent_launch_credentials.sql");
     }
     server.succeeds(&["audit", "verify"]);
     server.succeeds(&["app", "list"]);
@@ -33,12 +33,12 @@ fn without_0027_a_change_that_gives_access_names_it_and_the_others_work() {
 }
 
 #[test]
-fn the_database_refuses_0027_where_it_does_not_belong() {
+fn the_database_refuses_0028_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
     Server::new(&[]).refuses(AGENT_CREDENTIALS, "already applied");
     for (undo, left) in [(UNDO_DEVICES, 7), (UNDO_CHILDREN, 6)] {
         let earlier = Server::new(&[undo]);
-        earlier.refuses(AGENT_CREDENTIALS, "lacks migration 0026");
+        earlier.refuses(AGENT_CREDENTIALS, "lacks migration 0027");
         assert_eq!(earlier.count(version), left);
     }
 
@@ -52,15 +52,15 @@ fn the_database_refuses_0027_where_it_does_not_belong() {
     for path in NOT_FIRST {
         server.refuses_after(path, AGENT_CREDENTIALS, "put the state schema");
     }
-    assert_eq!(server.count(version), 17);
+    assert_eq!(server.count(version), 18);
     let added = "SELECT count(*) FROM pg_attribute WHERE attname = 'key_fingerprint'
                  AND NOT attisdropped AND attrelid = 'proxy_launches'::regclass";
     assert_eq!(server.count(added), 0);
 }
 
-/// A database that 0027 is applied to and one made with it have the same.
+/// A database that 0028 is applied to and one made with it have the same.
 #[test]
-fn applying_0027_leaves_what_a_new_database_has() {
+fn applying_0028_leaves_what_a_new_database_has() {
     let new = Server::new(&[]).schema();
     let earlier = Server::new(&[UNDO_AGENT_CREDENTIALS]);
     assert_ne!(earlier.schema(), new);

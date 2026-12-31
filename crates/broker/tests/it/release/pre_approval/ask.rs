@@ -4,9 +4,9 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::PrivateKey;
 use warden_broker::policy::ReleaseSigningKey;
-use warden_broker::requests::RequestError;
-use warden_broker::testkit::TestBroker;
+use warden_broker::requests::{RequestError, RequestLimits};
 use warden_broker::testkit::upstream::Scripted;
+use warden_broker::testkit::{FakeBackend, TestBroker, TestResponse};
 use warden_broker_proto::permissions::Answer;
 use warden_broker_proto::release::NOT_CONFIGURED;
 use warden_broker_proto::{CreateRequest, PendingRequest, Window};
@@ -17,6 +17,8 @@ use crate::common::ahead::{PATH, answer, need, put_rules_in};
 use crate::common::automatic::{AGENT, Credential, create, submit};
 
 const REQUESTS: &str = "SELECT count(*) FROM requests";
+/// The places in the agent's limits that no stored request holds.
+const PLACES: &str = "SELECT count(*) FROM automatic_checks";
 
 /// What a check answers for the access and the time of `request`.
 async fn check(h: &Harness, key: &PrivateKey, request: &CreateRequest) -> Answer {
@@ -179,14 +181,115 @@ async fn what_a_rule_allows_already_is_not_asked_again() {
     assert_eq!(check(&h, &key, &ahead(1, 1)).await, allowed);
 }
 
+/// The next 2 releases, as one need of a set.
+fn next_releases() -> Value {
+    json!({"access": ahead(2, 7).access, "secs": 7 * DAY})
+}
+
+async fn post_set(h: &Harness, key: &PrivateKey, needs: &[Value]) -> TestResponse {
+    let body = json!({"goal": "Release this week", "needs": needs});
+    key.post(&h.broker, "/v1/permissions/request", &body).await
+}
+
 /// Ask for the next 2 releases as the one need of a set, and return the answer for it.
 async fn ask_in_set(h: &Harness, key: &PrivateKey) -> Value {
-    let needs = json!({"goal": "Release this week", "needs": [
-        {"access": ahead(2, 7).access, "secs": 7 * DAY},
-    ]});
-    let made = key.post(&h.broker, "/v1/permissions/request", &needs).await;
+    let made = post_set(h, key, &[next_releases()]).await;
     assert!(made.status.is_success(), "{}", made.body);
     made.json()["results"][0].clone()
+}
+
+/// A request for more than the rule allows waits, and what the rule does allow needs no owner.
+#[tokio::test]
+async fn a_set_goes_by_the_rule_before_a_request_that_waits() {
+    let (h, key) = ready().await;
+    let until = NOW + 7 * DAY;
+    pre_approve(&h, 2, until).await;
+    let waiting = create(&h.broker, &key, &ahead(3, 7)).await;
+    assert_eq!(waiting.created, Some(true));
+    let before = count(&h, REQUESTS).await;
+    let allowed = Answer::Allowed { until: Some(until) };
+    assert_eq!(check(&h, &key, &ahead(2, 7)).await, allowed);
+    let answer = ask_in_set(&h, &key).await;
+    assert_eq!(answer, json!({"result": "allowed", "until": until}));
+
+    // The rule allows nothing under another policy, so the answer is the request that waits.
+    let same = ReleaseSigningKey::for_tests(REPO, h.key.clone(), Some(MANIFEST), true);
+    let other = same.with_tagger_email("other@example.com");
+    h.broker.backend.replace_release_keys(other);
+    let answer = ask_in_set(&h, &key).await;
+    assert_eq!(answer["result"], "waiting", "{answer}");
+    assert_eq!(answer["id"], waiting.id.as_str(), "{answer}");
+    assert_eq!(answer["created"], false, "{answer}");
+    assert_eq!(count(&h, REQUESTS).await, before);
+    assert_eq!(count(&h, PLACES).await, 0);
+}
+
+#[tokio::test]
+async fn a_set_that_a_rule_allows_gives_its_place_back() {
+    let (h, key) = ready().await;
+    pre_approve(&h, 2, NOW + 7 * DAY).await;
+    // More often than an agent may ask for something new.
+    for _ in 0..=RequestLimits::default().max_new {
+        assert_eq!(ask_in_set(&h, &key).await["result"], "allowed");
+        assert_eq!(count(&h, PLACES).await, 0);
+    }
+    // What the policy refuses uses up the limits, as a request alone does.
+    h.broker.backend.set_release_app(None);
+    assert_eq!(ask_in_set(&h, &key).await["result"], "impossible");
+    assert_eq!(count(&h, PLACES).await, 1);
+}
+
+/// The rule cannot be compared with the release policy, so nothing says that it allows this.
+#[tokio::test]
+async fn an_outage_uses_up_the_limits_also_while_a_request_waits() {
+    let (h, key) = ready().await;
+    pre_approve(&h, 2, NOW + 7 * DAY).await;
+    create(&h.broker, &key, &ahead(3, 7)).await;
+    let made = count(&h, REQUESTS).await;
+    let max_new = i64::from(RequestLimits::default().max_new);
+    let down = Some("connect down");
+    h.broker.backend.set_release_app_outage(down);
+    for taken in 1..=max_new - made {
+        let refused = post_set(&h, &key, &[next_releases()]).await;
+        let status = refused.status;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{}", refused.body);
+        assert_eq!(count(&h, PLACES).await, taken);
+    }
+    h.broker.backend.set_release_app_outage(None);
+    let refused = post_set(&h, &key, &[next_releases()]).await;
+    let status = refused.status;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{}", refused.body);
+    assert_eq!(count(&h, REQUESTS).await, made);
+}
+
+/// The rule answers one of them, but only the policy tells that the other waits already.
+#[tokio::test]
+async fn a_set_keeps_its_place_if_one_of_it_needed_the_policy() {
+    let (h, key) = ready().await;
+    pre_approve(&h, 2, NOW + 7 * DAY).await;
+    let secret = FakeBackend::example_api_secret();
+    h.broker.backend.set_api_secret(secret, "not-a-real-secret");
+    let read = json!({"access": {"kind": "api", "secret": "github"}, "secs": 900});
+    let mut spelled_out = read.clone();
+    spelled_out["access"]["methods"] = json!(["GET"]);
+    let made = post_set(&h, &key, std::slice::from_ref(&read)).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+
+    for (read, places) in [(read, 0), (spelled_out, 1)] {
+        for needs in [[next_releases(), read.clone()], [read, next_releases()]] {
+            let before = count(&h, PLACES).await;
+            let answer = post_set(&h, &key, &needs).await.json();
+            let mut results: Vec<&str> = answer["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|result| result["result"].as_str().unwrap())
+                .collect();
+            results.sort_unstable();
+            assert_eq!(results, ["allowed", "waiting"], "{answer}");
+            assert_eq!(count(&h, PLACES).await, before + places, "{answer}");
+        }
+    }
 }
 
 /// The first release would stop the rule for review, and ask the owner at the last minute.

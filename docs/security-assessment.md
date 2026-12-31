@@ -6,7 +6,17 @@ other calls. It can be replayed while the launch lives, which a signature cannot
 the key makes those of every launch and of the whole agent API. The agent can still close such a launch by its key or
 device, which only ends access. Each call reads the policy, the enrolment and the key
 again, and what the owner decides does not change. The record of the credential, never the caller, says whether it is of an agent or
-an app. It needs migration 0027 with the broker stopped. No rating changes.
+an app. It needs migration 0028 with the broker stopped. No rating changes.
+
+**2026-12-31, asking for releases that a rule allows no longer uses up the agent's limits.** An agent that asks, among
+several permissions, for the next releases that a rule allows by what is stored of it gets the place in its limits back
+once the broker compared the rule with the release policy, if the rule allows them or a request for the repository waits.
+Reviewed: that the place is taken before the backend is read; that it is kept if that read fails, and whenever another
+permission of the set is checked against its policy, whether that is then refused, approved by a rule or found to wait
+already; and that an answer of `allowed` still gives nothing, as each release is checked again. New points: an agent with
+such a rule can repeat that read of 1Password without end, also after the policy changed while a request waits, though
+not more at once than its limits allow; and such a set is refused while 1Password is down or the agent is at its limits,
+also if a request waits. No rating changes.
 
 **2026-12-30, a launcher can read its own rules and requests, and stop its rules.** An app with the role `launcher` can
 list the rules that the owner saved for its calls and the requests of all its launches, and pause or remove such a rule, by

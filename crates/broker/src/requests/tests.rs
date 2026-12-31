@@ -1,6 +1,7 @@
 //! Query plans and results of the request lifecycle's constant queries.
 
 use super::active_operations::ACTIVE;
+use super::automatic::HAD_GRANT;
 use super::grants::{ACTIVE_RELAY_GRANTS, ENDED_GRANTS};
 use super::insert::LIVE_SSH_KEYS;
 use super::launches::{IDLE, LAPSED, TAKEN, WITHOUT_ROLE, launch};
@@ -90,6 +91,26 @@ async fn live_access_lookups_never_scan_whole_tables() {
     assert!(
         !ended.iter().any(|s| s.contains("Seq Scan on grants")),
         "{ended:?}"
+    );
+}
+
+/// A rule for releases looks up the slot under the write lock, and `one_pending` has only the
+/// requests that wait.
+#[tokio::test]
+async fn the_earlier_grants_of_a_release_are_found_by_its_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
+    seed_history(&pool).await;
+    // Test-only: a constant query.
+    let explained = sqlx::AssertSqlSafe(format!("EXPLAIN {HAD_GRANT}"));
+    let steps: Vec<String> = sqlx::query_scalar(explained)
+        .bind("42")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(
+        steps.iter().any(|s| s.contains("requests_dedupe_key")),
+        "{steps:?}"
     );
 }
 

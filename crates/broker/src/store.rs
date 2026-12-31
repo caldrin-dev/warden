@@ -116,10 +116,11 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
                 // Migration 0009 makes version 2 of version 1, 0010 version 3 of that, 0011
                 // version 4, 0012 version 5, 0014 version 6, 0015 version 7, 0016 version 8, 0017
                 // version 9, 0018 version 10, 0019 version 11, 0020 version 12, 0021 version 13,
-                // 0022 version 14, 0023 version 15, 0025 version 16, 0026 version 17 and 0027
-                // version 18. Some commands run before them: `missing_migration` stops the others.
+                // 0022 version 14, 0023 version 15, 0025 version 16, 0026 version 17, 0027
+                // version 18 and 0028 version 19. Some commands run before them:
+                // `missing_migration` stops the others.
                 let ours = exists && sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18) AND deployment=$1)")
+                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19) AND deployment=$1)")
                     .bind(expected.id().as_str()).fetch_one(&mut *conn).await?;
                 if !ours {
                     // An unrecognized connection must never resolve a broker table, even
@@ -155,6 +156,36 @@ async fn existing(deployment: &Deployment, used: For) -> Result<PgPool> {
     .into())
 }
 
+/// The migrations that a new schema gets after its baseline, in order.
+const MIGRATIONS: [&str; 25] = [
+    include_str!("../postgres/0003_operations.sql"),
+    include_str!("../postgres/0004_launches.sql"),
+    include_str!("../postgres/0005_review_limits.sql"),
+    include_str!("../postgres/0006_workflows.sql"),
+    include_str!("../postgres/0007_proxy_rules.sql"),
+    include_str!("../postgres/0008_audit_entries.sql"),
+    include_str!("../postgres/0009_audit_cutover.sql"),
+    include_str!("../postgres/0010_one_approval_path.sql"),
+    include_str!("../postgres/0011_request_sets.sql"),
+    include_str!("../postgres/0012_operation_not_sent.sql"),
+    // For a catalog that an earlier version staged: this version applies it with 0002.
+    include_str!("../postgres/0013_federation_kinds.sql"),
+    include_str!("../postgres/0014_approvers.sql"),
+    include_str!("../postgres/0015_tailscale_children.sql"),
+    include_str!("../postgres/0016_approver_devices.sql"),
+    include_str!("../postgres/0017_approvals_by_device.sql"),
+    include_str!("../postgres/0018_launcher_enrolment.sql"),
+    include_str!("../postgres/0019_app_launches.sql"),
+    include_str!("../postgres/0020_launch_calls.sql"),
+    include_str!("../postgres/0021_launch_call_uses.sql"),
+    include_str!("../postgres/0022_launcher_rules.sql"),
+    include_str!("../postgres/0023_cloudflare_tokens.sql"),
+    include_str!("../postgres/0025_left_calls.sql"),
+    include_str!("../postgres/0026_launch_asks.sql"),
+    include_str!("../postgres/0027_dedupe_key_index.sql"),
+    include_str!("../postgres/0028_agent_launch_credentials.sql"),
+];
+
 /// Initialize a fresh private schema, with an audience of its own. The deployment returned
 /// is the only way to it.
 ///
@@ -176,85 +207,13 @@ pub async fn initialize() -> Result<(PgPool, Deployment)> {
     sqlx::raw_sql(sqlx::AssertSqlSafe(baseline))
         .execute(&mut *tx)
         .await?;
-    sqlx::raw_sql(include_str!("../postgres/0003_operations.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0004_launches.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0005_review_limits.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0006_workflows.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0007_proxy_rules.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0008_audit_entries.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0009_audit_cutover.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0010_one_approval_path.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0011_request_sets.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0012_operation_not_sent.sql"))
-        .execute(&mut *tx)
-        .await?;
-    // For a catalog that an earlier version staged: this version applies it with 0002.
-    sqlx::raw_sql(include_str!("../postgres/0013_federation_kinds.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0014_approvers.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0015_tailscale_children.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0016_approver_devices.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0017_approvals_by_device.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0018_launcher_enrolment.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0019_app_launches.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0020_launch_calls.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0021_launch_call_uses.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0022_launcher_rules.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0023_cloudflare_tokens.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0025_left_calls.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!("../postgres/0026_launch_asks.sql"))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(include_str!(
-        "../postgres/0027_agent_launch_credentials.sql"
-    ))
-    .execute(&mut *tx)
-    .await?;
+    for migration in MIGRATIONS {
+        sqlx::raw_sql(migration).execute(&mut *tx).await?;
+    }
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(18,$1,$2)")
+    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(19,$1,$2)")
         .bind(deployment.id().as_str())
         .bind(Audience::random().as_str())
         .execute(&mut *tx)
@@ -493,10 +452,18 @@ pub enum MissingMigration {
         self.upgrade_section()
     )]
     LaunchAsks,
-    /// The launch of an agent cannot have a credential.
+    /// No index finds the earlier requests of a release, whatever their status.
     #[error(
         "the database lacks migration 0027. With warden stopped, apply \
-         crates/broker/postgres/0027_agent_launch_credentials.sql as the owner of the schema: see \
+         crates/broker/postgres/0027_dedupe_key_index.sql as the owner of the schema: see \"{}\" \
+         in docs/upgrading.md",
+        self.upgrade_section()
+    )]
+    DedupeKeyIndex,
+    /// The launch of an agent cannot have a credential.
+    #[error(
+        "the database lacks migration 0028. With warden stopped, apply \
+         crates/broker/postgres/0028_agent_launch_credentials.sql as the owner of the schema: see \
          \"{}\" in docs/upgrading.md",
         self.upgrade_section()
     )]
@@ -522,7 +489,7 @@ impl MissingMigration {
             Self::LaunchCallUses => "Upgrading from 0.39.0",
             Self::LauncherRules | Self::CloudflareTokens => "Upgrading from 0.41.0",
             Self::LeftCalls | Self::LaunchAsks => "Upgrading from 0.44.0",
-            Self::AgentLaunchCredentials => "Upgrading from 0.45.0",
+            Self::DedupeKeyIndex | Self::AgentLaunchCredentials => "Upgrading from 0.45.0",
         }
     }
 }
@@ -570,8 +537,9 @@ pub(crate) async fn missing_migration(
             Some(14) => Some(MissingMigration::CloudflareTokens),
             Some(15) => Some(MissingMigration::LeftCalls),
             Some(16) => Some(MissingMigration::LaunchAsks),
-            Some(17) => Some(MissingMigration::AgentLaunchCredentials),
-            Some(18..) => None,
+            Some(17) => Some(MissingMigration::DedupeKeyIndex),
+            Some(18) => Some(MissingMigration::AgentLaunchCredentials),
+            Some(19..) => None,
         }
     })
 }
@@ -675,6 +643,7 @@ pub async fn open_audit_log(deployment: &Deployment, read_only: bool) -> Result<
             | MissingMigration::CloudflareTokens
             | MissingMigration::LeftCalls
             | MissingMigration::LaunchAsks
+            | MissingMigration::DedupeKeyIndex
             | MissingMigration::AgentLaunchCredentials,
         ) => Ok(pool),
     }

@@ -342,6 +342,54 @@ async fn what_rules_approve_of_a_set_takes_no_place_of_its_own() {
     assert_eq!(third.status, StatusCode::TOO_MANY_REQUESTS);
 }
 
+/// The places in the agents' limits that no stored request holds.
+async fn places(broker: &TestBroker) -> i64 {
+    let places = "SELECT count(*) FROM automatic_checks";
+    let pool = &broker.state().pool;
+    sqlx::query_scalar(places).fetch_one(pool).await.unwrap()
+}
+
+/// Only the policy tells that it is the request that waits, so each time counts, as for a
+/// request alone. Otherwise the agent could make the broker read the backend without end.
+#[tokio::test]
+async fn what_waits_in_other_words_uses_up_the_limits() {
+    let limits = RequestLimits {
+        max_new: 3,
+        ..LIMITS
+    };
+    let broker = broker(limits).await;
+    let key = broker.add_agent("bot").await;
+    let first = ask(&broker, &key, vec![api(1)]).await.json();
+    let mut spelled_out = api(1);
+    spelled_out["access"]["methods"] = json!(["GET"]);
+
+    for taken in 1..=2 {
+        let again = ask(&broker, &key, vec![spelled_out.clone()]).await;
+        assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+        let answer = again.json();
+        assert_eq!(answer["results"][0]["result"], "waiting", "{answer}");
+        assert_eq!(answer["results"][0]["id"], first["results"][0]["id"]);
+        assert_eq!(places(&broker).await, taken);
+    }
+    let refused = ask(&broker, &key, vec![spelled_out]).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    // In the same words the database is enough.
+    let same = ask(&broker, &key, vec![api(1)]).await;
+    assert_eq!(same.status, StatusCode::OK, "{}", same.body);
+    assert_eq!(stored(&broker).await, 1);
+}
+
+#[tokio::test]
+async fn a_set_that_only_a_rule_approved_keeps_its_place() {
+    let broker = broker(RequestLimits::default()).await;
+    let key = broker.add_agent("bot").await;
+    rule(&broker, &key, &signing_request(), Some(TEST_START + 600)).await;
+    assert_eq!(places(&broker).await, 0);
+    let asked = ask(&broker, &key, vec![signing()]).await;
+    assert_eq!(asked.json()["results"][0]["result"], "approved");
+    assert_eq!(places(&broker).await, 1);
+}
+
 /// What the policy refuses of a set is kept for History, and is not a new request either.
 #[tokio::test]
 async fn what_the_policy_refuses_of_a_set_takes_no_place_of_its_own() {

@@ -164,7 +164,10 @@ that waits until the last of them ends. For that one place warden can read up to
 policy of an SSH target or an API secret, and the GitHub App and permissions for an owner, once
 for the check of all of them however many of them need it, and once more for each request that a
 rule approves. It reads the policy of a release for each release, and for each repository whose next releases are
-asked for ahead.
+asked for ahead. If all that it had to look up is whether a rule that seems to allow the next releases of a
+repository still fits the release policy, that counts only until it is answered: with what the rule allows, or with a
+request for that repository that waits. It counts as usual if the backend could not be read, if the
+owner has to be asked, or if anything else had to be looked up, even something that turns out to wait already.
 
 `POST /v1/github-token` calls that check an automatic approval rule because no live
 grant covers them have an allowance of their own, as large as the one for new
@@ -502,7 +505,7 @@ the relay's host key in `/data/relay_host_ed25519`. Reuse that key: a new one en
 that are pinned to the old one.
 
 A deployment that an earlier version initialized and never started has no audience in its
-database, and does not start. If it has an audience file, apply migrations 0009 to 0027, then, as the
+database, and does not start. If it has an audience file, apply migrations 0009 to 0028, then, as the
 owner of the schema, set `audience` to the file's content where it is null:
 `UPDATE broker_identity SET audience = '<content>' WHERE audience IS NULL`. Otherwise run
 `init-database` again and use the new deployment.

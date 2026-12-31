@@ -11,7 +11,7 @@ use super::{
 
 const UNDO_LAUNCH_ASKS: &str = concat!(
     undo_agent_credentials!(),
-    "DROP TABLE launch_asks; \
+    "DROP INDEX requests_dedupe_key; DROP TABLE launch_asks; \
      ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
      UPDATE broker_identity SET version = 16; \
      ALTER TABLE broker_identity \

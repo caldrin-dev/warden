@@ -7,10 +7,10 @@ All notable changes to this project are recorded here. The format follows
 ## [Unreleased]
 
 **Schedule a stopped upgrade, and upgrade the broker before the CLIs.** Stop the broker, back up the database, apply the
-migration 0027, then start the new version. Follow [the upgrade
-steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0450) in order. The migration takes
-the state version from 17 to 18, and 0.45.0 and earlier refuse the database once it is applied. **The backup made before is
-the only way back.**
+migrations 0027 and 0028, then start the new version. Follow [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0450) in order. The migrations
+take the state version from 17 to 19, and 0.45.0 and earlier refuse the database once they are applied. **The backup made
+before is the only way back.**
 
 ### Added
 
@@ -18,7 +18,9 @@ the only way back.**
   own](https://github.com/caldrin-dev/warden/blob/main/docs/agent-protocol.md#the-credential-of-an-agents-launch): the agent's
   key signs the registration, and after it at most the end of the launch. The credential makes the calls of that launch
   only, and ends with the agent's enrolment, key or policy. Launchers of the protocols 1 and 2 work as before.
-
+- A call of `warden launch` can [name its host](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#request-and-operation-hashes),
+  and an approval is then bound to it. This prepares launches to AWS, which cannot be set up yet. Calls to Nomad,
+  Tailscale and Cloudflare are unchanged. `GET /v1/info` has `launch_hosts`.
 - A trusted app with the role `launcher` can [read its own rules and
   requests](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#reading-rules-and-requests-back), to show
   them in its own interface: `GET /v1/launch/rules` and `GET /v1/launch/requests`. They give no access and hold no
@@ -34,6 +36,19 @@ the only way back.**
   credential of that launch](https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#standalone-launcher). So
   a launch goes on when the `ssh-agent` that signed for it is gone. The tool never gets the credential. This needs a broker
   with launch protocol 3: with an older one `warden launch` stops, and says to upgrade the broker first.
+- A rule for the next releases of a repository finds the earlier grants of a release by an index, added by migration
+  0027, instead of reading every stored request while other writes wait.
+
+### Fixed
+
+- An agent that asks for several permissions at once, one of them the next releases of a repository, is told `allowed`
+  when your rule allows them already, also while another request for that repository waits. If nothing else had to be
+  looked up, asking no longer uses up
+  [the agent's limits](https://github.com/caldrin-dev/warden/blob/main/docs/configuration.md#request-limits).
+  Because the broker now compares your rule with the release policy first, such a call gets a `429` at the agent's
+  limits and a `503` if the secret backend cannot be read, where it was answered `waiting` before.
+- An open approval page for the next releases of a repository no longer shows the number that was asked for beside
+  "Approved" when you approved another number elsewhere.
 
 ## [0.45.0] - 2026-12-31
 

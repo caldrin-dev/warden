@@ -167,6 +167,13 @@ pub(super) async fn given(
         .await
 }
 
+/// SQL for the requests of the release slot `$1` that had a grant.
+pub(crate) const HAD_GRANT: &str = "SELECT r.body FROM requests r
+     WHERE r.dedupe_key = $1
+       AND (EXISTS(SELECT 1 FROM grants g WHERE g.request_id = r.id)
+            OR EXISTS(SELECT 1 FROM automatic_decisions d
+                      WHERE d.request_id = r.id AND d.reused = 0))";
+
 /// Whether the release of `commit` in `slot`, which [`release::slot`] made, ever had a grant: from
 /// the owner or from any rule. The decision of a rule that lost its grant counts too.
 async fn had_grant(
@@ -174,16 +181,10 @@ async fn had_grant(
     slot: &str,
     commit: &CommitId,
 ) -> Result<bool, RequestError> {
-    let bodies: Vec<String> = sqlx::query_scalar(
-        "SELECT r.body FROM requests r
-         WHERE r.dedupe_key = $1
-           AND (EXISTS(SELECT 1 FROM grants g WHERE g.request_id = r.id)
-                OR EXISTS(SELECT 1 FROM automatic_decisions d
-                          WHERE d.request_id = r.id AND d.reused = 0))",
-    )
-    .bind(slot)
-    .fetch_all(conn)
-    .await?;
+    let bodies: Vec<String> = sqlx::query_scalar(HAD_GRANT)
+        .bind(slot)
+        .fetch_all(conn)
+        .await?;
     let mut had = false;
     for body in bodies {
         let Ok(CreateRequest {

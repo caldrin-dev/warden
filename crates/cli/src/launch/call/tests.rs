@@ -6,6 +6,7 @@ fn call(transport: Transport, method: &str, target: &str) -> Call {
     Call::of(&Request {
         transport,
         method: method.to_owned(),
+        host: None,
         path_and_query: target.to_owned(),
         headers: vec![],
         body_b64: String::new(),

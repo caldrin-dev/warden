@@ -7,7 +7,7 @@ DO $migration$
 BEGIN
     -- The lock goes by the first schema of the search path, the tables by any.
     IF to_regclass(quote_ident(current_schema()) || '.broker_identity') IS NULL THEN
-        RAISE EXCEPTION 'migration 0027 changed nothing: put the state schema, which WARDEN_DEPLOYMENT names before its colon, first on the search path';
+        RAISE EXCEPTION 'migration 0028 changed nothing: put the state schema, which WARDEN_DEPLOYMENT names before its colon, first on the search path';
     END IF;
     -- In place of a limit of the role or the database, so that it does not wait for ever for a
     -- session that was left open.
@@ -15,13 +15,13 @@ BEGIN
     -- A broker holds this lock for as long as it runs: see `lease.rs`. An earlier one would serve
     -- on after this, as it looks at the version only when it connects.
     IF NOT pg_try_advisory_xact_lock(hashtextextended(current_schema(), 1)) THEN
-        RAISE EXCEPTION 'migration 0027 changed nothing: a broker, or a command that needs it stopped, is running on this database. Stop it, then apply 0027 again';
+        RAISE EXCEPTION 'migration 0028 changed nothing: a broker, or a command that needs it stopped, is running on this database. Stop it, then apply 0028 again';
     END IF;
     -- A database that is being made has no row yet.
-    IF EXISTS (SELECT FROM broker_identity WHERE version < 17) THEN
-        RAISE EXCEPTION 'migration 0027 changed nothing: this database lacks migration 0026. Apply 0026 first';
-    ELSIF EXISTS (SELECT FROM broker_identity WHERE version > 17) THEN
-        RAISE EXCEPTION 'migration 0027 changed nothing: it is already applied to this database';
+    IF EXISTS (SELECT FROM broker_identity WHERE version < 18) THEN
+        RAISE EXCEPTION 'migration 0028 changed nothing: this database lacks migration 0027. Apply 0027 first';
+    ELSIF EXISTS (SELECT FROM broker_identity WHERE version > 18) THEN
+        RAISE EXCEPTION 'migration 0028 changed nothing: it is already applied to this database';
     END IF;
     -- A broker that just lost the lock can run for 4 s more. A database that is being made has
     -- no broker, and no row to wait for.
@@ -45,10 +45,10 @@ BEGIN
 
     -- An earlier broker would take a launch with a credential for one that is called with signatures,
     -- so it must not run on this database. It looks for the versions that it knows, and without one
-    -- uses no table of this schema. Keep this last: version 18 says that all of the above is done.
+    -- uses no table of this schema. Keep this last: version 19 says that all of the above is done.
     ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check;
-    UPDATE broker_identity SET version = 18;
+    UPDATE broker_identity SET version = 19;
     ALTER TABLE broker_identity
-        ADD CONSTRAINT broker_identity_version_check CHECK (version = 18);
+        ADD CONSTRAINT broker_identity_version_check CHECK (version = 19);
 END;
 $migration$;

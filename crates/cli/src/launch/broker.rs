@@ -14,7 +14,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio::time::timeout;
 use url::Url;
 use warden_broker_proto::{
-    AgentName, Ended, InfoResponse,
+    AgentName, Ended, InfoResponse, aws,
     doctor::sanitize,
     launch::{
         Close, Create, Deploy, Entry, Execute, LAUNCH_PROTOCOL, LIVE_SECS, Reference, Register,
@@ -41,6 +41,10 @@ const PREFIX: &str = "wdl_";
 
 /// Said of a broker that gives a launch no credential.
 const TOO_OLD: &str = "this broker is older than this CLI: upgrade the broker first";
+
+/// Why a broker without [`InfoResponse::launch_hosts`] refused a call that names its host.
+const NO_HOSTS: &str =
+    "this broker is older than this launcher and cannot take AWS calls: upgrade the broker";
 
 fn large(request: &Request) -> bool {
     // Canonical padded base64. Adjacent decoded sizes can have the same encoded length.
@@ -441,8 +445,25 @@ impl Broker {
         } else {
             "/v1/launch/create"
         };
-        let created: Entry = self.exchange(path, &body).await?;
+        let created: Entry = match self.exchange(path, &body).await {
+            Err(why) if request.host.is_some() => return Err(self.unknown_host(why).await),
+            created => created?,
+        };
         self.proposal(created, request, deployment)
+    }
+
+    /// `why` the broker did not take a call that names its host, or that it is too old for one. It
+    /// is a [`Refused`] all the same, because the tool reads the reason of nothing else.
+    async fn unknown_host(&self, why: anyhow::Error) -> anyhow::Error {
+        let Some(status) = why.downcast_ref().map(|refused: &Refused| refused.status) else {
+            return why;
+        };
+        match self.info().await {
+            Ok(info) if !info.launch_hosts.iter().any(|domain| domain == aws::DOMAIN) => {
+                Refused::new(status, Some(NO_HOSTS.to_owned()), None).into()
+            }
+            _ => why,
+        }
     }
 
     /// Why the call of `reference` to `target`, whose send gave no result, was never sent, if
@@ -692,6 +713,7 @@ fn check(request: &Request, operation: Option<&Operation>) -> Result<()> {
             Transport::WebSocket => operation::Transport::WebSocket,
         },
         method: &request.method.parse()?,
+        host: request.host.as_deref(),
         path_and_query: &target,
         headers: &pairs,
         body: &body,
