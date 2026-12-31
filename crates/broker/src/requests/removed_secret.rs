@@ -647,7 +647,7 @@ pub(crate) async fn end_access_to(
     // grants that are gone after it are the ones it ended.
     let mut live = live_grants(&mut *conn, now).await?;
     for rule in rules {
-        let (stopped, _) = end_rule(&mut *conn, &rule.id, "deleted", None, now).await?;
+        let (stopped, _) = end_rule(&mut *conn, &rule.id, "deleted", None, None, now).await?;
         events.extend(stopped);
         let still = live_grants(&mut *conn, now).await?;
         for (id, (agent, not_after)) in live {

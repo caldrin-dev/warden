@@ -1,5 +1,6 @@
 //! What trusted apps can hold of a route for the calls of their launches: [`AppBodies`],
-//! [`LaunchWaits`], [`AppChecks`] and [`AppCommands`]. [`AskStreams`] are those of its approval screen.
+//! [`LaunchWaits`], [`AppChecks`], [`OwnPlaces`] and [`AppCommands`]. [`AskStreams`] are those of its
+//! approval screen.
 
 use warden_broker_proto::{AppName, Id};
 
@@ -102,6 +103,38 @@ impl AppChecks {
     pub fn try_acquire(&self, app: &Id) -> Option<AppCheck> {
         let count = self.0.try_take(app, 1)?;
         Some(AppCheck { _count: count })
+    }
+}
+
+/// Most lists of its own rules and requests that one app has read at once, and most of its rules that
+/// it has stopped at once: as many as its lookups.
+pub const OWN_PER_APP: usize = super::LOOKUPS_PER_APP;
+
+/// Counts what each app has under way about its own rules and requests, by the ID of the app. Reading
+/// and stopping are counted apart, so that an app which reads can still stop a rule. Either takes
+/// connections to the database, and a stop its write lock, which approvals need as well.
+#[derive(Clone, Debug)]
+pub struct OwnPlaces(Counts<Id>);
+
+/// The place of a list or a stop under way, given back when dropped.
+#[derive(Debug)]
+pub struct OwnPlace {
+    // Only held, for its drop.
+    _count: Count<Id>,
+}
+
+impl Default for OwnPlaces {
+    fn default() -> Self {
+        Self(Counts::new(OWN_PER_APP))
+    }
+}
+
+impl OwnPlaces {
+    /// Take a place for `app`, or `None` if it has as many as allowed.
+    #[must_use]
+    pub fn try_acquire(&self, app: &Id) -> Option<OwnPlace> {
+        let count = self.0.try_take(app, 1)?;
+        Some(OwnPlace { _count: count })
     }
 }
 

@@ -84,6 +84,42 @@ async fn a_stopped_rule_that_would_cover_the_call_leaves_only_once() {
     }
 }
 
+/// The app cannot do that in the owner's place, whoever stopped the rule: removed, the rule would no
+/// longer keep a device from saving one for the same calls.
+#[tokio::test]
+async fn an_app_takes_no_stopped_rule_out_of_the_way() {
+    for by in ["owner", "app", "review"] {
+        let broker = TestBroker::new().await;
+        let ruled = ruled(&broker, "session").await;
+        let path = |change: &str| format!("/v1/launch/rules/{}/{change}", ruled.rule);
+        let state = match by {
+            "owner" => {
+                stop(&broker, &ruled.rule, "pause").await;
+                "paused"
+            }
+            "app" => {
+                let paused = ruled.app.post(&path("pause"), &json!({})).await;
+                assert_eq!(paused.status, StatusCode::NO_CONTENT, "{}", paused.body);
+                "paused"
+            }
+            _ => {
+                ruled.is(&broker, "needs_review").await;
+                "needs_review"
+            }
+        };
+        let answer = ruled.app.post(&path("remove"), &json!({})).await;
+        refused(&answer, StatusCode::CONFLICT, "rule_stopped");
+        assert_eq!(state_of(&broker, &ruled.rule).await, state, "{by}");
+        ruled.offers_once_only(&broker).await;
+
+        // The owner does, and then it is removed for the app too.
+        stop(&broker, &ruled.rule, "delete").await;
+        let answer = ruled.app.post(&path("remove"), &json!({})).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
+        assert_eq!(state_of(&broker, &ruled.rule).await, "deleted", "{by}");
+    }
+}
+
 /// Its end date passes, and what the owner stopped stays stopped. Only the owner takes it out of the
 /// way, by removing it.
 #[tokio::test]

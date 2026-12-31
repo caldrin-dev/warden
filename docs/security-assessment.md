@@ -1,5 +1,23 @@
 # Security assessment
 
+**2026-12-30, a launcher can read its own rules and requests, and stop its rules.** An app with the role `launcher` can
+list the rules that the owner saved for its calls and the requests of all its launches, and pause or remove such a rule, by
+its own key. Reviewed: that each read and each write goes by the ID of the app, so that nothing of an agent, of another app
+or of an earlier app of the same name is told or changed, and one of those cannot be told from none; that the lists hold no
+query, header, body, command or commit; that a launch's credential and an app without the role get neither; that no route
+resumes, edits or adds a rule; that an app changes only an enabled rule, which the write itself checks: one that the owner
+paused or that needs review stays, as its removal would let an approver device save a rule for the same calls again without
+the passkey; that the audit log names the app that stopped a rule; and that an app has at most two lists and two stops
+under way at once. New points: **whoever steals a launcher's key can read** what its rules allow without asking and what
+every session of the app asked for, with the labels, repositories, paths, targets and users, and how each call was
+decided; it can stop the app's enabled rules, which cuts the calls that they approved and has the owner asked again; and
+it can remove an enabled rule before the owner pauses it, which an approver device can then save again with the owner's
+approval of a call. Warden marks a rule as needing review only at the next call that the rule covers, so after a
+changed destination or enrolment the app can remove the still enabled rule first; an approver device can then save a
+rule for the new destination without the passkey, which still needs the owner's own device signature on a statement
+that holds that destination. It gains no access by any of this. A rule or a request that a damaged database holds keeps
+the app from its lists, and not the owner from theirs. No rating changes.
+
 **2026-12-31, release 0.45.0.** Review covers the Cloudflare project and upload limits,
 public catalog discovery without issuer reads, and the launch approval changes below.
 An initial stream snapshot now precedes timer and notification processing.
