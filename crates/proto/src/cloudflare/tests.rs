@@ -68,7 +68,43 @@ fn unknown_permissions_are_distinct_from_unknown_operations() {
     }
 }
 
+#[test]
+fn r2_response_metadata_checks_framing_and_bounds() {
+    for (method, status, value, body_len, accepted) in [
+        ("HEAD", 200, "0", 0, true),
+        ("HEAD", 206, "1", 0, true),
+        ("HEAD", 200, "1", 1, false),
+        ("HEAD", 200, "18446744073709551616", 0, false),
+        ("HEAD", 200, "+1", 0, false),
+        ("HEAD", 200, "1, 1", 0, false),
+        ("HEAD", 404, "0", 0, false),
+        ("GET", 200, "0", 0, false),
+        ("GET", 206, "bytes 0-1/*", 2, true),
+        ("GET", 206, "bytes 1-0/2", 0, false),
+        ("GET", 206, "bytes 0-18446744073709551615/*", 0, false),
+        ("GET", 206, "bytes 0-1/1", 2, false),
+        ("GET", 206, "bytes */0", 0, false),
+        ("GET", 416, "bytes */0", 1, true),
+        ("GET", 416, "bytes */*", 1, false),
+        ("GET", 416, "bytes 1-2/3", 2, false),
+    ] {
+        assert_eq!(
+            super::r2::valid(method, status, value, body_len),
+            accepted,
+            "{method} {status} {value}"
+        );
+    }
+}
+
 proptest! {
+    #[test]
+    fn r2_range_must_cover_the_returned_bytes(start in 0u64..=5_497_558_138_880, size in 1usize..=1_048_576) {
+        let end = start + size as u64;
+        let value = format!("bytes {start}-{}/{end}", end - 1);
+        prop_assert!(super::r2::valid("GET", 206, &value, size));
+        prop_assert!(!super::r2::valid("GET", 206, &value, size - 1));
+    }
+
     #[test]
     fn dns_alternatives_depend_on_method(zone in "[a-f0-9]{32}") {
         let path = format!("/client/v4/zones/{zone}/dns_records");

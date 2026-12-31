@@ -8,6 +8,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- Cloudflare R2 S3 clients under `warden launch` receive object length on HEAD
+  and byte range information on partial GET responses.
 - Cloudflare calls covered by a saved rule or temporary approval now use the
   rule's daily allowance even when the agent's new request window is full.
 

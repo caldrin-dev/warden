@@ -23,10 +23,11 @@ pub(crate) struct Classified {
     pub authority: Digest,
     pub output: Digest,
     pub effects: String,
+    pub disclosure: String,
     pub resources: serde_json::Value,
     pub group: String,
 }
-pub(crate) const DISCLOSURE: &str =
+const DISCLOSURE: &str =
     "The command receives the response body, which may include private data or a new credential.";
 
 fn choose(route: Route, target: &Binding) -> Option<String> {
@@ -219,7 +220,18 @@ fn bind(
     };
     let binding = serde_json::to_string(&(&permission, &resources)).map_err(|_| invalid)?;
     let authority = digest(&format!("cloudflare-v1/{binding}")).map_err(|_| invalid)?;
-    let output = digest("cloudflare-v1/body-content-type-etag-retry-after").map_err(|_| invalid)?;
+    let (projection, detail) = match (path.starts_with("/r2-s3/"), method) {
+        (true, "HEAD") => (
+            "cloudflare-r2-v2/body-content-type-etag-retry-after-head-content-length",
+            " The command may also receive the object length.",
+        ),
+        (true, "GET") => (
+            "cloudflare-r2-v2/body-content-type-etag-retry-after-get-content-range",
+            " The command may also receive the byte range and total object length.",
+        ),
+        _ => ("cloudflare-v1/body-content-type-etag-retry-after", ""),
+    };
+    let output = digest(projection).map_err(|_| invalid)?;
     let effects = format!(
         "Uses {group} on {resources}. Warden sends the approved request once and then requests token revocation."
     );
@@ -229,6 +241,7 @@ fn bind(
         authority,
         output,
         effects,
+        disclosure: format!("{DISCLOSURE}{detail}"),
         resources,
         group,
     })

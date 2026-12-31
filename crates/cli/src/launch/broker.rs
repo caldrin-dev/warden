@@ -614,7 +614,12 @@ impl Broker {
         } else {
             USE_PATH
         };
-        Ok(Use(self.ready(path, body)?))
+        let mut req = self.ready(path, body)?;
+        if self.cloudflare_account().is_some() && body.request.path_and_query.starts_with("/r2-s3/")
+        {
+            req = req.header(warden_broker_proto::cloudflare::r2::OPT_IN, "1");
+        }
+        Ok(Use(req))
     }
 
     pub(super) async fn execute(&self, ready: Use) -> Result<Reply> {

@@ -28,7 +28,10 @@ use crate::launch::provider::{Auth, PLACEHOLDER, Rules};
 use crate::launch::upload;
 use tokio::process::ChildStdin;
 use tokio::sync::oneshot;
-use warden_broker_proto::cloudflare::upload::{MARKER, VERSION};
+use warden_broker_proto::cloudflare::{
+    r2,
+    upload::{MARKER, VERSION},
+};
 #[cfg(test)]
 mod tests;
 mod transfer;
@@ -249,7 +252,7 @@ pub(super) async fn preview(channel: Channel) -> Result<launch::Request> {
     }
 }
 
-fn response(reply: Reply, rules: &Rules) -> Result<Response<Bytes>> {
+fn response(reply: Reply, rules: &Rules, method: &str, target: &str) -> Result<Response<Bytes>> {
     let status = StatusCode::from_u16(reply.status)?;
     ensure!(
         status.is_success() || status.is_client_error() || status.is_server_error(),
@@ -259,16 +262,26 @@ fn response(reply: Reply, rules: &Rules) -> Result<Response<Bytes>> {
     ensure!(body.len() <= MAX, "response too large");
     let mut result = Response::new(Bytes::from(body));
     *result.status_mut() = status;
+    let object = rules.auth == Auth::Cloudflare && target.starts_with("/r2-s3/");
     for (name, value) in reply.headers {
+        let value = HeaderValue::from_bytes(&STANDARD.decode(value)?)?;
         ensure!(
-            rules.returned.contains(&name.as_str()),
+            rules.returned.contains(&name.as_str())
+                || (object
+                    && r2::field(method, reply.status) == Some(name.as_str())
+                    && r2::valid(method, reply.status, value.to_str()?, result.body().len())),
             "unapproved response header"
         );
         let name = HeaderName::from_bytes(name.as_bytes())?;
-        let value = HeaderValue::from_bytes(&STANDARD.decode(value)?)?;
         ensure!(
             result.headers_mut().insert(name, value).is_none(),
             "duplicate response header"
+        );
+    }
+    if object && method == "GET" && status == StatusCode::PARTIAL_CONTENT {
+        ensure!(
+            result.headers().contains_key("content-range"),
+            "missing R2 range"
         );
     }
     Ok(result)
@@ -333,10 +346,11 @@ impl Ready {
 async fn call(
     ready: Use,
     reference: &Reference,
-    target: &str,
+    request: &launch::Request,
     caller: &Arc<Caller>,
     generation: &Generation<'_>,
 ) -> Result<Response<Bytes>> {
+    let target = &request.path_and_query;
     let exchange = generation.broker.execute(ready);
     tokio::pin!(exchange);
     let answer = tokio::select! {
@@ -362,7 +376,7 @@ async fn call(
     };
     let _ = caller.answered.set(answer.status);
     let rules = generation.broker.rules();
-    let reply = response(answer, rules)?;
+    let reply = response(answer, rules, &request.method, target)?;
     generation.sent.finish(caller);
     if rules.withholds
         && withheld::is_partial(target, reply.body())
@@ -514,10 +528,7 @@ async fn dispatch(
     }
     generation.sent.begin(caller);
     let reply = match ready {
-        Ready::Call(ready) => {
-            let target = &body.request.path_and_query;
-            call(ready, &reference, target, caller, generation).await?
-        }
+        Ready::Call(ready) => call(ready, &reference, &body.request, caller, generation).await?,
         Ready::Stream(opening) => {
             return tokio::select! {
                 biased;
