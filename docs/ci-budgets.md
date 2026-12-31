@@ -33,9 +33,8 @@ verification. Release builds never use this cache.
 `server tests (macos-arm64)` is not a required check, and `critical-path` does not count
 it. On 2026-12-31, without a cache, the 3-core runner took 2.1 minutes to check the broker,
 6.3 to build its tests and 23.5 to run all 4279 of them: 32.4 for the job, and 31.9 the
-second time. The daily run
-does all of that, and so does one started by hand (`gh workflow run ci.yml --ref
-<branch>`). Every other run builds all the tests and leaves out most of the longest
+second time. The daily run does all of that, and so does one started by hand
+(`gh workflow run ci.yml --ref <branch>`). Every other run builds all the tests and leaves out most of the longest
 integration modules. The workflow names those, and the tests in them that depend on the
 machine, which every run has. Without a cache that job took 9.0, 13.7 and 12.7 minutes
 before those 61 tests were added, and 14.3 and 14.0 with them, 4.8 of which ran the tests.
