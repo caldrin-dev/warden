@@ -243,6 +243,42 @@ jobs:
           WARDEN_TEST_ARCHIVE: ${{ runner.temp }}/tests/tests.tar.zst
         run: scripts/gate.sh nextest
 
+  # The broker is built and released for Linux only, but has to keep building and
+  # passing its tests on macOS, where the standalone mode will run it.
+  server-macos:
+    needs: main-ci
+    if: >-
+      !cancelled() && needs.main-ci.outputs.scope != 'docs' &&
+      (github.ref_type != 'tag' || needs.main-ci.outputs.checked != 'true')
+    name: server tests (macos-arm64)
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - *test-checkout
+      - *test-toolchain
+      - *cache-hash
+      - *cargo-cache
+      - *nextest
+      # The runner image has no PostgreSQL. Homebrew keeps a versioned one off the
+      # PATH: the tests find it through pg_config.
+      - name: Install PostgreSQL
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew install --quiet postgresql@16
+          echo "$(brew --prefix postgresql@16)/bin" >> "$GITHUB_PATH"
+      # As it ships: the tests build it with the test helpers' feature.
+      - name: Build warden-server
+        run: cargo build --locked -p warden-broker
+      - name: Build the broker's tests
+        run: cargo nextest run -p warden-broker --all-features --locked --no-run
+      - name: Run the broker's tests
+        env:
+          NEXTEST_TEST_THREADS: "10"
+        run: bash scripts/postgres-test.sh cargo nextest run -p warden-broker --all-features --locked
+
   # The required check for all the parts. It has to run when a part fails: a job that is
   # skipped counts as passed.
   test:
@@ -540,7 +576,7 @@ jobs:
   # keep one issue open while main's CI fails. It links the run, which holds the
   # details. Not on a release, which calls this workflow for a tag.
   report-red-main:
-    needs: [lint, test, deny, binaries, image]
+    needs: [lint, test, server-macos, deny, binaries, image]
     if: >-
       always() && (github.event_name == 'push' || github.event_name == 'schedule')
       && github.ref == 'refs/heads/main'
