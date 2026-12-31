@@ -19,6 +19,7 @@ All notable changes to this project are recorded here. The format follows
   and byte range information on partial GET responses.
 - Cloudflare calls covered by a saved rule or temporary approval now use the
   rule's daily allowance even when the agent's new request window is full.
+
 ### Changed
 
 - The schema owner can [change request limits](https://github.com/caldrin-dev/warden/blob/main/docs/configuration.md#request-limits)
