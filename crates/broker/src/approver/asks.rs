@@ -4,11 +4,11 @@
 
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Row as _};
-use warden_broker_proto::Id;
 use warden_broker_proto::approver::asks::{AckedEvent, AskEnd, AskScope, EndedAsk};
 use warden_broker_proto::launch::ToolName;
 use warden_broker_proto::launch::call::CallAccess;
 use warden_broker_proto::operation::Principal;
+use warden_broker_proto::{AppRole, Id};
 
 use crate::operation::principal;
 use crate::requests::automatic::{ReachKind, reach_of};
@@ -17,12 +17,22 @@ use crate::requests::{RequestError, parse};
 /// How long the end of an ask is told if nobody acknowledges it, in seconds.
 const TOLD_FOR: i64 = 7 * 86_400;
 
+/// Most ends of its asks that an app is told of at once. An app can end calls without anybody's help, and
+/// need not acknowledge that, so without a limit each read would grow with all that it ever left. An ask
+/// that waits does not count: the limits on waiting calls bound those.
+const ENDS_TOLD: i64 = 256;
+
 /// How long an approval screen has to acknowledge an ask before the broker rings, in seconds.
 pub(crate) const ACK_WITHIN_SECS: i64 = 10;
 
+/// Shortest that an ask can still wait for the broker to leave the ring to a screen first, in seconds.
+/// The ring comes with a sweep after [`ACK_WITHIN_SECS`], up to 25 s after the call, and must leave the
+/// owner time to answer.
+pub(crate) const DEFERS_FROM_SECS: i64 = 60;
+
 /// Store, in the transaction that stores the call `request` of `app` at `now`, that it asks the owner.
-/// With `is_screened` the broker does not ring now, and [`claim_due`] finds it after
-/// [`ACK_WITHIN_SECS`] unless a screen acknowledged it.
+/// With `is_screened` the broker does not ring now, and [`due`] finds it after [`ACK_WITHIN_SECS`]
+/// unless a screen acknowledged it.
 ///
 /// # Errors
 /// Storage failures.
@@ -50,20 +60,24 @@ pub(crate) async fn store(
     Ok(())
 }
 
-/// Claim for ringing each waiting ask that nobody acknowledged and that is due at `now`, or with
-/// `all` each that nobody acknowledged. None is returned twice.
+/// Each waiting ask to ring for that is not stored as rung for: it is due at `now`, and nobody
+/// acknowledged it, or its app is no approval screen any more, so that nobody shows it. With `all`,
+/// each that waits.
 ///
 /// # Errors
 /// Storage failures.
-pub(crate) async fn claim_due(pool: &PgPool, now: i64, all: bool) -> Result<Vec<Id>, sqlx::Error> {
+pub(crate) async fn due(pool: &PgPool, now: i64, all: bool) -> Result<Vec<Id>, sqlx::Error> {
     let rows = sqlx::query(
-        "UPDATE launch_asks a SET rung_at = $1 FROM requests r
-         WHERE a.rung_at IS NULL AND a.acknowledged_at IS NULL AND (a.ring_at <= $1 OR $2)
-             AND r.id = a.request_id AND r.status = 'pending'
-         RETURNING a.request_id",
+        "SELECT a.request_id FROM launch_asks a JOIN requests r ON r.id = a.request_id
+         WHERE a.rung_at IS NULL AND r.status = 'pending'
+             AND ($2 OR (a.ring_at <= $1 AND (a.acknowledged_at IS NULL OR NOT EXISTS (
+                 SELECT FROM trusted_app_roles held JOIN trusted_apps t ON t.id = held.app_id
+                 WHERE held.app_id = a.launcher_app AND held.role = $3 AND held.ends_at > $1
+                     AND held.removed_at IS NULL AND t.removed_at IS NULL))))",
     )
     .bind(now)
     .bind(all)
+    .bind(AppRole::ApprovalScreen.as_str())
     .fetch_all(pool)
     .await?;
     let mut due = Vec::with_capacity(rows.len());
@@ -75,6 +89,22 @@ pub(crate) async fn claim_due(pool: &PgPool, now: i64, all: bool) -> Result<Vec<
         }
     }
     Ok(due)
+}
+
+/// Store that the broker rang for `requests` at `now`.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn mark_rung(pool: &PgPool, requests: &[Id], now: i64) -> Result<(), sqlx::Error> {
+    let requests: Vec<&str> = requests.iter().map(Id::as_str).collect();
+    sqlx::query(
+        "UPDATE launch_asks SET rung_at = $2 WHERE request_id = ANY($1) AND rung_at IS NULL",
+    )
+    .bind(requests)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Why an acknowledgement is refused.
@@ -153,31 +183,44 @@ pub(crate) enum AskState {
     Ended(EndedAsk),
 }
 
-/// The open asks of `app` at `now`, the oldest first. One whose record is damaged is left out, and the
-/// log names it.
+/// The open asks of `app` at `now`, the oldest first: all that wait, and of those that ended the
+/// [`ENDS_TOLD`] that asked last. An older one follows once enough of those are acknowledged. One whose
+/// record is damaged is left out, and the log names it.
 ///
 /// # Errors
 /// Storage failures.
 pub(crate) async fn open(pool: &PgPool, app: &Id, now: i64) -> Result<Vec<OpenAsk>, sqlx::Error> {
-    // Without `ended_by` the owner approved it. What took an approval back is in the ledger.
+    // The limit comes before the age, so that a read never goes through more of the ended ones than that.
+    // Without `ended_by` the owner approved it. That an approval was taken back before its call was
+    // sent, and by what, is only in the ledger, where History reads it too: the request stays approved.
     let rows = sqlx::query(
-        "SELECT r.id, r.status, r.expires_at <= $2 AS is_overdue, r.left_at IS NOT NULL AS is_left,
-                COALESCE(r.ended_by, CASE r.status WHEN 'revoked' THEN
-                    (SELECT o.ended_by FROM proxy_operations o WHERE o.request_id = r.id) END,
-                    'owner') AS ended_by,
+        "WITH open AS (
+             (SELECT a.request_id FROM launch_asks a JOIN requests r ON r.id = a.request_id
+              WHERE a.launcher_app = $1 AND r.status = 'pending')
+             UNION ALL
+             (SELECT a.request_id FROM launch_asks a JOIN requests r ON r.id = a.request_id
+              WHERE a.launcher_app = $1 AND a.end_acknowledged_at IS NULL AND r.status <> 'pending'
+              ORDER BY a.ring_at DESC, a.request_id DESC LIMIT $4))
+         SELECT r.id, r.expires_at <= $2 AS is_overdue, r.left_at IS NOT NULL AS is_left,
+                CASE WHEN r.status = 'approved' AND taken_back.ended_by IS NOT NULL THEN 'revoked'
+                    ELSE r.status END AS status,
+                COALESCE(r.ended_by, taken_back.ended_by, 'owner') AS ended_by,
                 saved.rule_id, saved.scope
-         FROM launch_asks a JOIN requests r ON r.id = a.request_id
+         FROM open JOIN requests r ON r.id = open.request_id
+         LEFT JOIN proxy_operations taken_back ON taken_back.request_id = r.id
+             AND taken_back.phase = 'revoked'
+             AND taken_back.ended_by NOT IN ('login refused', 'not prepared')
          LEFT JOIN LATERAL (
              SELECT d.rule_id, v.scope FROM automatic_decisions d
              JOIN automatic_rule_versions v ON (v.rule_id, v.revision) = (d.rule_id, d.revision)
              WHERE d.request_id = r.id LIMIT 1) saved ON true
-         WHERE a.launcher_app = $1 AND a.end_acknowledged_at IS NULL
-             AND (r.status = 'pending' OR COALESCE(r.decided_at, r.expires_at) > $2 - $3)
+         WHERE r.status = 'pending' OR COALESCE(r.decided_at, r.expires_at) > $2 - $3
          ORDER BY r.created_at, r.id",
     )
     .bind(app.as_str())
     .bind(now)
     .bind(TOLD_FOR)
+    .bind(ENDS_TOLD)
     .fetch_all(pool)
     .await?;
     let mut asks = Vec::with_capacity(rows.len());

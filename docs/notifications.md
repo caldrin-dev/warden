@@ -10,7 +10,8 @@ notified (or the request fails) is 5 s times the number of channels. The audit
 log's `notified` entry names the channel that delivered the notification.
 
 For a call of a trusted app whose [approval screen](approver-devices.md#who-notifies-the-owner) reads its asks, warden
-notifies you only if the screen does not acknowledge the call within 10 seconds.
+notifies you only if the screen does not acknowledge the call within 10 seconds, or if the app loses that role while
+the call still waits.
 
 A notification contains the agent, the target and user, the [sensitive GitHub
 permissions](github-app.md#sensitive-permissions) of the request, the session label if the

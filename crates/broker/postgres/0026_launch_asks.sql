@@ -32,15 +32,20 @@ BEGIN
     CREATE TABLE launch_asks (
         request_id TEXT PRIMARY KEY REFERENCES requests(id),
         launcher_app TEXT NOT NULL REFERENCES trusted_apps(id),
-        -- When the broker rings by itself, unless the ask is acknowledged before.
+        -- When the broker rings by itself, unless the ask is acknowledged.
         ring_at BIGINT NOT NULL,
         -- When the approval screen first said that it has the ask.
         acknowledged_at BIGINT,
+        -- When the broker rang.
         rung_at BIGINT,
         -- When it said that it has the end. It is not told of the request after that.
         end_acknowledged_at BIGINT
     );
-    CREATE INDEX launch_asks_open ON launch_asks (launcher_app) WHERE end_acknowledged_at IS NULL;
+    -- A stream reads only the latest of the ends that nobody acknowledged.
+    CREATE INDEX launch_asks_open ON launch_asks (launcher_app, ring_at, request_id)
+        WHERE end_acknowledged_at IS NULL;
+    -- For each sweep. Also with the acknowledged ones, as those ring if the app loses its role.
+    CREATE INDEX launch_asks_unrung ON launch_asks (ring_at) WHERE rung_at IS NULL;
 
     -- An earlier broker would store calls that no approval screen is told of, so it must not run on
     -- this database. It looks for the versions that it knows, and without one uses no table of this

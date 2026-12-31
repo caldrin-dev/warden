@@ -1,0 +1,154 @@
+//! What an approval screen is told of the calls that are over.
+
+use serde_json::json;
+
+use super::super::endings::{Cause, happen};
+use super::super::github::{at_github, issue, launcher};
+use super::super::rules::{APP, always};
+use super::*;
+
+/// Most ends that a stream is told of at once, as `docs/approver-devices.md` says.
+const ENDS_TOLD: usize = 256;
+
+#[tokio::test]
+async fn every_way_to_end_is_told() {
+    let upstream = HttpsUpstream::start().await;
+    for (cause, status, by) in [
+        (Cause::Cancelled, "cancelled", "agent"),
+        (Cause::LaunchClosed, "cancelled", "launch closed"),
+        (Cause::Denied, "denied", "owner"),
+    ] {
+        let broker = TestBroker::new().await;
+        let (app, launch) = reader(&broker, &upstream).await;
+        let mut asks = app.asks().await;
+        let call = waits(&broker, &launch, &reading(&launch).0).await;
+        expect(&mut asks, "waiting", &call.request).await;
+        happen(cause, &app, &broker, (&launch, &call.operation), None).await;
+        let end = expect(&mut asks, "ended", &call.request).await;
+        assert_eq!(
+            end,
+            json!({"request": call.request, "status": status, "by": by})
+        );
+    }
+}
+
+/// It was told as approved, and then as taken back. What took it back is only in the ledger.
+#[tokio::test]
+async fn an_approval_that_is_taken_back_is_told() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let mut asks = app.asks().await;
+    let call = waits(&broker, &launch, &reading(&launch).0).await;
+    expect(&mut asks, "waiting", &call.request).await;
+    approve(&broker, &call.link).await;
+    let end = expect(&mut asks, "ended", &call.request).await;
+    assert_eq!(end["status"], "approved");
+    let named = (&launch, &call.operation);
+    happen(Cause::LaunchClosed, &app, &broker, named, None).await;
+    wake(&broker);
+    let end = expect(&mut asks, "ended", &call.request).await;
+    assert_eq!(
+        end,
+        json!({"request": call.request, "status": "revoked", "by": "launch closed",
+               "scope": "once"})
+    );
+}
+
+/// Nobody can answer it from the moment its time is over, but it has no end until the sweep stores one.
+#[tokio::test]
+async fn an_ask_expires_with_the_sweep() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let call = waits(&broker, &launch, &reading(&launch).0).await;
+    let ends: i64 = sqlx::query_scalar("SELECT expires_at FROM requests WHERE id = $1")
+        .bind(call.request.as_str())
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+    broker.clock.advance(ends - broker.clock.now());
+    // Says nothing of it, or else that would be the first event.
+    let mut asks = app.asks().await;
+    let reading = tokio::spawn(async move { asks.next().await.unwrap() });
+    broker.state().requests.sweep_expired().await.unwrap();
+    let event = reading.await.unwrap();
+    assert!(event.is("ended", &call.request), "{}", event.name);
+    assert_eq!(
+        event.data,
+        json!({"request": call.request, "status": "expired", "by": "no answer"})
+    );
+}
+
+#[tokio::test]
+async fn an_end_says_how_far_the_rule_reaches() {
+    for reach in ["session", "repository", "project", "all_sessions"] {
+        let (broker, _upstream) = at_github(10).await;
+        let (app, launch) = launcher(&broker, APP, &["issues:write"]).await;
+        let asked = launch.asking(&broker, &issue("a new one")).await;
+        always(&broker, &launch, &asked, reach).await;
+        let end = app.asks().await.next().await.unwrap();
+        assert_eq!(end.name, "ended", "{reach}");
+        assert_eq!(end.data["status"], "approved", "{reach}");
+        assert_eq!(end.data["scope"], reach);
+        assert_eq!(end.data["rule"], json!(the_rule(&broker).await), "{reach}");
+    }
+}
+
+/// An app can leave any number of ends unacknowledged, and a stream then has the latest ones. It has
+/// each ask that waits, however old.
+#[tokio::test]
+async fn only_ends_are_left_out_and_the_oldest_first() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let (asked, _) = reading(&launch);
+    let still_waits = waits(&broker, &launch, &asked).await;
+    broker.clock.advance(1);
+    let first = waits(&broker, &launch, &again(&launch, &asked)).await;
+    assert_eq!(broker.deny(&first.link).await.status, StatusCode::OK);
+    // As many as fit, all after that one.
+    let later: Vec<String> = sqlx::query_scalar(
+        "WITH made AS (
+             INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
+                 status, created_at, expires_at, decided_at, ended_by, launcher_app, call_nonce,
+                 call_description)
+             SELECT md5('later' || n), agent, fingerprint, 'later' || n, body, 'later' || n,
+                 status, created_at + 1, expires_at, decided_at, ended_by, launcher_app,
+                 md5('nonce' || n), call_description
+             FROM requests, generate_series(1, $2) n WHERE id = $1
+             RETURNING id, launcher_app, created_at)
+         INSERT INTO launch_asks (request_id, launcher_app, ring_at)
+         SELECT id, launcher_app, created_at + 60 FROM made RETURNING request_id",
+    )
+    .bind(first.request.as_str())
+    .bind(i32::try_from(ENDS_TOLD).unwrap())
+    .fetch_all(broker.operator())
+    .await
+    .unwrap();
+
+    let mut asks = app.asks().await;
+    let mut ended = Vec::new();
+    let mut waiting = 0;
+    for _ in 0..=ENDS_TOLD {
+        let event = asks.next().await.unwrap();
+        if event.is("waiting", &still_waits.request) {
+            waiting += 1;
+        } else {
+            assert_eq!(event.name, "ended");
+            ended.push(event.data["request"].as_str().unwrap().to_owned());
+        }
+    }
+    assert_eq!(waiting, 1);
+    ended.sort();
+    let mut expected = later.clone();
+    expected.sort();
+    assert_eq!(ended, expected);
+
+    // An acknowledgement makes room for the one that was left out.
+    let acknowledged: Id = later[0].parse().unwrap();
+    let answer = app.app.ack(&broker, &acknowledged, "ended").await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
+    wake(&broker);
+    expect(&mut asks, "ended", &first.request).await;
+}

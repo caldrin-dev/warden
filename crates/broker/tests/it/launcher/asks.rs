@@ -32,6 +32,9 @@ use crate::common::still::StillClock;
 use crate::native::nomad::exchange::launch::Fixture;
 use crate::native::nomad::exchange::launch::rules::{asked as launched, call, proposal};
 
+mod ends;
+mod woken;
+
 const ASKS: &str = "/v1/approver/asks";
 const WEEK: i64 = 7 * 86_400;
 

@@ -13,7 +13,8 @@ const fn means(role: AppRole) -> &'static str {
     match role {
         AppRole::ApprovalScreen => {
             "It can read every waiting request, with its commands and data, deny requests, and \
-             carry the answers of your enrolled phones. It cannot approve."
+             carry the answers of your enrolled phones. If it is also a launcher, warden does not \
+             notify you of a call that the app says it shows you. It cannot approve."
         }
         AppRole::Launcher => {
             "It says which session and project a call comes from, and warden believes it. It \

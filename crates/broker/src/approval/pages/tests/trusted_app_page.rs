@@ -170,7 +170,8 @@ fn trusted_app_page_is_red_and_says_what_the_role_allows() {
             AppRole::ApprovalScreen,
             "an approval screen",
             "It can read every waiting request, with its commands and data, deny requests, and \
-             carry the answers of your enrolled phones. It cannot approve.",
+             carry the answers of your enrolled phones. If it is also a launcher, warden does not \
+             notify you of a call that the app says it shows you. It cannot approve.",
         ),
         (
             AppRole::Launcher,

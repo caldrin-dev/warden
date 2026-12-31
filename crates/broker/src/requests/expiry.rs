@@ -209,12 +209,12 @@ impl Requests {
 }
 
 /// Expire due pending requests, end launches that were not renewed, cancel requests nobody
-/// waits for any more, forget expired nonces, record held-back limit refusals, end the GitHub
-/// grants nobody uses, ring for the asks of trusted apps that no approval screen acknowledged, send the owner's notices that are due, read what warden may do in each
-/// tailnet and delete the identities that calls left there (at the start and every ten
-/// minutes), and check the audit log every
-/// `every` until `shutdown` changes (or its sender is dropped). Failures are logged and never
-/// end the loop.
+/// waits for any more, ring for the asks of trusted apps that no approval screen shows, forget
+/// expired nonces, record held-back limit refusals, end the GitHub grants nobody uses, send the
+/// owner's notices that are due, read what warden may do in each tailnet and delete the
+/// identities that calls left there (at the start and every ten minutes), and check the audit
+/// log every `every` until `shutdown` changes (or its sender is dropped). Failures are logged
+/// and never end the loop.
 pub async fn sweep_loop(
     requests: Requests,
     every: Duration,

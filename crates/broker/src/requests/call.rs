@@ -557,7 +557,7 @@ impl Requests {
         let scope = held.op.scope();
         let secret = approval_token()?;
         let link = self.approval_link(&secret)?;
-        let is_screened = self.has_screen(&by.app.id).await?;
+        let is_screened = self.is_screened(&by.app.id, held.waits_until).await?;
         let attached = Attached {
             app: Some(by),
             call: Some(Call {
@@ -571,7 +571,7 @@ impl Requests {
         let (signer, subject) = (by.app.name.signer(), summary(access));
         let slot = slot(&principal(&scope.principal), &scope.operation);
         let bell = doorbell(&signer, &subject, request, link);
-        // Kept before the row is stored, as the sweep can claim it from then on.
+        // Kept before the row is stored, as the sweep can find it from then on.
         let bell_now = if is_screened {
             held.ring_later(bell);
             None

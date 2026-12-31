@@ -604,11 +604,15 @@ for each call of a trusted app that had to wait for the owner, stored with its r
 
 - `request_id`: the request.
 - `launcher_app`: the app whose launch asked. Only an approval screen of this app is told of it.
-- `ring_at` and `rung_at`: when the broker rings for it, and when it did. Both are the time of the request.
+- `ring_at`: from when the broker rings for it, if the approval screen does not acknowledge it. That is the time of the
+  request, or 10 seconds later if [the ring was left to an approval screen
+  first](approver-devices.md#who-notifies-the-owner).
+- `rung_at`: when the broker rang. It is null until then, and stays null for an ask that was acknowledged or over before.
 - `acknowledged_at`: when the approval screen first said that it has the ask, or null.
 - `end_acknowledged_at`: when it said that it has the end, or null. It is not told of the request after that.
 
-The index `launch_asks_open` finds the rows whose end is not acknowledged.
+The index `launch_asks_open` finds the latest rows of an app whose end is not acknowledged, and `launch_asks_unrung`
+those that the broker did not ring for.
 
 It deletes nothing. A call that waits when it is applied gets no row, and the start of the new broker cancels it, as every
 start does. The service role needs these privileges on the new table, and no DELETE:

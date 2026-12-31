@@ -172,13 +172,114 @@ async fn an_unusable_clock_rings_at_once() {
     let mut asks = app.asks().await;
     let request = waiting(&broker, &launch, &reading(&launch).0).await;
     told(&mut asks, "waiting", &request).await;
+    // Also for an acknowledged one, as nobody can tell whether the app still has the role.
+    let taken = waiting(&broker, &launch, &again(&launch, &reading(&launch).0)).await;
+    ack(&broker, &app, &taken).await;
     broker.clock.set(FAR_FUTURE);
     assert!(broker.clock.usable_now().is_none());
-    assert_eq!(ring(&broker).await, 1);
-    assert_eq!(rung_in_the_end(&broker).await, before + 1);
+    assert_eq!(ring(&broker).await, 2);
+    assert_eq!(rung_in_the_end(&broker).await, before + 2);
 }
 
-/// The screen is told nothing of it, so it cannot acknowledge it.
+/// Whoever acknowledged it shows it no more, so the owner has to be told of it.
+#[tokio::test]
+async fn an_acknowledged_ask_rings_once_its_app_is_no_screen_any_more() {
+    let upstream = HttpsUpstream::start().await;
+    for is_removed in [true, false] {
+        let broker = TestBroker::new().await;
+        let (app, launch) = reader(&broker, &upstream).await;
+        let before = broker.capture.rung().len();
+        let mut asks = app.asks().await;
+        let request = waiting(&broker, &launch, &reading(&launch).0).await;
+        told(&mut asks, "waiting", &request).await;
+        ack(&broker, &app, &request).await;
+        broker.clock.advance(10);
+        assert_eq!(ring(&broker).await, 0);
+
+        if is_removed {
+            let id = app.id().await;
+            let path = format!("/apps/{id}/roles/approval_screen/remove");
+            let removed = broker.post_json(&path, &json!({})).await;
+            assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+        } else {
+            // It is over by itself.
+            sqlx::query("UPDATE trusted_app_roles SET ends_at = $1 WHERE role = 'approval_screen'")
+                .bind(broker.clock.now())
+                .execute(broker.operator())
+                .await
+                .unwrap();
+        }
+        assert_eq!(ring(&broker).await, 1);
+        assert_eq!(ring(&broker).await, 0);
+        assert_eq!(rung_in_the_end(&broker).await, before + 1);
+        assert_eq!(row(&broker, &request).await.0, "pending");
+    }
+}
+
+/// The ring that is left to the sweep could come when nobody can answer any more.
+#[tokio::test]
+async fn an_ask_that_is_over_soon_rings_at_once() {
+    let upstream = HttpsUpstream::start().await;
+    for (left, later) in [(59, 0), (60, 1)] {
+        let broker = TestBroker::new().await;
+        let (app, launch) = reader(&broker, &upstream).await;
+        let _asks = app.asks().await;
+        let before = broker.capture.rung().len();
+        let (asked, _) = reading(&launch);
+        let first = waiting(&broker, &launch, &asked).await;
+        ack(&broker, &app, &first).await;
+        // Both wait until the end of the lease.
+        let ends: i64 = sqlx::query_scalar("SELECT expires_at FROM requests WHERE id = $1")
+            .bind(first.as_str())
+            .fetch_one(&broker.state().pool)
+            .await
+            .unwrap();
+        broker.clock.advance(ends - left - broker.clock.now());
+        waiting(&broker, &launch, &again(&launch, &asked)).await;
+        assert_eq!(rung_in_the_end(&broker).await, before + 1 - later, "{left}");
+        broker.clock.advance(10);
+        assert_eq!(ring(&broker).await, later, "{left}");
+        assert_eq!(rung_in_the_end(&broker).await, before + 1, "{left}");
+    }
+}
+
+/// A database that fails right after the owner was rung for an ask costs no ring, and adds none.
+#[tokio::test]
+async fn a_ring_that_is_not_stored_is_neither_lost_nor_repeated() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let before = broker.capture.rung().len();
+    let mut asks = app.asks().await;
+    let request = waiting(&broker, &launch, &reading(&launch).0).await;
+    told(&mut asks, "waiting", &request).await;
+    broker.clock.advance(10);
+    let refuses = "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+                       $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+                   CREATE TRIGGER refuses BEFORE UPDATE ON launch_asks EXECUTE FUNCTION refuse()";
+    sqlx::raw_sql(refuses)
+        .execute(broker.operator())
+        .await
+        .unwrap();
+    let requests = &broker.state().requests;
+    assert!(requests.ring_unacknowledged().await.is_err());
+    assert_eq!(rung_in_the_end(&broker).await, before + 1);
+    sqlx::raw_sql("DROP TRIGGER refuses ON launch_asks")
+        .execute(broker.operator())
+        .await
+        .unwrap();
+    assert_eq!(ring(&broker).await, 0);
+    assert_eq!(rung_in_the_end(&broker).await, before + 1);
+    let rung_at: Option<i64> =
+        sqlx::query_scalar("SELECT rung_at FROM launch_asks WHERE request_id = $1")
+            .bind(request.as_str())
+            .fetch_one(&broker.state().pool)
+            .await
+            .unwrap();
+    assert_eq!(rung_at, Some(broker.clock.now()));
+}
+
+/// The screen is told nothing of it, so it does not acknowledge it.
 #[tokio::test]
 async fn an_ask_that_cannot_be_shown_rings() {
     let upstream = HttpsUpstream::start().await;

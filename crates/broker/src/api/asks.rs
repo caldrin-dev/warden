@@ -5,7 +5,7 @@
 //! something may have changed. So it can miss any message of the bus, and nothing is kept for a screen
 //! that is not connected.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::stream;
 use tokio::sync::{broadcast, watch};
-use tokio::time::{Interval, MissedTickBehavior};
+use tokio::time::{Instant, Interval, MissedTickBehavior};
 use warden_broker_proto::approver::asks::{
     AckAsk, AskingLaunch, CHANGED, ENDED, EndedAsk, WAITING, WaitingAsk,
 };
@@ -40,6 +40,10 @@ use crate::serve::Connection;
 /// connection open.
 const READ_EVERY: Duration = Duration::from_secs(15);
 
+/// Shortest from one read to the next that a message causes. The messages are about the requests of
+/// everybody, so without this anyone who asks often would have each stream read all the time.
+const READ_AGAIN_AFTER: Duration = Duration::from_secs(1);
+
 /// A comment, which a reader of the stream ignores.
 const STILL_HERE: &str = ":\n\n";
 
@@ -56,6 +60,7 @@ pub(super) async fn stream(
         Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why)
     })?;
     tracing::info!(app = %app.name, "an approval screen reads its asks");
+    // The first tick is at once, which is what has a new stream read what is open.
     let mut ticks = tokio::time::interval(READ_EVERY);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let asks = Asks {
@@ -65,7 +70,9 @@ pub(super) async fn stream(
         app: app.id,
         stopping: connection.map(|Extension(connection)| connection.stopping),
         ticks,
+        read_at: None,
         told: HashMap::new(),
+        unshown: HashSet::new(),
         to_tell: VecDeque::new(),
         _place: place,
     };
@@ -107,7 +114,11 @@ struct Asks {
     /// Whether the listener stops. `None` if nothing listens, as in a test of the router alone.
     stopping: Option<watch::Receiver<bool>>,
     ticks: Interval,
+    /// When it last read the asks.
+    read_at: Option<Instant>,
     told: HashMap<Id, Told>,
+    /// Those that wait and could not be shown since the last tick. The next one tries them again.
+    unshown: HashSet<Id>,
     /// Those to look at before the next wait.
     to_tell: VecDeque<OpenAsk>,
     /// Only held, for its drop.
@@ -160,16 +171,25 @@ impl Asks {
         }
     }
 
-    /// Wait until there may be something to tell. `None` if the broker stops.
+    /// Wait until there may be something to tell, and for a change until [`READ_AGAIN_AFTER`] the last
+    /// read. `None` if the broker stops.
     async fn woken(&mut self) -> Option<Woken> {
         tokio::select! {
-            () = stopped(self.stopping.as_mut()) => None,
-            _ = self.ticks.tick() => Some(Woken::Tick),
-            changed = self.changes.recv() => match changed {
-                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => Some(Woken::Changed),
-                Err(broadcast::error::RecvError::Closed) => None,
-            },
+            () = stopped(self.stopping.as_mut()) => return None,
+            _ = self.ticks.tick() => return Some(Woken::Tick),
+            changed = self.changes.recv() => {
+                if let Err(broadcast::error::RecvError::Closed) = changed {
+                    return None;
+                }
+            }
         }
+        if let Some(read_at) = self.read_at {
+            tokio::select! {
+                () = stopped(self.stopping.as_mut()) => return None,
+                () = tokio::time::sleep_until(read_at + READ_AGAIN_AFTER) => {}
+            }
+        }
+        Some(Woken::Changed)
     }
 
     /// Find the asks to look at. Each tick has all that wait looked at again, as their display can
@@ -177,13 +197,18 @@ impl Asks {
     async fn read(&mut self, woken: &Woken) -> Result<(), RequestError> {
         // What was announced until now is in the database, so one read is enough for all of it.
         self.changes = self.changes.resubscribe();
+        self.read_at = Some(Instant::now());
+        if matches!(woken, Woken::Tick) {
+            self.unshown.clear();
+        }
         let now = self.state.clock.now();
         let open = asks::open(&self.state.pool, &self.app, now).await?;
-        self.told
-            .retain(|request, _| open.iter().any(|ask| ask.request == *request));
+        let are_open: HashSet<&Id> = open.iter().map(|ask| &ask.request).collect();
+        self.told.retain(|request, _| are_open.contains(request));
         for ask in open {
             let told = self.told.get(&ask.request);
             let is_told = match (&ask.state, told) {
+                (AskState::Waiting { .. }, _) if self.unshown.contains(&ask.request) => true,
                 (AskState::Waiting { is_left }, Some(Told::Waiting { is_left: told, .. })) => {
                     is_left == told && matches!(woken, Woken::Changed)
                 }
@@ -212,6 +237,7 @@ impl Asks {
                     Err(RequestError::NotFound) => return Ok(None),
                     Err(e) => {
                         tracing::warn!(request = %ask.request, error = %e, "an ask cannot be shown");
+                        self.unshown.insert(ask.request);
                         return Ok(None);
                     }
                 };
