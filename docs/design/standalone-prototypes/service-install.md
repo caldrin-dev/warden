@@ -41,7 +41,9 @@ root. The way to do it is left out of this page on purpose.
 
 The prototype's `activate` daemon looks for suspended daemons while it switches versions, and
 resumes them. An update succeeded while an ordinary user tried this more than 1,300 times. **After a
-crash outside an update nothing looks**, so the service would stay suspended. The
+crash outside an update nothing looks.** The service was seen to come back suspended after such a
+crash and to answer nothing, on the build before `activate` learned to resume it. The later build
+changes nothing in that case, and was not tried. The
 [design](../../superpowers/specs/2026-12-31-first-time-setup-design.md#the-service-on-macos) answers
 with a supervisor owned by root, which watches for this all the time and resumes the service, and
 with an alert to the phone. Neither was built.
@@ -118,7 +120,8 @@ dscl . -create /Users/<name> UniqueID <id>
   nested in it (`dseditgroup -o edit -a admin -t group _wardenprotoctl`), and the installing
   user is added. Every administrator can therefore reach the control socket. The service
   checks its peer again with `getpeereid` and `mbr_check_membership`, which follows nested
-  groups.
+  groups. It was seen to accept an administrator. Its refusal was never reached, as the socket's
+  permissions refused first.
 
 ## The launch daemons
 
@@ -215,8 +218,8 @@ state, no `launchctl` command removes it, and it has no effect.
 
 ## Not tested
 
-- A suspended start outside an update, and the supervisor and alert that answer it.
-- The database daemon's own check of its peer: the permissions in front of it refused first.
+- Recovering from a suspended start outside an update, and the supervisor and alert that do it.
+- Both daemons' own refusal of a wrong peer: the permissions in front of it refused first.
 - Developer ID signatures, notarization and Gatekeeper. The entry in Login Items, and turning the
   daemon off there.
 - PostgreSQL in place of the stand-in, and a switch that also migrates a database.

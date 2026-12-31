@@ -402,7 +402,8 @@ Developer ID or notarization, so both are untested everywhere.
   Protection on, other users of the Mac were kept out, and an update that was killed, cut off
   by a reboot or broken always ended on a version that runs. The weakness: any local user can
   make the next start come up suspended. Untested: the real PostgreSQL in that layout, where a
-  small stand-in ran, and recovering from a suspended start outside an update.
+  small stand-in ran. Not solved: after an ordinary crash, a service made to start suspended
+  stays that way.
 - **Tailscale inside the service: proven on one Mac**
   ([findings](../../design/standalone-prototypes/tailnet.md)). A Rust program joined by key and
   by login link, and another device of the tailnet reached it: the same Mac, through its own
