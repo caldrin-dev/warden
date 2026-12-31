@@ -33,7 +33,8 @@ verification. Release builds never use this cache.
 `server tests (macos-arm64)` is not a required check. On 2026-12-31, without a cache, the
 3-core runner took 3.5 minutes to build the broker, 6.4 to build its tests and 25 to run
 all 4279 of them. The daily run does all of that. Every other run builds all the tests and
-leaves out the longest integration modules, which the workflow names.
+leaves out the longest integration modules, which the workflow names: 2430 tests run in
+3.2 minutes, and the job took 9.0 without a cache.
 
 CodeQL runs all five analyses on PRs, on pushes to main and nightly. GitHub
 requires a report for each category on main. For prose-only PRs the Rust
@@ -55,7 +56,7 @@ The new workflow keeps the same analysis categories and default queries.
 | ci | `test-build` (includes doctests and upload) | 8 | not yet measured |
 | ci | `test part (*)` (includes download) | 8 | not yet measured |
 | ci | `test` (required) | 5 | not measured, it only reads the result of the parts |
-| ci | `server tests (macos-arm64)` | 20, and 55 for the daily run of the whole suite | not yet measured, see below |
+| ci | `server tests (macos-arm64)` | 14, and 55 for the daily run of the whole suite | 9.0, one run without a cache, see below |
 | ci | `image (*)` (required) | 9 | 5.4 |
 | ci | `cli (*)` (required), `server (*)` | 11 | 2.9, 5.6 |
 | coverage | `coverage` (manual dispatch only) | 9 | 6.8 |

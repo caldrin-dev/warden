@@ -254,7 +254,7 @@ jobs:
     runs-on: macos-15
     # The whole suite takes the hosted runner over half an hour, so the daily run has all of
     # it and every other run a part. The budgets are listed in docs/ci-budgets.md.
-    timeout-minutes: ${{ github.event_name == 'schedule' && 55 || 20 }}
+    timeout-minutes: ${{ github.event_name == 'schedule' && 55 || 14 }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
