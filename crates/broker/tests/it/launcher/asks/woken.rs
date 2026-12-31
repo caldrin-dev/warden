@@ -1,6 +1,8 @@
 //! When a stream reads the asks again. The clock of its ticks stands still in these, so that only a
 //! message of the broker can wake it.
 
+use futures_util::StreamExt as _;
+
 use super::*;
 
 /// A moment after a stream may read again. Timers count in whole milliseconds.
@@ -63,6 +65,32 @@ async fn a_caller_that_is_not_heard_any_more_wakes_the_stream() {
     tokio::time::advance(AGAIN_AFTER).await;
     let changed = expect(&mut asks, "changed", &call.request).await;
     assert_eq!(changed["left"], true);
+}
+
+/// The first read is that of a tick, whose comment comes before its events, also if a message is there
+/// by then. Otherwise that tick is still due, and the stream reads twice at once.
+#[tokio::test]
+async fn a_message_before_the_first_read_does_not_replace_it() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    waits(&broker, &launch, &reading(&launch).0).await;
+    // Several, as which of two things that are ready comes first can be random.
+    for _ in 0..16 {
+        let opened = broker.api_stream(app.app.asks_request(&broker)).await;
+        assert_eq!(opened.status(), StatusCode::OK);
+        wake(&broker);
+        let mut chunks = opened.into_body().into_data_stream();
+        let mut read = String::new();
+        within_hang("the first event", async {
+            while !read.contains("event: waiting") {
+                let chunk = chunks.next().await.expect("the stream ended").unwrap();
+                read.push_str(std::str::from_utf8(&chunk).unwrap());
+            }
+        })
+        .await;
+        assert!(read.starts_with(":\n\n"), "{read}");
+    }
 }
 
 /// Anyone can cause messages, so a stream reads once for all of those that come soon after a read.

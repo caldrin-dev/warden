@@ -60,8 +60,8 @@ pub(super) async fn stream(
         Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why)
     })?;
     tracing::info!(app = %app.name, "an approval screen reads its asks");
-    // The first tick is at once, which is what has a new stream read what is open.
-    let mut ticks = tokio::time::interval(READ_EVERY);
+    // From the second one on. The first read waits for nothing.
+    let mut ticks = tokio::time::interval_at(Instant::now() + READ_EVERY, READ_EVERY);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let asks = Asks {
         // Before the first read, so that it misses nothing after that.
@@ -103,6 +103,7 @@ enum Told {
 enum Woken {
     /// A request changed, or messages about that were missed.
     Changed,
+    /// Also for the first read of a stream.
     Tick,
 }
 
@@ -174,7 +175,13 @@ impl Asks {
     /// Wait until there may be something to tell, and for a change until [`READ_AGAIN_AFTER`] the last
     /// read. `None` if the broker stops.
     async fn woken(&mut self) -> Option<Woken> {
+        let Some(read_at) = self.read_at else {
+            return Some(Woken::Tick);
+        };
         tokio::select! {
+            // A tick that is due comes before a message, as its read is enough for both. The other way
+            // round it would still be due after the read for the message, and cause another at once.
+            biased;
             () = stopped(self.stopping.as_mut()) => return None,
             _ = self.ticks.tick() => return Some(Woken::Tick),
             changed = self.changes.recv() => {
@@ -183,11 +190,9 @@ impl Asks {
                 }
             }
         }
-        if let Some(read_at) = self.read_at {
-            tokio::select! {
-                () = stopped(self.stopping.as_mut()) => return None,
-                () = tokio::time::sleep_until(read_at + READ_AGAIN_AFTER) => {}
-            }
+        tokio::select! {
+            () = stopped(self.stopping.as_mut()) => return None,
+            () = tokio::time::sleep_until(read_at + READ_AGAIN_AFTER) => {}
         }
         Some(Woken::Changed)
     }
