@@ -64,11 +64,17 @@ goes to the client. Review the actual target, payload and scope before approving
   No fallback to a user key or a more powerful token occurs on denial.
 * Tools receive placeholders and trust the launch-specific TLS listener. The Node entry point runs
   directly. Wrangler also needs the platform esbuild binary under `node_modules/@esbuild`.
-  Bundle multi-file projects before launch. Use `--input` to stage the single entry file.
+  Use `--input` for one file or `warden launch --target cloud --goal 'Deploy Worker' --input-dir worker -- wrangler deploy`
+  for a project under `worker/`. Wrangler resolves configuration and imports relative
+  to a disposable writable copy. Select only files safe to share with the tool.
+  Dotfiles and hidden directories are omitted. Links and special files are rejected.
+  The copy accepts up to 64 MiB, 8192 entries and 64 directory levels. Install dependencies
+  before launch. The sandbox still restricts executables to the trusted runtime and esbuild.
   Run offline builds outside Warden. Even if an offline dry run builds successfully,
   the launcher reports failure when the tool never calls the broker.
   The runtime can read its modules and the selected input, not the rest of the checkout.
-  The launch protocol caps a request body at 1 MiB. This rules out large deployments.
+  Cloudflare POST, PUT and PATCH accept up to 5 MiB including multipart framing.
+  Other requests and responses retain the 1 MiB limit.
 * For [R2 S3](https://developers.cloudflare.com/r2/api/tokens/), the launcher supplies
   `AWS_ENDPOINT_URL_S3` and placeholders. Path-style object requests use the local
   `/r2-s3/<bucket>/<key>` prefix. The broker constructs the account's default-jurisdiction

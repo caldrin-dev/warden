@@ -18,6 +18,9 @@ steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgradi
 
 ### Added
 
+- Wrangler can build a private copy of a project with `warden launch --input-dir`.
+  Cloudflare POST, PUT and PATCH now accept up to 5 MiB per request.
+
 - An answer to a launcher's call is no longer lost when [its command stops
   waiting](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#when-the-command-stops-waiting). The request
   goes on waiting and says that the command left. If you approve it once, the same call from the same session goes

@@ -176,7 +176,19 @@ fn launch_routes(
     waits: WaitSlots,
     lookups: AppLookups,
 ) -> Router<AppState> {
+    // The signed-body budget still applies. Share two slots across both phases
+    // to bound the decoded requests, including requests from enrolled devices.
+    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
+    let upload = |route: MethodRouter<AppState>| {
+        let layer = middleware::from_fn_with_state(slots.clone(), upload_slot);
+        agent(route.layer(layer), 7 * 1024 * 1024)
+    };
     Router::new()
+        .route("/v1/launch/cloudflare/create", upload(post(launch::upload)))
+        .route(
+            "/v1/launch/cloudflare/use",
+            upload(post(launch::execute::<true>)),
+        )
         .route(
             "/v1/launch/use/{operation}",
             // As for describing a call. The room is held until the call is answered, or
@@ -237,10 +249,21 @@ fn launch_routes(
         )
         .route(
             "/v1/launch/use",
-            agent(post(launch::execute), PROXY_BODY_LIMIT),
+            agent(post(launch::execute::<false>), PROXY_BODY_LIMIT),
         )
         .layer(Extension(lookups))
         .layer(Extension(LaunchWaits::default()))
+}
+
+async fn upload_slot(
+    State(slots): State<std::sync::Arc<tokio::sync::Semaphore>>,
+    request: Request,
+    next: middleware::Next,
+) -> Response {
+    let Ok(_slot) = slots.try_acquire() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    next.run(request).await
 }
 
 /// All of them need the clock, also the removal: without it, nothing says which roles have ended.

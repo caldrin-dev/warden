@@ -10,6 +10,9 @@ use std::{
 const CF: &str = "node_modules/cf/bin/cf";
 const WRANGLER: &str = "node_modules/wrangler/wrangler-dist/cli.js";
 
+mod project;
+pub(super) use project::{project_path, snapshot};
+
 /// Wrangler and esbuild enumerate the directory containing the entry module.
 /// Only give them a private snapshot of the one enrolled input.
 pub(super) fn stage(
@@ -45,11 +48,9 @@ pub(super) fn stage(
         .path()
         .join(input.file_name().context("missing Worker file")?);
     let mut output = File::create_new(&staged)?;
-    let size = std::io::copy(&mut file.take(1024 * 1024 + 1), &mut output)?;
-    ensure!(
-        size <= 1024 * 1024,
-        "Worker input exceeds the launch body limit"
-    );
+    let limit = u64::try_from(warden_broker_proto::cloudflare::MAX_UPLOAD)?;
+    let size = std::io::copy(&mut file.take(limit + 1), &mut output)?;
+    ensure!(size <= limit, "Worker input exceeds the launch body limit");
     let mut found = false;
     for arg in args {
         let path = Path::new(arg);
