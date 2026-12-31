@@ -372,8 +372,20 @@ database. An app has at most 2 streams at once: a third is refused with `429` an
 key](#the-receipt-key) the answer is `503` with the code `unavailable`.
 
 A statement in the stream can be one that the owner cannot approve any more, such as after a change of the policy: the
-broker looks at that when the device asks for the challenge, and again at the decision. **Warden notifies the owner of
-each call as before**, whether or not a stream is open.
+broker looks at that when the device asks for the challenge, and again at the decision.
+
+### Who notifies the owner
+
+While a stream of the app is open, warden does not [notify](notifications.md) the owner of a new call of the app's
+launches at once. It gives the app 10 seconds to [acknowledge](#acknowledging) it with `waiting`, and notifies the owner
+of each call that nobody acknowledged, also of one that the stream could not show and so never sent. warden looks for
+those every 15 seconds, so such a notification can come up to 25 seconds after the call. While warden's clock cannot be
+used, it notifies at once what nobody acknowledged. Without an open stream, or without the role, it notifies the owner
+right away, as for any request. A call is notified of once at most, and one that is over by then not at all.
+
+So **acknowledge a call only once you have put it where the owner will see it.** After the acknowledgement warden does
+not notify the owner of that call, and its audit log has `ask_acknowledged` with the request and the name of the app in
+the place of `notified`. The call is on **Pending** all the same, and waits as long as any other.
 
 ### Acknowledging
 
@@ -385,7 +397,8 @@ each call as before**, whether or not a stream is open.
 
 `event` is `waiting`, also for a `changed`, or `ended`. The answer is `204`, the same when it is repeated. **It approves,
 denies and prolongs nothing.** An acknowledged `ended` does not come again, so send that once the app has stored the
-end. `waiting` after the end is answered with `204` too, and changes nothing.
+end. `waiting` after the end is answered with `204` too, and changes nothing. A `waiting` that comes after warden has
+notified the owner is stored, and does not take the notification back.
 
 | `code` | Status | Meaning |
 |---|---|---|

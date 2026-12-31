@@ -2,6 +2,7 @@
 //! can use up the place of the other.
 
 use std::fmt;
+use std::sync::OnceLock;
 
 use tokio::sync::OwnedSemaphorePermit;
 use warden_broker_proto::Id;
@@ -9,6 +10,7 @@ use warden_broker_proto::launch::call::{Call, CallAccess};
 use warden_broker_proto::operation::{Operation, Principal};
 
 use super::Room;
+use crate::notify::Doorbell;
 
 /// Calls of one app that can be held at once.
 pub(crate) const APP_COUNT: usize = 128;
@@ -49,6 +51,9 @@ pub struct AppCall {
     address: Option<String>,
     /// For whom warden signs commits, if it is a signature on one and warden knows that.
     signer: Option<String>,
+    /// What rings the owner for it, if no approval screen acknowledges it. Unset if the broker rang
+    /// when it stored the request.
+    bell: OnceLock<Doorbell>,
     _capacity: AppCapacity,
 }
 
@@ -92,8 +97,20 @@ impl AppCall {
             call,
             address,
             signer,
+            bell: OnceLock::new(),
             _capacity: capacity,
         }
+    }
+
+    /// Keep `bell` to ring later. Only the first one counts.
+    pub(crate) fn ring_later(&self, bell: Doorbell) {
+        // A call is stored once, so there is no other.
+        let _ = self.bell.set(bell);
+    }
+
+    /// What [`AppCall::ring_later`] kept.
+    pub(crate) fn bell(&self) -> Option<&Doorbell> {
+        self.bell.get()
     }
 
     /// Whether `access` is what the request of exactly this call stores, so that what the owner is

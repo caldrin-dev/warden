@@ -11,14 +11,17 @@ use warden_broker::build_routers;
 use warden_broker::requests::Clock as _;
 use warden_broker::serve::{ServeLimits, serve};
 use warden_broker::testkit::wait::within_hang;
-use warden_broker::testkit::{AskEvent, HttpsUpstream, TestAsks, TestBroker, TestLauncher};
+use warden_broker::testkit::{
+    AskEvent, CapturingNotifier, HttpsUpstream, TestAsks, TestBroker, TestLaunch, TestLauncher,
+};
 use warden_broker_proto::Id;
 use warden_broker_proto::approver::asks::{EndedAsk, WaitingAsk};
+use warden_broker_proto::launch::call::{CreateCall, Decided};
 use warden_broker_proto::operation::Digest;
 
 use super::github::approve;
 use super::launches::refused;
-use super::left::{abandon, again, reader, row, waits};
+use super::left::{Asked, abandon, again, reader, row};
 use super::rules::{but, the_rule};
 use super::services::{may_call, reading, serves};
 use super::ssh::{a_command, command_asker};
@@ -31,6 +34,43 @@ use crate::native::nomad::exchange::launch::rules::{asked as launched, call, pro
 
 const ASKS: &str = "/v1/approver/asks";
 const WEEK: i64 = 7 * 86_400;
+
+/// Have the broker ring for what waits, as it does once no screen has acknowledged it in time.
+async fn ring_now(broker: &TestBroker) {
+    let now = broker.clock.now();
+    broker.clock.advance(10);
+    let requests = &broker.state().requests;
+    requests.ring_unacknowledged().await.unwrap();
+    broker.clock.set(now);
+}
+
+/// [`super::left::waits`] while a stream may be open, which has the broker ring later.
+async fn waits(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> Asked {
+    let before = broker.capture.rung().len();
+    let answer = launch
+        .post(broker, "/v1/launch/create", &json!(asked))
+        .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let Decided::Waiting {
+        request, operation, ..
+    } = serde_json::from_value(answer.json()).unwrap()
+    else {
+        panic!("it does not wait: {}", answer.body);
+    };
+    ring_now(broker).await;
+    within_hang("the phone of the owner", async {
+        while broker.capture.rung().len() == before {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let link = CapturingNotifier::token(broker.capture.rung().last().unwrap());
+    Asked {
+        request,
+        operation,
+        link,
+    }
+}
 
 /// Have every stream look at the asks again now, and not only at its next tick.
 fn wake(broker: &TestBroker) {
@@ -413,6 +453,7 @@ async fn an_ask_that_the_owner_could_not_be_told_of_ends_with_an_error() {
     let asked = json!(reading(&launch).0);
     let answer = launch.post(&broker, "/v1/launch/create", &asked).await;
     let request: Id = answer.json()["request"].as_str().unwrap().parse().unwrap();
+    ring_now(&broker).await;
     let read = asks.until(|event| event.is("ended", &request)).await;
     assert_eq!(
         read.last().unwrap().data,

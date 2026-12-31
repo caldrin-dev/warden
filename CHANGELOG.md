@@ -27,7 +27,9 @@ steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgradi
 - A trusted app that is both a launcher and an approval screen can [read a stream of what its own launches ask
   for](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#the-stream-of-asks), with
   `GET /v1/approver/asks`: each call that waits, with the signed statement that an approver device needs, and how it
-  ended. After a lost connection it gets everything that is still open again. warden still notifies you of each call.
+  ended. After a lost connection it gets everything that is still open again. While it reads that stream, warden
+  [notifies you only of the calls](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#who-notifies-the-owner)
+  that it did not acknowledge within 10 seconds, and the audit log has `ask_acknowledged` for the others.
 
 ## [0.44.0] - 2026-12-30
 

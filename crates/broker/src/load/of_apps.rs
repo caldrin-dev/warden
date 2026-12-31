@@ -132,6 +132,12 @@ impl AskStreams {
         let count = self.0.try_take(app, 1)?;
         Some(AskStream { _count: count })
     }
+
+    /// Whether a stream of `app` is open.
+    #[must_use]
+    pub fn is_open(&self, app: &Id) -> bool {
+        self.0.holds(app)
+    }
 }
 
 /// Most commands over SSH that one app has run at once.

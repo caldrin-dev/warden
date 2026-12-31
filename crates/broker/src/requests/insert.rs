@@ -66,6 +66,8 @@ pub(super) struct Call<'a> {
     pub generation: &'a Id,
     /// The latest the request can wait: an approval after that would leave the call no time.
     pub waits_until: i64,
+    /// Whether an approval screen reads the asks of its app, so that the broker does not ring yet.
+    pub is_screened: bool,
 }
 
 impl Attached<'_> {
@@ -343,7 +345,8 @@ impl Requests {
         store_row(&mut tx, agent, &row).await?;
         if let Some(by) = app {
             // With the request, so that the approval screen of its app is told of it.
-            asks::store(&mut tx, &id, &by.app.id, now).await?;
+            let is_screened = call.is_some_and(|call| call.is_screened);
+            asks::store(&mut tx, &id, &by.app.id, now, is_screened).await?;
         }
         commit_recorded(&self.audit, tx, events).await?;
 

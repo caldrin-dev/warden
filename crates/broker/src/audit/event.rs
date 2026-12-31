@@ -20,8 +20,8 @@ pub use self::github_token::{
     GithubTokenMinted, GithubTokenRefusalsHeld, GithubTokenRefused, GithubUnscopedEnded,
 };
 pub use self::launcher::{
-    CallsRefused, LaunchCallLeft, LaunchCommitSigned, LaunchPass, LaunchRegistered, LaunchRenewed,
-    LauncherEnrolment, PassOutcome,
+    AskAcknowledged, CallsRefused, LaunchCallLeft, LaunchCommitSigned, LaunchPass,
+    LaunchRegistered, LaunchRenewed, LauncherEnrolment, PassOutcome,
 };
 pub use self::operation::{
     NativeClosed, NativeCommitSigned, NativeOperation, NativeRefusalsHeld, ProxyOperation,
@@ -677,6 +677,8 @@ pub enum AuditEvent {
     LaunchRegistered(LaunchRegistered),
     /// The lease of such a launch was renewed.
     LaunchRenewed(LaunchRenewed),
+    /// The approval screen of a trusted app has a call that waits, so the owner is not notified of it.
+    AskAcknowledged(AskAcknowledged),
     /// The command behind a call of a trusted app stopped waiting for the owner, who can still answer.
     LaunchCallLeft(LaunchCallLeft),
     /// The owner's approval of such a call became good for the next same one, was used by it, or ended.

@@ -407,7 +407,8 @@ impl Requests {
         }
     }
 
-    /// Have the call wait for the owner, and ring. The limits come first, then the backend is read.
+    /// Have the call wait for the owner, and ring, or leave that to the sweep while an approval screen
+    /// reads the asks of its app. The limits come first, then the backend is read.
     async fn ask_the_owner(
         &self,
         asking: Asking<'_>,
@@ -556,24 +557,36 @@ impl Requests {
         let scope = held.op.scope();
         let secret = approval_token()?;
         let link = self.approval_link(&secret)?;
+        let is_screened = self.has_screen(&by.app.id).await?;
         let attached = Attached {
             app: Some(by),
             call: Some(Call {
                 request: id,
                 generation: &scope.generation,
                 waits_until: held.waits_until,
+                is_screened,
             }),
             ..Attached::default()
         };
         let (signer, subject) = (by.app.name.signer(), summary(access));
         let slot = slot(&principal(&scope.principal), &scope.operation);
+        let bell = doorbell(&signer, &subject, request, link);
+        // Kept before the row is stored, as the sweep can claim it from then on.
+        let bell_now = if is_screened {
+            held.ring_later(bell);
+            None
+        } else {
+            Some(bell)
+        };
         let change = self.recorded_change.lock().await;
         let created = self
             .insert(&signer, request, &subject, &slot, &secret, attached)
             .await?;
         drop(change);
         self.bus.publish(id);
-        self.spawn_notify(vec![id.clone()], doorbell(&signer, &subject, request, link));
+        if let Some(bell) = bell_now {
+            self.spawn_notify(vec![id.clone()], bell);
+        }
         Ok(Decided::Waiting {
             operation: scope.operation.clone(),
             request: created.id,

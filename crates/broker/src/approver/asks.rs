@@ -17,7 +17,12 @@ use crate::requests::{RequestError, parse};
 /// How long the end of an ask is told if nobody acknowledges it, in seconds.
 const TOLD_FOR: i64 = 7 * 86_400;
 
+/// How long an approval screen has to acknowledge an ask before the broker rings, in seconds.
+pub(crate) const ACK_WITHIN_SECS: i64 = 10;
+
 /// Store, in the transaction that stores the call `request` of `app` at `now`, that it asks the owner.
+/// With `is_screened` the broker does not ring now, and [`claim_due`] finds it after
+/// [`ACK_WITHIN_SECS`] unless a screen acknowledged it.
 ///
 /// # Errors
 /// Storage failures.
@@ -26,17 +31,50 @@ pub(crate) async fn store(
     request: &Id,
     app: &Id,
     now: i64,
+    is_screened: bool,
 ) -> Result<(), sqlx::Error> {
-    // The broker rings for each at once.
+    let ring_at = if is_screened {
+        now.saturating_add(ACK_WITHIN_SECS)
+    } else {
+        now
+    };
     sqlx::query(
-        "INSERT INTO launch_asks (request_id, launcher_app, ring_at, rung_at) VALUES ($1, $2, $3, $3)",
+        "INSERT INTO launch_asks (request_id, launcher_app, ring_at, rung_at) VALUES ($1, $2, $3, $4)",
     )
     .bind(request.as_str())
     .bind(app.as_str())
-    .bind(now)
+    .bind(ring_at)
+    .bind((!is_screened).then_some(now))
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// Claim for ringing each waiting ask that nobody acknowledged and that is due at `now`, or with
+/// `all` each that nobody acknowledged. None is returned twice.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn claim_due(pool: &PgPool, now: i64, all: bool) -> Result<Vec<Id>, sqlx::Error> {
+    let rows = sqlx::query(
+        "UPDATE launch_asks a SET rung_at = $1 FROM requests r
+         WHERE a.rung_at IS NULL AND a.acknowledged_at IS NULL AND (a.ring_at <= $1 OR $2)
+             AND r.id = a.request_id AND r.status = 'pending'
+         RETURNING a.request_id",
+    )
+    .bind(now)
+    .bind(all)
+    .fetch_all(pool)
+    .await?;
+    let mut due = Vec::with_capacity(rows.len());
+    for row in &rows {
+        // A damaged one is left out, so that it does not take the ring of the others.
+        match parse::<Id>(row, "request_id") {
+            Ok(request) => due.push(request),
+            Err(e) => tracing::warn!(error = %e, "an ask cannot be read, so it is not rung for"),
+        }
+    }
+    Ok(due)
 }
 
 /// Why an acknowledgement is refused.
@@ -48,7 +86,7 @@ pub(crate) enum NotAcked {
 }
 
 /// Store at `now` that `app` has the `event` of its ask `request`. That decides nothing about the
-/// request, and only the first one counts.
+/// request, and only the first one counts. Returns whether this is why the broker will not ring.
 ///
 /// # Errors
 /// Storage failures.
@@ -57,28 +95,30 @@ pub(crate) async fn acknowledge(
     (app, request): (&Id, &Id),
     event: AckedEvent,
     now: i64,
-) -> Result<Result<(), NotAcked>, sqlx::Error> {
+) -> Result<Result<bool, NotAcked>, sqlx::Error> {
     // An ask that is over keeps when it was acknowledged, or that it never was.
     let update = match event {
         AckedEvent::Waiting => {
             "UPDATE launch_asks a SET acknowledged_at = $3 FROM requests r
              WHERE a.request_id = $1 AND a.launcher_app = $2 AND a.acknowledged_at IS NULL
-                 AND r.id = a.request_id AND r.status = 'pending'"
+                 AND r.id = a.request_id AND r.status = 'pending'
+             RETURNING a.rung_at IS NULL"
         }
         AckedEvent::Ended => {
             "UPDATE launch_asks a SET end_acknowledged_at = $3 FROM requests r
              WHERE a.request_id = $1 AND a.launcher_app = $2 AND a.end_acknowledged_at IS NULL
-                 AND r.id = a.request_id AND r.status <> 'pending'"
+                 AND r.id = a.request_id AND r.status <> 'pending'
+             RETURNING false"
         }
     };
-    let updated = sqlx::query(update)
+    let silences: Option<bool> = sqlx::query_scalar(update)
         .bind(request.as_str())
         .bind(app.as_str())
         .bind(now)
-        .execute(pool)
+        .fetch_optional(pool)
         .await?;
-    if updated.rows_affected() > 0 {
-        return Ok(Ok(()));
+    if let Some(silences) = silences {
+        return Ok(Ok(silences));
     }
     let has_its_end: Option<bool> = sqlx::query_scalar(
         "SELECT end_acknowledged_at IS NOT NULL FROM launch_asks
@@ -91,7 +131,7 @@ pub(crate) async fn acknowledge(
     Ok(match (event, has_its_end) {
         (_, None) => Err(NotAcked::NotFound),
         (AckedEvent::Ended, Some(false)) => Err(NotAcked::Waits),
-        (AckedEvent::Waiting, Some(_)) | (AckedEvent::Ended, Some(true)) => Ok(()),
+        (AckedEvent::Waiting, Some(_)) | (AckedEvent::Ended, Some(true)) => Ok(false),
     })
 }
 

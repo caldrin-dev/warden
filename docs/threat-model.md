@@ -752,6 +752,10 @@ could show one thing and have the passkey sign another, and needs no signature t
   link, and all that a call through `warden launch` sends, its query, headers and body included. Such a body can hold a secret that somebody
   put there. Whoever has the app's key, or can read its memory, its logs or its screen, can read the same.
   Trust an app as an approval screen only if it may see all of that, and keep secrets out of requests.
+    - An approval screen [takes the notification](approver-devices.md#who-notifies-the-owner) of a call of its own
+        app's launches by acknowledging it. One that acknowledges and shows nothing can so hide a call until it
+        expires. It gains no access by that: the call stays unapproved, is on **Pending** all the same, and the audit
+        log has `ask_acknowledged` for it.
     - The app is not trusted with what it passes on. The receipt key signs the SHA-256 of the text with the
         request, its destination, what may be chosen and when it expires, so an approver device detects a text
         that the app changed or swapped. The app can still withhold a request, or show the owner something

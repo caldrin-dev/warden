@@ -30,7 +30,7 @@ use crate::AppState;
 use crate::approver::asks::{self, AskState, NotAcked, OpenAsk};
 use crate::approver::display::{NoDisplay, display_offering};
 use crate::identity::{ApprovalScreen, WithRole, is_held};
-use crate::load::{AskStream, AskStreams};
+use crate::load::AskStream;
 use crate::requests::automatic::OnOffer;
 use crate::requests::{PendingView, RequestError};
 use crate::serve::Connection;
@@ -47,10 +47,10 @@ const STILL_HERE: &str = ":\n\n";
 pub(super) async fn stream(
     WithRole { app, .. }: WithRole<ApprovalScreen>,
     State(state): State<AppState>,
-    Extension(streams): Extension<AskStreams>,
     connection: Option<Extension<Connection>>,
 ) -> Result<Response, Refused> {
     receipt_of(&state)?;
+    let streams = state.requests.ask_streams();
     let place = streams.try_acquire(&app.id).ok_or_else(|| {
         let why = "this app has as many streams of its asks as it can have".to_owned();
         Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why)
@@ -304,8 +304,12 @@ pub(super) async fn acknowledge(
     ApiJson(ack): ApiJson<AckAsk>,
 ) -> Result<StatusCode, Refused> {
     let request: Id = request.parse().map_err(|_| no_request())?;
-    let now = state.clock.now();
-    match asks::acknowledge(&state.pool, (&app.id, &request), ack.event, now).await? {
+    let asking = (app.id, app.name);
+    match state
+        .requests
+        .acknowledge_ask(asking, request, ack.event)
+        .await?
+    {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(NotAcked::NotFound) => Err(no_request()),
         Err(NotAcked::Waits) => {

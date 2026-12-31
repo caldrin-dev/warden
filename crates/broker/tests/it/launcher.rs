@@ -22,6 +22,7 @@ mod left_pages;
 mod lookups;
 mod never_ask;
 mod push;
+mod ringing;
 mod rules;
 mod services;
 mod signing;

@@ -128,6 +128,12 @@ impl<K: Eq + Hash + Clone> Counts<K> {
             amount,
         })
     }
+
+    /// Whether `holder` has taken anything.
+    fn holds(&self, holder: &K) -> bool {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.contains_key(holder)
+    }
 }
 
 impl<K: Eq + Hash> Drop for Count<K> {

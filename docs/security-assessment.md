@@ -16,9 +16,13 @@ those minutes chooses when the approved call happens. No rating changes.
 the calls of its own launches that wait, with the statement that the broker signs, and acknowledge them. Reviewed: that a
 stream has no call of another app, of an agent or of `warden launch`, and that an acknowledgement of one is refused as if it
 did not exist; that a launch's credential and an app without the role get no stream, and that an open one ends within 15
-seconds of the role; that an acknowledgement approves, denies and prolongs nothing; that the owner is notified as before; and
-that an app holds at most two streams, which keep nothing for a reader that stands still. The app could already read each of
-these calls by its ID, which it got as their launcher. No rating changes.
+seconds of the role; that an acknowledgement approves, denies and prolongs nothing; and that an app holds at most two
+streams, which keep nothing for a reader that stands still. The app could already read each of these calls by its ID, which it
+got as their launcher. An acknowledgement within 10 seconds also [takes the
+notification](approver-devices.md#who-notifies-the-owner) of the call, so an app that shows nothing can hide one of its own
+launches' calls until it expires, without gaining access; the call stays on **Pending** and the audit log says who
+acknowledged it. Reviewed: that only the app's own calls can be taken, that without an open stream or the role the owner is
+notified at once, and that an acknowledgement is all that stops a later notification. No rating changes.
 
 **2026-12-30, release 0.44.0.** Since 0.43.0, the owner can approve the next releases of a repository ahead. The assessment below covers it. No rule exists until the owner approves one with the passkey, so the upgrade itself gives no access. It has no migration and keeps state version 15. Once an agent has asked for releases ahead, 0.43.0 cannot read what is stored, and going back means restoring a backup. See [Upgrading from 0.43.0](upgrading.md#upgrading-from-0430). No rating changes.
 

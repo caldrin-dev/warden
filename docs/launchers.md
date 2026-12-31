@@ -25,7 +25,8 @@ API, one request of a [git fetch](#fetching-with-git) or a [git push](#pushing-w
   or on Pending.
 - **Access**, for an approved one that can still do something: you can revoke it there.
 - **The app itself**, if it also has the role `approval_screen`: it gets each call of its own launches that waits, and how
-  it ended, from [the stream of asks](approver-devices.md#the-stream-of-asks). Warden notifies you all the same.
+  it ended, from [the stream of asks](approver-devices.md#the-stream-of-asks). Warden then notifies you only of the
+  calls that the app [did not say it has](approver-devices.md#who-notifies-the-owner) within 10 seconds.
 - **History**, afterwards, and filtered by the app's name. "Trusted app" stands with that name. It shows the
   repository, method, path, permissions and project label, and whether you approved with the passkey or a phone.
   For a call to a service the name of the service stands before the method, and as **Credential** in place of the
@@ -302,9 +303,10 @@ launcher makes the `call` itself.
 and a `nonce`, a new random ID that names the call. A [git fetch](#fetching-with-git) and a [git
 push](#pushing-with-git) are asked for without describing them first. The answer has `status`:
 
-- `waiting`: you are notified, once. It has the IDs of the request and the operation, the request's fingerprint, and
-  `expires_at`. That is when a request ends that nobody answers, or the end of the lease as it was then, if that is
-  sooner.
+- `waiting`: you are notified once, or [your approval screen has it
+  instead](approver-devices.md#who-notifies-the-owner). It has the IDs of the request and the operation, the request's
+  fingerprint, and `expires_at`. That is when a request ends that nobody answers, or the end of the lease as it was then,
+  if that is sooner.
 - `approved`, only for a nonce that was used before, once [you approved](#deciding-a-call) its call and while that
   can still be sent: the IDs of the request and the operation, and `use_before`.
 - `refused`, with the reason `not_enrolled`: the project may not ask for this call. Nobody is notified.
