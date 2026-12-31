@@ -30,12 +30,14 @@ pub(super) enum Section {
     Github,
     Release,
     Tailscale,
+    Cloudflare,
     /// The short form, printed alone by `warden prime --brief`.
     Brief,
 }
 
 impl Section {
-    pub(super) const ALL: [Self; 7] = [
+    pub(super) const ALL: [Self; 8] = [
+        Self::Cloudflare,
         Self::Ssh,
         Self::Api,
         Self::Signing,
@@ -53,6 +55,7 @@ impl Section {
             Self::Github => "github",
             Self::Release => "release",
             Self::Tailscale => "tailscale",
+            Self::Cloudflare => "cloudflare",
             Self::Brief => "brief",
         }
     }
@@ -365,6 +368,10 @@ GitHub text.
 
 <!-- warden:section release -->
 Release text.
+<!-- warden:end -->
+
+<!-- warden:section cloudflare -->
+Cloudflare text.
 <!-- warden:end -->
 
 <!-- warden:section tailscale -->

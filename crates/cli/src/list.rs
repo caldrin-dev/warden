@@ -203,6 +203,17 @@ fn render_at(offers: &Offers, repo: Option<&Repository>, now: i64) -> String {
     } else if offers.releases.available {
         out.push_str("Releases: available\n");
     }
+    if unreadable(OfferPart::Cloudflare) {
+        out.push_str("Cloudflare: could not be read\n");
+    } else {
+        for target in &offers.cloudflare {
+            let _ = writeln!(
+                out,
+                "Cloudflare: {}: account {}",
+                target.name, target.account
+            );
+        }
+    }
     if unreadable(OfferPart::Tailscale) {
         out.push_str("Tailscale: could not be read\n");
     } else {

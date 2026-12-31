@@ -353,6 +353,13 @@ pub trait SecretBackend: Send + Sync + 'static {
         Err(PolicyError::NotFound(name.to_string()))
     }
 
+    /// Public Cloudflare catalog bindings. Never fetch issuer credentials to list them.
+    fn list_cloudflare(
+        &self,
+    ) -> Result<Vec<warden_broker_proto::offers::CloudflareOffer>, PolicyError> {
+        Ok(Vec::new())
+    }
+
     /// Read the account and its private issuer, including the current catalog binding.
     async fn cloudflare(&self, name: &TargetName) -> Result<cloudflare::Target, PolicyError> {
         Err(PolicyError::NotFound(name.to_string()))

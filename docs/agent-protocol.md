@@ -1625,6 +1625,7 @@ is. There is no limit on how often an agent asks, so this call is never answered
              "extra_permissions":"actions:read,checks:read"},
   "commit_signing": {"available":true},
   "releases": {"available":true},
+  "cloudflare": [{"name":"cloud","account":"11111111111111111111111111111111"}],
   "tailscale": [
     {"name":"tailnet-01","tailnet":"example.ts.net","scopes":["devices:core","dns:read"],
      "tags":["tag:ci"],"read_at":1798362000}
@@ -1633,6 +1634,9 @@ is. There is no limit on how often an agent asks, so this call is never answered
 }
 ```
 
+- `cloudflare` lists pinned target names and account IDs. It is omitted for an empty
+  catalog and on older brokers. This describes enrollment only. The broker validates the
+  issuer when a call is requested. An invalid binding marks this section unavailable.
 - `tailscale` lists each valid [Tailscale target](1password-items.md#tailscale-target), whether warden could
   sign in to it or not, with the most that a call to it can be given: `scopes` and `tags`, as Tailscale said
   at `read_at` (Unix seconds). warden reads them every ten minutes, and a minute after a read that failed.

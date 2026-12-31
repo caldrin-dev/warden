@@ -254,6 +254,27 @@ struct View<'a> {
 }
 
 impl Catalog {
+    pub(super) fn cloudflare_offers(
+        &self,
+    ) -> Result<Vec<warden_broker_proto::offers::CloudflareOffer>, PolicyError> {
+        let mut offers = Vec::new();
+        for entry in self.0.values().filter(|e| e.kind == super::cloudflare::TAG) {
+            let invalid =
+                || super::invalid(&entry.name, "account", "invalid Cloudflare catalog binding");
+            let account = entry
+                .policy
+                .get("account")
+                .filter(|id| crate::policy::cloudflare::valid_id(id) && self.unique_cloudflare(id))
+                .ok_or_else(invalid)?;
+            let name = super::TargetName::try_from(entry.name.clone()).map_err(|_| invalid())?;
+            offers.push(warden_broker_proto::offers::CloudflareOffer {
+                name,
+                account: account.clone(),
+            });
+        }
+        Ok(offers)
+    }
+
     pub(super) fn unique_cloudflare(&self, account: &str) -> bool {
         self.0
             .values()

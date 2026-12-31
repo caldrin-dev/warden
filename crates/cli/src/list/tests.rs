@@ -50,6 +50,7 @@ fn empty() -> Offers {
         commit_signing: Availability { available: false },
         releases: Availability { available: false },
         tailscale: Vec::new(),
+        cloudflare: Vec::new(),
         unavailable: Vec::new(),
     }
 }
@@ -133,6 +134,20 @@ fn render_full_and_name_items() {
     let shared = render(&offers, None);
     assert!(shared.contains("Grant duration: 1m to 365d"));
     assert!(!shared.contains("up to"));
+}
+
+#[test]
+fn render_cloudflare_identifies_the_account_and_marks_unavailable() {
+    let mut offers = empty();
+    offers
+        .cloudflare
+        .push(warden_broker_proto::offers::CloudflareOffer {
+            name: "cloud".to_owned().try_into().unwrap(),
+            account: "1".repeat(32),
+        });
+    assert!(render(&offers, None).contains("cloud: account 11111111111111111111111111111111"));
+    offers.unavailable = vec![OfferPart::Cloudflare];
+    assert_eq!(render(&offers, None), "Cloudflare: could not be read\n");
 }
 
 #[test]

@@ -44,6 +44,7 @@ fn empty() -> Offers {
         commit_signing: Availability { available: false },
         releases: Availability { available: false },
         tailscale: Vec::new(),
+        cloudflare: Vec::new(),
         unavailable: Vec::new(),
     }
 }
@@ -359,6 +360,24 @@ async fn each_failure_has_its_own_line() {
     }
     assert!(BROKER_ERROR.contains("cannot read its policy now"));
     assert!(REFUSED.contains("refused this agent's call or gave an answer this CLI cannot read"));
+}
+
+#[test]
+fn cloudflare_section_tracks_discovery() {
+    let mut offers = empty();
+    assert!(!kept(&offers).contains(&Section::Cloudflare));
+    offers
+        .cloudflare
+        .push(warden_broker_proto::offers::CloudflareOffer {
+            name: "cloud".to_owned().try_into().unwrap(),
+            account: "1".repeat(32),
+        });
+    assert_eq!(brief_offers(&offers), "Cloudflare: cloud");
+    assert_eq!(kept(&offers), HashSet::from([Section::Cloudflare]));
+    offers.cloudflare.clear();
+    offers.unavailable = vec![OfferPart::Cloudflare];
+    assert_eq!(brief_offers(&offers), "Cloudflare: could not be read");
+    assert!(kept(&offers).contains(&Section::Cloudflare));
 }
 
 #[test]
