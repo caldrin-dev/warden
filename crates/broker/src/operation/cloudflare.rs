@@ -3,7 +3,7 @@ use super::{
     address, digest,
     permission::{Action, Permission},
 };
-use crate::policy::cloudflare::{ORIGIN, Target};
+use crate::policy::cloudflare::{Binding, ORIGIN};
 use warden_broker_proto::{
     cloudflare::{self, Route},
     operation::{Digest, Provider, Request, Transport},
@@ -30,7 +30,7 @@ pub(crate) struct Classified {
 const DISCLOSURE: &str =
     "The command receives the response body, which may include private data or a new credential.";
 
-fn choose(route: Route, target: &Target) -> Option<String> {
+fn choose(route: Route, target: &Binding) -> Option<String> {
     let key = format!("{} {}", route.method, route.template);
     let choices: Vec<_> = route.alternatives().collect();
     if let Some(choice) = target.permissions.get(&key) {
@@ -101,7 +101,7 @@ pub(crate) fn manifest(
     Manifest::parse(request.body).map(Some).ok_or(error)
 }
 
-pub(crate) fn classify(request: Request<'_>, target: &Target) -> Result<Classified, &'static str> {
+pub(crate) fn classify(request: Request<'_>, target: &Binding) -> Result<Classified, &'static str> {
     manifest(request)?;
     let path = request.path_and_query.path();
     let method = request.method.as_str();
@@ -144,7 +144,7 @@ pub(crate) fn classify(request: Request<'_>, target: &Target) -> Result<Classifi
 }
 
 /// A saved or preflight rule is usable only under today's account, zone and group mapping.
-pub(crate) fn covers(target: &Target, action: &Action) -> bool {
+pub(crate) fn covers(target: &Binding, action: &Action) -> bool {
     let Action::Cloudflare {
         account,
         method,
@@ -163,7 +163,7 @@ pub(crate) fn covers(target: &Target, action: &Action) -> bool {
 }
 
 fn rest(
-    target: &Target,
+    target: &Binding,
     method: &str,
     path: &str,
 ) -> Result<(serde_json::Value, String), &'static str> {
@@ -198,7 +198,7 @@ fn rest(
 }
 
 fn bind(
-    target: &Target,
+    target: &Binding,
     method: &str,
     path: &str,
     resources: serde_json::Value,
