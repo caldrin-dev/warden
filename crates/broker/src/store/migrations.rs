@@ -41,6 +41,14 @@ const MIGRATIONS: [&str; 25] = [
     include_str!("../../postgres/0028_agent_launch_credentials.sql"),
 ];
 
+/// The files of the policy catalog, which has a schema of its own, in order. Each names that
+/// schema.
+pub(crate) const CATALOG_MIGRATIONS: [&str; 3] = [
+    include_str!("../../postgres/0002_catalog.sql"),
+    include_str!("../../postgres/0013_federation_kinds.sql"),
+    include_str!("../../postgres/0024_cloudflare_catalog.sql"),
+];
+
 /// Make the state schema of `deployment` in the transaction on `conn`, with every migration
 /// and a new audience. The files name no schema, so this sets the search path of the
 /// transaction to the new schema, and leaves it set.

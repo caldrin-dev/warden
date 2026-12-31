@@ -2,11 +2,29 @@
 //! a second broker, or the real binary, can be started on the same database.
 
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::Result;
 use sqlx::PgPool;
+use sqlx::postgres::PgConnectOptions;
 
 use super::{Deployment, open_existing};
+
+static CHOSEN: Mutex<Option<PgConnectOptions>> = Mutex::new(None);
+
+/// From now on this process connects with `options`: another database, or another role.
+/// nextest gives each test a process of its own.
+pub fn connect_with(options: PgConnectOptions) {
+    *CHOSEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(options);
+}
+
+/// What [`connect_with`] last set.
+pub(super) fn chosen() -> Option<PgConnectOptions> {
+    CHOSEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
 
 /// Initialize a database and write its deployment to `path`.
 ///

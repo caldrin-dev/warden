@@ -1,0 +1,174 @@
+//! A database of the standalone mode. The schema `warden_standalone` marks it, and says which
+//! of its deployments is in use.
+
+use std::fmt;
+use std::str::FromStr;
+
+use anyhow::Result;
+use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
+use warden_broker_proto::Id;
+
+use super::{Deployment, HAS_IDENTITY, STATE_VERSION, connection_options};
+
+pub mod prepare;
+
+/// The version of the schema `warden_standalone`.
+const LAYOUT_VERSION: i32 = 1;
+
+/// A role's name that needs no quoting: `^[a-z_][a-z0-9_]{0,62}$`.
+#[derive(Debug, Clone)]
+pub struct RoleName(String);
+
+impl FromStr for RoleName {
+    type Err = &'static str;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        let starts = |byte: u8| byte.is_ascii_lowercase() || byte == b'_';
+        let goes_on = |byte: u8| starts(byte) || byte.is_ascii_digit();
+        let is_plain = name.len() <= 63
+            && name.bytes().next().is_some_and(starts)
+            && name.bytes().all(goes_on);
+        if is_plain {
+            Ok(Self(name.to_owned()))
+        } else {
+            Err(
+                "a role's name here is up to 63 lower-case letters, digits and underscores, \
+                 and does not start with a digit",
+            )
+        }
+    }
+}
+
+impl fmt::Display for RoleName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// What is in the database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    /// Nothing of warden's and no table of anybody's.
+    NotPrepared,
+    /// Not a database of this mode, or a damaged one. The text is for the log.
+    Refused(&'static str),
+    /// A database of this mode and of this program's version.
+    Current(Deployment),
+}
+
+/// Look at what is in the database, on a connection of its own that can change nothing and is
+/// closed again. It names every table with its schema, and never goes through `connect`, which
+/// shows no table of a version that it does not know.
+///
+/// # Errors
+/// The database cannot be reached or read.
+pub async fn look() -> Result<Found> {
+    let mut conn = connection_options().await?.connect().await?;
+    let mut tx = conn
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await?;
+    let found = found(&mut tx).await?;
+    tx.rollback().await?;
+    conn.close().await?;
+    Ok(found)
+}
+
+/// Whether the database that `conn` is on was prepared for this mode: whether the schema
+/// `warden_standalone` exists. The one question that both modes ask. Any role may.
+pub(crate) async fn is_standalone(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM pg_catalog.pg_namespace WHERE nspname = 'warden_standalone')",
+    )
+    .fetch_one(conn)
+    .await
+}
+
+/// [`look`], on `conn`.
+async fn found(conn: &mut PgConnection) -> Result<Found, sqlx::Error> {
+    if !is_standalone(&mut *conn).await? {
+        let is_used: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pg_catalog.pg_namespace \
+                 WHERE nspname = 'warden' OR nspname LIKE 'warden\\_%') \
+             OR EXISTS (SELECT FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\\_%' \
+                     AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S'))",
+        )
+        .fetch_one(conn)
+        .await?;
+        return Ok(if is_used {
+            Found::Refused("it holds schemas or tables, and was not prepared for this mode")
+        } else {
+            Found::NotPrepared
+        });
+    }
+    let has_tables: bool = sqlx::query_scalar(
+        "SELECT count(*) = 2 FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = 'warden_standalone' AND c.relname IN ('layout', 'deployments') \
+             AND c.relkind = 'r'",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if !has_tables {
+        return Ok(Found::Refused("its schema warden_standalone lacks a table"));
+    }
+    let layouts: Vec<(i32, i32)> =
+        sqlx::query_as("SELECT version, catalog FROM warden_standalone.layout")
+            .fetch_all(&mut *conn)
+            .await?;
+    if layouts != [(LAYOUT_VERSION, prepare::CATALOG_COUNT)] {
+        return Ok(Found::Refused(
+            "its layout is not the one of this version of warden",
+        ));
+    }
+    let in_use: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM warden_standalone.deployments WHERE started_over_at IS NULL",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let [id] = in_use.as_slice() else {
+        return Ok(Found::Refused("it does not have one deployment in use"));
+    };
+    let Ok(id) = Id::try_from(id.clone()) else {
+        return Ok(Found::Refused("the ID of its deployment is not one"));
+    };
+    let deployment = Deployment::standalone(id);
+    let has_state: bool = sqlx::query_scalar(HAS_IDENTITY)
+        .bind(deployment.schema())
+        .fetch_one(&mut *conn)
+        .await?;
+    if !has_state {
+        return Ok(Found::Refused("the schema of its deployment is not there"));
+    }
+    // The schema's name is a fixed prefix and an ID, so it needs no quoting.
+    let identities: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT version, deployment FROM {}.broker_identity",
+        deployment.schema()
+    )))
+    .fetch_all(conn)
+    .await?;
+    Ok(match identities.as_slice() {
+        [(STATE_VERSION, stored)] if stored == deployment.id().as_str() => {
+            Found::Current(deployment)
+        }
+        _ => Found::Refused(
+            "the schema of its deployment holds another one, or another version of warden's",
+        ),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RoleName;
+
+    #[test]
+    fn a_role_name_that_needs_quoting_is_refused() {
+        for name in ["", "Warden", "a b", "a;b", "a\"b", "1a", &"a".repeat(64)] {
+            assert!(name.parse::<RoleName>().is_err(), "{name}");
+        }
+        for name in ["warden_service", "_warden", &"a".repeat(63)] {
+            assert_eq!(name.parse::<RoleName>().unwrap().to_string(), name);
+        }
+    }
+}

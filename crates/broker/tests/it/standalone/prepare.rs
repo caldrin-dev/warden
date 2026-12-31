@@ -1,0 +1,286 @@
+//! `standalone prepare-database`, on a new database.
+
+use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
+use warden_broker::audit::{AuditEvent, AuditLog};
+use warden_broker::store::standalone::{Found, RoleName, look, prepare};
+use warden_broker::store::{self, Deployment, fixture};
+
+use super::{run_prepare, snapshot};
+use crate::common::own_database::{OwnDatabase, run_server};
+
+/// The deployment that the service role finds in `database`.
+async fn found(database: &OwnDatabase, role: &RoleName) -> Deployment {
+    fixture::connect_with(database.options(Some(&role.to_string())));
+    match look().await.unwrap() {
+        Found::Current(deployment) => deployment,
+        other => panic!("found {other:?}"),
+    }
+}
+
+/// That the database refuses `sql` to who is connected, for lack of a right.
+async fn denied(conn: &mut PgConnection, sql: String) {
+    let error = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone()))
+        .execute(conn)
+        .await
+        .expect_err(&sql);
+    let code = error.as_database_error().and_then(|error| error.code());
+    assert_eq!(code.as_deref(), Some("42501"), "{sql}: {error}");
+}
+
+async fn log_in(database: &OwnDatabase, role: &RoleName) -> PgConnection {
+    database
+        .options(Some(&role.to_string()))
+        .connect()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_empty_database_is_prepared_and_a_second_run_changes_nothing() {
+    let database = OwnDatabase::new().await;
+    fixture::connect_with(database.options(None));
+    assert_eq!(look().await.unwrap(), Found::NotPrepared);
+    let role = database.service_role().await;
+
+    let (code, said) = run_prepare(&database, &role.to_string());
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("made"), "{said}");
+    let deployment = found(&database, &role).await;
+    assert!(said.contains(deployment.id().as_str()), "{said}");
+    let before = snapshot(&database.pool).await;
+
+    let (code, said) = run_prepare(&database, &role.to_string());
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("up to date"), "{said}");
+    assert_eq!(found(&database, &role).await, deployment);
+    assert_eq!(snapshot(&database.pool).await, before);
+}
+
+#[tokio::test]
+async fn the_service_role_can_do_its_work_and_no_more() {
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await;
+    let (code, said) = run_prepare(&database, &role.to_string());
+    assert_eq!(code, Some(0), "{said}");
+    let deployment = found(&database, &role).await;
+
+    let pool = store::open_existing(&deployment).await.unwrap();
+    let log = AuditLog::open(&pool).await.unwrap();
+    log.append(AuditEvent::AgentAdded {
+        agent: "alpha".parse().unwrap(),
+    })
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let state = deployment.schema();
+    let mut conn = log_in(&database, &role).await;
+    for sql in [
+        format!("DELETE FROM {state}.audit_entries"),
+        format!("UPDATE {state}.audit_entries SET seq = seq"),
+        format!("DELETE FROM {state}.approver_devices"),
+        format!("UPDATE {state}.broker_identity SET audience = audience"),
+        format!("CREATE TABLE {state}.mine (x INTEGER)"),
+        "CREATE TABLE public.mine (x INTEGER)".to_owned(),
+        "UPDATE warden_standalone.deployments SET made_at = 0".to_owned(),
+        "DELETE FROM warden_standalone.deployments".to_owned(),
+        "DELETE FROM warden_standalone.service_keys".to_owned(),
+    ] {
+        denied(&mut conn, sql).await;
+    }
+    sqlx::query(
+        "INSERT INTO warden_standalone.service_keys \
+         SELECT id, 'receipt', 'listener', 0 FROM warden_standalone.deployments",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn nobody_else_can_connect() {
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await;
+    let other = database.service_role().await;
+    let (code, said) = run_prepare(&database, &role.to_string());
+    assert_eq!(code, Some(0), "{said}");
+    log_in(&database, &role).await.close().await.unwrap();
+    let error = database
+        .options(Some(&other.to_string()))
+        .connect()
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("permission denied"), "{error}");
+}
+
+#[tokio::test]
+async fn a_right_given_by_hand_is_taken_back() {
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await;
+    let (code, said) = run_prepare(&database, &role.to_string());
+    assert_eq!(code, Some(0), "{said}");
+    let state = found(&database, &role).await.schema().to_owned();
+    let name: String = sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT DELETE ON {state}.audit_entries TO {role};
+         CREATE TABLE {state}.audit_entries_archive_1 AS TABLE {state}.audit_entries;
+         GRANT ALL ON {state}.audit_entries_archive_1 TO {role};
+         GRANT CREATE ON SCHEMA public TO {role};
+         GRANT CREATE ON DATABASE {name} TO {role};"
+    )))
+    .execute(&database.pool)
+    .await
+    .unwrap();
+
+    let (code, said) = run_prepare(&database, &role.to_string());
+    assert_eq!(code, Some(0), "{said}");
+    let mut conn = log_in(&database, &role).await;
+    for sql in [
+        format!("DELETE FROM {state}.audit_entries"),
+        format!("SELECT FROM {state}.audit_entries_archive_1"),
+        format!("DELETE FROM {state}.audit_entries_archive_1"),
+        "CREATE TABLE public.mine (x INTEGER)".to_owned(),
+        "CREATE SCHEMA mine".to_owned(),
+    ] {
+        denied(&mut conn, sql).await;
+    }
+}
+
+#[tokio::test]
+async fn a_role_that_is_too_powerful_or_missing_is_refused() {
+    let database = OwnDatabase::new().await;
+    let owner: String = sqlx::query_scalar("SELECT current_user::text")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    let before = snapshot(&database.pool).await;
+    for (change, reason) in [
+        ("ALTER ROLE {role} SUPERUSER", "superuser"),
+        ("ALTER ROLE {role} CREATEROLE", "create roles"),
+        ("ALTER ROLE {role} CREATEDB", "create databases"),
+        ("ALTER ROLE {role} REPLICATION", "replicate"),
+        ("GRANT {owner} TO {role}", "member"),
+        ("GRANT pg_write_server_files TO {role}", "member"),
+        ("ALTER ROLE {role} NOLOGIN", "log in"),
+    ] {
+        let role = database.service_role().await.to_string();
+        let change = change.replace("{role}", &role).replace("{owner}", &owner);
+        sqlx::raw_sql(sqlx::AssertSqlSafe(change.clone()))
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        let (code, said) = run_prepare(&database, &role);
+        assert_eq!(code, Some(1), "{change}: {said}");
+        assert!(said.contains(reason), "{change}: {said}");
+    }
+    for (role, reason) in [
+        (owner.as_str(), "owner"),
+        ("nobody_of_that_name", "CREATE ROLE"),
+    ] {
+        let (code, said) = run_prepare(&database, role);
+        assert_eq!(code, Some(1), "{role}: {said}");
+        assert!(said.contains(reason), "{role}: {said}");
+    }
+    assert_eq!(snapshot(&database.pool).await, before);
+}
+
+#[tokio::test]
+async fn a_database_of_another_encoding_or_collation_is_refused() {
+    for (made, reason) in [
+        ("ENCODING 'SQL_ASCII' LOCALE 'C'", "UTF-8"),
+        ("ENCODING 'UTF8' LOCALE 'POSIX'", "collation"),
+    ] {
+        let database = OwnDatabase::made_with(made).await;
+        let role = database.service_role().await;
+        let before = snapshot(&database.pool).await;
+        let (code, said) = run_prepare(&database, &role.to_string());
+        assert_eq!(code, Some(1), "{made}: {said}");
+        assert!(said.contains(reason), "{made}: {said}");
+        assert_eq!(snapshot(&database.pool).await, before);
+    }
+}
+
+#[tokio::test]
+async fn a_host_that_is_not_a_socket_directory_is_refused() {
+    let output = run_server(
+        &[],
+        &["standalone", "prepare-database", "--service-role", "x"],
+        &[("PGHOST", "db.example.ts.net".into())],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("PGHOST"), "{said}");
+}
+
+#[tokio::test]
+async fn a_database_that_is_not_this_modes_is_refused() {
+    for case in ["hosted", "somebody's", "no deployment", "no schema"] {
+        let database = OwnDatabase::new().await;
+        let role = database.service_role().await;
+        match case {
+            "hosted" => {
+                let made = database.run(&[], &["init-database"]);
+                assert!(made.status.success(), "{made:?}");
+            }
+            "somebody's" => {
+                database
+                    .change("CREATE TABLE public.theirs (x INTEGER)")
+                    .await
+            }
+            _ => {
+                let (code, said) = run_prepare(&database, &role.to_string());
+                assert_eq!(code, Some(0), "{said}");
+                let damage = if case == "no deployment" {
+                    "UPDATE warden_standalone.deployments SET started_over_at = 1".to_owned()
+                } else {
+                    let schema = found(&database, &role).await.schema().to_owned();
+                    format!("DROP SCHEMA {schema} CASCADE")
+                };
+                sqlx::raw_sql(sqlx::AssertSqlSafe(damage))
+                    .execute(&database.pool)
+                    .await
+                    .unwrap();
+            }
+        }
+        let before = snapshot(&database.pool).await;
+        let (code, said) = run_prepare(&database, &role.to_string());
+        assert_eq!(code, Some(1), "{case}: {said}");
+        assert_eq!(snapshot(&database.pool).await, before, "{case}");
+        fixture::connect_with(database.options(None));
+        assert!(matches!(look().await.unwrap(), Found::Refused(_)), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn the_search_path_of_the_connection_places_nothing() {
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await;
+    database.change("CREATE SCHEMA elsewhere").await;
+    let options = database
+        .options(None)
+        .options([("search_path", "elsewhere")]);
+    fixture::connect_with(options);
+    prepare::prepare(&role).await.unwrap();
+    let astray: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname IN ('elsewhere', 'public')) \
+         + (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname IN ('elsewhere', 'public'))",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(astray, 0);
+    let schema = found(&database, &role).await.schema().to_owned();
+    for table in ["broker_identity", "audit_entries", "requests"] {
+        let there: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(format!("{schema}.{table}"))
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        assert!(there, "{table}");
+    }
+}

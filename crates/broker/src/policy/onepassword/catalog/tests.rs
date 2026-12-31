@@ -8,6 +8,39 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::{COMMIT_SIGNING_TAG, Catalog, Entry, Item, OnePasswordConnect};
 use crate::policy::{PolicyError, SecretBackend as _};
 
+/// `stage-catalog` without `WARDEN_DEPLOYMENT` opens its database by itself.
+#[cfg(feature = "testkit")]
+#[tokio::test]
+async fn no_catalog_is_staged_on_a_standalone_database() {
+    use sqlx::postgres::{PgConnectOptions, PgSslMode};
+    use sqlx::{ConnectOptions as _, Connection as _};
+
+    let shared = PgConnectOptions::new().ssl_mode(PgSslMode::Disable);
+    let name = format!("own_{}", warden_broker_proto::Id::random());
+    let mut conn = shared.connect().await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let own = shared.database(&name);
+    crate::store::fixture::connect_with(own.clone());
+    OnePasswordConnect::catalog_pool()
+        .await
+        .unwrap()
+        .close()
+        .await;
+
+    let mut conn = own.connect().await.unwrap();
+    sqlx::query("CREATE SCHEMA warden_standalone")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let error = OnePasswordConnect::catalog_pool().await.unwrap_err();
+    assert!(error.to_string().contains("WARDEN_MODE"), "{error}");
+}
+
 /// A backend whose catalog was made of the commit signing item with `fields` beside its pair.
 async fn pinned(fields: &[Value]) -> (MockServer, OnePasswordConnect) {
     let pair = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
