@@ -4,6 +4,7 @@ use serde_json::json;
 
 use super::super::endings::{Cause, happen};
 use super::super::github::{at_github, issue, launcher};
+use super::super::launches::renew;
 use super::super::rules::{APP, always};
 use super::*;
 
@@ -61,21 +62,26 @@ async fn an_ask_expires_with_the_sweep() {
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
-    let call = waits(&broker, &launch, &reading(&launch).0).await;
+    let (asked, _) = reading(&launch);
+    let call = waits(&broker, &launch, &asked).await;
+    // A call waits no longer than the lease lasts as it is made, so the renewal has the next end later.
+    broker.clock.advance(300);
+    let renewed = renew(&broker, &launch).await;
+    assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
+    let later = waits(&broker, &launch, &again(&launch, &asked)).await;
     let ends: i64 = sqlx::query_scalar("SELECT expires_at FROM requests WHERE id = $1")
         .bind(call.request.as_str())
         .fetch_one(&broker.state().pool)
         .await
         .unwrap();
     broker.clock.advance(ends - broker.clock.now());
-    // Says nothing of it, or else that would be the first event.
+    // The oldest ask comes first, so this read left out the one that is over.
     let mut asks = app.asks().await;
-    let reading = tokio::spawn(async move { asks.next().await.unwrap() });
+    expect(&mut asks, "waiting", &later.request).await;
     broker.state().requests.sweep_expired().await.unwrap();
-    let event = reading.await.unwrap();
-    assert!(event.is("ended", &call.request), "{}", event.name);
+    let end = expect(&mut asks, "ended", &call.request).await;
     assert_eq!(
-        event.data,
+        end,
         json!({"request": call.request, "status": "expired", "by": "no answer"})
     );
 }

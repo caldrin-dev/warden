@@ -209,7 +209,7 @@ pub(super) fn open_alone(id: &Id, described_by: &str) -> Html {
 
 /// What warns of `entry` in its line on the card of a set, as the card of a request made alone
 /// does without its details open.
-fn marks(entry: &PendingEntry, permissions: Option<&PermissionSet>) -> Html {
+fn marks(entry: &PendingEntry, permissions: Option<&PermissionSet>, now: i64) -> Html {
     let Some(destination) = &entry.destination else {
         return html! { span.detail { "Its current policy could not be read right now." } };
     };
@@ -249,7 +249,7 @@ fn marks(entry: &PendingEntry, permissions: Option<&PermissionSet>) -> Html {
         (Destination::ReleasePermission(terms), _) => {
             release_rule::request_warnings(&entry.agent, terms)
         }
-        (Destination::TrustedApp(terms), _) => trusted_app::warning(terms.role),
+        (Destination::TrustedApp(terms), _) => trusted_app::warning(terms, now),
     }
 }
 
@@ -278,7 +278,7 @@ fn set_card(
                         span.gone { " no longer waits" }
                         // A screen reader reads the line as one text: the space keeps words apart.
                         " "
-                        div.marks { (marks(entry, permissions.get(&entry.id))) }
+                        div.marks { (marks(entry, permissions.get(&entry.id), now)) }
                     }
                 }
             }

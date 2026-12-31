@@ -15,15 +15,17 @@ those minutes chooses when the approved call happens. No rating changes.
 **2026-12-30, the approval screen of a launcher is sent what its launches ask for.** An app that is both can read a stream of
 the calls of its own launches that wait, with the statement that the broker signs, and acknowledge them. Reviewed: that a
 stream has no call of another app, of an agent or of `warden launch`, and that an acknowledgement of one is refused as if it
-did not exist; that a launch's credential and an app without the role get no stream, and that an open one ends within 15
-seconds of the role; that an acknowledgement approves, denies and prolongs nothing; and that an app holds at most two
+did not exist; that a launch's credential and an app without the role get no stream, and that an open one is sent nothing
+more once the role is over, and ends within 15 seconds if its reader takes what it is sent (one that takes nothing keeps its
+place, one of the two, until the connection ends); that an acknowledgement approves, denies and prolongs nothing; and that an app holds at most two
 streams, which keep nothing for a reader that stands still, read the database at most about once a second, and are told of
 at most 256 ends that the app did not acknowledge, but always of every call that waits. The app could already read each of
 these calls by its ID, which it got as their launcher. An acknowledgement within 10 seconds also [takes the
 notification](approver-devices.md#who-notifies-the-owner) of the call, so an app that shows nothing can hide one of its own
 launches' calls until it expires, without gaining access. **Whoever steals the key of such an app can do the same**, and by
 holding both streams also keep the calls from the app itself. The owner is then not notified of them. They stay on
-**Pending**, are in **History** after, and the audit log says that they were acknowledged. Reviewed: that only the app's own
+**Pending**, are in **History** after, and the audit log says that they were acknowledged, unless a crash or a database failure
+right then left that out. The page on which the owner gives an app its second role says that it can do this. Reviewed: that only the app's own
 calls can be taken; that the owner is notified at once without an open stream or the role, and of a call with less than a
 minute left; that an acknowledgement is all that stops a later notification, and only while the app has the role; and that a
 database failure at a notification loses none. No rating changes.

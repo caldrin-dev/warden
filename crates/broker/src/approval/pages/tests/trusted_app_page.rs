@@ -34,6 +34,7 @@ fn destination(role: AppRole, existing: Option<(Id, Option<i64>)>) -> Destinatio
         role,
         key_fingerprint: KEY.to_owned(),
         existing,
+        other_role_until: None,
     }))
 }
 
@@ -43,6 +44,16 @@ fn view(role: AppRole, existing: Option<(Id, Option<i64>)>) -> PendingView {
         request(role),
         destination(role, existing),
     )
+}
+
+/// A request for `role` by an app that has the other one until `other`, and had `role` as `until` says.
+fn with_other(role: AppRole, until: Option<i64>, other: i64) -> PendingView {
+    let mut view = view(role, Some((id(9), until)));
+    let Destination::TrustedApp(terms) = &mut view.destination else {
+        panic!("not a trusted app");
+    };
+    terms.other_role_until = Some(other);
+    view
 }
 
 /// The longest name of an app, with places to break its line and without one.
@@ -120,8 +131,21 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
     let new = || view(AppRole::ApprovalScreen, None);
     let launcher = view(AppRole::Launcher, Some((id(9), Some(NOW + 86_400))));
     let ended = view(AppRole::ApprovalScreen, Some((id(9), Some(NOW - 86_400))));
+    let both = |role| with_other(role, None, NOW + 86_400);
     let pending = |entry| super::super::pending(&[entry], &hosts, NOW);
     vec![
+        (
+            "approve-app-both",
+            approve(&both(AppRole::ApprovalScreen), &hosts, NOW),
+        ),
+        (
+            "approve-app-both-launcher",
+            approve(&both(AppRole::Launcher), &hosts, NOW),
+        ),
+        (
+            "pending-app-both",
+            pending(waiting(18, both(AppRole::ApprovalScreen))),
+        ),
         ("approve-app-screen", approve(&new(), &hosts, NOW)),
         ("approve-app-launcher", approve(&launcher, &hosts, NOW)),
         ("approve-app-ended", approve(&ended, &hosts, NOW)),
@@ -170,8 +194,7 @@ fn trusted_app_page_is_red_and_says_what_the_role_allows() {
             AppRole::ApprovalScreen,
             "an approval screen",
             "It can read every waiting request, with its commands and data, deny requests, and \
-             carry the answers of your enrolled phones. If it is also a launcher, warden does not \
-             notify you of a call that the app says it shows you. It cannot approve.",
+             carry the answers of your enrolled phones. It cannot approve.",
         ),
         (
             AppRole::Launcher,
@@ -201,6 +224,37 @@ fn trusted_app_page_is_red_and_says_what_the_role_allows() {
         }
         // Its receipt leads to History, as Access does not list it.
         assert!(page.contains("data-single=\"yes\""), "{page}");
+    }
+}
+
+/// The owner is told whichever role came first, also when one is only renewed, and never of a role that
+/// the app does not have.
+#[test]
+fn an_app_that_gets_both_roles_can_keep_requests_from_the_owner() {
+    const SAID: &str = "<p>With both roles it can stop warden notifying you of its own requests, \
+                        even ones it never shows you.</p>";
+    let hosts = LinkHosts::default();
+    let says = |view: PendingView, now| {
+        let page = approve(&view, &hosts, now).into_string();
+        let list = super::super::pending(&[waiting(12, view)], &hosts, now).into_string();
+        for shown in [&page, &list] {
+            let (before, _) = shown.split_once("Show waiting requests").unwrap();
+            assert_eq!(before.matches(SAID).count(), shown.matches(SAID).count());
+        }
+        let (on_page, in_list) = (page.contains(SAID), list.contains(SAID));
+        assert_eq!(on_page, in_list, "{page} {list}");
+        on_page
+    };
+    for role in [AppRole::ApprovalScreen, AppRole::Launcher] {
+        for until in [None, Some(NOW - 60), Some(NOW + 60)] {
+            assert!(says(with_other(role, until, NOW + 1), NOW), "{role:?}");
+            assert!(!says(with_other(role, until, NOW), NOW), "{role:?}");
+            assert!(!says(view(role, Some((id(9), until))), NOW), "{role:?}");
+            // By such a clock nobody can tell whether the other role is over.
+            let unknown = with_other(role, until, NOW);
+            assert!(says(unknown, crate::requests::FAR_FUTURE), "{role:?}");
+        }
+        assert!(!says(view(role, None), NOW), "{role:?}");
     }
 }
 
@@ -261,6 +315,8 @@ fn each_part_of_the_terms_changes_the_digest() {
     };
     digests.push(changed(|terms| terms.app = "other-app".parse().unwrap()));
     digests.push(changed(|terms| terms.key_fingerprint.push('A')));
+    digests.push(changed(|terms| terms.other_role_until = Some(NOW)));
+    digests.push(changed(|terms| terms.other_role_until = Some(NOW + 1)));
     let distinct: std::collections::HashSet<_> = digests.iter().collect();
     assert_eq!(distinct.len(), digests.len());
 }

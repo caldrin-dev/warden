@@ -44,8 +44,7 @@ BEGIN
     -- A stream reads only the latest of the ends that nobody acknowledged.
     CREATE INDEX launch_asks_open ON launch_asks (launcher_app, ring_at, request_id)
         WHERE end_acknowledged_at IS NULL;
-    -- For each sweep. Also with the acknowledged ones, as those ring if the app loses its role.
-    CREATE INDEX launch_asks_unrung ON launch_asks (ring_at) WHERE rung_at IS NULL;
+    -- The sweep that rings needs none: it starts from the few requests that wait.
 
     -- An earlier broker would store calls that no approval screen is told of, so it must not run on
     -- this database. It looks for the versions that it knows, and without one uses no table of this

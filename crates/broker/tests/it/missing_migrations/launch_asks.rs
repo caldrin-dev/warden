@@ -70,7 +70,6 @@ fn applying_0026_leaves_what_a_new_database_has() {
         "launch_asks rung_at bigint YES",
         "launch_asks end_acknowledged_at bigint YES",
         "CREATE INDEX launch_asks_open ",
-        "CREATE INDEX launch_asks_unrung ",
     ] {
         assert!(new.iter().any(|has| has.starts_with(line)), "{new:#?}");
     }

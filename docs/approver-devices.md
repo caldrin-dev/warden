@@ -349,7 +349,7 @@ data: {"request":"…","status":"approved","by":"owner","rule":"…","scope":"se
 | `denied` | The owner denied it, on a page of warden or in an app. |
 | `expired` | Nobody answered in time. |
 | `cancelled` | The launcher withdrew it, or its launch, the app or the broker stopped. |
-| `revoked` | It was approved, and the approval was taken back. `rule` and `scope` are as for `approved`. It does not come if the `ended` with `approved` was already acknowledged. |
+| `revoked` | It was approved, and the approval was taken back before the call was sent, as warden stored it. `rule` and `scope` are as for `approved`. It does not come if the `ended` with `approved` was already acknowledged. |
 | `error` | Warden could not notify the owner, and gave the call up. `by` is `not notified`. |
 
 `by` says what ended the call, in warden's words for people. Do not decide anything by it. The signed proof of a decision is
@@ -362,6 +362,13 @@ words:
 | `too_long` | Its text is over 16 KiB |
 | `release`, `release_rule`, `trusted_app`, `sensitive_github`, `stopped_rule` | For requests of agents, which this stream does not have |
 
+**`revoked` comes only once warden has stored that the approval was taken back.** A
+revocation, a removal, the launcher's cancel and the close of a launch are stored as they happen. A lease that ran out or a role
+whose time is over is stored by a sweep, which runs every 15 seconds, so that **History** says it earlier than the stream. An
+end that warden could not store, such as the close of a launch while its clock could not be used, never comes: the stream then
+still says `approved`. So it does of a call that was sent, of one that warden refused to send right before, and of an approval
+whose time ran out unused. So `approved` does not say that the call can still be sent.
+
 **Every event can come again, and there is no history.** What is open is all that the broker keeps, so a new
 connection starts with every call that waits, as `waiting`, and every `ended` that was not [acknowledged](#acknowledging).
 Changes in between are not told one by one: only how the call stands now. Key everything by `request`, and let a later
@@ -373,8 +380,9 @@ acknowledged. An older end comes once enough of those are acknowledged, if that 
 
 A new call, a command that stopped waiting and an end can take about a second to arrive, and a taken back approval or other
 rules up to 15 seconds. A comment, a line that starts with `:`, comes every 15 seconds. If none comes for a minute,
-connect again. The stream also ends when the app loses the role, at most 15 seconds after, when the broker stops, when its
-clock cannot be used, and when it cannot read its database. An app has at most 2 streams at once: a third is refused with `429` and the code `busy`.
+connect again. The stream also ends when the app loses the role, when the broker stops, when its
+clock cannot be used, and when it cannot read its database. After the loss of the role that takes at most 15 seconds if you
+read the stream. One that nobody reads stays open and keeps its place until its connection ends, but is sent nothing more. An app has at most 2 streams at once: a third is refused with `429` and the code `busy`.
 Close a stream that you do not read: one whose connection broke unnoticed keeps its place until the broker's system gives
 the connection up. If `busy` stays while the app has no stream open, someone else may have its key. Without a [receipt
 key](#the-receipt-key) the answer is `503` with the code `unavailable`.

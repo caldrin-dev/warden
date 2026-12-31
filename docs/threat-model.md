@@ -400,7 +400,7 @@ list. That enrols nothing, and leaves out whatever the list cannot say exactly, 
 
 | Role | What the owner trusts it with | What it cannot do |
 |---|---|---|
-| `launcher` | Saying which session and project a call comes from | Approve, or make a rule. The owner can save [one for its calls](launchers.md#always-approving-a-kind-of-call) |
+| `launcher` | Saying which session and project a call comes from. If the app is also an approval screen, telling the owner of its launches' calls [in warden's place](approver-devices.md#who-notifies-the-owner) | Approve, or make a rule. The owner can save [one for its calls](launchers.md#always-approving-a-kind-of-call) |
 | `approval_screen` | Reading every waiting request with its commands and data, denying, and carrying the answers of [approver devices](approver-devices.md). If the app is also a launcher, telling the owner of its launches' calls [in warden's place](approver-devices.md#who-notifies-the-owner) | Approve |
 
 An agent asks for it, so an agent can propose any app and any name. The name proves nothing: compare the
@@ -756,7 +756,10 @@ could show one thing and have the passkey sign another, and needs no signature t
         app's launches by acknowledging it. One that acknowledges and shows nothing can so hide a call until it
         expires. Warden cannot check that anything was shown. The app gains no access by that: the call stays
         unapproved, is on **Pending** all the same, and in **History** once it is over. The audit log gets
-        `ask_acknowledged` for it right after, so only a broker that crashes in between leaves it out. Without the
+        `ask_acknowledged` for it right after, but not in the same transaction. A crash or a database failure at that
+        moment can leave it out, and so can more than 1000 entries that wait for a log which cannot be written, of
+        which the log then has only the number. The database keeps when the ask was acknowledged in each case. The page
+        that gives an app its second role, whichever that is, says that it can do this. Without the
         role, warden notifies the owner also of the calls that the app had acknowledged and that still wait.
     - The app is not trusted with what it passes on. The receipt key signs the SHA-256 of the text with the
         request, its destination, what may be chosen and when it expires, so an approver device detects a text

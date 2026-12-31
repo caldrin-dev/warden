@@ -23,10 +23,12 @@ apps](#seeing-and-removing-apps) on a page of their own.
 
 | Role | What it is for | What it never allows |
 |---|---|---|
-| `launcher` | It says which session and project a call comes from, and warden believes it. | Approving, or making a rule |
-| `approval_screen` | It can read every waiting request, with its commands and data, deny requests, and carry the answers of your [approver devices](approver-devices.md). If it is also a launcher, it can tell you of its own launches' calls [in warden's place](approver-devices.md#who-notifies-the-owner), and so keep warden from notifying you of them. | Approving |
+| `launcher` | It says which session and project a call comes from, and warden believes it. If it is also an approval screen, it can stop warden notifying you of its own launches' calls. | Approving, or making a rule |
+| `approval_screen` | It can read every waiting request, with its commands and data, deny requests, and carry the answers of your [approver devices](approver-devices.md). If it is also a launcher, it can stop warden notifying you of its own launches' calls, to tell you of them [in warden's place](approver-devices.md#who-notifies-the-owner). | Approving |
 
-One request is for one role. For a second role, or a later end, the agent asks again. Approving a role that
+One request is for one role. For a second role, or a later end, the agent asks again. If the app has the other role as
+you open the page, the page also says what both allow together: "With both roles it can stop warden notifying you of its own
+requests, even ones it never shows you." If it gets the other role after that, the page approves nothing until you reload it. Approving a role that
 the app has replaces its end.
 
 ## The key
