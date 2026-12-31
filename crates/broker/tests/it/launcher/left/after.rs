@@ -180,8 +180,6 @@ async fn a_give_up_and_a_send_at_once_leave_one_of_the_two() {
         let (_app, launch) = reader(&broker, &upstream).await;
         let (asked, bytes) = reading(&launch);
         let call = answered(&broker, &launch, &asked).await;
-        // The entry for the ring is written after the answer, and would wait in line as well.
-        broker.wait_for_audit_kind("notified", 1).await;
         let leaving = abandon(&broker, &launch, &call.operation);
         let sending = use_it(&broker, &launch, &call.operation, &bytes);
         let answer = if leaves_first {
@@ -209,7 +207,6 @@ async fn a_give_up_and_a_revoke_at_once_leave_nothing() {
         let (_app, launch) = reader(&broker, &upstream).await;
         let (asked, _) = reading(&launch);
         let call = answered(&broker, &launch, &asked).await;
-        broker.wait_for_audit_kind("notified", 1).await;
         let leaving = abandon(&broker, &launch, &call.operation);
         let path = format!("/requests/{}/revoke", call.request);
         let nothing = json!({});

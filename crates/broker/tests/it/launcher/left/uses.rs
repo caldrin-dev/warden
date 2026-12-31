@@ -168,8 +168,6 @@ async fn a_give_up_and_an_approval_in_either_order_leave_one_use() {
         assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
 
         let call = waits(&broker, &launch, &asked).await;
-        // The entry for each ring is written after the answer, and would wait in line as well.
-        broker.wait_for_audit_kind("notified", 2).await;
         let leaving = async {
             abandon(&broker, &launch, &call.operation).await;
         };
