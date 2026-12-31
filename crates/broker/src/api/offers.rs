@@ -100,6 +100,10 @@ async fn read(backend: &dyn SecretBackend, ceilings: &Ceilings) -> Result<Offers
     );
     let tailscale = tailnets.map(|tailnets| tailscale_offers(tailnets, ceilings));
     let tailscale = read.of(OfferPart::Tailscale, tailscale);
+    let mut cloudflare = read
+        .of(OfferPart::Cloudflare, backend.list_cloudflare())
+        .unwrap_or_default();
+    cloudflare.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
 
     // Every backend reads targets, API secrets and the commit signing key from its
     // store; the local one answers GitHub and releases without reading anything. So
@@ -132,6 +136,7 @@ async fn read(backend: &dyn SecretBackend, ceilings: &Ceilings) -> Result<Offers
             available: releases.unwrap_or(false),
         },
         tailscale: tailscale.unwrap_or_default(),
+        cloudflare,
         unavailable,
     })
 }

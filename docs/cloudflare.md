@@ -41,6 +41,9 @@ curl = "/usr/bin/curl"
 
 ## Calls and rules
 
+Use `warden list` for catalog target names and account IDs. `warden prime --brief` shows
+target names. These identify enrollment, independent of issuer health or current grants.
+
 ```sh
 warden launch --target cloud --goal 'List storage buckets' -- wrangler r2 bucket list
 warden launch --target cloud --goal 'Deploy the bundled Worker' --input worker.js -- wrangler deploy worker.js --name example --compatibility-date 2025-01-01

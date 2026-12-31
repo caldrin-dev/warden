@@ -199,6 +199,10 @@ fn kept(offers: &Offers) -> HashSet<Section> {
             unknown(OfferPart::Releases) || offers.releases.available,
         ),
         (
+            Section::Cloudflare,
+            unknown(OfferPart::Cloudflare) || !offers.cloudflare.is_empty(),
+        ),
+        (
             Section::Tailscale,
             unknown(OfferPart::Tailscale) || !offers.tailscale.is_empty(),
         ),
@@ -250,6 +254,16 @@ fn brief_offers(offers: &Offers) -> String {
         } else if on {
             lines.push(format!("{label}: on"));
         }
+    }
+    if unreadable(OfferPart::Cloudflare) {
+        lines.push("Cloudflare: could not be read".to_owned());
+    } else if !offers.cloudflare.is_empty() {
+        let names = offers
+            .cloudflare
+            .iter()
+            .map(|target| target.name.as_str())
+            .collect::<Vec<_>>();
+        lines.push(format!("Cloudflare: {}", names.join(", ")));
     }
     if unreadable(OfferPart::Tailscale) {
         lines.push("Tailscale: could not be read".to_owned());

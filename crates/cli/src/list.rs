@@ -145,6 +145,28 @@ pub(crate) fn render(offers: &Offers, repo: Option<&Repository>) -> String {
     render_at(offers, repo, unix_now())
 }
 
+fn render_providers(out: &mut String, offers: &Offers, now: i64) {
+    let unreadable = |part| offers.unavailable.contains(&part);
+    if unreadable(OfferPart::Cloudflare) {
+        out.push_str("Cloudflare: could not be read\n");
+    } else {
+        for target in &offers.cloudflare {
+            let _ = writeln!(
+                out,
+                "Cloudflare: {}: account {}",
+                target.name, target.account
+            );
+        }
+    }
+    if unreadable(OfferPart::Tailscale) {
+        out.push_str("Tailscale: could not be read\n");
+    } else {
+        for tailnet in &offers.tailscale {
+            let _ = writeln!(out, "Tailscale: {}", tailscale_line(tailnet, now));
+        }
+    }
+}
+
 /// [`render`], at the time `now`.
 fn render_at(offers: &Offers, repo: Option<&Repository>, now: i64) -> String {
     let mut out = String::new();
@@ -203,13 +225,7 @@ fn render_at(offers: &Offers, repo: Option<&Repository>, now: i64) -> String {
     } else if offers.releases.available {
         out.push_str("Releases: available\n");
     }
-    if unreadable(OfferPart::Tailscale) {
-        out.push_str("Tailscale: could not be read\n");
-    } else {
-        for tailnet in &offers.tailscale {
-            let _ = writeln!(out, "Tailscale: {}", tailscale_line(tailnet, now));
-        }
-    }
+    render_providers(&mut out, offers, now);
     if offers.unavailable.contains(&OfferPart::Unknown) {
         out.push_str("Other offers: could not be read\n");
     }

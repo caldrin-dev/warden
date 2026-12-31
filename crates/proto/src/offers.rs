@@ -31,6 +31,9 @@ pub struct Offers {
     /// The tailnets that warden can make calls to. A broker without one leaves this out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tailscale: Vec<TailscaleOffer>,
+    /// Catalog-bound Cloudflare accounts, independent of issuer health.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cloudflare: Vec<CloudflareOffer>,
     /// The parts that could not be read; the rest of the answer is complete.
     pub unavailable: Vec<OfferPart>,
 }
@@ -149,6 +152,13 @@ pub struct Availability {
     pub available: bool,
 }
 
+/// Public identifiers for selecting a Cloudflare target and checking a call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudflareOffer {
+    pub name: TargetName,
+    pub account: String,
+}
+
 /// A part of [`Offers`] that can fail to be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -165,6 +175,8 @@ pub enum OfferPart {
     Releases,
     /// `tailscale`.
     Tailscale,
+    /// `cloudflare`.
+    Cloudflare,
     /// A value this version does not know, from a newer broker.
     #[serde(other)]
     Unknown,
