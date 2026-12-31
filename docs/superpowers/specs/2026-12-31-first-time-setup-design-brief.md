@@ -24,15 +24,16 @@ What you already decided:
 - A recovery that no linked phone answers takes effect after 24 hours (owner's decision).
 - The Mac's administrator can reset warden to empty, as the last resort (owner's decision).
 - Linking the first phone asks for the administrator's password or Touch ID (owner's decision).
+- The user installs 1Password's command-line tool from 1Password. The app guides them (owner's decision).
 
 My calls, which you can override:
 
 - **[call]** One service with a standalone mode, not a second broker.
 - **[call]** The Mac app has no authority. Every change that matters is confirmed on the phone.
-- **[call]** The app fetches 1Password's own command-line tool itself. The user only turns on one switch in 1Password.
 - **[call]** A 1Password service account replaces Connect in this mode: one read-only token for one vault.
 - **[call]** The service's programs are owned by root and outside the app, so updates ask for the administrator's password.
-- **[guess]** 1Password's terms allow an app to fetch and run their tool, and a personal plan's 1,000 requests a day is enough.
+- **[guess]** 1Password's terms allow warden, though they forbid competing products. We ask them before the app ships.
+- **[guess]** 1,000 requests a day is enough. An ordinary day measured 403, over our mark of 300; a cheaper way to read is being measured.
 
 ## What it costs
 

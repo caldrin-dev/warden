@@ -1,6 +1,7 @@
 # First-time setup: a standalone warden on the owner's Mac
 
-Bead: `warden-t6ea`. Status: approved by the owner on 2026-12-31.
+Bead: `warden-t6ea`. Status: approved by the owner on 2026-12-31. Revised the same day, after
+the prototypes, with what they [proved](#what-the-prototypes-proved).
 
 This is the design of the whole. Each part in [Parts and order](#parts-and-order) gets its
 own design and plan before it is built.
@@ -109,9 +110,11 @@ falls through to the new mode.
 - **It starts with nothing.** No secret store, no notifier, no owner, no public URL. In that
   state it serves only setup: its local control channel and the pairing of the first phone.
   It hands out nothing until an owner and a secret store exist.
-- **It owns its database.** The service starts a private PostgreSQL cluster in its own data
-  directory, reachable through a Unix socket only, and applies migrations itself. The Mac
-  app carries the PostgreSQL programs. Same engine, same schema, same audit log as today.
+- **It has a database of its own.** A private PostgreSQL cluster that comes with the service,
+  reachable through a Unix socket only. The Mac app carries the PostgreSQL programs, built
+  from source. The service neither creates nor starts the cluster, and does not migrate it:
+  on a Mac the [installer and a launch daemon](#the-service-on-macos) do. Same engine, same
+  schema, same audit log as today.
 - **It makes its own keys** at first start: the key that signs receipts for phones, and the
   key of its listener.
 - **Setup is a sequence of states** the service reports, each with what is done and what
@@ -126,7 +129,7 @@ falls through to the new mode.
 | 2. Introduction | What warden is, and what running it on this Mac does and does not protect. | Nothing. |
 | 3. Link the phone | A QR code. The owner then types on the Mac the short code the phone shows. | The iPhone app, and the administrator's password or Touch ID. |
 | 4. Reach from away | Optional: join a tailnet, inside the service or through the Mac's Tailscale. | A Tailscale account. |
-| 5. 1Password | Create the warden vault, its read-only token and the recovery key. | One unlock of 1Password, and a confirmation on the phone. |
+| 5. 1Password | Install 1Password's command-line tool and turn on its switch, with the app showing where. The app then creates the warden vault, its read-only token and the recovery key. | The tool, from 1Password. An unlock of 1Password, and a confirmation on the phone. |
 | 6. First secret | Choose an item in the warden vault and say what it is for. | A confirmation on the phone. |
 | 7. First agent | Connect an agent on this Mac. | A confirmation on the phone. |
 | 8. Test | The agent asks, the phone approves. | The phone. |
@@ -139,12 +142,32 @@ Steps 4, 6 and 7 can be skipped and done later from the app.
   data directory is readable by that user only.
 - Its programs are owned by root, outside any directory the owner's user can write: not
   Homebrew's, and not the app's own folder, which an administrator's session can change. A
-  small installer that runs as root copies them there and creates the user. Where this
-  conflicts with a lighter install, this rule wins: the cost is the administrator's password
-  at install and at each update.
-- PostgreSQL runs under a second user of its own, and the service connects with a role that
-  cannot change the schema or rewrite the audit log, as the [database guide](../../postgres.md)
-  requires today. The installer applies migrations at install and at update.
+  small installer that runs as root copies them to a directory of their own under `/Library`
+  and creates the users. Where this conflicts with a lighter install, this rule wins: the
+  cost is the administrator's password at install and at each update.
+- **Registering the daemon from the app stays rejected.** Apple's way to do it
+  (`SMAppService`) would ask for one approval and no password at each update. It keeps the
+  daemon's program inside the app, which an agent running as an administrator could replace.
+- **The two users are role accounts.** macOS accepts an ID from 450 to 499 only, and its tool
+  reports success when it refuses, so the installer checks that the account exists. macOS
+  creates such an account with a blank password hash, which the installer removes.
+- **PostgreSQL runs under the second user**, so the service cannot create or start it. The
+  root installer creates the cluster, as that user. A launch daemon of its own runs it. The
+  service connects with a role that cannot change the schema or rewrite the audit log, as the
+  [database guide](../../postgres.md) requires today. The installer applies the grants and the
+  migrations at install and at update, never the service.
+- **What starts PostgreSQL handles a stale lock file.** After a reboot the file can name an
+  unrelated process, and PostgreSQL then refuses to start. The daemon removes the file only
+  once it has checked that no PostgreSQL is behind it. It also stops PostgreSQL in its fast
+  mode: launchd's own signal would wait for every client to leave.
+- **An independent launch daemon switches versions.** The installer prepares the new release
+  next to the old one and hands over, so that a switch survives an installer that dies. The
+  daemon restarts the service, checks it, and goes back to the old release if it does not
+  answer. The installer reports the daemon's result, never its own exit: the switch can
+  succeed after the installer has given up. How to go back once the database is migrated is
+  for the design of the part.
+- **The user can turn the service off** in System Settings, under background items. A stopped
+  service cannot say so. The Mac app notices and says how to turn it on again.
 - The Mac app, the service and the `warden` command line are signed with a Developer ID and
   notarized. That also ends the Keychain prompt of #207.
 - The app updates itself and the service from signed releases. The app archive joins the
@@ -232,7 +255,9 @@ The last resort, for a phone lost before the recovery key exists, or a phone and
 both lost. The Mac's administrator resets the service. It forgets every phone, every agent,
 every rule, all access and the 1Password token, and keeps the audit log. The result is an
 empty warden that links a first phone again, so a reset can never hand over what warden
-protects. `warden-server` offers the same to whoever administers a host without the app.
+protects. Forgetting the token does not revoke it: only 1Password's website can, and the app
+sends the user there. `warden-server` offers the same to whoever administers a host without
+the app.
 
 ### Reaching the service
 
@@ -243,11 +268,19 @@ protects. `warden-server` offers the same to whoever administers a host without 
   the Mac, or the Mac's own Tailscale if it is installed. For a first-time user the app
   opens Tailscale's sign-up in the browser and then the page that approves the device.
 - Tailscale carries traffic and nothing more. Identity comes from the pinned keys, so this
-  mode needs no certificate, no MagicDNS, no Tailscale Service and no tailnet policy.
+  mode needs no certificate, no MagicDNS, no Tailscale Service and no change to a tailnet's
+  default policy. A stricter policy can hide the node from the owner's other devices. Setup
+  therefore tests the connection from the phone, and names the policy when it fails.
+- **The service carries a reduced build of Tailscale.** The default one listens on every
+  network of the Mac and sends its logs to Tailscale. Both are left out of the build.
+- **The node's key expires**, after 180 days in the tailnet that was tested. The service says
+  so ahead of time and takes the owner through a new login. Until then the phone reaches it at
+  home only, or through the Mac's own Tailscale.
 - Agents on other machines reach the service the same two ways, and pin the same key: the
   pairing code they are given carries its fingerprint.
 - The service listens on the Mac itself, on the tailnet, and on the networks the owner
-  marked as home. On any other network, a café's included, it does not listen.
+  marked as home. On any other network, a café's included, it does not listen. One exception:
+  the tailnet node keeps two UDP sockets open on every network, for its encrypted tunnel.
 
 ### 1Password
 
@@ -256,25 +289,42 @@ protects. `warden-server` offers the same to whoever administers a host without 
   existing `SecretBackend` trait. Connect stays for existing deployments.
 - **How the token is made.** 1Password offers outside apps no sign-in of its own: its
   command-line tool, run in the owner's session, is the only way to create a vault, a
-  service account and an item for them. The owner never installs or runs that tool. The app
-  fetches 1Password's own signed copy, checks its Apple signature, and keeps it for its own
-  use. The owner does one thing by hand, with the app showing where: turn on the switch in
-  the 1Password app that lets the tool ask for an unlock. The app then creates the vault,
-  creates the service account for that vault with read access only, and hands the token to
-  the service through the control channel. The token is never displayed.
+  service account and an item for them. The app creates the vault, creates the service
+  account for that vault with read access only, and hands the token to the service through
+  the control channel. The token is never displayed. The owner never types a command.
+- **The user installs that tool, from 1Password.** The app neither fetches it nor carries it:
+  1Password's terms for developers forbid distributing it. The app sends the user to
+  1Password's install page, whose package needs no terminal. The 1Password app's menu bar also
+  has an **Install 1Password CLI** item. What it does on screen is unverified.
+- **The app shows the one next step.** It looks for the tool where 1Password's package and
+  Homebrew put it, and checks its signature and version. It then opens the screen of the
+  1Password app with the switch that lets the tool ask for an unlock, and waits for an account
+  to appear. No account does not prove that the switch is off: macOS may have refused the app
+  access to 1Password's data, or the 1Password app may not be running. The app then names all
+  three. This was tried with the switch simulated off, and not from a signed Mac app.
+- **Revoking or replacing the token happens on 1Password's website.** The tool can do neither,
+  so the app sends the user to the page and says what to press there.
 - **The app is for 1Password users.** It requires a 1Password account and the 1Password app
-  on the Mac, and says so before anything is installed. There is no path that pastes a token
-  by hand.
+  on the Mac, and says so, and that the tool is needed, before anything is installed. There
+  is no path that pastes a token by hand.
 - **What the screens say**, in this order: warden gets one vault and cannot see any other;
   it can read and never write; what you put in that vault is what warden may hand out on
   your approval; nothing is handed out without your phone. The service then lists the
   vaults the token reaches and refuses a token that reaches more than one. It says plainly
   that it cannot prove the token is read-only.
-- **Limits.** A personal 1Password plan allows 1,000 requests a day across the account. A
-  secret is still read fresh each time a grant uses it, as today, and is never cached. The
-  list of what the vault holds is read when the owner changes it, not continuously. Each
-  agent has a daily share, so that one agent in a loop cannot spend the account's day. At
-  the limit, warden refuses and says why.
+- **Limits.** A personal 1Password plan allows 1,000 requests a day across the account, and
+  1,000 reads an hour per token. A secret is still read fresh each time a grant uses it, as
+  today, and is never cached. The list of what the vault holds is read when the owner changes
+  it, not continuously. Each agent has a daily share, counted in requests, so that one agent
+  in a loop cannot spend the account's day. At the limit, warden refuses and says why.
+- **What it costs.** Through the command-line tool a fresh read costs 2 requests and a start 3.
+  An ordinary day, 200 reads by 3 agents, comes to 403. The pass mark was 300, so **it was
+  missed**. The open question is whether 1Password's SDK costs less per read, which is being
+  measured. If it does not, the budget goes back to the owner as a decision.
+- **How the service reads is open.** 1Password has no official Rust library. Its terms allow
+  an app to carry the SDK, and not the command-line tool. A copy the user installed is no
+  substitute: Homebrew's, for one, can be changed by the owner's user, and the service runs
+  only programs that root owns.
 - **What the first version holds.** API secrets, SSH by certificate and commit signing. The
   token is read-only, so the app creates the SSH authority key and the signing key in the
   warden vault through the owner's session, as it does the token. GitHub Apps, releases,
@@ -333,26 +383,44 @@ introduction says the same in plain words.
 The Mac app is released only once the iPhone app and the relay exist: every step after the
 install needs the phone, and the recovery alert needs the relay.
 
-## To prove before building
+## What the prototypes proved
 
-Four things have no confirmed recipe. Each gets a throwaway prototype first, and a failure
-changes the design.
+Four things had no confirmed recipe. Each got a throwaway prototype on 2026-12-31. None used a
+Developer ID or notarization, so both are untested everywhere.
 
-1. A launch daemon whose programs a root installer places outside the app, running as a
-   user of its own, with PostgreSQL under a second user, and replaced in place by an
-   update.
-2. Tailscale's embeddable library, which is written in Go, linked into the Rust service on
-   macOS and reachable with no Tailscale app installed.
-3. A service account on a personal 1Password plan: made through the command-line tool that
-   the app fetched itself, whether 1Password's terms allow an app to fetch and run it that
-   way, and the number of requests an ordinary day costs against the limit of 1,000. More
-   than 300 on an ordinary day comes back to the owner as a decision.
-4. PostgreSQL carried in the app and run by the service's user: size, start time, and what
-   a major version change costs.
+- **The service on macOS: proven in a virtual machine**
+  ([findings](../../design/standalone-prototypes/service-install.md)). Users, access checks,
+  reboot, update, refusal of an older version, interrupted install and uninstall all passed.
+  Untested: the real PostgreSQL in that layout, where a small stand-in ran, going back to the
+  old release after a failed update, and what the user sees on screen.
+- **Tailscale inside the service: proven on one Mac**
+  ([findings](../../design/standalone-prototypes/tailnet.md)). A Rust program joined by key and
+  by login link, and another device of the tailnet reached it: the same Mac, through its own
+  Tailscale app. Untested: a phone on mobile data, which must be tested before release, and a
+  new login after the key expires.
+- **1Password by service account: proven on a Families plan, over budget**
+  ([findings](../../design/standalone-prototypes/onepassword.md)). The token reads one vault and
+  was refused every write. An ordinary day costs 403 requests with the command-line tool,
+  against a pass mark of 300. Untested: the SDK's cost, a signed Mac app calling the tool, and
+  an Individual plan.
+- **PostgreSQL carried in the app: proven**
+  ([findings](../../design/standalone-prototypes/postgres.md)). Built from source it takes 15 MB,
+  starts in 0.13 s and passed the 335 broker tests that were run. A major version change took
+  about 2 s by dump and restore, and the release that makes it carries both versions. Untested:
+  the same under launchd and a user of its own, and macOS versions before 27.3.
+
+## Open risks
+
+- **1Password's terms.** They forbid using its developer tools for a product that competes with
+  1Password, and 1Password lists a credential broker of its own. Whether warden falls under that
+  is for 1Password to say. Bead `warden-t6ea.18` tracks getting its answer before the Mac app
+  ships.
+- **The daily limit.** If the SDK costs as much per read as the command-line tool, an account's
+  day ends after about 500 reads.
 
 ## Parts and order
 
-1. The four prototypes.
+1. The four prototypes. **Done** on 2026-12-31.
 2. Standalone mode: start with nothing, own database, setup states, control channel, and
    `warden-server` built, tested and released for macOS.
 3. The owner is a phone: pairing, the check code, later phones by approval, the recovery
@@ -381,6 +449,9 @@ The owner's, on 2026-12-31:
 - A recovery that no linked phone answers takes effect after 24 hours.
 - The Mac's administrator can start over, which empties warden, as the last resort.
 - Linking the first phone needs the Mac's administrator.
+- The Mac app does not fetch or carry 1Password's command-line tool. The user installs it from
+  1Password, and the app guides them. Decided after the prototype, in place of the author's
+  earlier choice that the app fetches it.
 
 The author's, open to override:
 
@@ -393,9 +464,13 @@ The author's, open to override:
 - The recovery key is a key pair made on the Mac, and its use alerts linked phones.
 - The service's programs are root-owned and outside the app, at the cost of the
   administrator's password at each update. Updates are announced to phones, not held.
-- PostgreSQL under its own user, with today's role separation.
+- PostgreSQL under its own user, with today's role separation. The installer creates and
+  migrates the database, and a launch daemon runs it.
+- PostgreSQL is built from source, and changes major version by dump and restore.
 - The first version holds API secrets, SSH by certificate and commit signing.
-- The service listens only on the Mac, the tailnet and networks marked as home.
+- The service listens only on the Mac, the tailnet and networks marked as home, but for the
+  tunnel's two UDP sockets.
+- Tailscale is carried in a reduced build, without its own listener or log upload.
 - The approval web pages, passkeys and trusted devices are not part of this mode.
 - A kind of request the phone cannot show in full is refused until it can.
 
@@ -404,6 +479,8 @@ The author's, open to override:
 - The names of the mode, its settings and its commands.
 - The form of the control channel and of the setup states.
 - Whether the phone app is modelled as a built-in trusted app or as a new kind of caller.
-- How the service account backend reads 1Password, as no Rust library exists for it.
+- How the service account backend reads 1Password, as no official Rust library exists for it.
+- In the design of the "reach" part: whether Tailscale is linked into the service or runs as a
+  small helper process, and whether Tailscale's own Rust crate can replace the Go library.
 - How standalone mode gets its PostgreSQL on Linux.
 - The look of the Mac app, which the owner chooses from mock-ups in the design of that part.
