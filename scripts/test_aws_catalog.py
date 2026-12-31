@@ -1,0 +1,254 @@
+"""Tests scripts/aws-catalog.py on small fixtures, never on AWS's files."""
+
+import contextlib
+import gzip
+import hashlib
+import importlib.util
+import io
+import json
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SPEC = importlib.util.spec_from_file_location(
+    "aws_catalog", Path(__file__).with_name("aws-catalog.py")
+)
+aws = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(aws)
+
+
+def model(prefix, spoken, operations, **metadata):
+    """A botocore service model. An operation is a name, or a name and its route."""
+    routes = {}
+    for operation in operations:
+        name, method, uri = operation if isinstance(operation, tuple) else (operation, "POST", "/")
+        routes[name] = {"name": name, "http": {"method": method, "requestUri": uri}}
+    return {
+        "metadata": {"endpointPrefix": prefix, "protocol": spoken[0], **metadata},
+        "operations": routes,
+    }
+
+
+def action(name, *properties):
+    return {"Name": name, "Annotations": {"Properties": dict.fromkeys(properties, True)}}
+
+
+def reference(name, sdk, actions, operations):
+    """A Service Reference file. An operation's value lists its actions, or is None."""
+    found = []
+    for operation, needs in operations.items():
+        entry = {"Name": operation, "SDK": [{"Name": sdk, "Method": "x", "Package": "Boto3"}]}
+        if needs is not None:
+            entry["AuthorizedActions"] = needs
+        found.append(entry)
+    return {"Name": name, "Actions": actions, "Operations": found}
+
+
+def needs(service, name, **context):
+    return {"Service": service, "Name": name, **({"Context": context} if context else {})}
+
+
+MODELS = {
+    # The older version of a service is not read.
+    "ec2/2014-09-01": model("ec2", ["ec2"], ["Gone"]),
+    "ec2/2016-11-15": model("ec2", ["ec2"], ["RunInstances", "DescribeInstances"]),
+    "iam/2010-05-08": model("iam", ["query"], ["PutRolePolicy"]),
+    "dynamodb/2012-08-10": model(
+        "dynamodb", ["json"], ["GetItem"], targetPrefix="DynamoDB_20120810"
+    ),
+    "monitoring/2010-08-01": model(
+        "monitoring",
+        ["smithy-rpc-v2-cbor", "json", "query"],
+        ["PutMetricData"],
+        protocols=["smithy-rpc-v2-cbor", "json", "query"],
+        targetPrefix="GraniteServiceVersion20100801",
+    ),
+    "s3/2006-03-01": model("s3", ["rest-xml"], [("GetObject", "GET", "/{Bucket}/{Key+}")]),
+    # Two generations of one service answer at the same prefix.
+    "ses/2010-12-01": model("email", ["query"], ["SendEmail"], signingName="ses"),
+    "sesv2/2019-09-27": model(
+        "email",
+        ["rest-json"],
+        [("SendEmail", "POST", "/v2/email/outbound-emails")],
+        signingName="ses",
+    ),
+    "proton/2020-07-20": model("proton", ["json"], ["GetRole"], targetPrefix="AwsProton20200720"),
+}
+ENDPOINTS = {
+    "partitions": [
+        {"partition": "aws-cn", "services": {"ec2": {"endpoints": {"aws-global": {}}}}},
+        {
+            "partition": "aws",
+            "services": {
+                "iam": {
+                    "endpoints": {
+                        "aws-global": {
+                            "hostname": "iam.amazonaws.com",
+                            "credentialScope": {"region": "us-east-1"},
+                        }
+                    }
+                },
+                # Signed for another region, so it is not a global host.
+                "proton": {
+                    "endpoints": {
+                        "aws-global": {
+                            "hostname": "proton.us-west-2.amazonaws.com",
+                            "credentialScope": {"region": "us-west-2"},
+                        }
+                    }
+                },
+            },
+        },
+    ]
+}
+REFERENCE = {
+    "ec2": reference(
+        "ec2",
+        "ec2",
+        [action("RunInstances", "IsWrite"), action("DescribeInstances", "IsList")]
+        + [action("CreateTags", "IsWrite", "IsTaggingOnly")],
+        {
+            "RunInstances": [
+                needs("ec2", "RunInstances"),
+                needs("iam", "PassRole", **{"iam:PassedToService": ["ec2.amazonaws.com"]}),
+                needs("ec2", "CreateTags"),
+            ],
+            "DescribeInstances": [needs("ec2", "DescribeInstances")],
+        },
+    ),
+    "iam": reference(
+        "iam",
+        "iam",
+        [action("PassRole", "IsWrite")]
+        + [action("PutRolePolicy", "IsWrite", "IsPermissionManagement")],
+        {"PutRolePolicy": [needs("iam", "PutRolePolicy")]},
+    ),
+    "dynamodb": reference(
+        "dynamodb",
+        "dynamodb",
+        [action("GetItem", "IsDataPlane")],
+        # Listed twice, under two conditions: one action.
+        {"GetItem": [needs("dynamodb", "GetItem"), needs("dynamodb", "GetItem", a=["b"])]},
+    ),
+    "cloudwatch": reference("cloudwatch", "monitoring", [], {"PutMetricData": None}),
+    "s3": reference("s3", "s3", [action("GetObject")], {"GetObject": [needs("s3", "GetObject")]}),
+    "ses": {
+        "Name": "ses",
+        "Actions": [action("SendEmail", "IsWrite"), action("SendRawEmail", "IsWrite")],
+        "Operations": [
+            {
+                "Name": "SendEmail",
+                "SDK": [{"Name": "ses"}],
+                "AuthorizedActions": [needs("ses", "SendEmail")],
+            },
+            {
+                "Name": "SendEmail",
+                "SDK": [{"Name": "sesv2"}],
+                "AuthorizedActions": [needs("ses", "SendEmail"), needs("ses", "SendRawEmail")],
+            },
+        ],
+    },
+    "kiro": reference("kiro", "kiro-admin", [], {"Ask": None}),
+}
+EXPECTED = """\
+dynamodb	dynamodb	dynamodb	json	DynamoDB_20120810	-	-
+	GetItem	-	dynamodb:GetItem
+ec2	ec2	ec2	ec2	-	-	-
+	DescribeInstances	-	ec2:DescribeInstances=l
+	RunInstances	-	ec2:CreateTags=wt ec2:RunInstances=w iam:PassRole=w
+email	ses	ses	query rest-json	-	-	-
+	SendEmail	POST /v2/email/outbound-emails	ses:SendEmail=w ses:SendRawEmail=w
+iam	iam	iam	query	-	-	iam.amazonaws.com
+	PutRolePolicy	-	iam:PutRolePolicy=wp
+monitoring	monitoring	cloudwatch	cbor json query	GraniteServiceVersion20100801	GraniteServiceVersion20100801	-
+	PutMetricData	-	-
+proton	proton	proton	json	AwsProton20200720	-	-
+	GetRole	-	-
+s3	s3	s3	rest-xml	-	-	-
+	GetObject	GET /{Bucket}/{Key+}	s3:GetObject
+"""
+
+
+class Catalog(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name)
+
+    def inputs(self, models=MODELS, references=REFERENCE):
+        botocore = self.dir / "botocore.tar.gz"
+        files = {f"{name}/service-2.json": value for name, value in models.items()}
+        with tarfile.open(botocore, "w:gz") as archive:
+            for name, value in {**files, "endpoints.json": ENDPOINTS}.items():
+                data = json.dumps(value).encode()
+                # A release holds its models plain or compressed.
+                if name.startswith("iam/"):
+                    name, data = f"{name}.gz", gzip.compress(data)
+                info = tarfile.TarInfo(f"{aws.ROOT}/botocore/data/{name}")
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+        folder = self.dir / "reference"
+        folder.mkdir(exist_ok=True)
+        for name, value in references.items():
+            (folder / f"{name}.json").write_text(json.dumps(value))
+        packed = self.dir / "reference.tar"
+        aws.pack(folder, packed)
+        return botocore, packed
+
+    def generate(self, *args, **kwargs):
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            text = aws.generate(*(path.read_bytes() for path in self.inputs(*args, **kwargs)))
+        return text, errors.getvalue()
+
+    def test_writes_the_exact_file(self):
+        text, errors = self.generate()
+        self.assertEqual(text, EXPECTED)
+        self.assertIn("8 operations, 2 without actions", errors)
+        self.assertIn("1 service of the reference that botocore lacks: kiro-admin", errors)
+
+    def test_the_packed_reference_depends_only_on_the_files(self):
+        _, packed = self.inputs()
+        first = packed.read_bytes()
+        for path in (self.dir / "reference").iterdir():
+            path.touch()
+            path.chmod(0o600)
+        aws.pack(self.dir / "reference", packed)
+        self.assertEqual(packed.read_bytes(), first)
+
+    def test_refuses_an_input_that_is_not_the_pinned_one(self):
+        botocore, packed = self.inputs()
+        output = self.dir / "catalog.tsv"
+        right = hashlib.sha256(botocore.read_bytes()).hexdigest()
+        with mock.patch.multiple(aws, OUTPUT=output, BOTOCORE_DIGEST=right):
+            with self.assertRaisesRegex(SystemExit, "Service Reference"):
+                aws.main([str(botocore), str(packed)])
+        with mock.patch.multiple(aws, OUTPUT=output):
+            with self.assertRaisesRegex(SystemExit, "botocore"):
+                aws.main([str(botocore), str(packed)])
+        self.assertFalse(output.exists())
+
+    def test_refuses_an_action_that_the_reference_does_not_describe(self):
+        unknown = reference("iam", "iam", [], {"PutRolePolicy": [needs("iam", "PutRolePolicy")]})
+        with self.assertRaisesRegex(ValueError, "iam:PutRolePolicy"):
+            self.generate(references={"iam": unknown})
+
+    def test_refuses_text_that_would_break_a_line(self):
+        for uri in ["/a b", "/a\tb", "/a|b", "a", "/a\n"]:
+            with self.subTest(uri), self.assertRaises(ValueError):
+                self.generate(
+                    {"x/2020-01-01": model("x", ["rest-json"], [("Get", "GET", uri)])}, {}
+                )
+
+    def test_refuses_an_unknown_protocol(self):
+        with self.assertRaisesRegex(KeyError, "morse"):
+            self.generate({"x/2020-01-01": model("x", ["morse"], ["Get"])}, {})
+
+    def test_the_catalog_in_the_repository_is_the_generated_one(self):
+        self.assertEqual(hashlib.sha256(aws.OUTPUT.read_bytes()).hexdigest(), aws.OUTPUT_DIGEST)
+
+
+if __name__ == "__main__":
+    unittest.main()
