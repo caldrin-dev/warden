@@ -34,6 +34,45 @@ async fn pinned(fields: &[Value]) -> (MockServer, OnePasswordConnect) {
     (server, client)
 }
 
+#[tokio::test]
+async fn discovery_uses_only_public_cloudflare_bindings_without_reading_the_issuer() {
+    let (server, mut client) = pinned(&[]).await;
+    assert_eq!(client.list_cloudflare().unwrap(), []);
+    let entry = Entry {
+        vault: "vault1".into(),
+        name: "cloud".into(),
+        kind: "warden:cloudflare".into(),
+        policy: [
+            ("account".into(), "1".repeat(32)),
+            ("zones".into(), "2".repeat(32)),
+        ]
+        .into(),
+        slots: [(
+            "credential".into(),
+            ("secret-slot".into(), "CONCEALED".into()),
+        )]
+        .into(),
+    };
+    client
+        .catalog
+        .as_mut()
+        .unwrap()
+        .0
+        .insert("item".into(), entry.clone());
+    assert_eq!(
+        serde_json::to_value(client.list_cloudflare().unwrap()).unwrap(),
+        json!([{"name":"cloud","account":"11111111111111111111111111111111"}])
+    );
+    client
+        .catalog
+        .as_mut()
+        .unwrap()
+        .0
+        .insert("duplicate".into(), entry);
+    assert!(client.list_cloudflare().is_err());
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
 /// The catalog records who signs, and an item that does not say it is recorded and signs too.
 #[tokio::test]
 async fn a_catalog_keeps_who_signs_commits() {

@@ -104,6 +104,15 @@ lists all. In `needs.json`, one is `{"access": {"kind": "permission",
 "action": {"nomad": "deploy_job"}, "resource": "web"}, "secs": 28800}`. There is no
 grant to revoke: tell the person if the calls are not needed any more.
 
+<!-- warden:section cloudflare -->
+## Cloudflare
+
+Use `warden list` for enrolled target names and account IDs. Run from an enrolled checkout.
+For example, use `warden launch --target cloud --goal "List Workers" -- wrangler deployments list --name example`
+with the target and Worker names replaced. Warden supplies credentials and asks for approval.
+Use `warden check cloudflare --help` for preflight checks. Never export a Cloudflare token.
+<!-- warden:end -->
+
 <!-- warden:section tailscale -->
 Tailscale's API, on macOS, in the root of the checkout that is enrolled for `warden
 launch`. `<target>` is a tailnet that `warden list` shows:
