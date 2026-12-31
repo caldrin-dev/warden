@@ -173,11 +173,17 @@ async fn renewal_cannot_change_identity_extend_expired_leases_or_reopen_closed_g
 #[tokio::test]
 async fn a_renewal_cannot_change_protocol() {
     // Without the field it is protocol 1.
-    for (first, second) in [(None, Some(2)), (Some(2), None), (Some(2), Some(1))] {
+    for (first, second) in [
+        (None, Some(2)),
+        (Some(2), None),
+        (Some(2), Some(1)),
+        (None, Some(3)),
+        (Some(2), Some(3)),
+    ] {
         let (broker, key, mut body) = fixture().await;
         for (protocol, status) in [
             (Some(0), StatusCode::FORBIDDEN),
-            (Some(3), StatusCode::FORBIDDEN),
+            (Some(4), StatusCode::FORBIDDEN),
             (first, StatusCode::OK),
             (first, StatusCode::OK),
             (second, StatusCode::FORBIDDEN),
@@ -187,6 +193,91 @@ async fn a_renewal_cannot_change_protocol() {
             assert_eq!(answer.status, status, "{first:?} {protocol:?}");
         }
     }
+}
+
+/// The launchers of the protocols 1 and 2 refuse an answer with a field that they do not know, and
+/// go on signing every call.
+#[tokio::test]
+async fn protocols_1_and_2_are_unchanged() {
+    for protocol in [None, Some(1), Some(2)] {
+        let (broker, key, mut body) = fixture().await;
+        if let Some(protocol) = protocol {
+            body["protocol"] = json!(protocol);
+        }
+        for later in [0, 300] {
+            broker.clock.advance(later);
+            let answer = post(&broker, &key, REGISTER, &body).await;
+            assert_eq!(answer.status, StatusCode::OK, "{protocol:?}");
+            let expected = json!({"origin": "https://cluster.example:4646",
+                                  "end_before": TEST_START + later + 900});
+            assert_eq!(answer.json(), expected, "{protocol:?}");
+        }
+        let stored: (i64, bool) = sqlx::query_as(
+            "SELECT protocol, num_nulls(credential_hash, key_fingerprint) = 2 FROM proxy_launches",
+        )
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, (protocol.unwrap_or(1), true));
+        let close = json!({"generation": body["generation"]});
+        let closed = post(&broker, &key, CLOSE, &close).await;
+        assert_eq!(closed.status, StatusCode::NO_CONTENT, "{protocol:?}");
+        // Nor does a launch that ended get a credential, or a new one under its generation.
+        body["protocol"] = json!(3);
+        let again = post(&broker, &key, REGISTER, &body).await;
+        assert_eq!(again.status, StatusCode::FORBIDDEN, "{protocol:?}");
+    }
+}
+
+/// The credential is given once. A generation is registered once, whoever asks again.
+#[tokio::test]
+async fn a_launch_of_protocol_3_is_registered_once() {
+    let (broker, key, mut body) = fixture().await;
+    body["protocol"] = json!(3);
+    let first = post(&broker, &key, REGISTER, &body).await;
+    // The answer holds the credential, so it is in no message.
+    assert_eq!(first.status, StatusCode::OK);
+    let given: Registered = serde_json::from_str(&first.body).unwrap();
+    assert_eq!(given.origin, "https://cluster.example:4646");
+    assert_eq!(given.end_before, TEST_START + 900);
+    let shown = given.credential.unwrap();
+    assert!(shown.starts_with("wdl_") && shown.len() == 47);
+    for protocol in [json!(3), json!(2), Value::Null] {
+        let mut again = body.clone();
+        again["protocol"] = protocol;
+        let answer = post(&broker, &key, REGISTER, &again).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.body);
+    }
+    let stored: (String, String, i64) = sqlx::query_as(
+        "SELECT credential_hash, l.key_fingerprint, end_before FROM proxy_launches l
+         JOIN agent_identities a ON a.name = l.agent AND a.key_fingerprint = l.key_fingerprint",
+    )
+    .fetch_one(&broker.state().pool)
+    .await
+    .unwrap();
+    let digest = warden_broker::requests::sha256_hex(&shown);
+    assert!(stored.0 == digest, "the digest of the credential is stored");
+    assert_eq!(stored.2, TEST_START + 900);
+    // The log says that it was registered, once, and nothing of the credential.
+    let entries = broker.audit_events("proxy_launch_registered").await;
+    assert_eq!(entries.len(), 1);
+    let log = json!(entries).to_string();
+    assert!(!log.contains(&shown) && !log.contains(&digest));
+}
+
+/// Nothing is registered, and no credential given, unless the audit log has the entry.
+#[tokio::test]
+async fn a_launch_of_protocol_3_needs_the_audit_log() {
+    let (broker, key, mut body) = fixture().await;
+    body["protocol"] = json!(3);
+    warden_broker::testkit::break_audit_log(&broker.state().pool).await;
+    let answer = post(&broker, &key, REGISTER, &body).await;
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM proxy_launches")
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
 }
 
 #[tokio::test]

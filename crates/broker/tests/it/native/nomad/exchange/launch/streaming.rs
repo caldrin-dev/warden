@@ -19,21 +19,21 @@ use warden_broker::{
     serve::{ServeLimits, serve},
 };
 
-const LOGS: &str = "/v1/client/fs/logs/11111111-1111-4111-8111-111111111111?task=app&type=stdout&plain=true&follow=true&namespace=build&region=west";
+pub(super) const LOGS: &str = "/v1/client/fs/logs/11111111-1111-4111-8111-111111111111?task=app&type=stdout&plain=true&follow=true&namespace=build&region=west";
 
-struct Listener {
+pub(super) struct Listener {
     stop: oneshot::Sender<()>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl Listener {
-    async fn shutdown(self) {
+    pub(super) async fn shutdown(self) {
         self.stop.send(()).unwrap();
         self.task.await.unwrap();
     }
 }
 
-async fn listener(f: &Fixture) -> (SocketAddr, Listener) {
+pub(super) async fn listener(f: &Fixture) -> (SocketAddr, Listener) {
     let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = tcp.local_addr().unwrap();
     let (stop, stopping) = oneshot::channel();
@@ -44,18 +44,21 @@ async fn listener(f: &Fixture) -> (SocketAddr, Listener) {
     (address, Listener { stop, task })
 }
 
-async fn open(f: &Fixture, addr: SocketAddr, sign: &str) -> WebSocketStream<TcpStream> {
+pub(super) async fn open(f: &Fixture, addr: SocketAddr, sign: &str) -> WebSocketStream<TcpStream> {
     let path = format!("/v1/launch/stream/{}", sha256_hex(sign));
-    let signed = f
-        .broker
-        .signed_request(&f.key, "launcher", "GET", &path, Vec::new());
+    let request = match &f.credential {
+        Some(shown) => f.shown(shown, "GET", &path, &Value::Null),
+        None => f
+            .broker
+            .signed_request(&f.key, "launcher", "GET", &path, Vec::new()),
+    };
     let mut upgrade = format!("ws://{addr}{path}").into_client_request().unwrap();
-    upgrade.headers_mut().extend(signed.headers().clone());
+    upgrade.headers_mut().extend(request.headers().clone());
     let stream = TcpStream::connect(addr).await.unwrap();
     client_async(upgrade, stream).await.unwrap().0
 }
 
-async fn approved(f: &Fixture, transport: &str, path: &str) -> (Value, Value) {
+pub(super) async fn approved(f: &Fixture, transport: &str, path: &str) -> (Value, Value) {
     let mut raw = request();
     raw["path_and_query"] = json!(path);
     raw["transport"] = json!(transport);
@@ -65,7 +68,7 @@ async fn approved(f: &Fixture, transport: &str, path: &str) -> (Value, Value) {
     (reference, execute)
 }
 
-async fn control(ws: &mut WebSocketStream<TcpStream>) -> Value {
+pub(super) async fn control(ws: &mut WebSocketStream<TcpStream>) -> Value {
     loop {
         match ws.next().await.unwrap().unwrap() {
             Message::Text(msg) => return serde_json::from_str(&msg).unwrap(),

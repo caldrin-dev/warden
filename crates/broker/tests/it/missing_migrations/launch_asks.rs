@@ -5,15 +5,18 @@ use warden_broker::testkit::{TestBroker, TestLauncher};
 use warden_broker_proto::Id;
 
 use super::{
-    BrokerLease, GIVING, KEY_INDEX, LAUNCH_ASKS, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN,
+    BrokerLease, GIVING, LAUNCH_ASKS, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN,
     UNDO_DEVICES, with_database,
 };
 
-const UNDO_LAUNCH_ASKS: &str = "DROP INDEX requests_dedupe_key; DROP TABLE launch_asks; \
+const UNDO_LAUNCH_ASKS: &str = concat!(
+    undo_agent_credentials!(),
+    "DROP INDEX requests_dedupe_key; DROP TABLE launch_asks; \
      ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
      UPDATE broker_identity SET version = 16; \
      ALTER TABLE broker_identity \
-         ADD CONSTRAINT broker_identity_version_check CHECK (version = 16)";
+         ADD CONSTRAINT broker_identity_version_check CHECK (version = 16)"
+);
 
 #[test]
 fn without_0026_a_change_that_gives_access_names_it_and_the_others_work() {
@@ -87,8 +90,7 @@ async fn waiting_requests_of_version_16_do_not_break_the_start() {
     let waiting = waiting.await.unwrap().request;
     let pool = broker.operator();
     sqlx::raw_sql(UNDO_LAUNCH_ASKS).execute(pool).await.unwrap();
-    sqlx::raw_sql(LAUNCH_ASKS).execute(pool).await.unwrap();
-    sqlx::raw_sql(KEY_INDEX).execute(pool).await.unwrap();
+    super::apply_last(pool).await;
 
     let broker = broker.restart().await;
     let ended: (String, String) =

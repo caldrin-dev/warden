@@ -165,7 +165,7 @@ fn applying_0019_leaves_what_a_new_database_has() {
 async fn launches(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT (to_jsonb(l) - ARRAY['launcher_app', 'principal', 'provider', 'project_label',
-                     'session_label', 'credential_hash', 'is_open'])::text
+                     'session_label', 'credential_hash', 'is_open', 'key_fingerprint'])::text
          FROM proxy_launches l ORDER BY 1",
     )
     .fetch_all(pool)
@@ -174,7 +174,9 @@ async fn launches(pool: &PgPool) -> Vec<String> {
 }
 
 /// The constraint that refused `stored`, if one did, or the column that may not be null.
-fn refused_by(stored: Result<sqlx::postgres::PgQueryResult, sqlx::Error>) -> Option<String> {
+pub(super) fn refused_by(
+    stored: Result<sqlx::postgres::PgQueryResult, sqlx::Error>,
+) -> Option<String> {
     let refused = stored.err()?.into_database_error().unwrap();
     let refused = refused.downcast_ref::<PgDatabaseError>();
     let by = refused.constraint().or(refused.column());
@@ -206,14 +208,7 @@ async fn migration_0019_keeps_launches_and_their_agents() {
         .await
         .unwrap();
     sqlx::raw_sql(LEFT_CALLS).execute(&pool).await.unwrap();
-    sqlx::raw_sql(super::LAUNCH_ASKS)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(super::KEY_INDEX)
-        .execute(&pool)
-        .await
-        .unwrap();
+    super::apply_last(&pool).await;
     assert_eq!(launches(&pool).await, before);
     let names: (String, String, Option<String>) =
         sqlx::query_as("SELECT principal, agent, launcher_app FROM proxy_launches")

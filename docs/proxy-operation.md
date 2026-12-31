@@ -119,6 +119,11 @@ each renewal lasts 15. When the lease is over nothing of the launch is sent any 
 broker soon cancels its waiting requests, with the cause `launch not renewed`, revokes its
 approved calls and cuts those in progress. A lease that is over cannot be renewed.
 
+From launch protocol 3 on, the launcher registers the launch with the agent's key or device and then calls with [the
+credential](agent-protocol.md#the-credential-of-an-agents-launch) that it got for this launch. Nothing else changes: each
+call is still checked against the launch's policy and the agent's key as they are then. If the agent is revoked or gets another
+key, or the policy is gone, nothing more of the launch is sent and a call in progress is cut.
+
 A [trusted app](trusted-apps.md) with the role `launcher` can register launches too. Such a launch can ask for a
 [call](#the-call-of-a-trusted-app), which the broker sends once after you approve it, and not for an operation of the kind that
 this page describes. It has a lease, which ends it in the same way, and it is live only while the app
@@ -207,7 +212,8 @@ the owner.
   they approved in the same way, for good, even if the agent gets its old key back. A call that
   you approved once, without a rule, is not marked as ended, as such a grant is not. But a launch
   belongs to the key that its launcher policy names, so with another key that call cannot be sent,
-  and one that is waiting for its answer is cut off.
+  and one that is waiting for its answer is cut off. From launch protocol 3 on, the new key closes the
+  launch itself, and so ends such a call for good too: it is marked `launch closed`.
 
 Until it is over, **Access** lists the approved call with **Revoke**, which works in whatever
 state the audit log and the server's clock are. It stops a call that is not sent yet, ends one

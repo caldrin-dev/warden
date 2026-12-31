@@ -61,6 +61,16 @@ pub(super) const LAPSED: &str = concat!(
 pub(super) const IDLE: &str = "SELECT l.agent, l.launcher_app, l.generation FROM proxy_launches l \
      WHERE l.is_open AND l.confirmed_before <= $1 ORDER BY l.confirmed_before LIMIT 64";
 
+/// As [`IDLE`], for the launches of agents that have a credential. Those are never `is_open`, so this
+/// reads every one that there is, and `proxy_closed` for those whose lease is over.
+pub(super) const IDLE_OF_AGENTS: &str = concat!(
+    "SELECT l.agent, l.launcher_app, l.generation FROM proxy_launches l \
+     WHERE l.launcher_app IS NULL AND l.credential_hash IS NOT NULL AND l.confirmed_before <= $1 \
+         AND NOT ",
+    is_closed!("l"),
+    " ORDER BY l.confirmed_before LIMIT 64"
+);
+
 /// SQL for the launches `l` whose lease is not over at `$1`, that were not ended, and whose app is
 /// no launcher any more. Also those of which nothing waits, so that the end of each is on record
 /// before the owner may give the role again.
@@ -199,12 +209,15 @@ impl Requests {
 
     /// End the launches whose lease is over while something of theirs waits, may be sent or
     /// is being sent, and those of trusted apps that are no launchers any more, and forget the
-    /// calls of agents that another process revoked. Returns how many launches. Nothing of any
-    /// could be sent any more: this ends what the owner would review for nothing, and gives up
-    /// the bytes. Does nothing while the clock is unusable, as every lease would be over.
+    /// calls of agents that another process revoked, or whose launch it ended. Returns how many
+    /// launches. Nothing of any could be sent any more: this ends what the owner would review for
+    /// nothing, and gives up the bytes. Does nothing while the clock is unusable, as every lease would
+    /// be over.
     ///
     /// Then it ends up to 64 launches of trusted apps whose lease is over and by which nothing goes,
-    /// so that few are left to end when an app gets the role again. Those of agents stay as they are.
+    /// so that few are left to end when an app gets the role again, and as many of agents that have a
+    /// credential, which would work again if the clock was set back. Without one the agent has to
+    /// sign, and the launch stays as it is.
     ///
     /// A launch of an app without the role ends for good, also if the owner gives the role again:
     /// if that comes before this, the approval of the role ends the launch.
@@ -216,6 +229,7 @@ impl Requests {
     /// Storage failures.
     pub async fn sweep_launches(&self) -> Result<usize, RequestError> {
         self.forget_revoked_agents().await?;
+        self.forget_closed_launches().await?;
         self.forget_ended_calls().await;
         self.note_approvals().await?;
         let Some(now) = self.clock.usable_now() else {
@@ -226,8 +240,10 @@ impl Requests {
         let mut ended = self.end_each(lapsed, Ending::Lapsed).await;
         ended += self.end_each(closed, Ending::Closed).await;
         // Only now, so that it finds none of those.
-        let idle = self.launches(IDLE, now).await?;
-        ended += self.end_each(idle, Ending::Lapsed).await;
+        for idle in [IDLE, IDLE_OF_AGENTS] {
+            let idle = self.launches(idle, now).await?;
+            ended += self.end_each(idle, Ending::Lapsed).await;
+        }
         Ok(ended)
     }
 
@@ -362,6 +378,35 @@ impl Requests {
             .iter()
             .map(|row| Ok((parse(row, "app")?, parse(row, "generation")?)))
             .collect()
+    }
+
+    /// Forget the calls of agents whose launch another process ended, such as the one that gives an
+    /// agent another key, and tell whoever waits for them.
+    async fn forget_closed_launches(&self) -> Result<(), RequestError> {
+        let held = self.reviews.agent_launches();
+        if held.is_empty() {
+            return Ok(());
+        }
+        let (agents, generations): (Vec<&str>, Vec<&str>) = held
+            .keys()
+            .map(|(agent, generation)| (agent.as_str(), generation.as_str()))
+            .unzip();
+        let closed = sqlx::query(
+            "SELECT held.agent, held.generation
+             FROM unnest($1::text[], $2::text[]) AS held (agent, generation)
+             JOIN proxy_closed c
+               ON c.principal = 'agent:' || held.agent AND c.generation = held.generation",
+        )
+        .bind(agents)
+        .bind(generations)
+        .fetch_all(&self.pool)
+        .await?;
+        for row in &closed {
+            let launch = (parse(row, "agent")?, parse(row, "generation")?);
+            let calls = held.get(&launch).into_iter().flatten();
+            calls.for_each(|id| self.publish_ended(id));
+        }
+        Ok(())
     }
 
     async fn forget_revoked_agents(&self) -> Result<(), RequestError> {
@@ -583,6 +628,12 @@ async fn open_launches_of(
     .bind(now)
     .fetch_all(&mut **tx)
     .await?;
+    Ok(read_open(&open, app))
+}
+
+/// Each of `rows`, launches of `launcher` that were not ended with whether the lease `is_lapsed`, as
+/// [`open_launches_of`] says.
+fn read_open(rows: &[PgRow], launcher: &Principal) -> Vec<Result<(Id, Ending), RequestError>> {
     let read = |row: &PgRow| {
         let ending = if row.try_get("is_lapsed")? {
             Ending::Lapsed
@@ -594,7 +645,7 @@ async fn open_launches_of(
     let read_or_log = |row: &PgRow| {
         read(row).inspect_err(|e: &RequestError| {
             tracing::error!(
-                app = %principal(app),
+                launcher = %principal(launcher),
                 // As it is stored, as it may not be the ID that it should be.
                 generation = ?row.try_get::<&str, _>("generation").unwrap_or_default(),
                 error = %e,
@@ -602,7 +653,46 @@ async fn open_launches_of(
             );
         })
     };
-    Ok(open.iter().map(read_or_log).collect())
+    rows.iter().map(read_or_log).collect()
+}
+
+/// End in `tx`, at `now`, every launch of `agent` with a credential that another key than the one with
+/// the `fingerprint` registered, which the agent gets in `tx`. Without this the credential would work
+/// again if the agent got its earlier key back.
+///
+/// A launch whose record is damaged is logged and holds up no new key: no call finds it. Returns the
+/// audit entries, which the caller commits. A running broker forgets the calls of those launches with
+/// its next sweep.
+///
+/// # Errors
+/// Storage failures. The caller must not commit `tx` then.
+pub(crate) async fn end_launches_of_earlier_keys(
+    tx: &mut WriteTx,
+    agent: &AgentName,
+    fingerprint: &str,
+    now: i64,
+) -> Result<Vec<AuditEvent>, RequestError> {
+    let who = Principal::Agent(agent.clone());
+    let open = sqlx::query(concat!(
+        "SELECT l.generation, l.confirmed_before <= $2 AS is_lapsed FROM proxy_launches l
+         WHERE l.principal = $1 AND l.credential_hash IS NOT NULL AND l.key_fingerprint <> $3
+             AND NOT ",
+        is_closed!("l")
+    ))
+    .bind(principal(&who))
+    .bind(now)
+    .bind(fingerprint)
+    .fetch_all(&mut **tx)
+    .await?;
+    let open: Vec<_> = read_open(&open, &who)
+        .into_iter()
+        .filter_map(Result::ok)
+        .collect();
+    let retired = retire_each(tx, &who, &open, now).await?;
+    Ok(retired
+        .into_iter()
+        .flat_map(|launch| launch.events)
+        .collect())
 }
 
 /// [`retire`] each of `launches` of `app`.

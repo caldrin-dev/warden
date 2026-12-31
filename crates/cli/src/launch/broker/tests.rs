@@ -5,7 +5,7 @@ use super::{
 use crate::{config::SshKeyConfig, sign::testing::TestAgent};
 use base64::Engine as _;
 use warden_broker::testkit::{
-    HttpsUpstream,
+    HttpsUpstream, Received,
     upstream::{Gate, Scripted},
 };
 use warden_broker_proto::{Id, signing::Audience};
@@ -49,7 +49,12 @@ async fn client(server: &HttpsUpstream) -> (Broker, TestAgent) {
 #[tokio::test]
 async fn a_broker_that_is_too_old_is_to_be_upgraded_first() {
     // One of 0.36.0 does not say which protocol it speaks.
-    for (protocol, too_old) in [(None, true), (Some(1), true), (Some(2), false)] {
+    for (protocol, too_old) in [
+        (None, true),
+        (Some(1), true),
+        (Some(2), true),
+        (Some(3), false),
+    ] {
         let server = HttpsUpstream::start().await;
         let (broker, _agent) = client(&server).await;
         let mut info = serde_json::json!({"protocols":[],"audience":Audience::random()});
@@ -61,6 +66,180 @@ async fn a_broker_that_is_too_old_is_to_be_upgraded_first() {
         let refused = format!("{:#}", broker.register().await.err().unwrap());
         assert_eq!(refused.contains("upgrade the broker"), too_old, "{refused}");
         assert!(refused.contains("403"), "{refused}");
+    }
+}
+
+/// A credential as a broker gives it to a launch, new each time.
+fn new_credential() -> String {
+    format!("wdl_{}", Id::random())
+}
+
+/// As [`client`], with the credential of a launch that was registered before.
+async fn launched(server: &HttpsUpstream) -> (Broker, TestAgent) {
+    let (broker, agent) = client(server).await;
+    broker.credential.set(new_credential().into()).unwrap();
+    (broker, agent)
+}
+
+/// Have `server` register the next launch for 15 minutes. Returns the credential.
+fn registers(server: &HttpsUpstream) -> String {
+    let credential = new_credential();
+    let registered = serde_json::json!({"origin":"https://cluster.invalid",
+        "end_before":unix_now() + 900,"credential":credential});
+    server.script_route(
+        "/v1/launch/register",
+        Scripted::with_body(200, registered.to_string()),
+    );
+    credential
+}
+
+/// Whether `call` shows `credential` and nothing else that says who calls.
+fn is_only_by(call: &Received, credential: &str) -> bool {
+    let shown: Vec<_> = call.headers.get_all("authorization").iter().collect();
+    shown == [format!("WardenLaunch {credential}").as_str()]
+        && !call
+            .headers
+            .keys()
+            .any(|name| name.as_str().starts_with("warden-"))
+}
+
+#[tokio::test]
+async fn the_launcher_renews_with_its_credential() {
+    let server = HttpsUpstream::start().await;
+    let (broker, _agent) = client(&server).await;
+    let credential = registers(&server);
+    broker.register().await.unwrap();
+    let end = unix_now() + 900;
+    let renewed = serde_json::json!({ "end_before": end });
+    server.script_route(
+        "/v1/launch/renew",
+        Scripted::with_body(200, renewed.to_string()),
+    );
+    assert_eq!(broker.renew().await.unwrap().end_before, end);
+
+    // A launch that is over is refused, and never registered again.
+    server.script_route("/v1/launch/renew", Scripted::status(403));
+    let refused = broker.renew().await.err().unwrap();
+    assert!(refused.to_string().contains("403"), "{refused}");
+    let calls = server.received();
+    let paths: Vec<_> = calls.iter().map(|call| &*call.path_and_query).collect();
+    let renew = "/v1/launch/renew";
+    assert_eq!(paths, ["/v1/launch/register", renew, renew]);
+    assert!(calls[0].headers.contains_key("warden-signature"));
+    for call in &calls[1..] {
+        assert!(is_only_by(call, &credential));
+        assert_eq!(call.body, b"{}");
+    }
+}
+
+#[tokio::test]
+async fn a_broker_of_protocol_2_is_too_old() {
+    // It refuses the registration, or takes it and gives no credential.
+    let without = serde_json::json!({"origin":"https://cluster.invalid",
+        "end_before":unix_now() + 900});
+    for registered in [
+        Scripted::status(403),
+        Scripted::with_body(200, without.to_string()),
+    ] {
+        let server = HttpsUpstream::start().await;
+        let (broker, _agent) = client(&server).await;
+        let is_refused = registered.status == 403;
+        server.script_route("/v1/launch/register", registered);
+        if is_refused {
+            let info = serde_json::json!({"protocols":[],"audience":Audience::random(),
+                "launch_protocol":2});
+            server.script_route("/v1/info", Scripted::with_body(200, info.to_string()));
+        }
+        let said = format!("{:#}", broker.register().await.err().unwrap());
+        assert!(said.contains("upgrade the broker first"), "{said}");
+
+        // No call is signed in its place, but the launch may be registered, so it is closed.
+        assert!(broker.renew().await.is_err());
+        assert!(broker.propose(&jobs(), None).await.is_err());
+        server.script_route("/v1/launch/close", Scripted::status(204));
+        broker.close().await.unwrap();
+        let calls = server.received();
+        let is_other = |call: &&Received| call.path_and_query != "/v1/info";
+        let calls: Vec<_> = calls.iter().filter(is_other).collect();
+        let paths: Vec<_> = calls.iter().map(|call| &*call.path_and_query).collect();
+        assert_eq!(paths, ["/v1/launch/register", "/v1/launch/close"]);
+        for call in calls {
+            assert!(call.headers.contains_key("warden-signature"));
+            assert!(!call.headers.contains_key("authorization"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_launch_makes_calls_without_the_signing_agent() {
+    let server = HttpsUpstream::start().await;
+    let (broker, agent) = client(&server).await;
+    let credential = registers(&server);
+    broker.register().await.unwrap();
+    let socket = agent.socket.clone();
+    drop(agent);
+    assert!(std::os::unix::net::UnixStream::connect(socket).is_err());
+
+    let renewed = serde_json::json!({ "end_before": unix_now() + 900 });
+    let created = serde_json::json!({"operation_b64":proposed(&broker),"status":"approved"});
+    let reply = r#"{"status":200,"headers":[],"body_b64":"W10="}"#;
+    for (path, answer) in [
+        ("/v1/launch/renew", renewed.to_string()),
+        ("/v1/launch/create", created.to_string()),
+        ("/v1/launch/use", reply.to_owned()),
+    ] {
+        server.script_route(path, Scripted::with_body(200, answer));
+    }
+    server.script_route("/v1/launch/close", Scripted::status(204));
+    broker.renew().await.unwrap();
+    let reference = broker.approve(&jobs(), None).await.unwrap();
+    let call = Broker::prepare(reference, jobs()).unwrap();
+    let reply = broker.execute(broker.ready_use(&call).unwrap()).await;
+    assert_eq!(reply.unwrap().status, 200);
+    broker.close().await.unwrap();
+    let calls = server.received();
+    assert_eq!(calls.len(), 5);
+    assert!(calls[1..].iter().all(|call| is_only_by(call, &credential)));
+}
+
+/// Errors and debug output are what a log can get.
+#[tokio::test]
+async fn no_error_or_debug_output_has_the_credential() {
+    let server = HttpsUpstream::start().await;
+    let (broker, _agent) = client(&server).await;
+    let credential = registers(&server);
+    let registered = broker.register().await.unwrap();
+    assert!(registered.credential.is_none());
+    let call = Execute {
+        operation_b64: "AQ==".into(),
+        request: jobs(),
+    };
+    let ready = broker.ready_use(&call).unwrap();
+    let mut said = format!("{:?} {:?}", ready.0, broker.credential);
+    for answer in [
+        Scripted::status(401),
+        Scripted::status(403),
+        Scripted::with_body(200, "{"),
+        Scripted::unanswered(),
+    ] {
+        server.script_route("/v1/launch/renew", answer);
+        let failed = broker.renew().await.err().unwrap();
+        said = format!("{said} {failed:?} {failed:#}");
+    }
+    assert!(!said.contains(&credential), "a credential was printed");
+
+    // One that no header can hold, or that is none, is not repeated either.
+    for wrong in ["wdl_a\nb", "wdl_", "other"] {
+        let (broker, _agent) = client(&server).await;
+        let registered = serde_json::json!({"origin":"https://cluster.invalid",
+            "end_before":unix_now() + 900,"credential":wrong});
+        server.script_route(
+            "/v1/launch/register",
+            Scripted::with_body(200, registered.to_string()),
+        );
+        let failed = format!("{:?}", broker.register().await.err().unwrap());
+        assert!(failed.contains("invalid broker response"), "{failed}");
+        assert!(!failed.contains(wrong), "{failed}");
     }
 }
 
@@ -92,12 +271,12 @@ async fn a_refusal_keeps_the_brokers_reason_within_bounds() {
         (String::new(), Some("soon"), status.to_owned()),
     ] {
         let server = HttpsUpstream::start().await;
-        let (broker, _agent) = client(&server).await;
+        let (broker, _agent) = launched(&server).await;
         let mut refusal = Scripted::with_body(429, body);
         if let Some(seconds) = header {
             refusal = refusal.header("retry-after", seconds);
         }
-        server.script_route("/v1/launch/register", refusal);
+        server.script_route("/v1/launch/renew", refusal);
         let refused = broker.renew().await.err().unwrap().to_string();
         assert_eq!(
             refused,
@@ -110,7 +289,7 @@ async fn a_refusal_keeps_the_brokers_reason_within_bounds() {
 /// and how many it sent.
 async fn polled(polls: Vec<Scripted>) -> (Result<(), String>, usize) {
     let server = HttpsUpstream::start().await;
-    let (mut broker, _agent) = client(&server).await;
+    let (mut broker, _agent) = launched(&server).await;
     broker.poll = Duration::from_millis(1);
     let created = serde_json::json!({"operation_b64":proposed(&broker),"status":"pending"});
     server.script_route(
@@ -184,7 +363,7 @@ async fn an_operation_for_another_provider_is_refused() {
     let (broker, _agent) = client(&server).await;
     let end = unix_now() + 900;
     let registered = serde_json::json!({"origin":"https://api.example","end_before":end,
-        "tailnet":"example.ts.net"});
+        "tailnet":"example.ts.net","credential":new_credential()});
     server.script_route(
         "/v1/launch/register",
         Scripted::with_body(200, registered.to_string()),
@@ -217,7 +396,7 @@ async fn an_older_peer_is_told_to_upgrade() {
         (&jobs(), None, false),
     ] {
         let server = HttpsUpstream::start().await;
-        let (broker, _agent) = client(&server).await;
+        let (broker, _agent) = launched(&server).await;
         let mut info = serde_json::json!({"protocols":[],"audience":Audience::random()});
         if let Some(hosts) = hosts {
             info["launch_hosts"] = serde_json::json!(hosts);
@@ -289,7 +468,7 @@ async fn an_operation_that_ended_says_why_and_what_to_do_next() {
 #[tokio::test]
 async fn an_abandon_that_is_not_confirmed_ends() {
     let server = HttpsUpstream::start().await;
-    let (broker, _agent) = client(&server).await;
+    let (broker, _agent) = launched(&server).await;
     let reference = Reference {
         operation_b64: proposed(&broker),
     };
@@ -316,9 +495,9 @@ async fn an_abandon_that_is_not_confirmed_ends() {
 
 // warden-wnic.21: a blocking use can outlive an ordinary broker POST.
 #[tokio::test]
-async fn signed_use_waits_for_one_delayed_reply() {
+async fn a_use_waits_for_one_delayed_reply() {
     let server = HttpsUpstream::start().await;
-    let (broker, _agent) = client(&server).await;
+    let (broker, _agent) = launched(&server).await;
     let request = Execute {
         operation_b64: "AQ==".into(),
         request: Request {
@@ -349,8 +528,8 @@ async fn signed_use_waits_for_one_delayed_reply() {
             if path == "/v1/launch/register" {
                 broker.register().await.map(|_| ())
             } else {
-                let signed = broker.sign_use(&request).await.unwrap();
-                broker.execute(signed).await.map(|_| ())
+                let ready = broker.ready_use(&request).unwrap();
+                broker.execute(ready).await.map(|_| ())
             }
         };
         tokio::pin!(response);

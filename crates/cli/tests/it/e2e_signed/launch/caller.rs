@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     convert::Infallible,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Output, Stdio},
     sync::{Arc, Mutex},
 };
@@ -13,11 +13,8 @@ use hyper::{Request, Response, body::Bytes, body::Incoming};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process};
 use serde_json::{Value, json};
 use tokio::{
-    io::{
-        AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader, Lines,
-        copy_bidirectional,
-    },
-    net::{TcpStream, UnixListener, UnixStream},
+    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader, Lines},
+    net::TcpStream,
     process::{Child, ChildStdout, Command},
     sync::Notify,
     time::timeout,
@@ -93,20 +90,6 @@ impl Front {
         response
     }
 
-    /// Pass the connections at `socket` on to the ssh-agent at `agent`. `sign` is their route.
-    async fn sign(self: Arc<Self>, socket: UnixListener, agent: PathBuf) {
-        loop {
-            let (mut launcher, _) = socket.accept().await.unwrap();
-            if let Some(hold) = self.held("sign") {
-                hold.reached.notify_one();
-                hold.release.notified().await;
-            }
-            let mut agent = UnixStream::connect(&agent).await.unwrap();
-            // It ends when the launcher has its signature, or when it is killed.
-            let _ = copy_bidirectional(&mut launcher, &mut agent).await;
-        }
-    }
-
     fn held(&self, route: &str) -> Option<Arc<Hold>> {
         let mut hold = self.hold.lock().unwrap();
         hold.take_if(|hold| hold.route == route)
@@ -169,10 +152,7 @@ impl Fixture {
         let config = std::fs::read_to_string(cli.config_path()).unwrap();
         let config = config.replace("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &audience);
         std::fs::write(cli.config_path(), config).unwrap();
-        let socket = cli.root.path().join("held.sock");
-        let signing = UnixListener::bind(&socket).unwrap();
-        tokio::spawn(front.clone().sign(signing, cli.agent.socket.clone()));
-        let mut launcher = launcher(&cli, &checkout, &socket, mode);
+        let mut launcher = launcher(&cli, &checkout, mode);
         let mut said = BufReader::new(launcher.stdout.take().unwrap()).lines();
         let pid = heard(&mut said, "asked by ").await;
         let tool = Pid::from_raw(pid.parse().unwrap()).unwrap();
@@ -272,14 +252,13 @@ fn nomad(upstream: &HttpsUpstream) -> HashMap<String, Zeroizing<String>> {
     .collect()
 }
 
-fn launcher(cli: &SignedCli, checkout: &Path, agent: &Path, mode: &str) -> Child {
+fn launcher(cli: &SignedCli, checkout: &Path, mode: &str) -> Child {
     let tools = cli.config_path().with_file_name("launch.toml");
     let this = std::env::current_exe().unwrap().canonicalize().unwrap();
     let enrolled = std::fs::read_to_string(&tools).unwrap();
     std::fs::write(tools, format!("{enrolled}tool = '{}'\n", this.display())).unwrap();
     Command::from(cli.command())
         .current_dir(checkout)
-        .env("SSH_AUTH_SOCK", agent)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -498,30 +477,6 @@ async fn an_approval_that_meets_a_tool_that_leaves_sends_nothing() {
         let (front, upstream, output) = f.finish().await;
         assert_abandoned(&front, &upstream, &output, "revoked");
     }
-}
-
-/// The signature of the call can take as long as a person takes to confirm it.
-#[tokio::test]
-async fn a_tool_that_leaves_while_its_call_is_signed_sends_nothing() {
-    let (mut f, _) = Fixture::start("stay-fixture", false, None).await;
-    let token = f.token().await;
-    let status = f.front.hold("status", false);
-    within_hang("a poll", status.reached.notified()).await;
-    f.approve(&token).await;
-    let sign = f.front.hold("sign", false);
-    status.release.notify_one();
-    within_hang("the signature", sign.reached.notified()).await;
-    f.leave().await;
-    sign.release.notify_one();
-    let front = f.front.clone();
-    within_hang("the end of the call", async {
-        while front.answers("abandon").is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    let (front, upstream, output) = f.finish().await;
-    assert_abandoned(&front, &upstream, &output, "revoked");
 }
 
 /// Else its agent reads a timeout and has the same change made twice.

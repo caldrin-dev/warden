@@ -6,14 +6,22 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0027, then start the new
-version. Follow [the upgrade
-steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0450) in order. The migration
-takes the state version from 17 to 18, and 0.45.0 and earlier refuse the database once it is applied. **The backup made
+**Schedule a stopped upgrade, and upgrade the broker before the CLIs.** Stop the broker, back up the database, apply the
+migrations 0027 and 0028, then start the new version. Follow [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0450) in order. The migrations
+take the state version from 17 to 19, and 0.45.0 and earlier refuse the database once they are applied. **The backup made
 before is the only way back.**
 
 ### Added
 
+- The broker accepts launch protocol 3, in which a launch of an agent has [a credential of its
+  own](https://github.com/caldrin-dev/warden/blob/main/docs/agent-protocol.md#the-credential-of-an-agents-launch): the agent's
+  key signs the registration, and after it at most the end of the launch. The credential makes the calls of that launch
+  only, and ends with the agent's enrolment, key or policy. For a launch of a trusted device, each call also needs the
+  device's Tailscale capability, but for what only ends access. Once the launch is over, the credential still tells what
+  became of its calls. Launchers of the protocols 1 and 2 work as before.
+- `warden-server agent set-key` closes the launches with a credential that the agent's earlier key registered, for good, and
+  the broker closes such launches by itself once their lease is over.
 - A call of `warden launch` can [name its host](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#request-and-operation-hashes),
   and an approval is then bound to it. This prepares launches to AWS, which cannot be set up yet. Calls to Nomad,
   Tailscale and Cloudflare are unchanged. `GET /v1/info` has `launch_hosts`.
@@ -38,6 +46,10 @@ before is the only way back.**
   and its IAM user**: `warden-server doctor` fails while the item is in the vault.
 - When the catalog cannot be used, the broker's start and `stage-catalog --from`, also with `--replace`, now say what is
   wrong, with the item and the field where warden can name them.
+- `warden launch` uses the agent's key or device once, to register the launch, and makes every later call with [the
+  credential of that launch](https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#standalone-launcher). So
+  a launch goes on when the `ssh-agent` that signed for it is gone. The tool never gets the credential. This needs a broker
+  with launch protocol 3: with an older one `warden launch` stops, and says to upgrade the broker first.
 - A rule for the next releases of a repository finds the earlier grants of a release by an index, added by migration
   0027, instead of reading every stored request while other writes wait.
 

@@ -15,10 +15,15 @@ pub mod read;
 #[cfg(test)]
 mod tests;
 
-/// The launch protocol of this version. In protocol 1, which names itself by leaving the field
-/// out, an operation ends with the lease that its launch had when it was made. From 2 on, the
-/// launcher renews its lease, and an operation lives as long as the current one.
-pub const LAUNCH_PROTOCOL: u8 = 2;
+/// The newest launch protocol of an agent that the broker accepts. In protocol 1, which names itself
+/// by leaving the field out, an operation ends with the lease that its launch had when it was made.
+/// From 2 on, the launcher renews its lease, and an operation lives as long as the current one.
+///
+/// In both, the agent authenticates every call and renews by registering again. In 3 it does so once,
+/// to register. Every other call shows [`Registered::credential`], as those of an app do, and
+/// `/v1/launch/renew` renews. Only `/v1/launch/close` takes both, for a launcher that never got the
+/// credential.
+pub const LAUNCH_PROTOCOL: u8 = 3;
 
 /// The protocol of the launches of trusted apps, [`RegisterLaunch::protocol`]. An app has no
 /// launch of an earlier one.
@@ -53,6 +58,11 @@ pub struct Registered {
     /// an earlier broker. An earlier launcher refuses an answer that has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailnet: Option<String>,
+    /// From protocol 3 on: what the calls of the launch show, as `Authorization: WardenLaunch
+    /// <credential>`. Warden gives it only here. It is left out for the earlier protocols, whose
+    /// launchers refuse an answer that has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
 }
 
 /// The tool that runs a session of a trusted launcher, such as `claude`:

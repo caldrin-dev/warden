@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{LaunchRegistered, RegisterLaunch, Request, ToolName};
+use super::{LaunchRegistered, RegisterLaunch, Registered, Request, ToolName};
 use crate::{Id, ParseError};
 
 const PROJECT: &str = "33333333333333333333333333333333";
@@ -43,6 +43,19 @@ fn a_registration_has_one_protocol_and_three_ids() {
     let mut same = with("/session", json!("4".repeat(32)));
     *same.pointer_mut("/generation").unwrap() = json!("4".repeat(32));
     assert!(check(&same).is_err());
+}
+
+/// The launchers of protocols 1 and 2 refuse an answer with a field that they do not know.
+#[test]
+fn a_registration_without_a_credential_does_not_name_one() {
+    let origin = "https://cluster.example:4646";
+    for answer in [
+        json!({"origin": origin, "end_before": 900}),
+        json!({"origin": origin, "end_before": 900, "credential": "wdl_example"}),
+    ] {
+        let parsed: Registered = serde_json::from_value(answer.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), answer);
+    }
 }
 
 /// Deserializing alone lets through what an earlier version stored.
