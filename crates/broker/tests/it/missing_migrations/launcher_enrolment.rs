@@ -152,6 +152,10 @@ async fn migration_0018_keeps_the_policies_and_rules_of_warden_launch() {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::raw_sql(super::KEY_INDEX)
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(asked(&f, "create", &list).await, "approved");
 }
 

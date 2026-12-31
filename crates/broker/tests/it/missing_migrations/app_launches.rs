@@ -210,6 +210,10 @@ async fn migration_0019_keeps_launches_and_their_agents() {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::raw_sql(super::KEY_INDEX)
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(launches(&pool).await, before);
     let names: (String, String, Option<String>) =
         sqlx::query_as("SELECT principal, agent, launcher_app FROM proxy_launches")

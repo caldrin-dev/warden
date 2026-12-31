@@ -37,6 +37,8 @@ pub(super) use asks_permission;
 #[macro_use]
 mod releases;
 #[cfg(test)]
+pub(super) use releases::HAD_GRANT;
+#[cfg(test)]
 pub(crate) use releases::example as releases_example;
 
 /// The query for the rules that match a condition, with every column that

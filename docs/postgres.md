@@ -625,6 +625,22 @@ Fresh installations and offline SQLite imports apply it themselves. For an exist
 stop as 0025, right after it, as [Upgrading from 0.44.0](upgrading.md#upgrading-from-0440) says. Without it, the new release
 refuses what it refuses [without 0010](#migration-0010), and names this file.
 
+### Migration 0027
+
+[0027_dedupe_key_index.sql](../crates/broker/postgres/0027_dedupe_key_index.sql) adds the index
+`requests_dedupe_key` on the slot of every request, `requests.dedupe_key`. A [rule for the next releases of a
+repository](agent-protocol.md#post-v1requests) looks up the earlier requests of a release by it, whatever their
+status, and `one_pending` has only those that wait. It is a hash index: the lookup is by the whole slot, and a slot
+with many GitHub permissions can be too long for a B-tree.
+
+It changes no row and needs no new grant. Writes to `requests` wait while the index is built, which happens with the
+broker stopped.
+
+Last, it changes `broker_identity.version` from 17, which 0026 sets, to 18, the only value that the table then takes.
+Fresh installations and offline SQLite imports apply it themselves. For an existing installation, apply it in the same
+stop as 0026, right after it, as [Upgrading from 0.44.0](upgrading.md#upgrading-from-0440) says. Without it, the new release
+refuses what it refuses [without 0010](#migration-0010), and names this file.
+
 ## Proxy operation records
 
 Fresh installations and offline SQLite imports create the operation tables.

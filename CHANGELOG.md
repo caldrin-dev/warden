@@ -6,10 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-**Schedule a stopped upgrade.** Stop the broker, back up the database, apply the migrations 0025 and 0026, then start
-the new version. Follow [the upgrade
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply the migrations 0025, 0026 and 0027, then
+start the new version. Follow [the upgrade
 steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0440) in order. The migrations
-take the state version from 15 to 17, and 0.44.0 and earlier refuse the database once they are applied. **The backup made
+take the state version from 15 to 18, and 0.44.0 and earlier refuse the database once they are applied. **The backup made
 before is the only way back.**
 
 **Update your launchers before the broker, or with it.** A launcher built with `warden-broker-proto` 0.44.0 or earlier
@@ -38,6 +38,8 @@ steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgradi
 ### Changed
 
 - For warden's own releases, `AGENTS.md` and `docs/releasing.md` accept a rule that the owner saved for the next releases of the repository as the maintainer's yes, for a release that the maintainer asked for.
+- A rule for the next releases of a repository finds the earlier grants of a release by an index, added by migration
+  0027, instead of reading every stored request while other writes wait.
 
 ## [0.44.0] - 2026-12-30
 
