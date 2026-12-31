@@ -186,6 +186,11 @@ fails, or hides a second failure, so:
   that changes only tests, test helpers (`testkit`, `tests/`) or documentation
   need not wait for that run.
 
+`server-macos.yml`, which builds and tests `warden-server` on macOS, is not part
+of this: it is not a required check, and its failure on `main` opens an issue
+of its own, "macOS server tests failed on main". It does not make `main` red or
+stop a merge. Fix what that issue reports all the same.
+
 ## Fuzzing
 
 Read [`fuzz/AGENTS.md`](fuzz/AGENTS.md) before changing anything in `fuzz/`,
