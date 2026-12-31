@@ -145,18 +145,20 @@ and the History filter for caller timeouts does not list it while it waits.
 The schema owner can change the single row of `warden.request_limits` on the
 primary. The broker reads it at admission, including inside the write
 transaction. Changes apply on commit without restarting the broker. The
-service account has read access only. For example, to restore the older
-agent rate while keeping the GitHub allowance separate, use
+service account has read access only. To restore the older agent rate
+without changing the pending limit or automatic GitHub checks, use the
+schema before the colon in `WARDEN_DEPLOYMENT` in place of `warden` below.
+The example requires a pending limit of at most 10.
 
 ```sql
 UPDATE warden.request_limits
-SET max_pending = 5, max_new = 10, window_secs = 600,
-    mint_max_new = 10, mint_window_secs = 600
+SET max_new = 10, window_secs = 600
 WHERE singleton RETURNING *;
 ```
 
 Use `SET max_new = DEFAULT, window_secs = DEFAULT` to restore the current
-agent rate. Both counters allow 1 to 1024 calls over 60 to 3600 seconds.
+agent rate. After committing, verify the effective values with
+`warden-server doctor`. Both counters allow 1 to 1024 calls over 60 to 3600 seconds.
 The pending limit is 1 to 256 and cannot exceed `max_new`. Lowering a limit
 leaves pending requests and counters in place. The broker keeps reservations
 for the longest supported window, so lengthening the window can bring earlier
