@@ -1,6 +1,6 @@
 # First-time setup: a standalone warden on the owner's Mac
 
-Bead: `warden-t6ea`. Status: proposed, not yet approved by the owner.
+Bead: `warden-t6ea`. Status: approved by the owner on 2026-12-31.
 
 This is the design of the whole. Each part in [Parts and order](#parts-and-order) gets its
 own design and plan before it is built.
@@ -378,6 +378,9 @@ The owner's, on 2026-12-31:
   1Password vault, never the warden vault, with their approval.
 - Warden has its own iPhone app.
 - The app assumes a 1Password user.
+- A recovery that no linked phone answers takes effect after 24 hours.
+- The Mac's administrator can start over, which empties warden, as the last resort.
+- Linking the first phone needs the Mac's administrator.
 
 The author's, open to override:
 
@@ -387,10 +390,7 @@ The author's, open to override:
 - A check code that the phone shows and the owner types on the Mac.
 - Trust comes from pinned keys. Tailscale only carries traffic.
 - A 1Password service account for this mode, made through the owner's own session.
-- The recovery key is a key pair made on the Mac. Its use alerts linked phones and waits 24
-  hours unless one of them answers.
-- Linking the first phone needs the Mac's administrator.
-- Starting over empties warden, as the last resort.
+- The recovery key is a key pair made on the Mac, and its use alerts linked phones.
 - The service's programs are root-owned and outside the app, at the cost of the
   administrator's password at each update. Updates are announced to phones, not held.
 - PostgreSQL under its own user, with today's role separation.

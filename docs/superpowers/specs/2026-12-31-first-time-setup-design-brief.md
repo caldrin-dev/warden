@@ -12,9 +12,7 @@ A less technical person opens a notarized Mac app, links their iPhone by QR code
 
 ## Your decisions
 
-- **When no phone answers a recovery, how long before it takes effect?** I recommend 24 hours. One hour passes unseen while you sleep, and a linked phone can approve at once with Face ID.
-- **A last-resort reset by the Mac's administrator that empties warden** (phones, agents, rules, the 1Password token)? I recommend yes. It can never hand over what warden protects.
-- **Linking the first phone asks for the Mac's administrator password or Touch ID?** I recommend yes. Without it an agent already on the Mac could link a fake phone before you do.
+Nothing is open. You approved the design on 2026-12-31.
 
 What you already decided:
 
@@ -23,6 +21,9 @@ What you already decided:
 - Home network, or Tailscale inside the app or the Mac's own, with guided sign-up (owner's decision).
 - A recovery key in the user's own 1Password vault, never the warden vault (owner's decision).
 - Warden's own iPhone app, and the app assumes a 1Password user (owner's decision).
+- A recovery that no linked phone answers takes effect after 24 hours (owner's decision).
+- The Mac's administrator can reset warden to empty, as the last resort (owner's decision).
+- Linking the first phone asks for the administrator's password or Touch ID (owner's decision).
 
 My calls, which you can override:
 
