@@ -1571,7 +1571,11 @@ These were recorded during implementation and are accepted for this release.
         as it is then. A device whose policy changed is so given its old read until it
         revokes it, as the refusal at use says, or it ends, within 15 minutes. The cost is
         that an outage of the backend, or an agent's own mistakes, can use up its allowance
-        for one window.
+        for one window. One read that succeeds counts only while it lasts: an agent that asks,
+        among several permissions, for the next releases that a rule of the owner allows
+        already makes the broker compare the rule with the release policy, and gets its place
+        back if nothing new was asked of the owner, approved or refused. So an agent with such
+        a rule can repeat that read without end, but not more at once than it has places.
     - **Token calls under an automatic approval count apart.** A `POST /v1/github-token`
         call that no live grant covers, by an agent with an installation rule, takes a place
         before the broker reads the App to find the rule, and keeps it whatever comes of it.

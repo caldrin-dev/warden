@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-30, asking for releases that a rule allows no longer uses up the agent's limits.** An agent that asks, among
+several permissions, for the next releases that a rule allows gets the place in its limits back once the broker compared
+the rule with the release policy. Reviewed: that the place is taken before the backend is read; that it is kept if a read
+fails, if the policy refuses one of the permissions or if a rule approves a request; and that an answer of `allowed` still
+gives nothing, as each release is checked again. New point: an agent with such a rule can repeat that read of 1Password
+without end, though not more at once than its limits allow. No rating changes.
+
 **2026-12-30, an approval of a launcher's call can cover the next identical one.** When the command behind a call stops
 waiting, an approval for one time becomes a pass: the same call from the same session goes through once, within 10
 minutes of the answer. Reviewed: that the pass is compared by a digest of all that the owner is shown of what the call

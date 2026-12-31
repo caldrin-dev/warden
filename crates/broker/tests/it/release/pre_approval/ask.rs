@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::PrivateKey;
 use warden_broker::policy::ReleaseSigningKey;
-use warden_broker::requests::RequestError;
+use warden_broker::requests::{RequestError, RequestLimits};
 use warden_broker::testkit::TestBroker;
 use warden_broker::testkit::upstream::Scripted;
 use warden_broker_proto::permissions::Answer;
@@ -17,6 +17,8 @@ use crate::common::ahead::{PATH, answer, need, put_rules_in};
 use crate::common::automatic::{AGENT, Credential, create, submit};
 
 const REQUESTS: &str = "SELECT count(*) FROM requests";
+/// The places in the agent's limits that no stored request holds.
+const PLACES: &str = "SELECT count(*) FROM automatic_checks";
 
 /// What a check answers for the access and the time of `request`.
 async fn check(h: &Harness, key: &PrivateKey, request: &CreateRequest) -> Answer {
@@ -187,6 +189,47 @@ async fn ask_in_set(h: &Harness, key: &PrivateKey) -> Value {
     let made = key.post(&h.broker, "/v1/permissions/request", &needs).await;
     assert!(made.status.is_success(), "{}", made.body);
     made.json()["results"][0].clone()
+}
+
+/// A request for more than the rule allows waits, and what the rule does allow needs no owner.
+#[tokio::test]
+async fn a_set_goes_by_the_rule_before_a_request_that_waits() {
+    let (h, key) = ready().await;
+    let until = NOW + 7 * DAY;
+    pre_approve(&h, 2, until).await;
+    let waiting = create(&h.broker, &key, &ahead(3, 7)).await;
+    assert_eq!(waiting.created, Some(true));
+    let before = count(&h, REQUESTS).await;
+    let allowed = Answer::Allowed { until: Some(until) };
+    assert_eq!(check(&h, &key, &ahead(2, 7)).await, allowed);
+    let answer = ask_in_set(&h, &key).await;
+    assert_eq!(answer, json!({"result": "allowed", "until": until}));
+
+    // The rule allows nothing under another policy, so the answer is the request that waits.
+    let same = ReleaseSigningKey::for_tests(REPO, h.key.clone(), Some(MANIFEST), true);
+    let other = same.with_tagger_email("other@example.com");
+    h.broker.backend.replace_release_keys(other);
+    let answer = ask_in_set(&h, &key).await;
+    assert_eq!(answer["result"], "waiting", "{answer}");
+    assert_eq!(answer["id"], waiting.id.as_str(), "{answer}");
+    assert_eq!(answer["created"], false, "{answer}");
+    assert_eq!(count(&h, REQUESTS).await, before);
+    assert_eq!(count(&h, PLACES).await, 0);
+}
+
+#[tokio::test]
+async fn a_set_that_a_rule_allows_gives_its_place_back() {
+    let (h, key) = ready().await;
+    pre_approve(&h, 2, NOW + 7 * DAY).await;
+    // More often than an agent may ask for something new.
+    for _ in 0..=RequestLimits::default().max_new {
+        assert_eq!(ask_in_set(&h, &key).await["result"], "allowed");
+        assert_eq!(count(&h, PLACES).await, 0);
+    }
+    // What the policy refuses uses up the limits, as a request alone does.
+    h.broker.backend.set_release_app(None);
+    assert_eq!(ask_in_set(&h, &key).await["result"], "impossible");
+    assert_eq!(count(&h, PLACES).await, 1);
 }
 
 /// The first release would stop the rule for review, and ask the owner at the last minute.

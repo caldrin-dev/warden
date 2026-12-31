@@ -164,7 +164,8 @@ that waits until the last of them ends. For that one place warden can read up to
 policy of an SSH target or an API secret, and the GitHub App and permissions for an owner, once
 for the check of all of them however many of them need it, and once more for each request that a
 rule approves. It reads the policy of a release for each release, and for each repository whose next releases are
-asked for ahead.
+asked for ahead. If all that it had to look up are releases that a rule allows already, or
+that wait for the owner, that counts only until it is answered.
 
 `POST /v1/github-token` calls that check an automatic approval rule because no live
 grant covers them have an allowance of their own, as large as the one for new

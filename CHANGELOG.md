@@ -39,6 +39,14 @@ steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgradi
 
 - For warden's own releases, `AGENTS.md` and `docs/releasing.md` accept a rule that the owner saved for the next releases of the repository as the maintainer's yes, for a release that the maintainer asked for.
 
+### Fixed
+
+- An agent that asks for several permissions at once, one of them the next releases of a repository, is told `allowed`
+  when your rule allows them already, also while another request for that repository waits. Such an answer no longer
+  uses up [the agent's limits](https://github.com/caldrin-dev/warden/blob/main/docs/configuration.md#request-limits).
+- An open approval page for the next releases of a repository no longer shows the number that was asked for beside
+  "Approved" when you approved another number elsewhere.
+
 ## [0.44.0] - 2026-12-30
 
 **No migration.** [Upgrading from 0.43.0](https://github.com/caldrin-dev/warden/blob/v0.44.0/docs/upgrading.md#upgrading-from-0430)

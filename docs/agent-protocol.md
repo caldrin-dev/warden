@@ -1547,9 +1547,9 @@ requests were made, `200` if none was, with a result for each need in order:
   that waited already: compare its `fingerprint` with your own before you wait for it.
   A release can have a `rule_note`, as in the answer of `POST /v1/requests`.
 - `allowed`: as the check answers, and for a `release_permission` only while the release policy is still as
-  the owner saw it. No request was made. A `release_permission` differs from the check in two ways: while a
-  request for the same repository waits, it answers `waiting` with that request, whatever a rule allows
-  already; and it takes a place in the agent's limits even when the answer is `allowed`.
+  the owner saw it, also while a request for the same repository waits. No request was made. To compare the
+  policy, a `release_permission` that a rule allows needs a free place in the agent's limits, so it can get a
+  `429`. The place is given back at once if no request was made, a rule approved none and none is `impossible`.
 - `approved`: a rule approved its request. `GET /v1/requests/{id}` has the grant.
 - `impossible`: no approval gives it, for the `reason` stated. The others are
   requested all the same.
