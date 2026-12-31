@@ -3,17 +3,20 @@
 use sqlx::PgConnection;
 use warden_broker_proto::Id;
 
-use super::{NEEDS_REVIEW, Revoked, end_rule_grants};
+use super::{ENABLED, NEEDS_REVIEW, Revoked, end_rule_grants};
 use crate::audit::AuditEvent;
 use crate::requests::{ActingApp, RequestError};
 
 /// Set the rule `id` to `state` and end what it gave, in `conn`, which holds the write lock.
-/// With `generation`, only while the rule is enabled and of that generation. With `app`, only a
-/// rule of that app, and a pause only one that is enabled. Gives the audit entries of all that,
-/// and the grants that ended: none of either if `app` asks for what its rule already is.
+/// With `generation`, only while the rule is enabled and of that generation. With `app`, only an
+/// enabled rule of that app: a removed one no longer keeps an approver device from saving a rule for
+/// the same calls, so an app must not take a stopped one out of the owner's sight. Gives the audit
+/// entries of all that, and the grants that ended: none of either if `app` asks for what its rule
+/// already is.
 ///
 /// # Errors
-/// [`RequestError::NotFound`] if no such rule can be ended, or a storage failure.
+/// [`RequestError::NotFound`] if no such rule can be ended, [`RequestError::OwnerRemoves`] if `app`
+/// would remove a stopped one, or a storage failure.
 pub(in crate::requests) async fn end_rule(
     conn: &mut PgConnection,
     id: &Id,
@@ -29,8 +32,7 @@ pub(in crate::requests) async fn end_rule(
         "UPDATE automatic_rules SET state = $1, generation = generation + 1
                              WHERE id = $2 AND state != 'deleted'
                                AND ($3 IS NULL OR (generation = $3 AND state = 'enabled'))
-                               AND ($4 IS NULL OR (launcher_app = $4
-                                                   AND ($1 = 'deleted' OR state = 'enabled')))
+                               AND ($4 IS NULL OR (launcher_app = $4 AND state = 'enabled'))
                              RETURNING revision",
     )
     .bind(state)
@@ -40,9 +42,8 @@ pub(in crate::requests) async fn end_rule(
     .fetch_optional(&mut *conn)
     .await?;
     let Some(revision) = revision else {
-        if let Some(of) = of
-            && is_already(conn, id, of, state == "deleted").await?
-        {
+        if let Some(of) = of {
+            check_already(conn, id, of, state).await?;
             return Ok((Vec::new(), Vec::new()));
         }
         return Err(RequestError::NotFound);
@@ -52,28 +53,36 @@ pub(in crate::requests) async fn end_rule(
         revision,
         deleted: state == "deleted",
         needs_review: state == NEEDS_REVIEW,
+        app_id: app.map(|app| app.id.clone()),
         app: app.map(|app| app.name.clone()),
     }];
     let affected = end_rule_grants(conn, id, now, &mut events).await?;
     Ok((events, affected))
 }
 
-/// Whether the rule `id` is one of the app `of` that already approves nothing: with `removed`,
-/// because it is deleted, and otherwise while it is kept.
-async fn is_already(
+/// Whether the rule `id`, which is not enabled, is already what its app `of` asks for with `wanted`: a
+/// removed rule is for `deleted`, and one that is stopped in any way for a pause.
+///
+/// # Errors
+/// [`RequestError::NotFound`] if the app has no such rule, or none left to pause,
+/// [`RequestError::OwnerRemoves`] if it would remove a stopped one, or a storage failure.
+async fn check_already(
     conn: &mut PgConnection,
     id: &Id,
     of: &str,
-    removed: bool,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM automatic_rules
-                        WHERE id = $1 AND launcher_app = $2 AND state <> 'enabled'
-                          AND (state = 'deleted') = $3)",
-    )
-    .bind(id.as_str())
-    .bind(of)
-    .bind(removed)
-    .fetch_one(conn)
-    .await
+    wanted: &str,
+) -> Result<(), RequestError> {
+    let state: Option<String> =
+        sqlx::query_scalar("SELECT state FROM automatic_rules WHERE id = $1 AND launcher_app = $2")
+            .bind(id.as_str())
+            .bind(of)
+            .fetch_optional(conn)
+            .await?;
+    match state.as_deref() {
+        Some(ENABLED) => Err(RequestError::Internal("an enabled rule was not stopped")),
+        Some("deleted") if wanted == "deleted" => Ok(()),
+        None | Some("deleted") => Err(RequestError::NotFound),
+        Some(_) if wanted == "deleted" => Err(RequestError::OwnerRemoves),
+        Some(_) => Ok(()),
+    }
 }

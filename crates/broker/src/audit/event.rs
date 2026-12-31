@@ -213,7 +213,11 @@ pub enum AuditEvent {
         deleted: bool,
         /// Whether a verified change made the rule need owner review.
         needs_review: bool,
-        /// The app that paused or removed a rule of its own. Left out for any other stop.
+        /// The ID of the app that paused or removed a rule of its own, which no later app with its
+        /// name has. Left out for any other stop, as its name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app_id: Option<Id>,
+        /// Its name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         app: Option<AppName>,
     },

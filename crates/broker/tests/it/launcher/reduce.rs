@@ -1,12 +1,16 @@
 //! A launcher pauses and removes the rules for its own calls. That only ends access: nothing that
 //! it can send resumes, edits or adds a rule, or reaches the rule of anybody else.
 
+use futures_util::StreamExt as _;
+use futures_util::stream::FuturesUnordered;
 use serde_json::{Value, json};
+use warden_broker::load::OWN_PER_APP;
 use warden_broker::requests::revocation::unwritten_entries;
 use warden_broker::requests::{Clock as _, FAR_FUTURE, remove_app};
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{
-    TestBroker, TestLauncher, TestResponse, TrustedAppKey, break_audit_log, repair_audit_log,
+    TestBroker, TestLauncher, TestResponse, TrustedAppKey, break_audit_log, hold_write_lock,
+    repair_audit_log,
 };
 use warden_broker_proto::{AppRole, Id, Window};
 
@@ -14,6 +18,7 @@ use super::StatusCode;
 use super::git::cut::ends_in_error;
 use super::git::{ADVERTISE, Held, START, answers, fetch, fetcher, fetching, ledger, started};
 use super::github::{approve, at_github, issue, may, told};
+use super::launches::refused;
 use super::read::a_rule_of_an_agent;
 use super::rules::{always, ask, passed, the_rule};
 
@@ -93,6 +98,8 @@ async fn a_launcher_pauses_and_removes_a_rule_and_its_calls_end() {
     assert_eq!(told(&broker, &launch, &unsent).await["status"], "revoked");
     assert_eq!(state_of(&broker, &rule).await, "paused");
     assert_eq!(stops(&broker).await, [(json!(APP), json!(false))]);
+    let entry = &broker.audit_events("automatic_rule_stopped").await[0];
+    assert_eq!(entry["app_id"], json!(app.id().await));
 
     // Once more changes nothing, and says nothing.
     let paused = stored(&broker).await;
@@ -120,7 +127,15 @@ async fn a_launcher_pauses_and_removes_a_rule_and_its_calls_end() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(stored(&broker).await, in_review);
+    let path = format!("{RULES}/{rule}/remove");
+    let refusal = post(&broker, me, &path, &json!({})).await;
+    refused(&refusal, StatusCode::CONFLICT, "rule_stopped");
+    assert_eq!(stored(&broker).await, in_review);
+    assert_eq!(stops(&broker).await.len(), 1);
 
+    // Enabled again by the passkey, it is the app's to remove, once and for good.
+    always(&broker, &launch, &fetching(&launch, ADVERTISE), "session").await;
+    assert_eq!(state_of(&broker, &rule).await, "enabled");
     for _ in 0..2 {
         assert_eq!(
             stop(&broker, me, rule.as_str(), "remove").await,
@@ -242,29 +257,71 @@ async fn nothing_here_gives_access() {
 
 #[tokio::test]
 async fn a_rule_is_removed_while_the_audit_log_is_unusable() {
-    let (broker, _upstream) = at_github(10).await;
-    let app = TestLauncher::new(&broker, APP, &may(&["issues:write"])).await;
-    let launch = app.register(&Id::random()).await;
-    let asked = launch.asking(&broker, &issue("mine")).await;
-    always(&broker, &launch, &asked, "session").await;
-    let rule = the_rule(&broker).await;
-    let pool = &broker.state().pool;
-
-    break_audit_log(pool).await;
     for (change, state) in [("pause", "paused"), ("remove", "deleted")] {
+        let (broker, _upstream) = at_github(10).await;
+        let app = TestLauncher::new(&broker, APP, &may(&["issues:write"])).await;
+        let launch = app.register(&Id::random()).await;
+        let asked = launch.asking(&broker, &issue("mine")).await;
+        always(&broker, &launch, &asked, "session").await;
+        let rule = the_rule(&broker).await;
+        let pool = &broker.state().pool;
+
+        break_audit_log(pool).await;
         let status = stop(&broker, (APP, &app.app), rule.as_str(), change).await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{change}");
         assert_eq!(state_of(&broker, &rule).await, state);
+        let waiting = unwritten_entries(pool).await.unwrap();
+        let waiting = serde_json::to_value(waiting).unwrap();
+        let by_app = waiting
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["type"] == "automatic_rule_stopped" && entry["app"] == APP);
+        assert_eq!(by_app.count(), 1, "{waiting}");
+        repair_audit_log(pool).await;
     }
-    let waiting = unwritten_entries(pool).await.unwrap();
-    let waiting = serde_json::to_value(waiting).unwrap();
-    let by_app = waiting
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|entry| entry["type"] == "automatic_rule_stopped" && entry["app"] == APP);
-    assert_eq!(by_app.count(), 2, "{waiting}");
-    repair_audit_log(pool).await;
+}
+
+/// Reading and stopping are counted apart, so an app that does one can still do the other.
+#[tokio::test]
+async fn an_app_has_two_lists_and_two_stops_under_way() {
+    let (broker, _upstream) = at_github(10).await;
+    let app = TestLauncher::new(&broker, APP, &may(&["issues:write"])).await;
+    let me = (APP, &app.app);
+    let list = async || {
+        broker
+            .api_signed(&app.app.key, APP, "GET", RULES, b"")
+            .await
+    };
+    let path = format!("{RULES}/{}/remove", Id::random());
+    let nothing = json!({});
+
+    let lock = hold_write_lock(&broker.state().pool).await;
+    let mut stops: FuturesUnordered<_> = (0..=OWN_PER_APP)
+        .map(|_| post(&broker, me, &path, &nothing))
+        .collect();
+    let next = within_hang("a refusal while the others wait", stops.next()).await;
+    refused(&next.unwrap(), StatusCode::TOO_MANY_REQUESTS, "busy");
+    assert_eq!(list().await.status, StatusCode::OK);
+    lock.rollback().await.unwrap();
+    while let Some(answer) = stops.next().await {
+        refused(&answer, StatusCode::NOT_FOUND, "not_found");
+    }
+
+    let mut lock = broker.operator().begin().await.unwrap();
+    sqlx::query("LOCK TABLE automatic_rules IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let mut lists: FuturesUnordered<_> = (0..=OWN_PER_APP).map(|_| list()).collect();
+    let next = within_hang("a refusal while the others wait", lists.next()).await;
+    refused(&next.unwrap(), StatusCode::TOO_MANY_REQUESTS, "busy");
+    lock.rollback().await.unwrap();
+    while let Some(answer) = lists.next().await {
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    }
+    let answer = post(&broker, me, &path, &nothing).await;
+    refused(&answer, StatusCode::NOT_FOUND, "not_found");
 }
 
 /// A signature cannot be judged by such a clock, so the app is refused. The owner's page does not

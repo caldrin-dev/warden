@@ -160,10 +160,13 @@ let the app do without asking, and what every session of the app asked for and h
 the projects and sessions, repository names, methods and paths, targets and users. No query, header, body, command or
 commit is in it, nothing of an agent or of another app, and nothing of an earlier app of the same name.
 
-The app can also [pause or remove](launchers.md#pausing-and-removing-a-rule) one of those rules, by the same key. That
-only reduces what is allowed: no request of an app resumes, edits or adds a rule, a pause leaves a rule that already
-approves nothing as it is, so that its need for review is not lost, and the write itself names the app's ID. Whoever
-holds the app's key can use this to stop its rules and cut the calls that they approved, so that it must ask you again.
+The app can also [pause or remove](launchers.md#a-launcher-stops-its-own-rule) one of those rules while it is enabled,
+by the same key. That only reduces what is allowed: no request of an app resumes, edits or adds a rule, and the write
+itself names the app's ID and the state. **An app cannot undo your pause by removing the rule**, nor take one that needs
+review out of your sight: only you remove a stopped rule, so it goes on keeping an approver device from [saving a rule for
+the same calls](approver-devices.md#rules-that-share-a-call). Whoever holds the app's key can use this to stop its rules
+and cut the calls that they approved, so that it must ask you again. It can also remove an enabled rule before you pause
+it. An approver device can then save that rule again, with your approval of a call, as after a removal of yours.
 
 The broker can store one **call** of such an app among the requests: a method, path and permissions on one
 repository, for one launch. The owner sees it on Pending, Access and History
@@ -1298,7 +1301,7 @@ These were recorded during implementation and are accepted for this release.
   A stolen or misused device key that can reach warden through an approval screen can so turn one waiting call into
   standing access up to its whole project, and only your reading the notification ends it. Pause such a rule, and do
   not only remove it: a paused one keeps the key from [saving it again](approver-devices.md#rules-that-share-a-call),
-  with any call, and a removed one does not.
+  with any call, and a removed one does not. The launcher that the rule is for cannot remove it once it is paused.
 - **Confirming on the approver device that is being enrolled catches a wrong or malicious app, not a
   compromised system.** The system shows both the code and the page, and can change either. The passkey on
   another device does not help against an approver device that lies about its own code: it helps against one
@@ -1622,7 +1625,7 @@ These were recorded during implementation and are accepted for this release.
     owner's pages say that the clock is wrong and list what can be ended, without a way
     to approve or renew. Some limits remain:
     - An agent that signs its requests cannot end its own access, as its timestamp
-        cannot be judged. The owner can.
+        cannot be judged, and a trusted app cannot stop a rule of its own. The owner can.
     - SSH certificates and GitHub tokens already issued work until they end, as at any
         other time: their targets and GitHub check them, not warden. The Access page says so.
     - The Access page then also lists grants that ran out by themselves, as nothing

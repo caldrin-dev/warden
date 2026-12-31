@@ -23,6 +23,7 @@ use crate::approval::passkeys::Assertion;
 use crate::approver::Proof;
 use crate::audit::AuditEvent;
 use crate::audit::Log;
+use crate::load::OwnPlace;
 use crate::operation::stop_of_rule;
 
 /// SQL for whether the request `r` asks for a permission: whether [`permission_slot`] made its
@@ -590,21 +591,25 @@ impl Requests {
     }
 
     /// Pause the rule `id` for the app `by`, or with `deleted` remove it, if it is a rule of
-    /// that app. A pause leaves one that approves nothing already as it is, so that it takes
+    /// that app and enabled. A pause leaves one that is stopped already as it is, so that it takes
     /// nothing from what the owner sees of why, and a removed one stays removed.
     ///
+    /// It holds `place` until it is done, also if the app does not wait for that.
+    ///
     /// # Errors
-    /// [`RequestError::NotFound`] if the app has no such rule, and for a pause of one that it
-    /// removed, or a storage failure.
+    /// [`RequestError::NotFound`] if the app has no such rule, and for a pause of a removed one,
+    /// [`RequestError::OwnerRemoves`] for the removal of a stopped one, or a storage failure.
     pub(crate) async fn stop_app_rule(
         &self,
         id: Id,
         deleted: bool,
         by: ActingApp,
+        place: OwnPlace,
     ) -> Result<(), RequestError> {
         let this = self.clone();
         let state = if deleted { "deleted" } else { PAUSED };
         detached(&self.background, async move {
+            let _place = place;
             this.stop_rule_now(&id, state, None, Some(&by)).await
         })
         .await
@@ -652,8 +657,12 @@ impl Requests {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
         let (events, affected) = end_rule(&mut tx, id, state, generation, app, now).await?;
+        let by_app = app.filter(|_| !events.is_empty());
         let entries = commit_ending(&log, tx, events, now).await?;
         self.end_rule_activity(affected);
+        if let Some(app) = by_app {
+            tracing::info!(app = %app.name, rule = %id, state, "an app stopped a rule of its own");
+        }
         Ok(entries)
     }
 

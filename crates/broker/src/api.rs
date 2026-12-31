@@ -32,7 +32,7 @@ use warden_broker_proto::release::MAX_MANIFEST_BYTES;
 
 use crate::AppState;
 use crate::identity::{AuthRejection, AuthedAgent, refuse_funnel, require_usable_clock};
-use crate::load::{ApiLoad, AppChecks, AppLookups, LaunchWaits, WaitSlots};
+use crate::load::{ApiLoad, AppChecks, AppLookups, LaunchWaits, OwnPlaces, WaitSlots};
 use crate::proxy::CallEnd;
 use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, KnownKinds, RequestError};
 use crate::signed;
@@ -178,6 +178,8 @@ fn launch_routes(
     waits: WaitSlots,
     lookups: AppLookups,
 ) -> Router<AppState> {
+    // Apart, so that an app which reads its lists can still stop a rule.
+    let (reads, stops) = (OwnPlaces::default(), OwnPlaces::default());
     Router::new()
         .route(
             "/v1/launch/use/{operation}",
@@ -193,19 +195,19 @@ fn launch_routes(
         )
         .route(
             "/v1/launch/rules",
-            agent(get(launch::read::rules), BODY_LIMIT),
+            agent(get(launch::read::rules), BODY_LIMIT).layer(Extension(reads.clone())),
         )
         .route(
             "/v1/launch/rules/{id}/pause",
-            ending(post(launch::read::pause), BODY_LIMIT),
+            ending(post(launch::read::pause), BODY_LIMIT).layer(Extension(stops.clone())),
         )
         .route(
             "/v1/launch/rules/{id}/remove",
-            ending(post(launch::read::remove), BODY_LIMIT),
+            ending(post(launch::read::remove), BODY_LIMIT).layer(Extension(stops)),
         )
         .route(
             "/v1/launch/requests",
-            agent(get(launch::read::requests), BODY_LIMIT),
+            agent(get(launch::read::requests), BODY_LIMIT).layer(Extension(reads)),
         )
         .route(
             "/v1/launch/renew",
@@ -365,6 +367,7 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         | RequestError::KeyInUse
         | RequestError::ReplacedChanged
         | RequestError::PasskeyOnly
+        | RequestError::OwnerRemoves
         | RequestError::PasskeyEachTime => Some(StatusCode::CONFLICT),
         RequestError::AgentRevoked => Some(StatusCode::UNAUTHORIZED),
         RequestError::Limited(_) | RequestError::CallLimited(_) => {

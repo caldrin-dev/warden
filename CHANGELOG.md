@@ -23,8 +23,9 @@ steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgradi
   them in its own interface: `GET /v1/launch/rules` and `GET /v1/launch/requests`. They give no access and hold no
   query, header, body or command.
 - Such a launcher can [pause or remove one of its own
-  rules](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#pausing-and-removing-a-rule), with
-  `POST /v1/launch/rules/{id}/pause` and `/remove`. This only ends access, and the audit log names the app.
+  rules](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#a-launcher-stops-its-own-rule) that is
+  enabled, with `POST /v1/launch/rules/{id}/pause` and `/remove`. This only ends access, and the audit log names the
+  app. Only you remove a rule that is paused or needs review.
 - An answer to a launcher's call is no longer lost when [its command stops
   waiting](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#when-the-command-stops-waiting). The request
   goes on waiting and says that the command left. If you approve it once, the same call from the same session goes

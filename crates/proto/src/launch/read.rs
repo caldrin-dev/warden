@@ -46,7 +46,7 @@ pub enum RuleState {
     Enabled,
     /// Its end has passed.
     Expired,
-    /// The owner paused it.
+    /// The owner or the app paused it.
     Paused,
     /// Warden stopped it, as what the owner reviewed changed.
     NeedsReview,

@@ -81,8 +81,10 @@ pub(crate) struct AppRule {
 }
 
 impl AppRule {
-    fn from_row(row: &PgRow, now: i64) -> Result<Self, RequestError> {
-        let rule = Rule::from_row(row)?;
+    fn from_row(row: &PgRow, app: &Id, now: i64) -> Result<Self, RequestError> {
+        let rule = Rule::of_app(row, app)?.ok_or_else(|| {
+            RequestError::Corrupt("a rule of a trusted app is for something else".to_owned())
+        })?;
         let RuleTarget::Call(covers) = &rule.scope.target else {
             return Err(RequestError::Corrupt(
                 "a rule of a trusted app is not for its calls".to_owned(),
@@ -200,7 +202,8 @@ impl Requests {
         .fetch_all(&self.pool)
         .await?;
         let now = self.clock.now();
-        rows.iter().map(|row| AppRule::from_row(row, now)).collect()
+        let rules = rows.iter().map(|row| AppRule::from_row(row, app, now));
+        rules.collect()
     }
 
     /// Give each of `rules` that is for one session or one project what its launcher calls that. A

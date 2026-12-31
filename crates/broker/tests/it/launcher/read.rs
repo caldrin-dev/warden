@@ -22,6 +22,8 @@ use super::ssh::{may_run, random_key, running, target};
 use crate::approver_decisions::Phone;
 use crate::common::automatic::enable;
 
+mod kinds;
+
 const APP: &str = "desk-app";
 const DAY: i64 = 86_400;
 const HOUR: i64 = 3600;
@@ -256,13 +258,39 @@ async fn a_request_is_told_as_history_tells_it() {
         assert_eq!(entry.status, status);
     }
 
-    // A day later, the call that nobody answered and the approvals that were not used are over.
+    // An hour later, the call that nobody answered and the approvals that were not used are over.
     broker.clock.advance(HOUR);
-    let listed = read(&broker, (APP, &app.app), REQUESTS).await;
-    let history = broker.state().requests.history(100).await.unwrap();
-    for request in [&unanswered.request, &on_phone.request, &was_left.request] {
+    broker.state().requests.sweep_expired().await.unwrap();
+    let told = async |request: &Id| {
+        let listed = read(&broker, (APP, &app.app), REQUESTS).await;
+        let history = broker.state().requests.history(100).await.unwrap();
         let entry = history.iter().find(|entry| &entry.id == request).unwrap();
-        assert_eq!(one(&listed, request)["status"], entry.status.as_str());
+        let said = one(&listed, request);
+        assert_eq!(said["status"], entry.status.as_str());
+        (said["status"].clone(), said["by"].clone())
+    };
+    for (request, status, by) in [
+        (&unanswered.request, "expired", Value::Null),
+        (&on_phone.request, "expired", json!("device")),
+        (&was_left.request, "revoked", json!("passkey")),
+    ] {
+        assert_eq!(told(request).await, (json!(status), by));
+    }
+
+    // Two more ends that the database can hold of such a request.
+    for (stored, ended_by, status) in [
+        ("cancelled", "caller timeout", "caller_timeout"),
+        ("error", "not notified", "error"),
+    ] {
+        sqlx::query("UPDATE requests SET status = $1, ended_by = $2 WHERE id = $3")
+            .bind(stored)
+            .bind(ended_by)
+            .bind(unanswered.request.as_str())
+            .execute(broker.operator())
+            .await
+            .unwrap();
+        let said = told(&unanswered.request).await;
+        assert_eq!(said, (json!(status), Value::Null));
     }
 }
 
