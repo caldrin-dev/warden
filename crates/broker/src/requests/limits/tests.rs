@@ -209,6 +209,25 @@ async fn a_database_that_cannot_be_read_refuses_the_request() {
 }
 
 #[tokio::test]
+async fn partial_override_cannot_conflict_with_an_edited_limit() {
+    let broker = TestBroker::new().await;
+    let state = broker.state();
+    let overrides = super::RequestOverrides {
+        max_pending: Some(8),
+        ..Default::default()
+    };
+    overrides.check(&state.pool).await.unwrap();
+    sqlx::query("UPDATE request_limits SET max_new=6")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        overrides.check(&state.pool).await,
+        Err(RequestError::Corrupt(_))
+    ));
+}
+
+#[tokio::test]
 async fn live_request_limits_keep_the_github_window_independent() {
     let broker = TestBroker::new().await;
     broker.add_agent("bot").await;

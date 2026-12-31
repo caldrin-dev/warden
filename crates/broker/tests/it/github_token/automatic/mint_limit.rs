@@ -11,7 +11,7 @@ use warden_broker_proto::{CreateRequest, Window};
 
 use super::{AGENT, REPO, create, enable_review, input, parsed, resolved, start};
 
-/// The default of `RequestLimits::max_new`.
+/// The default automatic token allowance, independent of ordinary requests.
 const LIMIT: usize = 10;
 
 /// A broker with a rule for `extras` on every repository of `example-owner`.
@@ -96,7 +96,7 @@ async fn failed_mints_hold_back_no_request_and_survive_a_restart() {
     let limited = mint(&broker, &key, REPO, "issues:read").await;
     assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
     // Requests keep their whole allowance, and taking it forgets no mint.
-    for _ in 0..LIMIT {
+    for _ in 0..60 {
         let refused = create(&broker, &key, &refused_request()).await;
         assert_eq!(refused.status, StatusCode::NOT_FOUND, "{}", refused.body);
     }
@@ -140,8 +140,8 @@ async fn refused_and_pending_requests_hold_back_no_mint_and_a_mint_no_request() 
     let minted = mint(&broker, &key, REPO, "issues:read").await;
     assert_eq!(minted.status, StatusCode::OK, "{}", minted.body);
 
-    // The five pending ones expire, and still count with five more.
-    broker.clock.advance(599);
+    // The five pending ones still count after cancellation until the full minute.
+    broker.clock.advance(59);
     let pending: Vec<String> = sqlx::query_scalar("SELECT id FROM requests WHERE status='pending'")
         .fetch_all(&broker.state().pool)
         .await
@@ -163,7 +163,7 @@ async fn refused_and_pending_requests_hold_back_no_mint_and_a_mint_no_request() 
             cancelled.body
         );
     }
-    for _ in 0..5 {
+    for _ in 0..55 {
         let refused = create(&broker, &key, &refused_request()).await;
         assert_eq!(refused.status, StatusCode::NOT_FOUND, "{}", refused.body);
     }

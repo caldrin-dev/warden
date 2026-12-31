@@ -8,11 +8,11 @@ use sqlx::PgConnection;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RequestOverrides {
     /// Pending requests per agent.
-    pub max_pending: Option<u32>,
+    pub(crate) max_pending: Option<u32>,
     /// Calls in each independent allowance.
-    pub max_new: Option<u32>,
+    pub(crate) max_new: Option<u32>,
     /// Duration of each sliding window.
-    pub window_secs: Option<u32>,
+    pub(crate) window_secs: Option<u32>,
 }
 
 pub(in crate::requests) struct Policy {
@@ -22,7 +22,10 @@ pub(in crate::requests) struct Policy {
 
 impl RequestOverrides {
     /// Verify the effective policy before serving and in doctor.
-    pub(crate) async fn check(self, pool: &sqlx::PgPool) -> Result<(), RequestError> {
+    ///
+    /// # Errors
+    /// Missing policy, storage failure or inconsistent overrides.
+    pub async fn check(self, pool: &sqlx::PgPool) -> Result<(), RequestError> {
         let mut conn = pool.acquire().await?;
         self.read(&mut conn).await?;
         Ok(())
@@ -58,7 +61,12 @@ impl RequestOverrides {
             })
         };
         let requests = limits(new, window)?;
-        if !(1..=256).contains(&max_pending) || max_pending > requests.max_new {
+        // A pair of explicit settings is checked when parsing the environment.
+        // If either value comes from the row, check the pair on each read.
+        if !(1..=256).contains(&max_pending)
+            || ((self.max_pending.is_none() || self.max_new.is_none())
+                && max_pending > requests.max_new)
+        {
             return Err(invalid());
         }
         Ok(Policy {
