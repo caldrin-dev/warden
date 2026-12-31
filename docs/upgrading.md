@@ -36,6 +36,11 @@ was sent, also when the launcher only stopped asking for two minutes. Every othe
 nothing and approves nothing: the launcher only does not learn that this call is over. 0.44.0 and earlier refuse
 `abandon` of a launcher with `403`; ignore that until the broker is updated.
 
+**An app that you already trust in both roles can, from this upgrade on, [stop warden
+notifying you](approver-devices.md#who-notifies-the-owner) of its own launches' calls**, without a new approval, and no
+page told you so when you approved it. To see which apps hold both roles, open **Manage apps** on
+[**Access**](trusted-apps.md#seeing-and-removing-apps). Removing one of the two roles ends it.
+
 Let running `warden launch` commands and the calls of your trusted apps end first: an operation in progress is
 cut off, and may have been carried out.
 

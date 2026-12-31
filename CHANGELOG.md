@@ -30,6 +30,8 @@ steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgradi
   ended. After a lost connection it gets everything that is still open again. While it reads that stream, warden
   [notifies you only of the calls](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#who-notifies-the-owner)
   that it did not acknowledge within 10 seconds, and the audit log has `ask_acknowledged` for the others.
+- The page on which you trust an app now names the role that the app has already, when the approval gives it both, and
+  says that with both it can stop warden notifying you of its own requests.
 
 ## [0.44.0] - 2026-12-30
 

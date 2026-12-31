@@ -27,6 +27,14 @@ const fn means(role: AppRole) -> &'static str {
 const WITH_BOTH: &str = "With both roles it can stop warden notifying you of its own requests, even \
                          ones it never shows you.";
 
+/// The role that an app has beside the one that it asks for, where it has both.
+const fn beside(role: AppRole) -> AppRole {
+    match role {
+        AppRole::ApprovalScreen => AppRole::Launcher,
+        AppRole::Launcher => AppRole::ApprovalScreen,
+    }
+}
+
 /// The question of the approval page.
 pub(super) fn question(terms: &TrustedAppTerms) -> Html {
     html! {
@@ -49,7 +57,9 @@ pub(super) fn warning(terms: &TrustedAppTerms, now: i64) -> Html {
                 "Makes this app " (terms.role.words())
             }
             p { (means(terms.role)) }
-            @if terms.gives_both(now) { p { (WITH_BOTH) } }
+            @if terms.gives_both(now) {
+                p { "It is already " (beside(terms.role).words()) ". " (WITH_BOTH) }
+            }
         }
     }
 }

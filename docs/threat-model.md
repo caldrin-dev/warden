@@ -759,7 +759,9 @@ could show one thing and have the passkey sign another, and needs no signature t
         `ask_acknowledged` for it right after, but not in the same transaction. A crash or a database failure at that
         moment can leave it out, and so can more than 1000 entries that wait for a log which cannot be written, of
         which the log then has only the number. The database keeps when the ask was acknowledged in each case. The page
-        that gives an app its second role, whichever that is, says that it can do this. Without the
+        that gives an app its second role, whichever that is, says that it can do this. An app that had both roles
+        before the upgrade from 0.44.0 can do it without a new approval, and no page told the owner: see [Upgrading from
+        0.44.0](upgrading.md#upgrading-from-0440). Without the
         role, warden notifies the owner also of the calls that the app had acknowledged and that still wait.
     - The app is not trusted with what it passes on. The receipt key signs the SHA-256 of the text with the
         request, its destination, what may be chosen and when it expires, so an approver device detects a text

@@ -27,9 +27,10 @@ apps](#seeing-and-removing-apps) on a page of their own.
 | `approval_screen` | It can read every waiting request, with its commands and data, deny requests, and carry the answers of your [approver devices](approver-devices.md). If it is also a launcher, it can stop warden notifying you of its own launches' calls, to tell you of them [in warden's place](approver-devices.md#who-notifies-the-owner). | Approving |
 
 One request is for one role. For a second role, or a later end, the agent asks again. If the app has the other role as
-you open the page, the page also says what both allow together: "With both roles it can stop warden notifying you of its own
-requests, even ones it never shows you." If it gets the other role after that, the page approves nothing until you reload it. Approving a role that
-the app has replaces its end.
+you open the page, the page also names that role and says what both allow together: "It is already a launcher. With both
+roles it can stop warden notifying you of its own requests, even ones it never shows you." (Or "an approval screen".) If it
+gets the other role after that, the page approves nothing until you reload it. Approving a role that the app has replaces
+its end.
 
 ## The key
 

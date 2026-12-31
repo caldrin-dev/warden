@@ -146,6 +146,10 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             "pending-app-both",
             pending(waiting(18, both(AppRole::ApprovalScreen))),
         ),
+        (
+            "pending-app-both-launcher",
+            pending(waiting(19, both(AppRole::Launcher))),
+        ),
         ("approve-app-screen", approve(&new(), &hosts, NOW)),
         ("approve-app-launcher", approve(&launcher, &hosts, NOW)),
         ("approve-app-ended", approve(&ended, &hosts, NOW)),
@@ -231,30 +235,41 @@ fn trusted_app_page_is_red_and_says_what_the_role_allows() {
 /// the app does not have.
 #[test]
 fn an_app_that_gets_both_roles_can_keep_requests_from_the_owner() {
-    const SAID: &str = "<p>With both roles it can stop warden notifying you of its own requests, \
+    const BOTH: &str = "With both roles it can stop warden notifying you of its own requests, \
                         even ones it never shows you.</p>";
     let hosts = LinkHosts::default();
-    let says = |view: PendingView, now| {
+    // Whether `view`, which asks for a role beside `held`, says both, naming `held` as the one it has.
+    let says = |view: PendingView, held: &str, now| {
+        let said = format!("<p>It is already {held}. {BOTH}");
         let page = approve(&view, &hosts, now).into_string();
         let list = super::super::pending(&[waiting(12, view)], &hosts, now).into_string();
         for shown in [&page, &list] {
             let (before, _) = shown.split_once("Show waiting requests").unwrap();
-            assert_eq!(before.matches(SAID).count(), shown.matches(SAID).count());
+            assert_eq!(before.matches(&said).count(), shown.matches(BOTH).count());
         }
-        let (on_page, in_list) = (page.contains(SAID), list.contains(SAID));
+        let (on_page, in_list) = (page.contains(&said), list.contains(&said));
         assert_eq!(on_page, in_list, "{page} {list}");
         on_page
     };
-    for role in [AppRole::ApprovalScreen, AppRole::Launcher] {
+    for (role, held) in [
+        (AppRole::ApprovalScreen, "a launcher"),
+        (AppRole::Launcher, "an approval screen"),
+    ] {
         for until in [None, Some(NOW - 60), Some(NOW + 60)] {
-            assert!(says(with_other(role, until, NOW + 1), NOW), "{role:?}");
-            assert!(!says(with_other(role, until, NOW), NOW), "{role:?}");
-            assert!(!says(view(role, Some((id(9), until))), NOW), "{role:?}");
+            assert!(
+                says(with_other(role, until, NOW + 1), held, NOW),
+                "{role:?}"
+            );
+            assert!(!says(with_other(role, until, NOW), held, NOW), "{role:?}");
+            assert!(
+                !says(view(role, Some((id(9), until))), held, NOW),
+                "{role:?}"
+            );
             // By such a clock nobody can tell whether the other role is over.
             let unknown = with_other(role, until, NOW);
-            assert!(says(unknown, crate::requests::FAR_FUTURE), "{role:?}");
+            assert!(says(unknown, held, crate::requests::FAR_FUTURE), "{role:?}");
         }
-        assert!(!says(view(role, None), NOW), "{role:?}");
+        assert!(!says(view(role, None), held, NOW), "{role:?}");
     }
 }
 

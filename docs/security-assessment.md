@@ -25,7 +25,9 @@ notification](approver-devices.md#who-notifies-the-owner) of the call, so an app
 launches' calls until it expires, without gaining access. **Whoever steals the key of such an app can do the same**, and by
 holding both streams also keep the calls from the app itself. The owner is then not notified of them. They stay on
 **Pending**, are in **History** after, and the audit log says that they were acknowledged, unless a crash or a database failure
-right then left that out. The page on which the owner gives an app its second role says that it can do this. Reviewed: that only the app's own
+right then left that out. The page on which the owner gives an app its second role says that it can do this. An app that
+had both roles before the upgrade can do it without a new approval, and no page told the owner: [Upgrading from
+0.44.0](upgrading.md#upgrading-from-0440) says so. Reviewed: that only the app's own
 calls can be taken; that the owner is notified at once without an open stream or the role, and of a call with less than a
 minute left; that an acknowledgement is all that stops a later notification, and only while the app has the role; and that a
 database failure at a notification loses none. No rating changes.

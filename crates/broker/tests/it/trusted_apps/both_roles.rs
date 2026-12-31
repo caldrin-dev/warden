@@ -13,7 +13,8 @@ const ORDERS: [[AppRole; 2]; 2] = [
 ];
 
 /// Ask for `role` as the agent. Returns the token of the request and whether its page tells the owner
-/// of both roles, which the list of what waits must do too, or not.
+/// of both roles, which the list of what waits must do too, or not. Where it does, it names the role
+/// that the app has already.
 async fn told(broker: &TestBroker, app: &TrustedAppKey, role: AppRole) -> (String, bool) {
     let (_, token) = broker
         .create_request(AGENT, app.ask(role, Window::D1))
@@ -24,6 +25,15 @@ async fn told(broker: &TestBroker, app: &TrustedAppKey, role: AppRole) -> (Strin
     assert!(list.body.contains("Makes this app "), "{}", list.body);
     let is_told = page.body.contains(BOTH);
     assert_eq!(list.body.contains(BOTH), is_told, "{}", list.body);
+    if is_told {
+        let held = match role {
+            AppRole::ApprovalScreen => "a launcher",
+            AppRole::Launcher => "an approval screen",
+        };
+        let said = format!("It is already {held}. {BOTH}");
+        assert!(page.body.contains(&said), "{}", page.body);
+        assert!(list.body.contains(&said), "{}", list.body);
+    }
     (token, is_told)
 }
 
