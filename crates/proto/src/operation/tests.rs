@@ -436,7 +436,10 @@ fn an_aws_provider_has_an_account_a_role_name_and_a_region() {
         ("123456789012", "warden-build", "EU-WEST-1"),
     ] {
         let bad = stored(account, role, region);
-        assert!(on_tailnet(&bad).is_err(), "{bad}");
+        assert!(
+            on_tailnet(&bad).is_err(),
+            "role {role:?}, region {region:?}"
+        );
     }
 }
 
