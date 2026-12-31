@@ -278,6 +278,7 @@ fn operation(call: &Call) -> Operation {
     let request = Request {
         transport: call.transport,
         method: &call.method.parse().unwrap(),
+        host: None,
         path_and_query: &call.path.parse().unwrap(),
         headers: &[],
         body: b"",
@@ -305,6 +306,7 @@ fn permission(call: &Call) -> Permission {
     let policy = crate::operation::nomad::classify(Request {
         transport: call.transport,
         method: &method.parse().unwrap(),
+        host: None,
         path_and_query: &line.parse().unwrap(),
         headers: &[],
         body: body.as_bytes(),

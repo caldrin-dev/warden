@@ -7,6 +7,13 @@ pub mod catalog;
 #[cfg(test)]
 mod tests;
 
+/// The domain of every host that a launch to AWS can call.
+pub const DOMAIN: &str = "amazonaws.com";
+
+/// The origin of every launch to AWS, by which the broker and the launcher know one. Nothing is
+/// sent there: each call names its own host under [`DOMAIN`].
+pub const ORIGIN: &str = "https://amazonaws.com";
+
 /// An IAM role in the commercial AWS partition.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct RoleArn(String);

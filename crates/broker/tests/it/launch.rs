@@ -251,6 +251,72 @@ async fn a_refused_audit_record_cannot_activate_or_extend_a_generation() {
     );
 }
 
+/// What `broker` answers to a call of the launch `registration` with this `host`, or without one.
+async fn call(
+    broker: &TestBroker,
+    key: &PrivateKey,
+    registration: &Value,
+    host: Option<&str>,
+) -> TestResponse {
+    let mut request = json!({
+        "transport":"http", "method":"GET", "path_and_query":"/v1/jobs",
+        "headers":[["accept","Ki8q"]], "body_b64":""
+    });
+    if let Some(host) = host {
+        request["host"] = json!(host);
+    }
+    let body = json!({"generation":registration["generation"], "request":request});
+    post(broker, key, "/v1/launch/create", &body).await
+}
+
+/// How much `broker` stored of calls.
+async fn stored(broker: &TestBroker) -> i64 {
+    sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM requests) + (SELECT count(*) FROM proxy_operations)
+              + (SELECT count(*) FROM automatic_checks)",
+    )
+    .fetch_one(&broker.state().pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_host_is_refused_for_a_launch_that_is_not_aws() {
+    let (broker, key, body) = fixture().await;
+    let registered = post(&broker, &key, REGISTER, &body).await;
+    assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+    for host in ["ec2.eu-west-1.amazonaws.com", "cluster.example", ""] {
+        let answer = call(&broker, &key, &body, Some(host)).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{host}");
+    }
+    assert_eq!(stored(&broker).await, 0);
+}
+
+/// An earlier launcher sends none.
+#[tokio::test]
+async fn a_launch_to_aws_must_name_a_valid_host_with_each_call() {
+    let (broker, key, body) = fixture().await;
+    sqlx::query("UPDATE proxy_launcher_policy SET origin=$1")
+        .bind(warden_broker_proto::aws::ORIGIN)
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    let registered = post(&broker, &key, REGISTER, &body).await;
+    assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+    for (host, status) in [
+        (None, StatusCode::BAD_REQUEST),
+        (Some("EC2.amazonaws.com"), StatusCode::BAD_REQUEST),
+        (Some("ec2.amazonaws.com:443"), StatusCode::BAD_REQUEST),
+        // Nothing of it is read as a call to a Nomad cluster, which this path would be.
+        (Some("ec2.eu-west-1.amazonaws.com"), StatusCode::FORBIDDEN),
+    ] {
+        let answer = call(&broker, &key, &body, host).await;
+        assert_eq!(answer.status, status, "{host:?} {}", answer.body);
+        assert_eq!(answer.body.contains("upgrade the launcher"), host.is_none());
+    }
+    assert_eq!(stored(&broker).await, 0);
+}
+
 #[tokio::test]
 async fn a_launcher_is_told_that_its_registration_or_closure_may_have_been_made() {
     let (broker, key, body) = fixture().await;

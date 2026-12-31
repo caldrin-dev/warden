@@ -266,7 +266,7 @@ async fn propose(
     let line = bytes.line();
     let mut details = bytes.details();
     let workflow = deploy
-        .map(|d| Workflow::new(d, request, &mut policy, &mut details))
+        .map(|d| Workflow::new(d, request, &launch, &mut policy, &mut details))
         .transpose()?;
     let reviews = &state.requests.reviews;
     let parent = reviews.workflow(signer.agent(), &generation, issued);
@@ -601,7 +601,7 @@ pub(in crate::api) async fn abandon(
 impl Launch {
     fn decode(&self, raw: &launch::Request, upload: bool) -> Result<Bytes, Failure> {
         if !upload {
-            return Bytes::decode(raw);
+            return Bytes::decode(raw, &self.origin);
         }
         if self.origin != crate::policy::cloudflare::ORIGIN
             || raw.transport != launch::Transport::Http
@@ -609,7 +609,8 @@ impl Launch {
         {
             return Err(denied());
         }
-        Bytes::bounded(raw, warden_broker_proto::cloudflare::MAX_UPLOAD)
+        let limit = warden_broker_proto::cloudflare::MAX_UPLOAD;
+        Bytes::bounded(raw, &self.origin, limit)
     }
 }
 

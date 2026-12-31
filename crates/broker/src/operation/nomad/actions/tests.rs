@@ -20,6 +20,7 @@ pub(crate) fn call(line: &str, body: &str) -> Result<Classification, Error> {
     classify(Request {
         transport,
         method: &method,
+        host: None,
         path_and_query: &path,
         headers: &[(&name, &value)],
         body: body.as_bytes(),

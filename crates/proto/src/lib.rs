@@ -545,6 +545,10 @@ pub struct InfoResponse {
     /// that, which refuse such a request.
     #[serde(default)]
     pub trusted_apps: bool,
+    /// The domains under which a call of a launch can name its host, such as [`aws::DOMAIN`].
+    /// Absent from brokers older than that, which refuse a call that names one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch_hosts: Vec<String>,
 }
 
 /// Error body returned by the API.

@@ -300,6 +300,7 @@ async fn an_approval_is_not_spent_for_another_call() {
     let request = Request {
         transport: Transport::Http,
         method: &http::Method::GET,
+        host: None,
         path_and_query: &http::uri::PathAndQuery::from_static("/"),
         headers: &[],
         body: &handed.bytes,

@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{LaunchRegistered, RegisterLaunch, ToolName};
+use super::{LaunchRegistered, RegisterLaunch, Request, ToolName};
 use crate::{Id, ParseError};
 
 const PROJECT: &str = "33333333333333333333333333333333";
@@ -94,6 +94,20 @@ fn an_answer_names_the_places_that_there_are() {
         let read = serde_json::from_value::<LaunchRegistered>(body);
         assert!(read.is_err(), "{at}");
     }
+}
+
+/// A broker of the version before calls had a host refuses a field that it does not know, and an
+/// earlier launcher leaves the host out.
+#[test]
+fn a_call_without_a_host_is_written_as_before() {
+    let before = r#"{"transport":"http","method":"PUT","path_and_query":"/v1/jobs?region=global","headers":[["accept","Ki8q"]],"body_b64":"e30="}"#;
+    let mut call: Request = serde_json::from_str(before).unwrap();
+    assert_eq!(call.host, None);
+    assert_eq!(serde_json::to_string(&call).unwrap(), before);
+    call.host = Some("iam.amazonaws.com".to_owned());
+    let with = before.replacen(r#""path_and"#, r#""host":"iam.amazonaws.com","path_and"#, 1);
+    assert_eq!(serde_json::to_string(&call).unwrap(), with);
+    assert!(serde_json::from_str::<Request>(&with).unwrap() == call);
 }
 
 #[test]

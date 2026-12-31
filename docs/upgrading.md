@@ -15,6 +15,13 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading from 0.45.0
+
+`warden launch` works across the two versions for Nomad, Tailscale and Cloudflare, whichever side you upgrade first:
+their calls are written and hashed as before. A call can now also name its host, which only a launch to AWS does. When
+the broker or the launcher is older than the other, such a call is refused and nothing is sent, and the answer says
+which of the two to upgrade.
+
 ## Upgrading from 0.44.0
 
 **0.45.0 needs the migrations [0025](postgres.md#migration-0025) and [0026](postgres.md#migration-0026),

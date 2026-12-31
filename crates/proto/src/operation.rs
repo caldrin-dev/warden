@@ -344,9 +344,27 @@ pub enum Transport {
 pub struct Request<'a> {
     pub transport: Transport,
     pub method: &'a Method,
+    /// The host that the tool called, if its launch goes to more than one. See [`is_host`].
+    pub host: Option<&'a str>,
     pub path_and_query: &'a PathAndQuery,
     pub headers: &'a [(&'a HeaderName, &'a HeaderValue)],
     pub body: &'a [u8],
+}
+
+/// Whether `host` has the one form in which a [`Request`] names a host: at most 253 bytes of
+/// labels between dots, each of lower-case ASCII letters, digits and inner hyphens. So it has no
+/// port, and no dot at its end.
+#[must_use]
+pub fn is_host(host: &str) -> bool {
+    host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+        })
 }
 
 /// Adds `bytes` with their length before them, so that no two lists of fields hash the same.
@@ -380,8 +398,15 @@ impl Request<'_> {
         {
             return Err(invalid("invalid request target or method"));
         }
+        if !self.host.is_none_or(is_host) {
+            return Err(invalid("invalid host"));
+        }
         let mut hash = Sha256::new();
-        hash.update(b"warden-proxy-request-v1\0");
+        // Its own tag, so that no request with a host hashes as one without.
+        hash.update(match self.host {
+            None => b"warden-proxy-request-v1\0",
+            Some(_) => b"warden-proxy-request-v2\0",
+        });
         hash.update(match self.transport {
             Transport::Http => [0],
             Transport::WebSocket if self.method == Method::GET && self.body.is_empty() => [1],
@@ -389,6 +414,9 @@ impl Request<'_> {
         });
         frame(&mut hash, self.method.as_str().as_bytes())?;
         frame(&mut hash, target.as_bytes())?;
+        if let Some(host) = self.host {
+            frame(&mut hash, host.as_bytes())?;
+        }
         for (name, value) in self.headers {
             if matches!(
                 name.as_str(),

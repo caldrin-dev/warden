@@ -130,12 +130,12 @@ enum End {
 
 #[tokio::test]
 async fn revoking_a_stalled_stream_after_head_closes_without_end() {
-    stalled_stream_ends_with(End::Revoked).await;
+    Box::pin(stalled_stream_ends_with(End::Revoked)).await;
 }
 
 #[tokio::test]
 async fn a_stream_ends_5_minutes_after_approval() {
-    stalled_stream_ends_with(End::TimeOver).await;
+    Box::pin(stalled_stream_ends_with(End::TimeOver)).await;
 }
 
 async fn stalled_stream_ends_with(end: End) {

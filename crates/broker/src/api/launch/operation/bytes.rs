@@ -2,24 +2,48 @@
 
 use super::{Failure, denied, launch};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use http::{HeaderName, HeaderValue, Method, uri::PathAndQuery};
-use warden_broker_proto::operation::{Request, Transport};
+use http::{HeaderName, HeaderValue, Method, StatusCode, uri::PathAndQuery};
+use warden_broker_proto::aws;
+use warden_broker_proto::operation::{Request, Transport, is_host};
 use zeroize::Zeroizing;
 
 pub(super) struct Bytes {
     pub(super) transport: Transport,
     pub(super) method: Method,
+    host: Option<String>,
     pub(super) path: PathAndQuery,
     headers: Vec<(HeaderName, HeaderValue)>,
     body: Zeroizing<Vec<u8>>,
 }
 
+/// Checks that a call names its `host` if its launch goes to AWS, and only then. The host says
+/// where such a call goes, and every other launch has one origin that says it.
+fn check_host(host: Option<&str>, origin: &str) -> Result<(), Failure> {
+    let why = match (host, origin == aws::ORIGIN) {
+        (None, false) => return Ok(()),
+        (Some(host), true) if is_host(host) => return Ok(()),
+        (Some(_), true) => "the call names no valid host",
+        (None, true) => {
+            "the call names no host, and one to AWS must: if this launcher is older than this \
+             broker, upgrade the launcher"
+        }
+        (Some(_), false) => "only a call to AWS can name a host",
+    };
+    Err(Failure::Client(StatusCode::BAD_REQUEST, why.to_owned()))
+}
+
 impl Bytes {
-    pub(super) fn decode(raw: &launch::Request) -> Result<Self, Failure> {
-        Self::bounded(raw, 1024 * 1024)
+    /// Those of `raw`, a call of a launch to `origin`.
+    pub(super) fn decode(raw: &launch::Request, origin: &str) -> Result<Self, Failure> {
+        Self::bounded(raw, origin, 1024 * 1024)
     }
 
-    pub(super) fn bounded(raw: &launch::Request, limit: usize) -> Result<Self, Failure> {
+    pub(super) fn bounded(
+        raw: &launch::Request,
+        origin: &str,
+        limit: usize,
+    ) -> Result<Self, Failure> {
+        check_host(raw.host.as_deref(), origin)?;
         let path: PathAndQuery = raw.path_and_query.parse().map_err(|_| denied())?;
         let body = Zeroizing::new(STANDARD.decode(&raw.body_b64).map_err(|_| denied())?);
         if raw.method.len() > 32
@@ -48,6 +72,7 @@ impl Bytes {
                 launch::Transport::WebSocket => Transport::WebSocket,
             },
             method: raw.method.parse().map_err(|_| denied())?,
+            host: raw.host.clone(),
             path,
             headers,
             body,
@@ -62,6 +87,7 @@ impl Bytes {
         Request {
             transport: self.transport,
             method: &self.method,
+            host: self.host.as_deref(),
             path_and_query: &self.path,
             headers,
             body: &self.body,

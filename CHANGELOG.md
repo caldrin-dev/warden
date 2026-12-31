@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A call of `warden launch` can [name its host](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#request-and-operation-hashes),
+  and an approval is then bound to it. This prepares launches to AWS, which cannot be set up yet. Calls to Nomad,
+  Tailscale and Cloudflare are unchanged. `GET /v1/info` has `launch_hosts`.
+
 ## [0.45.0] - 2026-12-31
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply the migrations 0025 and 0026, then start
