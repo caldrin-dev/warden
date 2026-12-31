@@ -41,6 +41,12 @@ curl = "/usr/bin/curl"
 
 ## Calls and rules
 
+The broker identifies the account and permission from the pinned catalog before
+reading the issuer. A matching rule or temporary approval pays for the call
+from its daily allowance, even when the agent has no room for a new request.
+An unmatched call needs room in the agent's request window. The broker checks
+the live account and policy against the catalog again before sending.
+
 Use `warden list` for catalog target names and account IDs. `warden prime --brief` shows
 target names. These identify enrollment, independent of issuer health or current grants.
 
@@ -88,7 +94,11 @@ goes to the client. Review the actual target, payload and scope before approving
 * For [R2 S3](https://developers.cloudflare.com/r2/api/tokens/), the launcher supplies
   `AWS_ENDPOINT_URL_S3` and placeholders. Path-style object requests use the local
   `/r2-s3/<bucket>/<key>` prefix. The broker constructs the account's default-jurisdiction
-  endpoint and signs with bucket-scoped credentials. Keys with escaped path components,
+  endpoint and signs with bucket-scoped credentials. A successful HEAD can report
+  the full object length even above the response limit. A partial GET requires
+  one valid `Content-Range`. Upgrade the broker before the CLI so that the CLI
+  receives that header. Each returned body still has to fit within the response limit.
+  Keys with escaped path components,
   presigned requests and streaming signatures are outside this adapter.
 * The broker records an intent before issuance. The child expires after three minutes.
   Cloudflare can report a token as active before its data APIs accept it. The broker

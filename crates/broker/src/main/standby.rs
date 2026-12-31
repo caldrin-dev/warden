@@ -50,6 +50,7 @@ async fn check(config: &Config) -> Result<()> {
         anyhow::bail!("standby requires Connect");
     };
     let pool = store::open_standby(&config.deployment).await?;
+    config.requests.check(&pool).await?;
     let (_, pin) = super::check_binding(config, &pool).await?;
     ensure!(pin.is_none(), "standby requires a pinned catalog");
     audit::AuditLog::open(&pool).await?.refuse_if_broken()?;

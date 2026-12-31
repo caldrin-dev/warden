@@ -95,6 +95,7 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA warden TO run_warden;
 REVOKE USAGE ON SEQUENCE warden.proxy_launcher_policy_revision_seq FROM run_warden;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA warden TO run_warden;
 REVOKE INSERT, UPDATE, DELETE ON warden.broker_identity FROM run_warden;
+REVOKE INSERT, UPDATE, DELETE ON warden.request_limits FROM run_warden;
 GRANT USAGE ON SCHEMA warden_catalog TO run_warden;
 GRANT SELECT ON warden_catalog.entries, warden_catalog.bindings TO run_warden;
 ```
@@ -662,6 +663,19 @@ Last, it changes `broker_identity.version` from 18, which 0027 sets, to 19, the 
 Fresh installations and offline SQLite imports apply it themselves. For an existing installation, apply it with the
 broker stopped, after 0027, as [Upgrading from 0.45.0](upgrading.md#upgrading-from-0450) says. Without it, the new
 release refuses what it refuses [without 0010](#migration-0010), and names this file.
+
+### Migration 0029
+
+[0029_request_limits.sql](../crates/broker/postgres/0029_request_limits.sql) creates one `request_limits`
+row per deployment. The schema owner can change the [limits](configuration.md#request-limits).
+The broker needs only `SELECT`. Its role must have no write privileges on this table.
+An empty table prevents startup. Restore the row from backup or, to choose the defaults explicitly,
+run `INSERT INTO request_limits DEFAULT VALUES` as the schema owner in the state schema.
+
+Migration 0029 keeps request history and reservations intact and changes the state version from 19 to 20.
+Fresh installations and offline SQLite imports apply it automatically. On an existing installation follow
+[Upgrading from 0.46.0](upgrading.md#upgrading-from-0460), including the grant. Without the migration the
+new release refuses [changes that give access](#migration-0010) and still allows revocations.
 
 ## Proxy operation records
 

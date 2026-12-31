@@ -3,7 +3,7 @@ use super::{
     address, digest,
     permission::{Action, Permission},
 };
-use crate::policy::cloudflare::{ORIGIN, Target};
+use crate::policy::cloudflare::{Binding, ORIGIN};
 use warden_broker_proto::{
     cloudflare::{self, Route},
     operation::{Digest, Provider, Request, Transport},
@@ -23,13 +23,14 @@ pub(crate) struct Classified {
     pub authority: Digest,
     pub output: Digest,
     pub effects: String,
+    pub disclosure: String,
     pub resources: serde_json::Value,
     pub group: String,
 }
-pub(crate) const DISCLOSURE: &str =
+const DISCLOSURE: &str =
     "The command receives the response body, which may include private data or a new credential.";
 
-fn choose(route: Route, target: &Target) -> Option<String> {
+fn choose(route: Route, target: &Binding) -> Option<String> {
     let key = format!("{} {}", route.method, route.template);
     let choices: Vec<_> = route.alternatives().collect();
     if let Some(choice) = target.permissions.get(&key) {
@@ -100,7 +101,7 @@ pub(crate) fn manifest(
     Manifest::parse(request.body).map(Some).ok_or(error)
 }
 
-pub(crate) fn classify(request: Request<'_>, target: &Target) -> Result<Classified, &'static str> {
+pub(crate) fn classify(request: Request<'_>, target: &Binding) -> Result<Classified, &'static str> {
     manifest(request)?;
     let path = request.path_and_query.path();
     let method = request.method.as_str();
@@ -143,7 +144,7 @@ pub(crate) fn classify(request: Request<'_>, target: &Target) -> Result<Classifi
 }
 
 /// A saved or preflight rule is usable only under today's account, zone and group mapping.
-pub(crate) fn covers(target: &Target, action: &Action) -> bool {
+pub(crate) fn covers(target: &Binding, action: &Action) -> bool {
     let Action::Cloudflare {
         account,
         method,
@@ -162,7 +163,7 @@ pub(crate) fn covers(target: &Target, action: &Action) -> bool {
 }
 
 fn rest(
-    target: &Target,
+    target: &Binding,
     method: &str,
     path: &str,
 ) -> Result<(serde_json::Value, String), &'static str> {
@@ -197,7 +198,7 @@ fn rest(
 }
 
 fn bind(
-    target: &Target,
+    target: &Binding,
     method: &str,
     path: &str,
     resources: serde_json::Value,
@@ -219,7 +220,18 @@ fn bind(
     };
     let binding = serde_json::to_string(&(&permission, &resources)).map_err(|_| invalid)?;
     let authority = digest(&format!("cloudflare-v1/{binding}")).map_err(|_| invalid)?;
-    let output = digest("cloudflare-v1/body-content-type-etag-retry-after").map_err(|_| invalid)?;
+    let (projection, detail) = match (path.starts_with("/r2-s3/"), method) {
+        (true, "HEAD") => (
+            "cloudflare-r2-v2/body-content-type-etag-retry-after-head-content-length",
+            " The command may also receive the object length.",
+        ),
+        (true, "GET") => (
+            "cloudflare-r2-v2/body-content-type-etag-retry-after-get-content-range",
+            " The command may also receive the byte range and total object length.",
+        ),
+        _ => ("cloudflare-v1/body-content-type-etag-retry-after", ""),
+    };
+    let output = digest(projection).map_err(|_| invalid)?;
     let effects = format!(
         "Uses {group} on {resources}. Warden sends the approved request once and then requests token revocation."
     );
@@ -229,6 +241,7 @@ fn bind(
         authority,
         output,
         effects,
+        disclosure: format!("{DISCLOSURE}{detail}"),
         resources,
         group,
     })

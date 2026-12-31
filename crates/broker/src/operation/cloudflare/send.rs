@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use warden_broker_proto::{
     TargetName,
+    cloudflare::r2 as metadata,
     operation::{Operation, Request},
 };
 use zeroize::Zeroizing;
@@ -57,8 +58,8 @@ async fn prepare(
     let (state, scope) = (guard.state(), guard.scope());
     let (name, provider) = scope.on_target()?;
     let target = state.backend.cloudflare(name).await.ok()?;
-    let policy = classify(request, &target).ok()?;
-    if scope.destination.as_str() != target.destination
+    let policy = classify(request, &target.binding).ok()?;
+    if scope.destination.as_str() != target.binding.destination
         || *provider != policy.provider
         || scope.authority != policy.authority
         || scope.output != policy.output
@@ -70,9 +71,17 @@ async fn prepare(
         return None;
     }
     let url = if request.path_and_query.path().starts_with("/r2-s3/") {
-        super::r2::destination(request, &target.account)?
+        super::r2::destination(request, &target.binding.account)?
     } else {
         address(&target.origin, request.path_and_query.as_str()).ok()?
+    };
+    // The scripted HTTPS upstream serves both the control and object APIs.
+    #[cfg(feature = "testkit")]
+    let url = match request.path_and_query.as_str().strip_prefix("/r2-s3/") {
+        Some(path) if target.origin != super::ORIGIN => {
+            address(&target.origin, &format!("/{path}")).ok()?
+        }
+        _ => url,
     };
     let mut call = target.client.request(request.method.clone(), url);
     for &(name, value) in request.headers {
@@ -120,7 +129,7 @@ async fn control<T: serde::de::DeserializeOwned>(
             "client",
             "v4",
             "accounts",
-            target.account.as_str(),
+            target.binding.account.as_str(),
             "tokens",
         ]);
         if !suffix.is_empty() {
@@ -195,7 +204,7 @@ async fn issue(
     let resources = &policy.resources;
     let body = json!({"name":label,"expires_on":expires,"policies":[{"effect":"allow","resources":resources,"permission_groups":[{"id":group.id}]}]});
     sqlx::query("INSERT INTO cloudflare_tokens (operation,target,account,expires_at,retry_at) VALUES($1,$2,$3,$4,$5)")
-        .bind(operation).bind(name.as_str()).bind(&target.account).bind(end).bind(retry)
+        .bind(operation).bind(name.as_str()).bind(&target.binding.account).bind(end).bind(retry)
         .execute(&state.pool).await.ok()?;
     guard.check_live().await.ok()?;
     let child: Child = control(target, Method::POST, "", Some(body)).await?;
@@ -253,9 +262,9 @@ async fn dispatch(
         return Sent::Never(None);
     };
     if !state.backend.cloudflare(name).await.is_ok_and(|current| {
-        current.destination == target.destination
+        current.binding.destination == target.binding.destination
             && current.issuer == target.issuer
-            && classify(request, &current).is_ok()
+            && classify(request, &current.binding).is_ok()
     }) {
         return Sent::Never(None);
     }
@@ -306,6 +315,11 @@ async fn dispatch(
     };
     read(
         response,
+        request
+            .path_and_query
+            .path()
+            .starts_with("/r2-s3/")
+            .then_some(request.method.as_str()),
         state.config.proxy.max_response_bytes,
         &child.value,
         &target.issuer,
@@ -316,6 +330,7 @@ async fn dispatch(
 
 async fn read(
     response: reqwest::Response,
+    r2_method: Option<&str>,
     limit: usize,
     child: &str,
     issuer: &str,
@@ -330,15 +345,32 @@ async fn read(
     };
     let status = response.status().as_u16();
     let mut headers = Vec::new();
-    for name in [CONTENT_TYPE, ETAG, RETRY_AFTER] {
+    let extra = r2_method.and_then(|method| metadata::field(method, status));
+    for name in [CONTENT_TYPE, ETAG, RETRY_AFTER]
+        .into_iter()
+        .chain(extra.map(http::HeaderName::from_static))
+    {
         let mut values = response.headers().get_all(&name).iter();
-        let Some(value) = values.next() else { continue };
+        let Some(value) = values.next() else {
+            // This adapter only delivers single-range partial responses.
+            if name == http::header::CONTENT_RANGE && status == 206 {
+                return None;
+            }
+            continue;
+        };
         if values.next().is_some() || repeats(value.as_bytes()) {
             return None;
         }
         headers.push((name.to_string(), value.to_str().ok()?.to_owned()));
     }
     let body = github_http::read_answer(response, limit).await.ok()?;
+    if let Some(method) = r2_method
+        && let Some(name) = extra
+        && let Some((_, value)) = headers.iter().find(|(key, _)| key == name)
+        && !metadata::valid(method, status, value, body.len())
+    {
+        return None;
+    }
     if repeats(&body) {
         return None;
     }

@@ -1029,6 +1029,13 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   exchange to cover the broker's operation window and response delivery.
   The [Nomad token deadline](proxy-operation.md#nomad-blocking-reads)
   can end a blocking request earlier.
+  For Cloudflare R2 S3, a launcher that accepts object metadata sends
+  `X-Warden-R2-Metadata: 1` on the broker's `use` request. The broker can then
+  return `content-length` for HEAD (200 or 206, empty body) and `content-range`
+  for GET (206 or 416). Both ends check the decimal length or byte range.
+  A 206 GET requires a single byte range spanning exactly the returned bytes.
+  A 416 range, if supplied, is `bytes */size`.
+  Older launchers omit the header and receive the original projection.
 
 An operation [waits like any other request](proxy-operation.md#how-long-a-call-lives), and must be
 sent and answered within five minutes of its approval, or sooner when the registered
@@ -1271,7 +1278,7 @@ Responses:
 - `404`: `unknown target <name>` or `unknown API secret <name>`.
 - `409`: `{"error":"this public key is already bound to another request or grant"}`.
 - `429`: the agent is over a limit: by default 5 requests pending at once and
-  10 new requests per 10 minutes, cancelled, refused and failed ones included. The `Retry-After`
+  60 new requests per minute, cancelled, refused and failed ones included. The `Retry-After`
   header gives the wait in seconds, and the message says which limit it is. Wait
   that long or, for the pending limit, cancel a request. Nothing is stored and
   the owner is not asked about this request. A duplicate of a pending request

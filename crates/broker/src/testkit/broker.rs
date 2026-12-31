@@ -27,7 +27,7 @@ use crate::operation::Ledger;
 use crate::policy::SecretBackend;
 use crate::proxy::ProxyLimits;
 use crate::relay::{RelayEndpoint, RelayLimits, host_key};
-use crate::requests::{LinkHosts, RequestLimits, Requests};
+use crate::requests::{LinkHosts, RequestLimits, RequestOverrides, Requests};
 use crate::signed::BodyReadTimeout;
 use crate::{AppState, store};
 
@@ -94,7 +94,7 @@ pub struct BaseUrls {
 #[derive(Debug, Clone)]
 struct Limits {
     proxy: ProxyLimits,
-    requests: RequestLimits,
+    requests: RequestOverrides,
     link_hosts: LinkHosts,
     body_read_timeout: BodyReadTimeout,
     commit_signing_per_day: u32,
@@ -113,7 +113,7 @@ impl Default for Limits {
         Self {
             approver_devices: true,
             proxy: ProxyLimits::default(),
-            requests: RequestLimits::default(),
+            requests: RequestOverrides::default(),
             body_read_timeout: BodyReadTimeout::default(),
             commit_signing_per_day: crate::requests::SIGNATURES_PER_DAY,
             proxy_calls_per_day: crate::requests::CALLS_PER_DAY,
@@ -491,7 +491,11 @@ impl TestBroker {
     pub async fn with_request_limits(requests: RequestLimits) -> Self {
         Self::fresh(
             Limits {
-                requests,
+                requests: RequestOverrides {
+                    max_pending: Some(requests.max_pending),
+                    max_new: Some(requests.max_new),
+                    window_secs: Some(requests.window_secs),
+                },
                 ..Limits::default()
             },
             Some(format!("{RELAY_PUBLIC_HOST}:{RELAY_PUBLIC_PORT}")),

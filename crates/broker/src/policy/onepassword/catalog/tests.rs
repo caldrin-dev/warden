@@ -96,6 +96,9 @@ async fn discovery_uses_only_public_cloudflare_bindings_without_reading_the_issu
         serde_json::to_value(client.list_cloudflare().unwrap()).unwrap(),
         json!([{"name":"cloud","account":"11111111111111111111111111111111"}])
     );
+    let name = super::super::TargetName::try_from("cloud".to_owned()).unwrap();
+    let binding = client.cloudflare_binding(&name).unwrap();
+    assert!(binding.zones.contains(&"2".repeat(32)));
     client
         .catalog
         .as_mut()
@@ -103,6 +106,7 @@ async fn discovery_uses_only_public_cloudflare_bindings_without_reading_the_issu
         .0
         .insert("duplicate".into(), entry);
     assert!(client.list_cloudflare().is_err());
+    assert!(client.cloudflare_binding(&name).is_err());
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 

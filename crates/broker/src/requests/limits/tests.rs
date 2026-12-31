@@ -198,7 +198,7 @@ async fn a_database_that_cannot_be_read_refuses_the_request() {
         .unwrap();
     let got = check(
         &mut conn,
-        &RequestLimits::default(),
+        &super::RequestOverrides::default(),
         &agent("bot"),
         Asker::Agent(None),
         "slot",
@@ -206,6 +206,80 @@ async fn a_database_that_cannot_be_read_refuses_the_request() {
     )
     .await;
     assert!(matches!(got, Err(RequestError::Db(_))), "{got:?}");
+}
+
+#[tokio::test]
+async fn partial_override_cannot_conflict_with_an_edited_limit() {
+    let broker = TestBroker::new().await;
+    let state = broker.state();
+    let overrides = super::RequestOverrides {
+        max_pending: Some(8),
+        ..Default::default()
+    };
+    let effective = overrides.check(&state.pool).await.unwrap();
+    assert!(effective.contains("WARDEN_REQUEST_MAX_PENDING_PER_AGENT"));
+    assert!(!effective.contains("WARDEN_REQUEST_MAX_NEW_PER_AGENT"));
+    sqlx::query("UPDATE request_limits SET max_new=6")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        overrides.check(&state.pool).await,
+        Err(RequestError::Corrupt(_))
+    ));
+}
+
+#[tokio::test]
+async fn live_request_limits_keep_the_github_window_independent() {
+    let broker = TestBroker::new().await;
+    broker.add_agent("bot").await;
+    let bot = agent("bot");
+    let state = broker.state();
+    let start = broker.clock.now();
+    for _ in 0..10 {
+        state.requests.reserve_mint(&bot).await.unwrap();
+    }
+    for _ in 0..60 {
+        state.requests.reserve_place(&bot).await.unwrap();
+    }
+    assert!(matches!(
+        state.requests.reserve_place(&bot).await,
+        Err(RequestError::Limited(LimitRefusal::Rate {
+            retry_after_secs: 60,
+            ..
+        }))
+    ));
+    broker.clock.set(start + 60);
+    state.requests.reserve_place(&bot).await.unwrap();
+    assert!(matches!(
+        state.requests.reserve_mint(&bot).await,
+        Err(RequestError::Limited(LimitRefusal::Mints {
+            retry_after_secs: 540,
+            ..
+        }))
+    ));
+    sqlx::query("UPDATE request_limits SET max_pending=1, max_new=1, mint_max_new=11")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    state.requests.reserve_mint(&bot).await.unwrap();
+    assert!(matches!(
+        state.requests.reserve_place(&bot).await,
+        Err(RequestError::Limited(LimitRefusal::Rate { max: 1, .. }))
+    ));
+    sqlx::query("DELETE FROM request_limits")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    broker.clock.set(start + 3601);
+    assert!(matches!(
+        state.requests.reserve_place(&bot).await,
+        Err(RequestError::Db(_))
+    ));
+    assert!(matches!(
+        state.requests.reserve_mint(&bot).await,
+        Err(RequestError::Db(_))
+    ));
 }
 
 #[tokio::test]

@@ -587,10 +587,22 @@ impl Launch {
 pub(in crate::api) async fn execute<const UPLOAD: bool>(
     State(state): State<AppState>,
     caller: Caller,
+    headers: http::HeaderMap,
     body: Body<Execute>,
 ) -> Result<Json<Reply>, Failure> {
     let Json(body) = body.map_err(|_| denied())?;
-    deliver(state, caller, body, UPLOAD, None).await
+    // Launchers through 0.46 reject any additional response headers.
+    let legacy = body.request.path_and_query.starts_with("/r2-s3/")
+        && headers
+            .get(warden_broker_proto::cloudflare::r2::OPT_IN)
+            .is_none_or(|v| v != "1");
+    let mut reply = deliver(state, caller, body, UPLOAD, None).await?;
+    if legacy {
+        reply
+            .headers
+            .retain(|(name, _)| !matches!(name.as_str(), "content-length" | "content-range"));
+    }
+    Ok(reply)
 }
 
 async fn deliver(

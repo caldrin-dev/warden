@@ -6,6 +6,30 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- PostgreSQL now stores separate limits for new requests and automatic GitHub token checks.
+  [Stop the broker and back up the database](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0460)
+  before applying migration 0029 and granting the service role read access. State version 20
+  requires restoring the backup to return to 0.46.0.
+
+### Fixed
+
+- Cloudflare R2 S3 clients under `warden launch` receive object length on HEAD
+  and byte range information on partial GET responses.
+- Cloudflare calls covered by a saved rule or temporary approval now use the
+  rule's daily allowance even when the agent's new request window is full.
+
+### Changed
+
+- The schema owner can [change request limits](https://github.com/caldrin-dev/warden/blob/main/docs/configuration.md#request-limits)
+  without restarting the broker. Each agent can now make 60 new requests
+  per minute by default, up from 10 in ten minutes. Five can wait at once.
+  Automatic GitHub token checks retain their own 10 per ten minutes.
+  Explicit environment settings still take precedence. If you set only the
+  count or only the window, the other field takes its new default. Check the
+  effective values with `warden-server doctor`.
+
 ## [0.46.0] - 2026-12-31
 
 **Schedule a stopped upgrade, and upgrade the broker before the CLIs.** Stop the broker, back up the database, apply the

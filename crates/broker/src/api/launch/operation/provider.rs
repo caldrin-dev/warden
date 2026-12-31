@@ -55,7 +55,14 @@ impl Policy {
             .cloudflare(name)
             .await
             .map_err(|_| unavailable())?;
-        let c = crate::operation::cloudflare::classify(request, &target)
+        Self::bound_cloudflare(request, target.binding)
+    }
+
+    fn bound_cloudflare(
+        request: Request<'_>,
+        binding: crate::policy::cloudflare::Binding,
+    ) -> Result<Self, Failure> {
+        let c = crate::operation::cloudflare::classify(request, &binding)
             .map_err(|e| refused(e.to_owned()))?;
         Ok(Self {
             provider: c.provider,
@@ -63,9 +70,9 @@ impl Policy {
             authority: c.authority,
             output: c.output,
             effects: c.effects,
-            disclosure: crate::operation::cloudflare::DISCLOSURE.to_owned(),
+            disclosure: c.disclosure,
             permission: c.permission,
-            told_for: Some(target.destination),
+            told_for: Some(binding.destination),
         })
     }
 
@@ -117,11 +124,14 @@ impl Policy {
             return Err(refused("warden does not send calls to AWS yet".to_owned()));
         }
         if launch.origin == crate::policy::cloudflare::ORIGIN {
-            let place = state.requests.take_place(&launch.agent).await?;
-            return Ok((
-                Self::cloudflare(state, &launch.target, request).await?,
-                Some(place),
-            ));
+            // Classify using the public, pinned fields. Admission charges the
+            // matching rule or reserves an ordinary place before destination()
+            // reads the issuer. still() rejects a changed binding.
+            let binding = state
+                .backend
+                .cloudflare_binding(&launch.target)
+                .map_err(|_| unavailable())?;
+            return Ok((Self::bound_cloudflare(request, binding)?, None));
         }
         if !tailscale::is_call(request) {
             let policy = Self::of(request, None)?;
@@ -285,10 +295,10 @@ pub(super) async fn destination(
                 .cloudflare(&launch.target)
                 .await
                 .map_err(|_| unavailable())?;
-            if target.account != *account {
+            if target.binding.account != *account {
                 return Err(denied());
             }
-            target.destination
+            target.binding.destination
         }
         Provider::Nomad { .. } => {
             let management = state.backend.nomad_management(&launch.target).await;

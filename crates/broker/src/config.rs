@@ -11,7 +11,7 @@ use url::Url;
 use crate::notify::{ChannelKind, ChannelList, parse_channels};
 use crate::policy::onepassword::parse_host_port;
 use crate::proxy::ProxyLimits;
-use crate::requests::{LinkHosts, RequestLimits};
+use crate::requests::{LinkHosts, RequestOverrides};
 use crate::signed::BodyReadTimeout;
 use crate::store::{DEPLOYMENT, Deployment};
 
@@ -309,12 +309,8 @@ pub struct Config {
     /// `WARDEN_PROXY_MAX_CALLS` (default 16, 1 to 256, at least the
     /// per-agent limit) the calls in flight at once.
     pub proxy: ProxyLimits,
-    /// How many requests each agent may make;
-    /// `WARDEN_REQUEST_MAX_PENDING_PER_AGENT` (default 5, 1 to 256),
-    /// `WARDEN_REQUEST_MAX_NEW_PER_AGENT` (default 10, 1 to 1024, at least the
-    /// pending limit) and `WARDEN_REQUEST_LIMIT_WINDOW_SECS` (default 600, 60
-    /// to 3600).
-    pub requests: RequestLimits,
+    /// Explicit legacy overrides for the database request limits.
+    pub requests: RequestOverrides,
     /// `WARDEN_REQUEST_PENDING_SECS`, default 1800, 60 to 86400: seconds a request waits
     /// for the owner.
     pub request_pending_secs: u32,
@@ -461,36 +457,40 @@ fn bounded_u32(
     })
 }
 
-/// The per-agent request limits from the environment, defaults where unset.
+/// Only explicit fields override the live database policy.
 /// The window is capped so that no setting can block an agent for long.
 fn request_limits(
     get: &impl Fn(&'static str) -> Option<String>,
-) -> Result<RequestLimits, ConfigError> {
-    let defaults = RequestLimits::default();
-    let limits = RequestLimits {
-        max_pending: bounded_u32(
-            get,
+) -> Result<RequestOverrides, ConfigError> {
+    let setting = |var: &'static str, range: std::ops::RangeInclusive<u32>, reason| {
+        get(var)
+            .map(|raw| {
+                raw.trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| range.contains(n))
+                    .ok_or(ConfigError::Invalid { var, reason })
+            })
+            .transpose()
+    };
+    let limits = RequestOverrides {
+        max_pending: setting(
             "WARDEN_REQUEST_MAX_PENDING_PER_AGENT",
             1..=256,
             "must be a whole number from 1 to 256",
-            defaults.max_pending,
         )?,
-        max_new: bounded_u32(
-            get,
+        max_new: setting(
             "WARDEN_REQUEST_MAX_NEW_PER_AGENT",
             1..=1024,
             "must be a whole number from 1 to 1024",
-            defaults.max_new,
         )?,
-        window_secs: bounded_u32(
-            get,
+        window_secs: setting(
             "WARDEN_REQUEST_LIMIT_WINDOW_SECS",
             60..=3600,
             "must be a whole number of seconds from 60 to 3600",
-            defaults.window_secs,
         )?,
     };
-    if limits.max_pending > limits.max_new {
+    if matches!((limits.max_pending, limits.max_new),(Some(pending),Some(new)) if pending > new) {
         return Err(ConfigError::Invalid {
             var: "WARDEN_REQUEST_MAX_PENDING_PER_AGENT",
             reason: "must not exceed WARDEN_REQUEST_MAX_NEW_PER_AGENT",
