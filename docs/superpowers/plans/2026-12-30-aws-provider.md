@@ -326,6 +326,9 @@ aws = { path = "/opt/aws-cli/aws", args = ["--cli-read-timeout", "0"] }
 
 ### Task 1: The tool's environment and arguments
 
+- [ ] The target of an AWS launch (spec, "Which target"; bead `warden-rrq.3.18`). Write `the_profile_names_the_target` (`--profile build` and `AWS_PROFILE=build`, each alone), `the_only_aws_target_needs_no_name`, `several_targets_and_no_name_exits_64_naming_them`, `an_unknown_profile_exits_64_naming_the_targets`, `a_profile_that_differs_from_the_target_flag_exits_64`, and `the_profile_does_not_reach_the_tool` (neither the flag nor the variable). Then implement.
+- [ ] Plain `aws` (spec, "Plain `aws`"). Write `started_under_a_tools_name_it_launches_that_tool` (a link named `aws` to the test binary, `WARDEN_GOAL` set: the launch is that of `warden launch --goal … -- aws …`), `without_a_goal_it_exits_64_naming_the_variable`, `a_name_that_is_no_enrolled_tool_is_refused`, and the tests of `warden setup launch-links <folder>`: one link per enrolled tool, an existing file that is not such a link is left alone and reported. Then implement, and document both in `docs/agent-usage.md` and `docs/aws.md`.
+
 - [ ] Write `the_aws_environment_is_complete_and_nothing_else`: exactly the variables of the spec's "What the session does", `AWS_CONFIG_FILE` naming a file the launcher wrote next to the certificate whose content is pinned in the test, `AWS_SHARED_CREDENTIALS_FILE=/dev/null`, and none of the launcher's own environment.
 - [ ] Write `fixed_arguments_come_first` (`aws --cli-read-timeout 0 ec2 describe-instances`) and `a_tool_as_a_plain_path_still_parses`.
 - [ ] Implement, with the sandbox change that Part 1, Task 2 found necessary and nothing wider. Commit.
