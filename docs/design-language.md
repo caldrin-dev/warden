@@ -178,6 +178,11 @@ WCAG AA contrast in both modes.
   the rule with this approval, and a link leads to that version of the rule. A grant has the same
   chip and link. Below 360 px the fingerprint is
   13 px, so that any five words take two lines.
+  A call to AWS can have several warnings, the worst first. The red ones are lines of one note, a change that is
+  not red has the orange badge, and a read has a plain line and never the Read-only badge. The target
+  starts with the operation, or ends with it when warden does not know it, as the agent then wrote the name. Most of these calls are
+  a `POST /`, so the body is on the page under the call, up to 1,000 characters of it, and the decision always
+  follows everything else (`.unpinned`). Lists shorten a long name as they do a path.
 - **A launcher's call**: a call that a trusted app asks for, with the layout of a launcher operation. Every value
   that the launcher wrote has the bar of a reason (`.reason`) and a heading that ends "(from the launcher)", so that
   they look like one family; warden's own lines have no bar. From the top: the badge, the call (method, path and

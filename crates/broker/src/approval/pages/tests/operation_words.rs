@@ -21,7 +21,7 @@ use crate::requests::{ActiveOperations, OperationState};
 const UNKNOWN: &str = "Unknown to warden: can run code, keep access or replace the broker.";
 
 /// The pages that list calls, each with one that stores `kept`.
-fn lists(kept: &OperationAccess) -> [(&'static str, String); 3] {
+pub(super) fn lists(kept: &OperationAccess) -> [(&'static str, String); 3] {
     let hosts = LinkHosts::default();
     let calls = ActiveOperations {
         readable: vec![active(11, kept.clone(), "why", OperationState::Ready)],
@@ -106,9 +106,12 @@ pub(super) fn assert_all_say_the_same(line: &str, shown: &Shown) {
     let action = &permission.action;
     let words = action.words();
     let (said, job) = action.does(kept.job.as_deref());
-    assert_eq!(job, kept.job.as_deref(), "{line}");
+    assert_eq!(job.as_deref(), kept.job.as_deref(), "{line}");
+    let warnings = action.warnings(&action.place(&kept.provider));
     let (first, rest) = said.split_at(1);
-    let named = job.map_or_else(String::new, |job| format!(" <bdi>{job}</bdi>"));
+    let named = job
+        .as_ref()
+        .map_or_else(String::new, |job| format!(" <bdi>{job}</bdi>"));
     let does = format!("<span>{}{rest}{named}</span>", first.to_uppercase());
     for (name, page) in pages {
         assert_eq!(page.matches(&does).count(), 1, "{line} {name}: {page}");
@@ -123,17 +126,21 @@ pub(super) fn assert_all_say_the_same(line: &str, shown: &Shown) {
     for (name, page) in pages.iter().map(|(name, page)| (*name, page)).chain(rule) {
         assert_eq!(
             page.contains("Read-only"),
-            action.danger().is_none(),
+            warnings.is_empty(),
             "{line} {name}: {page}"
         );
         // History has the same words, and no red as nothing can be decided there.
-        let red = action.danger().is_some() && name != "history";
+        let red = !warnings.is_empty() && name != "history";
         assert_eq!(
             page.contains(r#"class="danger-note""#),
             red,
             "{line} {name}"
         );
-        for said in [action.danger(), action.note()].into_iter().flatten() {
+        for said in warnings
+            .iter()
+            .map(|w| w.text.as_ref())
+            .chain(action.note())
+        {
             assert!(page.contains(said), "{line} {name}: {page}");
         }
     }
@@ -213,10 +220,11 @@ fn a_registration_names_its_job_wherever_it_is_listed() {
         }
         // A request that was stored without the name.
         kept.job = None;
-        let danger = Action::of(&kept).danger().expect("a warning");
+        let action = Action::of(&kept);
+        let danger = action.warnings(&action.place(&kept.provider)).remove(0);
         for (name, page) in lists(&kept) {
             assert!(!page.contains(does), "{line} {name}: {page}");
-            assert!(page.contains(danger), "{line} {name}: {page}");
+            assert!(page.contains(&*danger.text), "{line} {name}: {page}");
         }
     }
 }

@@ -18,18 +18,19 @@ mod curated;
 mod misread;
 mod narrowing;
 mod whole_catalog;
+mod words;
 
 const EC2: &str = "ec2.eu-west-1.amazonaws.com";
 const FORM: &str = "application/x-www-form-urlencoded; charset=utf-8";
 const JSON: &str = "application/x-amz-json-1.1";
 
 /// The target `build` in `eu-west-1`, with `whole_role` if it is not empty.
-fn target_with(whole_role: &str) -> AwsTarget {
+pub(crate) fn target_with(whole_role: &str) -> AwsTarget {
     target_in("eu-west-1", whole_role)
 }
 
 /// The target `build` in `regions`, with `whole_role` if it is not empty.
-fn target_in(regions: &str, whole_role: &str) -> AwsTarget {
+pub(crate) fn target_in(regions: &str, whole_role: &str) -> AwsTarget {
     let issuer = Issuer::parse("issuer", |label| {
         Ok(Zeroizing::new(match label {
             "issuer" => "https://issuer.example.org".to_owned(),
@@ -55,7 +56,7 @@ fn target() -> AwsTarget {
 
 /// A request of a tool, as the launcher passes it on.
 #[derive(Clone)]
-struct Call {
+pub(crate) struct Call {
     method: Method,
     host: String,
     uri: PathAndQuery,
@@ -64,7 +65,7 @@ struct Call {
 }
 
 /// `method` to `uri` at `host`, signed for the service and the region of `scope`.
-fn call(method: &str, host: &str, uri: &str, scope: (&str, &str)) -> Call {
+pub(crate) fn call(method: &str, host: &str, uri: &str, scope: (&str, &str)) -> Call {
     let bare = Call {
         method: method.parse().unwrap(),
         host: host.to_owned(),
@@ -77,14 +78,14 @@ fn call(method: &str, host: &str, uri: &str, scope: (&str, &str)) -> Call {
 }
 
 /// A form with `body` to EC2 in `eu-west-1`.
-fn ec2(body: &str) -> Call {
+pub(crate) fn ec2(body: &str) -> Call {
     call("POST", EC2, "/", ("ec2", "eu-west-1"))
         .with("content-type", FORM)
         .body(body)
 }
 
 /// A JSON call to the service `prefix`, which signs as itself.
-fn json(prefix: &str, x_amz_target: &str) -> Call {
+pub(crate) fn json(prefix: &str, x_amz_target: &str) -> Call {
     let host = format!("{prefix}.eu-west-1.amazonaws.com");
     call("POST", &host, "/", (prefix, "eu-west-1"))
         .with("content-type", JSON)
@@ -92,7 +93,7 @@ fn json(prefix: &str, x_amz_target: &str) -> Call {
         .body("{}")
 }
 
-fn lambda(method: &str, uri: &str) -> Call {
+pub(crate) fn lambda(method: &str, uri: &str) -> Call {
     let host = "lambda.eu-west-1.amazonaws.com";
     call(method, host, uri, ("lambda", "eu-west-1"))
 }
@@ -106,7 +107,7 @@ fn cbor(uri: &str) -> Call {
 }
 
 impl Call {
-    fn with(mut self, name: &'static str, value: &str) -> Self {
+    pub(crate) fn with(mut self, name: &'static str, value: &str) -> Self {
         let value = HeaderValue::from_str(value).unwrap();
         self.headers.push((HeaderName::from_static(name), value));
         self
@@ -117,7 +118,26 @@ impl Call {
         self
     }
 
-    fn body(mut self, body: &str) -> Self {
+    /// Its path without the query, and its line and all else that it sends as the owner is shown
+    /// them.
+    pub(crate) fn shown(&self) -> [String; 3] {
+        let escaped = |bytes: &[u8]| bytes.escape_ascii().to_string();
+        let sent = self
+            .headers
+            .iter()
+            .filter(|(name, _)| !name.as_str().starts_with("x-warden-"));
+        let headers: Vec<_> = sent
+            .map(|(name, value)| format!("{name}: {}\n", escaped(value.as_bytes())))
+            .collect();
+        let headers = headers.concat();
+        [
+            self.uri.path().to_owned(),
+            format!("{} {}", self.method, self.uri),
+            format!("{headers}Body: {}", escaped(&self.body)),
+        ]
+    }
+
+    pub(crate) fn body(mut self, body: &str) -> Self {
         body.as_bytes().clone_into(&mut self.body);
         self
     }
@@ -128,7 +148,7 @@ impl Call {
     }
 
     /// What `read` makes of the request.
-    fn read<T>(&self, read: impl FnOnce(Request<'_>) -> T) -> T {
+    pub(crate) fn read<T>(&self, read: impl FnOnce(Request<'_>) -> T) -> T {
         let headers: Vec<_> = self.headers.iter().map(|(n, v)| (n, v)).collect();
         read(Request {
             transport: Transport::Http,
@@ -140,7 +160,7 @@ impl Call {
         })
     }
 
-    fn at_target(&self, target: &AwsTarget) -> Result<Classification, String> {
+    pub(crate) fn at_target(&self, target: &AwsTarget) -> Result<Classification, String> {
         self.read(|request| classify(request, target))
     }
 
@@ -164,7 +184,7 @@ impl Call {
 /// `service:Operation` of what was found.
 fn operation(found: &Classification) -> String {
     match &found.permission.action {
-        Action::Aws { service, operation } => format!("{service}:{operation}"),
+        Action::Aws(call) => format!("{}:{}", call.service, call.operation),
         other => panic!("{other:?}"),
     }
 }

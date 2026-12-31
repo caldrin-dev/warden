@@ -99,6 +99,10 @@ impl Launch {
     #[cfg(test)]
     pub(super) fn fixture(op: &Operation, agent: AgentName, goal: Goal, device: bool) -> Self {
         let scope = op.scope();
+        let origin = match scope.provider {
+            Some(Provider::Aws { .. }) => warden_broker_proto::aws::ORIGIN,
+            _ => "https://cluster.example:4646",
+        };
         Self {
             agent,
             fingerprint: if device {
@@ -112,7 +116,7 @@ impl Launch {
             repository: scope.repository.clone(),
             target: scope.on_target().unwrap().0.clone(),
             goal,
-            origin: "https://cluster.example:4646".to_owned(),
+            origin: origin.to_owned(),
             revision: 0,
             protocol: 2,
             has_credential: false,

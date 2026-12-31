@@ -73,6 +73,16 @@ STATES = [
     ("automatic-call-ssh-left", "details", [DETAILS], True),
     ("automatic-call-push-left", "details", [DETAILS], True),
     ("automatic-call-commit-left", "details", [DETAILS], True),
+    ("approve-aws-read", "whole", [], True),
+    ("approve-aws-delete", "whole", [], True),
+    ("approve-aws-secret-and-code", "whole", [], True),
+    ("approve-aws-unknown", "whole", [], True),
+    ("approve-aws-whole-role", "whole", [], True),
+    ("pending-aws", "whole", [], True),
+    ("grants-aws", "whole", [], True),
+    ("history-aws", "whole", [], True),
+    ("operation-rule-aws-change", "whole", [], True),
+    ("operation-rule-aws-unknown", "whole", [], True),
 ]
 # The pages that are taken in large text too, as <name>+large and, all of the page, as <name>+large-whole.
 IN_LARGE = re.compile(r"(approve|pending|grants|history|automatic)-(app-)?call-.*(left|pass)")

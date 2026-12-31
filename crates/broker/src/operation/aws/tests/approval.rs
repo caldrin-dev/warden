@@ -1,8 +1,9 @@
-//! What an approval is bound to, what the owner reads of a call, and what is never sent.
+//! What an approval is bound to, and what is never sent.
 
 use super::super::danger::{Group, Warning};
-use super::super::{Approved, SCOPE_REGION, Whole, classify};
-use super::{Call, EC2, ec2, target, target_in, target_with};
+use super::super::{Approved, Limit, SCOPE_REGION, Whole, classify};
+use super::{Call, EC2, ec2, target, target_in};
+use crate::operation::aws;
 use crate::operation::permission::{Action, Permission};
 use warden_broker_proto::operation::{Provider, Transport};
 
@@ -14,12 +15,14 @@ fn provider(account: &str, role: &str, region: &str) -> Provider {
     }
 }
 
-fn permission(operation: &str) -> Permission {
+/// To call `operation` with a credential for the action of the same name.
+fn permission(service: &str, iam: &str, operation: &str) -> Permission {
     Permission {
-        action: Action::Aws {
-            service: "ec2".to_owned(),
+        action: Action::Aws(aws::Call {
+            service: service.to_owned(),
             operation: operation.to_owned(),
-        },
+            limit: Limit::Actions(vec![format!("{iam}:{operation}")]),
+        }),
         resource: None,
     }
 }
@@ -30,8 +33,8 @@ fn each_fact_of_a_call_changes_what_its_approval_is_bound_to() {
     let account = provider("210987654321", "warden-build", "eu-west-1");
     let role = provider("123456789012", "warden-other", "eu-west-1");
     let region = provider("123456789012", "warden-build", "eu-north-1");
-    let describe = permission("DescribeInstances");
-    let run = permission("RunInstances");
+    let describe = permission("ec2", "ec2", "DescribeInstances");
+    let run = permission("ec2", "ec2", "RunInstances");
     let (read, change) = (
         [Warning::from(Group::Read)],
         [Warning::from(Group::Change { deletes: false })],
@@ -78,17 +81,11 @@ fn an_approval_is_bound_to_the_facts_of_the_call_and_of_the_target() {
         provider: &provider("123456789012", "warden-build", "eu-west-1"),
         role: "arn:aws:iam::123456789012:role/warden-build",
         signed_for: "ses",
-        permission: &Permission {
-            action: Action::Aws {
-                service: "email".to_owned(),
-                operation: "ListContactLists".to_owned(),
-            },
-            resource: None,
-        },
+        permission: &permission("email", "ses", "ListContactLists"),
         whole: None,
         actions: &["ses:ListContactLists"],
-        effects: "The credential of this call allows only ses:ListContactLists, on anything the \
-                  role warden-build can reach.",
+        effects: "The credential for this call allows only: ses:ListContactLists. It allows this \
+                  on anything that the role warden-build can reach.",
         danger: &[Warning::from(Group::Read)],
         version: None,
     };
@@ -105,52 +102,6 @@ fn an_approval_is_bound_to_the_region_of_the_call() {
     let authority = |call: &Call| call.at_target(&regions).ok().unwrap().authority;
     assert_eq!(authority(&here), here.found().authority);
     assert_ne!(authority(&here), authority(&there));
-}
-
-#[test]
-fn what_limits_the_credential_is_said() {
-    let narrowed = ec2("Action=DescribeInstances").found();
-    assert_eq!(
-        narrowed.effects,
-        "The credential of this call allows only ec2:DescribeInstances, on anything the role \
-         warden-build can reach."
-    );
-    let sts = super::call(
-        "POST",
-        "sts.eu-west-1.amazonaws.com",
-        "/",
-        ("sts", "eu-west-1"),
-    )
-    .with("content-type", super::FORM)
-    .body("Action=AssumeRoleWithSAML");
-    let listed = target_with("ec2:DescribeInstances");
-    for (found, why) in [
-        (
-            ec2("Action=MakeCoffee").found(),
-            "warden does not know this operation",
-        ),
-        (
-            sts.found(),
-            "AWS does not say which actions this operation needs",
-        ),
-        (
-            ec2("Action=DescribeInstances")
-                .at_target(&listed)
-                .ok()
-                .unwrap(),
-            "the target lists this operation in whole_role",
-        ),
-    ] {
-        assert_eq!(
-            found.effects,
-            format!("AWS limits this call only by the role warden-build: {why}.")
-        );
-    }
-    // No operation of the catalog has so many actions today.
-    assert_eq!(
-        Whole::TooLarge.reason(),
-        "the actions of this operation do not fit in a session policy"
-    );
 }
 
 #[test]
@@ -184,27 +135,4 @@ fn a_header_that_names_another_method_is_refused() {
             format!("warden does not send the header {name} to AWS")
         );
     }
-}
-
-#[test]
-fn the_words_of_a_call_name_the_api_and_the_operation() {
-    let action = permission("RunInstances").action;
-    let words = action.words();
-    assert_eq!(words.call, "call the AWS API");
-    assert_eq!(words.job, None);
-    assert_eq!(words.rule, ("call the AWS API", ""));
-    assert_eq!(
-        action.more(None).unwrap(),
-        "The AWS operation is ec2:RunInstances."
-    );
-    assert_eq!(
-        action.danger().unwrap(),
-        "It can do whatever this AWS operation does to anything that the role can reach. The \
-         client receives the response, including any secrets."
-    );
-    assert_eq!(action.note(), None);
-    assert!(!action.quotes_body());
-    assert_eq!(action.unclassified(), None);
-    let unknown = permission("PUT /bucket/?acl").action;
-    assert_eq!(unknown.unclassified(), Some(("PUT", "/bucket/?acl")));
 }

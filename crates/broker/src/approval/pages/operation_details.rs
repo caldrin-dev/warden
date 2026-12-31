@@ -1,53 +1,74 @@
 //! A call through `warden launch`: what is stored of it, on every page that lists requests,
-//! and all of it on its approval page. What the call can do is said by its [`Action`] alone.
+//! and all of it on its approval page. What the call can do is said by its [`Action`] and its
+//! [`Place`] alone.
+
+use std::borrow::Cow;
 
 use maud::{Html, html};
 use warden_broker_proto::operation::{OperationAccess, Provider, Transport};
 
 pub(super) use super::words::extent;
 use super::words::{DEVICE_WIDE, LOG_DANGER, LOG_EXTENT, REGISTRATION, unchecked};
-use super::{icon, read_only_badge, warning_icon};
+use super::{icon, modify_badge, read_only_badge, warning_icon};
 use crate::api::launch::Review;
-use crate::operation::permission::{Action, Reach};
+use crate::operation::permission::{Action, Place, Reach, Severity};
 
-/// The worst that `action` can do, in red, or that it only reads. `logs` is whether a
-/// deployment gives the agent a log too.
-fn warning(action: &Action, logs: bool) -> Html {
+/// What `action` can do in `place`, the worst first and in red, or that it only reads. `logs` is
+/// whether a deployment gives the agent a log too.
+fn warning(action: &Action, place: &Place, logs: bool) -> Html {
+    let warnings = action.warnings(place);
+    let of = |severity| warnings.iter().filter(move |w| w.severity == severity);
     html! {
-        @if let Some(danger) = action.danger() {
+        @if of(Severity::Danger).next().is_some() {
             p.danger-note {
-                strong {
-                    (icon(14, "2.4", &warning_icon()))
-                    span { (danger) @if logs { " " (LOG_DANGER) } }
+                @for danger in of(Severity::Danger) {
+                    strong {
+                        (icon(14, "2.4", &warning_icon()))
+                        span { (danger.text) @if logs { " " (LOG_DANGER) } }
+                    }
                 }
             }
-        } @else {
+        }
+        @for change in of(Severity::Change) { (modify_badge(&change.text)) }
+        @for note in of(Severity::Note) { p.reads { (note.text) } }
+        @if warnings.is_empty() {
             (read_only_badge())
             @if let Some(note) = action.note() { p.detail { (note) } }
         }
     }
 }
 
-/// [`warning`], and what else there is to know of any call of `action`, or of a rule for it on
-/// `resource`.
-pub(super) fn whole_warning(action: &Action, resource: Option<&str>, logs: bool) -> Html {
+/// [`warning`], and what else there is to know of any call of `action` in `place`, or of a rule for
+/// it on `resource`.
+pub(super) fn whole_warning(
+    action: &Action,
+    place: &Place,
+    resource: Option<&str>,
+    logs: bool,
+) -> Html {
     html! {
-        (warning(action, logs))
-        @if let Some(more) = action.more(resource) { p.detail { (more) } }
+        (warning(action, place, logs))
+        @if let Some(more) = action.more(place, resource) { p.detail { (more) } }
     }
 }
 
 /// [`whole_warning`] of a stored call.
 pub(super) fn stored_warning(call: &OperationAccess) -> Html {
-    whole_warning(&Action::of(call), None, call.logs)
+    let action = Action::of(call);
+    whole_warning(&action, &action.place(&call.provider), None, call.logs)
 }
 
 /// [`warning`] of a stored call in plain text, for History, where nothing can be decided.
 pub(super) fn past_warning(call: &OperationAccess) -> Html {
     let action = Action::of(call);
+    let warnings = action.warnings(&action.place(&call.provider));
     html! {
         span.detail {
-            (action.danger().unwrap_or("Read-only"))
+            @for (index, warning) in warnings.iter().enumerate() {
+                @if index > 0 { " " }
+                (warning.text)
+            }
+            @if warnings.is_empty() { "Read-only" }
             @if let Some(note) = action.note() { ". " (note) }
             @if call.logs { " " (LOG_DANGER) }
         }
@@ -56,13 +77,27 @@ pub(super) fn past_warning(call: &OperationAccess) -> Html {
 
 /// What one call of `action` does, to `job` if its body names one, as a line of its own.
 fn does(action: &Action, job: Option<&str>) -> Html {
-    let (said, job) = action.does(job);
+    let (said, name) = action.does(job);
+    does_to(said, name.as_deref(), false)
+}
+
+/// The line of [`does`], for a call that `said` tells of `name`, whose end is missing if
+/// `shortened`.
+fn does_to(said: &str, name: Option<&str>, shortened: bool) -> Html {
     let (first, rest) = said.split_at(1);
     html! {
         span {
             (first.to_ascii_uppercase()) (rest)
-            @if let Some(job) = job { " " bdi { (job) } }
+            @if let Some(name) = name { " " bdi { (name) } @if shortened { "…" } }
         }
+    }
+}
+
+/// The start of the name of the operation of `action`, if a list has no room for all of it.
+fn shortened_name(action: &Action) -> Option<String> {
+    match action {
+        Action::Aws(call) => call.shortened_name(),
+        Action::Nomad(_) | Action::Tailscale(_) | Action::Cloudflare { .. } => None,
     }
 }
 
@@ -122,7 +157,6 @@ fn asked(name: &str) -> usize {
 fn names(access: &OperationAccess, review: &Review) -> usize {
     let (place, within) = match &access.provider {
         Provider::Nomad { namespace, region } => (namespace.as_str(), region.as_str()),
-        // The account has 12 characters, which are few beside the longest role.
         Provider::Aws { role, region, .. } => (role.as_str(), region.as_str()),
         Provider::Tailscale { tailnet } => (tailnet.as_str(), ""),
         Provider::Cloudflare { account } => (account.as_str(), ""),
@@ -135,19 +169,28 @@ fn names(access: &OperationAccess, review: &Review) -> usize {
 }
 
 /// Whether the names are so long that a pinned decision panel could cover them, or the line
-/// below them. The panel then follows the rest of the page instead.
+/// below them. The panel then follows the rest of the page instead. So it does for AWS, where a
+/// call can have several warnings, a long name and a body to read.
 pub(super) fn unpins(access: &OperationAccess, review: &Review) -> bool {
-    names(access, review) > SEEN_NAMES
+    is_of_aws(review) || names(access, review) > SEEN_NAMES
+}
+
+/// Whether the line of the call can say little of it: most calls to AWS are a `POST /`, whose
+/// operation and body tell what they do. The page then shows both.
+const fn is_of_aws(review: &Review) -> bool {
+    matches!(review.permission.action, Action::Aws(_))
 }
 
 /// What approving allows, with the `reason` for it. The agent writes the call and the reason,
 /// and a long one pushes what follows off a phone's screen: warden's own words come first.
 pub(super) fn request(access: &OperationAccess, review: &Review, reason: &Html) -> Html {
     let logs = review.deployment_log().is_some();
+    let action = &review.permission.action;
     html! {
-        (warning(&review.permission.action, logs))
+        (warning(action, &action.place(&access.provider), logs))
         (target(access, review))
         (call(review))
+        (body(review))
         (reason)
         (consequences(access, review))
         p.receipt-row { "Approves" strong { (extent(access)) } }
@@ -160,6 +203,7 @@ pub(super) fn sent(access: &OperationAccess, review: &Review) -> Html {
     html! {
         (target(access, review))
         (call(review))
+        (body(review))
         (consequences(access, review))
     }
 }
@@ -178,13 +222,23 @@ fn target(access: &OperationAccess, review: &Review) -> Html {
     } else {
         0
     };
-    let length = review.line.chars().count() + registration + quoted;
+    let action = &review.permission.action;
+    // The agent wrote the name of an operation that warden does not know, and it can be long.
+    let (known, unknown) = match action {
+        Action::Aws(call) if call.is_known() => (true, 0),
+        Action::Aws(call) => (false, call.name().len()),
+        Action::Nomad(_) | Action::Tailscale(_) | Action::Cloudflare { .. } => (false, 0),
+    };
+    let body = escaped_body(review).map_or(0, str::len);
+    let length = review.line.chars().count() + registration + quoted + unknown + body;
     html! {
         div.field.target {
+            @if known { (does(action, None)) }
             span {
                 (place(&access.provider, reach))
                 @if let Some(job) = &review.job { " · job " bdi { (job) } }
             }
+            @if unknown > 0 { (does(action, None)) }
             @if let Some(said) = unchecked(reach) { span.detail { (said) } }
             @if names(access, review) + length > SEEN_WHOLE {
                 strong {
@@ -226,19 +280,30 @@ pub(super) fn access(call: &OperationAccess) -> Html {
         bdi.said { (kind) (call.method) " " (shortened.unwrap_or(&call.path)) }
         @if shortened.is_some() { "…" }
     };
+    let short_name = shortened_name(&action);
+    let (said, name) = action.does(call.job.as_deref());
+    let name = short_name.as_deref().map(Cow::Borrowed).or(name);
     html! {
-        (does(&action, call.job.as_deref()))
+        (does_to(said, name.as_deref(), short_name.is_some()))
         (lines(&line, call.deployment))
         @if shortened.is_some() {
             span.detail { "This path is shortened. The details have all of it." }
+        } @else if short_name.is_some() {
+            span.detail { "This name is shortened. The details have all of it." }
         }
         (scope(call, action.reach()))
     }
 }
 
-/// The whole path, for the details of a list whose [`access`] shows the start of it.
+/// The whole path and the whole name of the operation, for the details of a list whose [`access`]
+/// shows the start of it.
 pub(super) fn whole_path(call: &OperationAccess) -> Html {
+    let action = Action::of(call);
     html! {
+        @if shortened_name(&action).is_some() {
+            @let (_, name) = action.does(None);
+            div { "Whole operation " code { bdi.said { (name.unwrap_or_default()) } } }
+        }
         @if call.shortened_path().is_some() {
             div { "Whole path " code { bdi.said { (call.path) } } }
         }
@@ -253,11 +318,44 @@ fn call(review: &Review) -> Html {
     }
 }
 
+/// Longest part of a body that the page of a call to AWS shows before its details, in bytes.
+const SEEN_BODY: usize = 1000;
+
+/// The body of a call to AWS as the details have it, escaped or in Base64. `None` if it has none.
+fn escaped_body(review: &Review) -> Option<&str> {
+    // Each header is on a line of its own, with a name in lower case, and the body is on the last.
+    let last = review
+        .details
+        .lines()
+        .filter(|_| is_of_aws(review))
+        .last()?;
+    let (_, body) = last.strip_prefix("Body")?.split_once(": ")?;
+    Some(body).filter(|body| !body.is_empty())
+}
+
+/// What a call to AWS says beside its line: its body, or the start of a long one.
+fn body(review: &Review) -> Html {
+    html! {
+        @if let Some(body) = escaped_body(review) {
+            @let start = body.get(..SEEN_BODY).filter(|start| start.len() < body.len());
+            div.field.tight {
+                span { "Its body, escaped" }
+                code.request-bytes { bdi { (start.unwrap_or(body)) } @if start.is_some() { "…" } }
+                @if start.is_some() {
+                    span.detail { "This body is shortened. Technical details have all of it." }
+                }
+            }
+        }
+    }
+}
+
 /// What the call does and what the agent gets back.
 fn consequences(access: &OperationAccess, review: &Review) -> Html {
     html! {
         div.field.tight {
-            (does(&review.permission.action, review.job.as_deref()))
+            @if !is_of_aws(review) {
+                (does(&review.permission.action, review.job.as_deref()))
+            }
             @if !review.effects.is_empty() { span { bdi { (review.effects) } } }
             span.detail { "Repo " bdi { (access.repository) } }
         }

@@ -2,16 +2,17 @@
 //! automatic approval rule covers one of these in one [`Place`], never one call. A provider's
 //! adapter names it from the call.
 //!
-//! What the owner is told that a call or a rule can do comes from the action alone, so that
-//! no two pages differ. It is stored with the request, because its query is not.
+//! What the owner is told that a call or a rule can do comes from the action and its place alone,
+//! so that no two pages differ. Both are stored with the request, because its query is not.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::operation::{OperationAccess, Provider};
 use warden_broker_proto::permissions::OperationPermission;
 
-use super::{nomad, tailscale};
+use super::{aws, nomad, tailscale};
 
 /// An action and the one thing that the call names for it, such as a job. `None` for an
 /// action on whatever there is, whose [`Reach`] says where.
@@ -28,13 +29,7 @@ pub struct Permission {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
-    Aws {
-        /// The start of the hosts of the service, such as `ec2` or `api.ecr`.
-        service: String,
-        /// Its name on the wire, or the method and the exact path of a call that has none and
-        /// that warden does not know.
-        operation: String,
-    },
+    Aws(aws::Call),
     Cloudflare {
         method: String,
         path: String,
@@ -43,6 +38,31 @@ pub enum Action {
     },
     Nomad(nomad::Action),
     Tailscale(tailscale::Action),
+}
+
+/// How the owner is told of a [`Warning`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// In red.
+    Danger,
+    /// As a change, with the badge for that.
+    Change,
+    /// As a plain line, and never as harmless.
+    Note,
+}
+
+/// One thing that a call or any number of them can do, which the owner is told first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warning {
+    pub severity: Severity,
+    pub text: Cow<'static, str>,
+}
+
+impl Warning {
+    pub(super) fn new(severity: Severity, text: impl Into<Cow<'static, str>>) -> Self {
+        let text = text.into();
+        Self { severity, text }
+    }
 }
 
 /// What an action does, as a verb without a subject.
@@ -72,6 +92,8 @@ pub enum Reach {
     ByIdInAnyRegion,
     /// What it acts on belongs to no namespace.
     Cluster,
+    /// On whatever the role of the target can reach, in the region that the call is signed for.
+    Role,
     /// In the tailnet of the target. The token of a call works in no other.
     Tailnet,
     /// In whichever tailnet the credential in the call is for, which can be another than that of
@@ -83,9 +105,15 @@ pub enum Reach {
 
 /// Where a rule applies: only what limits its calls, or `None`. What a call names without
 /// being held to it is left out, so that the rule does not look narrower than it is.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Place {
+    /// The AWS account of the role that the calls are made with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The name of that role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,6 +121,13 @@ pub struct Place {
     /// That of the target, which the token of a call is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailnet: Option<String>,
+}
+
+impl Place {
+    /// The name of the role that limits the calls. Only a damaged place of calls to AWS has none.
+    fn role_name(&self) -> &str {
+        self.role.as_deref().unwrap_or("of the target")
+    }
 }
 
 impl Action {
@@ -103,10 +138,7 @@ impl Action {
         Self::deserialize(&call.action).unwrap_or_else(|_| {
             let (method, path) = (call.method.clone(), call.path.clone());
             match call.provider {
-                Provider::Aws { .. } => Self::Aws {
-                    service: "unknown".into(),
-                    operation: format!("{method} {path}"),
-                },
+                Provider::Aws { .. } => Self::Aws(aws::Call::unreadable(&method, &path)),
                 Provider::Nomad { .. } => Self::Nomad(nomad::Action::Unclassified { method, path }),
                 Provider::Cloudflare { ref account } => Self::Cloudflare {
                     method,
@@ -133,25 +165,23 @@ impl Action {
     pub fn place(&self, provider: &Provider) -> Place {
         let (namespace, region) = match provider {
             Provider::Nomad { namespace, region } => (namespace, region),
-            Provider::Aws { region, .. } => {
+            Provider::Aws {
+                account,
+                role,
+                region,
+            } => {
                 return Place {
-                    namespace: None,
+                    account: Some(account.clone()),
+                    role: Some(role.clone()),
                     region: Some(region.clone()),
-                    tailnet: None,
+                    ..Place::default()
                 };
             }
-            Provider::Cloudflare { .. } => {
-                return Place {
-                    namespace: None,
-                    region: None,
-                    tailnet: None,
-                };
-            }
+            Provider::Cloudflare { .. } => return Place::default(),
             Provider::Tailscale { tailnet } => {
                 return Place {
-                    namespace: None,
-                    region: None,
                     tailnet: Some(tailnet.clone()),
+                    ..Place::default()
                 };
             }
         };
@@ -165,7 +195,7 @@ impl Action {
         Place {
             namespace: namespaced.then(|| namespace.clone()),
             region: regional.then(|| region.clone()),
-            tailnet: None,
+            ..Place::default()
         }
     }
 
@@ -173,10 +203,10 @@ impl Action {
     pub const fn words(&self) -> Words {
         match self {
             Self::Nomad(action) => action.words(),
-            Self::Aws { .. } => Words {
-                call: "call the AWS API",
+            Self::Aws(_) => Words {
+                call: "call",
                 job: None,
-                rule: ("call the AWS API", ""),
+                rule: ("make any", "call"),
             },
             Self::Cloudflare { .. } => Words {
                 call: "call the Cloudflare API",
@@ -188,42 +218,47 @@ impl Action {
     }
 
     /// What one call does, and the name that ends these words if the call registers or plans
-    /// `job`. The name is the agent's text.
+    /// `job`, or is of an operation of AWS. The name can be the agent's text.
     #[must_use]
-    pub fn does<'a>(&self, job: Option<&'a str>) -> (&'static str, Option<&'a str>) {
+    pub fn does<'a>(&self, job: Option<&'a str>) -> (&'static str, Option<Cow<'a, str>>) {
         let words = self.words();
+        if let Self::Aws(call) = self {
+            return (words.call, Some(call.name().into()));
+        }
         match (words.job, job) {
-            (Some(said), Some(job)) => (said, Some(job)),
+            (Some(said), Some(job)) => (said, Some(job.into())),
             _ => (words.call, None),
         }
     }
 
-    /// The method and path of an action that warden does not know.
+    /// The method and path of an action that warden does not know. Every operation of AWS has its
+    /// [`name`](aws::Call::name) instead.
     #[must_use]
     pub fn unclassified(&self) -> Option<(&str, &str)> {
         match self {
             Self::Nomad(action) => action.unclassified(),
-            Self::Aws { operation, .. } => operation.split_once(' '),
+            Self::Aws(_) => None,
             Self::Cloudflare { method, path, .. } => Some((method, path)),
             Self::Tailscale(action) => action.unclassified(),
         }
     }
 
-    /// The worst that one call or any number of them can do, which the owner is warned of in
-    /// red. `None` for an action that only reads and returns no stored secret. Its answer can
-    /// still have links that work for whoever has them, as [`Self::note`] then says.
+    /// What one call in `place` or any number of them can do, the worst first. Empty for an action
+    /// that only reads and returns no stored secret. Its answer can still have links that work for
+    /// whoever has them, as [`Self::note`] then says. Never empty for AWS, as an answer there can
+    /// have a secret that nothing marks.
     #[must_use]
-    pub const fn danger(&self) -> Option<&'static str> {
-        match self {
+    pub fn warnings(&self, place: &Place) -> Vec<Warning> {
+        let danger = match self {
+            Self::Aws(call) => return call.warnings(place.role_name()),
             Self::Nomad(action) => action.danger(),
-            Self::Aws { .. } => Some(
-                "It can do whatever this AWS operation does to anything that the role can reach. The client receives the response, including any secrets.",
-            ),
             Self::Cloudflare { .. } => Some(
                 "The client receives the response, including any secrets. A rule permits every accepted query, header and body for this method, path and permission. Token changes can grant lasting access. Worker uploads can publish code.",
             ),
             Self::Tailscale(action) => action.danger(),
-        }
+        };
+        let danger = danger.map(|text| Warning::new(Severity::Danger, text));
+        danger.into_iter().collect()
     }
 
     /// What an action that only reads tells of others, if the owner should think of that. It is
@@ -231,21 +266,20 @@ impl Action {
     #[must_use]
     pub const fn note(&self) -> Option<&'static str> {
         match self {
-            Self::Aws { .. } | Self::Nomad(_) | Self::Cloudflare { .. } => None,
+            Self::Aws(_) | Self::Nomad(_) | Self::Cloudflare { .. } => None,
             Self::Tailscale(action) => action.note(),
         }
     }
 
-    /// What else there is to know of any call of this action, or of a rule for it on `resource`:
-    /// what its token has beyond what the action takes, that the provider may refuse it, or what
-    /// a new credential can do. The page of one call says it of that call.
+    /// What else there is to know of any call of this action in `place`, or of a rule for it on
+    /// `resource`: what its credential allows, what its token has beyond what the action takes, that
+    /// the provider may refuse it, or what a new credential can do. The page of one call says it of
+    /// that call.
     #[must_use]
-    pub fn more(&self, resource: Option<&str>) -> Option<String> {
+    pub fn more(&self, place: &Place, resource: Option<&str>) -> Option<String> {
         match self {
             Self::Nomad(_) => None,
-            Self::Aws { service, operation } => {
-                Some(format!("The AWS operation is {service}:{operation}."))
-            }
+            Self::Aws(call) => call.allows(place.role_name()),
             Self::Tailscale(action) => action.more(resource),
             Self::Cloudflare { account, group, .. } => Some(format!(
                 "Cloudflare account {account} with permission {group}."
@@ -258,7 +292,7 @@ impl Action {
     #[must_use]
     pub const fn quotes_body(&self) -> bool {
         match self {
-            Self::Aws { .. } | Self::Nomad(_) | Self::Cloudflare { .. } => false,
+            Self::Aws(_) | Self::Nomad(_) | Self::Cloudflare { .. } => false,
             Self::Tailscale(action) => action.quotes_body(),
         }
     }
@@ -269,7 +303,8 @@ impl Action {
             Self::Nomad(action) => action.reach(),
             Self::Tailscale(tailscale::Action::LogIn) => Reach::OfCredential,
             Self::Tailscale(_) => Reach::Tailnet,
-            Self::Aws { .. } | Self::Cloudflare { .. } => Reach::Cluster,
+            Self::Aws(_) => Reach::Role,
+            Self::Cloudflare { .. } => Reach::Cluster,
         }
     }
 }
@@ -299,7 +334,7 @@ impl Permission {
         })?;
         let (resource, provider) = (wanted.resource.as_deref(), &wanted.provider);
         match &action {
-            Action::Aws { .. } => return Err(NOT_FOR_AWS),
+            Action::Aws(_) => return Err(NOT_FOR_AWS),
             Action::Nomad(known) => known.check(resource, provider)?,
             Action::Tailscale(known) => known.check(resource, provider)?,
             Action::Cloudflare {
@@ -368,7 +403,25 @@ pub fn summary_ahead(wanted: &OperationPermission) -> String {
 /// short, so what the call does comes before the names that the agent chose.
 #[must_use]
 pub fn summary(call: &OperationAccess) -> String {
-    let (does, job) = Action::of(call).does(call.job.as_deref());
+    let action = Action::of(call);
+    if let (
+        Action::Aws(operation),
+        Provider::Aws {
+            account,
+            role,
+            region,
+        },
+    ) = (&action, &call.provider)
+    {
+        let shortened = operation.shortened_name().map(|start| format!("{start}…"));
+        return format!(
+            "{} to call {} as role {role} of account {account} in {region}: {}",
+            call.kind(),
+            shortened.unwrap_or_else(|| operation.name()),
+            call.line()
+        );
+    }
+    let (does, job) = action.does(call.job.as_deref());
     let job = job.map_or_else(String::new, |job| format!(" {job}"));
     format!("{} to {does}{job}: {}", call.kind(), call.line())
 }

@@ -10,7 +10,7 @@ use warden_broker_proto::{AgentName, Id, TargetName};
 
 use super::{PreparedRules, Rule, RuleScope, RuleTarget, enrolled_key, extras_slot, refused};
 use crate::approver::proof::Approver;
-use crate::operation::permission::{Permission, Place};
+use crate::operation::permission::{Action, Permission, Place};
 use crate::policy::PolicyError;
 use crate::requests::{DailyUse, LimitRefusal, RequestError, Requests, sha256_hex};
 
@@ -318,7 +318,8 @@ impl Requests {
             )
         } else if matches!(
             permission.action,
-            crate::operation::permission::Action::Cloudflare { .. }
+            // No launcher can be enrolled for AWS yet.
+            Action::Cloudflare { .. } | Action::Aws(_)
         ) {
             return Ok(None);
         } else if let Some(tailnet) = tailnet {
@@ -388,6 +389,9 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::operation::aws::tests::{Call, call, ec2, lambda, target_in, target_with};
+    use crate::operation::aws::{Limit, Whole};
+    use crate::policy::AwsTarget;
 
     fn slot(change: Option<(&str, Value)>) -> String {
         let mut scope = json!({
@@ -430,5 +434,104 @@ mod tests {
         ] {
             assert_eq!(slot(Some((field, value))), slot(None), "{field}");
         }
+    }
+
+    /// What a rule made from `call` to `target` covers, with the destination of that target.
+    fn of_aws(call: &Call, target: &AwsTarget) -> OperationScope {
+        let found = call.at_target(target).unwrap_or_else(|e| panic!("{e}"));
+        OperationScope {
+            target: target.name.clone(),
+            project: "1".repeat(32).parse().unwrap(),
+            repository: "example/service".parse().unwrap(),
+            place: found.permission.action.place(&found.provider),
+            permission: found.permission,
+            logs: false,
+            destination: "0".repeat(64).parse().unwrap(),
+            origin: warden_broker_proto::aws::ORIGIN.to_owned(),
+            policy_revision: 1,
+        }
+    }
+
+    /// The `Version` of a query call, its other fields and its headers do not matter, and all else
+    /// that tells what the call is does.
+    #[test]
+    fn a_rule_for_aws_covers_one_operation_in_one_place_as_one_role() {
+        let target = target_in("eu-west-1 eu-central-1", "");
+        let describe = |region: &str, operation: &str| {
+            let host = format!("ec2.{region}.amazonaws.com");
+            call("POST", &host, "/", ("ec2", region))
+                .with("content-type", "application/x-www-form-urlencoded")
+                .body(&format!("Action={operation}&Version=2016-11-15"))
+        };
+        let saved = of_aws(&describe("eu-west-1", "DescribeInstances"), &target);
+        let slot = saved.slot().unwrap();
+        let same = of_aws(&ec2("Action=DescribeInstances&MaxResults=5"), &target);
+        assert_eq!(same.slot().unwrap(), slot);
+        assert!(saved.covers(same));
+
+        let mut other_role = saved.clone();
+        other_role.place.role = Some("warden-other".to_owned());
+        let mut other_account = saved.clone();
+        other_account.place.account = Some("210987654321".to_owned());
+        for other in [
+            of_aws(&describe("eu-central-1", "DescribeInstances"), &target),
+            of_aws(&describe("eu-west-1", "DescribeImages"), &target),
+            other_role,
+            other_account,
+        ] {
+            assert_ne!(other.slot().unwrap(), slot, "{other:?}");
+            assert!(!saved.covers(other));
+        }
+    }
+
+    /// So a new catalog, or a change of `whole_role`, puts the question to the owner again.
+    #[test]
+    fn a_rule_for_aws_covers_no_call_with_another_credential() {
+        let call = ec2("Action=DescribeInstances");
+        let saved = of_aws(&call, &target_with(""));
+        let whole = of_aws(&call, &target_with("ec2:DescribeInstances"));
+        let mut more = saved.clone();
+        let mut unknown = whole.clone();
+        let limit = |scope: &mut OperationScope, limit| match &mut scope.permission.action {
+            Action::Aws(call) => call.limit = limit,
+            other => panic!("{other:?}"),
+        };
+        let actions = ["ec2:DescribeInstances", "ec2:DescribeTags"];
+        limit(
+            &mut more,
+            Limit::Actions(actions.map(str::to_owned).to_vec()),
+        );
+        limit(&mut unknown, Limit::WholeRole(Whole::Unknown));
+        let all = [saved, whole, more, unknown];
+        for (index, rule) in all.iter().enumerate() {
+            for (other, wanted) in all.iter().enumerate() {
+                let is_same = index == other;
+                assert_eq!(rule.slot().unwrap() == wanted.slot().unwrap(), is_same);
+                assert_eq!(rule.covers(wanted.clone()), is_same);
+            }
+        }
+    }
+
+    #[test]
+    fn a_rule_for_an_unknown_operation_of_aws_covers_only_its_exact_name() {
+        let target = target_with("");
+        let saved = of_aws(&lambda("PUT", "/2015-03-31/unlisted?acl=a&b"), &target);
+        let slot = saved.slot().unwrap();
+        // The values of the query and its order are not in the name.
+        let same = of_aws(&lambda("PUT", "/2015-03-31/unlisted?b=1&acl"), &target);
+        assert_eq!(same.slot().unwrap(), slot);
+        for (method, uri) in [
+            ("GET", "/2015-03-31/unlisted?acl&b"),
+            ("PUT", "/2015-03-31/unlisted?acl"),
+            ("PUT", "/2015-03-31/unlisted?acl&b&c"),
+            ("PUT", "/2015-03-31/unlisted/?acl&b"),
+        ] {
+            let other = of_aws(&lambda(method, uri), &target);
+            assert_ne!(other.slot().unwrap(), slot, "{method} {uri}");
+        }
+        let wire = |name: &str| of_aws(&ec2(&format!("Action={name}")), &target);
+        let coffee = wire("MakeCoffee").slot().unwrap();
+        assert_ne!(wire("makecoffee").slot().unwrap(), coffee);
+        assert_ne!(wire("MakeTea").slot().unwrap(), coffee);
     }
 }

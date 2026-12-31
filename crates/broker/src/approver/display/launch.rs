@@ -12,27 +12,42 @@ use crate::api::launch::Review;
 use crate::approval::pages::utc_parts;
 use crate::approval::words;
 use crate::launcher::words::{FROM_LAUNCHER, rule_lets, rule_where};
-use crate::operation::permission::{Action, Reach};
+use crate::operation::permission::{Action, Place, Reach, Severity};
 use crate::requests::automatic::{OperationScope, PermissionTerms, Rule, RuleScope, RuleTarget};
 
-/// The worst of `action`, with that of the log that a deployment returns too if `logs`.
-fn danger(action: &Action, logs: bool) -> Option<String> {
-    let danger = action.danger()?;
-    Some(if logs {
-        format!("{danger} {}", words::LOG_DANGER)
+/// That the access `does` this, and what `action` can do in `place`, the worst first. That includes
+/// the log that a deployment returns too if `logs`.
+fn can(lines: &mut Lines, does: &str, (action, place): (&Action, &Place), logs: bool) {
+    let warnings = action.warnings(place);
+    let mut rest = warnings.iter().map(|warning| {
+        let label = match warning.severity {
+            Severity::Danger | Severity::Change => "warning",
+            Severity::Note => "detail",
+        };
+        (label, warning.text.as_ref())
+    });
+    let Some((label, first)) = rest.next() else {
+        return lines.can(does, None);
+    };
+    lines.say("can", does);
+    if logs {
+        lines.say(label, format!("{first} {}", words::LOG_DANGER));
     } else {
-        danger.to_owned()
-    })
+        lines.say(label, first);
+    }
+    for (label, text) in rest {
+        lines.say(label, text);
+    }
 }
 
-/// What else there is to know of `action` on `resource`. None of it is the agent's text.
-fn more(lines: &mut Lines, action: &Action, resource: Option<&str>) {
-    if action.danger().is_none()
+/// What else there is to know of `action` in `place` on `resource`. None of it is the agent's text.
+fn more(lines: &mut Lines, (action, place): (&Action, &Place), resource: Option<&str>) {
+    if action.warnings(place).is_empty()
         && let Some(note) = action.note()
     {
         lines.say("detail", note);
     }
-    if let Some(more) = action.more(resource) {
+    if let Some(more) = action.more(place, resource) {
         lines.say("detail", more);
     }
 }
@@ -66,20 +81,27 @@ pub(super) fn call(lines: &mut Lines, call: &OperationAccess, review: &Review) {
     let action = &review.permission.action;
     let reach = action.reach();
     let log = review.deployment_log();
-    let place = place(&call.provider, reach);
-    let access = format!("{} · {place} · repo {}", call.kind(), call.repository);
+    let shown = place(&call.provider, reach);
+    let access = format!("{} · {shown} · repo {}", call.kind(), call.repository);
     lines.say("access", access);
     let job = review.job.as_deref();
     let (does, named) = action.does(job);
-    let does = named.map_or_else(|| does.to_owned(), |_| format!("{does} {NAMED_BELOW}"));
-    lines.can(&does, danger(action, log.is_some()).as_deref());
+    let does = match (action, named) {
+        // Warden's own name for it, from the catalog.
+        (Action::Aws(call), Some(name)) if call.is_known() => format!("{does} {name}"),
+        (Action::Aws(_), _) => format!("{does} an operation {NAMED_BELOW}"),
+        (_, Some(_)) => format!("{does} {NAMED_BELOW}"),
+        (_, None) => does.to_owned(),
+    };
+    let at = (action, &action.place(&call.provider));
+    can(lines, &does, at, log.is_some());
     if review.device_wide() {
         lines.say("warning", words::DEVICE_WIDE.join(". "));
     }
     if let Some(said) = words::unchecked(reach) {
         lines.say("detail", said);
     }
-    more(lines, action, None);
+    more(lines, at, None);
     if review.deployment() {
         lines.say("then", words::REGISTRATION);
     }
@@ -95,14 +117,25 @@ pub(super) fn call(lines: &mut Lines, call: &OperationAccess, review: &Review) {
     if let Some(job) = job {
         lines.quote("job", job);
     }
+    if let Some(name) = unknown_operation(action) {
+        lines.quote("operation", name);
+    }
     lines.quote("call", &review.line);
-    // Warden's words, around what the call says.
-    if !review.effects.is_empty() {
+    // Warden's words, around what the call says. For AWS they are those of `more`.
+    if !review.effects.is_empty() && reach != Reach::Role {
         lines.quote("effects", &review.effects);
     }
     // A line feed in a header or a body is escaped there, so each of these is one part of it.
     for part in review.details.lines().filter(|part| !part.is_empty()) {
         lines.quote_escaped("sends", sent(part));
+    }
+}
+
+/// The operation of AWS that `action` names, if warden does not know it: the name is the agent's.
+fn unknown_operation(action: &Action) -> Option<String> {
+    match action {
+        Action::Aws(call) if !call.is_known() => Some(call.name()),
+        _ => None,
     }
 }
 
@@ -140,8 +173,15 @@ pub(crate) fn rule_in_words(scope: &RuleScope) -> String {
             let call = permission.action.unclassified();
             let call = call.map(|(method, path)| format!("{method} {path}"));
             let named = permission.resource.clone().or(call);
+            let named = named.or_else(|| unknown_operation(&permission.action));
             let can = allows(agent, operation, NAMED_AT_THE_END);
-            (format!("{can} on {}", operation.target), named)
+            let place = &operation.place;
+            let account = place
+                .account
+                .as_ref()
+                .map(|id| format!(" in AWS account {id}"));
+            let account = account.unwrap_or_default();
+            (format!("{can}{account} on {}", operation.target), named)
         }
         RuleTarget::Call(call) => (rule_lets(agent, call), None),
         RuleTarget::Releases(scope) => {
@@ -193,6 +233,18 @@ pub(crate) fn new_rule_in_words(scope: &RuleScope, label: Option<&str>) -> Strin
 fn allows(agent: &AgentName, scope: &OperationScope, named: &str) -> String {
     let action = &scope.permission.action;
     let (before, after) = action.words().rule;
+    if let Action::Aws(call) = action {
+        let name = if call.is_known() {
+            call.name()
+        } else {
+            named.to_owned()
+        };
+        let [region, role] = [&scope.place.region, &scope.place.role]
+            .map(|part| part.as_deref().unwrap_or_default());
+        return format!(
+            "{agent} can {before} {name} {after} in {region}, on anything the role {role} can reach"
+        );
+    }
     let namespace = match scope.place.namespace.as_deref() {
         Some("*") => "every namespace".to_owned(),
         Some(name) => format!("namespace {name}"),
@@ -209,7 +261,9 @@ fn allows(agent: &AgentName, scope: &OperationScope, named: &str) -> String {
         Reach::Namespace | Reach::EveryRegion => format!(" in {namespace}"),
         Reach::ById => format!(" of {namespace}"),
         Reach::ByIdInAnyRegion => format!(" of {namespace} and any region"),
-        Reach::Cluster | Reach::Tailnet | Reach::OfCredential | Reach::Unknown => String::new(),
+        Reach::Cluster | Reach::Role | Reach::Tailnet | Reach::OfCredential | Reach::Unknown => {
+            String::new()
+        }
     };
     said.push_str(&within);
     if scope.logs {
@@ -231,7 +285,9 @@ fn unlimited(reach: Reach) -> Option<&'static str> {
             "The rule is for calls that name this namespace and this region. Warden cannot tell \
              whether that limits them.",
         ),
-        Reach::Namespace | Reach::EveryRegion | Reach::Cluster | Reach::Tailnet => None,
+        Reach::Namespace | Reach::EveryRegion | Reach::Cluster | Reach::Role | Reach::Tailnet => {
+            None
+        }
     }
 }
 
@@ -276,6 +332,8 @@ pub(super) fn ahead(
     let action = &scope.permission.action;
     let mut access = wanted.kind();
     for (what, name) in [
+        ("AWS account", scope.place.account.as_deref()),
+        ("role", scope.place.role.as_deref()),
         ("namespace", unknown_namespace(scope)),
         ("region", scope.place.region.as_deref()),
         ("tailnet", scope.place.tailnet.as_deref()),
@@ -286,8 +344,8 @@ pub(super) fn ahead(
         }
     }
     lines.say("access", access);
-    let danger = danger(action, scope.logs);
-    lines.can(&allows(agent, scope, NAMED_BELOW), danger.as_deref());
+    let at = (action, &scope.place);
+    can(lines, &allows(agent, scope, NAMED_BELOW), at, scope.logs);
     if let Some(rule) = &terms.replaces {
         lines.say("warning", replaces(rule)?);
     }
@@ -295,7 +353,10 @@ pub(super) fn ahead(
         lines.say("detail", said);
     }
     let resource = scope.permission.resource.as_deref();
-    more(lines, action, resource);
+    more(lines, at, resource);
+    if let Action::Aws(call) = action {
+        lines.say("detail", call.covers());
+    }
     lines.say("detail", words::COVERS_ALL.concat());
     lines.say("detail", format!("Sent to {}", scope.origin));
     lines.say("detail", format!("Project {}", scope.project));
@@ -306,6 +367,9 @@ pub(super) fn ahead(
     }
     if let Some((method, path)) = action.unclassified() {
         lines.quote("call", format!("{method} {path}"));
+    }
+    if let Some(name) = unknown_operation(action) {
+        lines.quote("operation", name);
     }
     Ok(())
 }

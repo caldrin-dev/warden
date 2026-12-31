@@ -94,6 +94,41 @@ For any other failure, the check says which step it was and the status that AWS 
 to the login without a usable credential, or a refusal to say whose session it is. If the targets cannot be read, it
 names the item to correct, which can be another one with a key: the issuer's key is compared with those.
 
+## What you are told of a call
+
+This is what an approval page and a rule will say once `warden launch` can call AWS.
+
+**The page of a call** names the operation, such as `ec2:StopInstances`, the account, the role and the
+region. It shows the request with its body, and the actions that the credential for the call allows. Above all that, it says
+what the call can do. Each line that applies is there, the worst first:
+
+| The call | What the page says |
+| --- | --- |
+| Is sent with the whole role | In red: AWS limits this call only by the role, and why |
+| Can give access | In red: what it gives, or that it can give access that lives outside warden and that warden cannot end |
+| Returns a secret | In red: what it returns, or that its answer has fields that AWS marks as sensitive |
+| Runs code | In red: what it runs |
+| Changes something | That it changes something in the account. In red if it deletes. If warden does not know the operation, that it can change something |
+| Does none of these | That it reads data from the account and returns it to the session |
+
+- **A read is never called harmless.** Which answers hold a secret comes from what AWS marks and from a list that is
+  written by hand. Neither is complete.
+- **A call is sent with the whole role** when warden does not know the operation, when AWS does not say which actions it
+  needs or these do not fit in a session policy, or when the target lists it in `whole_role`. Then only the role's own
+  permissions limit it.
+- **The allowed actions apply to anything that the role can reach.** The session policy names no instance or bucket. What the
+  call names is in its body or path, and an approval once is for exactly those bytes.
+- **A call that warden does not know** has the name that the tool sent. Without one, it has the method, the path and the
+  names of the query's fields, such as `PUT /bucket/?acl`.
+
+**A rule** covers one operation, in one region, with one target, and so one account and role. It covers every such call,
+whatever else the call says: on any instance, with any values. For services that read a form, such as EC2 and IAM, that is so
+in any `Version` of the API. A rule for a call that warden does not know covers that exact name only.
+
+A rule also holds what limits the credential: the exact list of actions, or the reason for the whole role. If that differs for a
+later call, for example because a new version of warden knows more actions or because you changed `whole_role`, the rule does
+not cover it and warden asks you.
+
 ## What CloudTrail shows
 
 | | A native controller's operation | Doctor |

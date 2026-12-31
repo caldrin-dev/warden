@@ -5,14 +5,16 @@ use std::sync::Arc;
 
 use maud::Html;
 use warden_broker_proto::launch::Log;
-use warden_broker_proto::operation::{Operation, OperationAccess, Provider, Request, Transport};
+use warden_broker_proto::operation::{
+    Operation, OperationAccess, Provider, Request, Scope, Transport,
+};
 use warden_broker_proto::{Access, CreateRequest, Goal, Window};
 
 use super::super::{access_page, approve, automatic, history, pending as pending_page};
 use super::automatic_fixtures::linked;
 use super::{
-    Destination, HistoryEntry, LinkHosts, NOW, PendingEntry, active_grants, agent, fingerprint,
-    goal, id, idle, long_goal, tailscale_page,
+    Destination, HistoryEntry, LinkHosts, NOW, PendingEntry, active_grants, agent, aws_page,
+    fingerprint, goal, id, idle, long_goal, tailscale_page,
 };
 use crate::api::launch::{Extent, Review, Texts};
 use crate::operation::permission::Permission;
@@ -257,11 +259,19 @@ pub(super) fn purge_by(name: &str, target: &str) -> PendingView {
     view
 }
 
+/// Within the time of [`seed_scope`].
+pub(super) const SEED_TIME: i64 = 1_700_000_001;
+
+/// The scope of a call to Nomad.
+pub(super) fn seed_scope() -> Scope {
+    let seed = include_str!("../../../../../../fuzz/seeds/proxy_operation/nomad").trim();
+    let read = Operation::parse(seed.as_bytes(), SEED_TIME).unwrap();
+    read.scope().clone()
+}
+
 /// The operation that asks for `call`.
 fn operation(call: &Call) -> Operation {
-    let seed = include_str!("../../../../../../fuzz/seeds/proxy_operation/nomad").trim();
-    let read = Operation::parse(seed.as_bytes(), 1_700_000_001).unwrap();
-    let mut scope = read.scope().clone();
+    let mut scope = seed_scope();
     if call.tailscale.is_some() {
         scope.target = Some("tailnet-01".parse().unwrap());
         scope.provider = Some(Provider::Tailscale {
@@ -283,7 +293,7 @@ fn operation(call: &Call) -> Operation {
         headers: &[],
         body: b"",
     };
-    Operation::bind(&scope, request, 1_700_000_001).unwrap()
+    Operation::bind(&scope, request, SEED_TIME).unwrap()
 }
 
 /// The permission that `call` needs, by its whole line and the job that its body names.
@@ -385,6 +395,7 @@ pub(super) fn operation_rule_pages() -> Vec<(&'static str, Html)> {
         ("operation-rule-changed", changed_rule()),
     ];
     pages.extend(tailscale_page::rule_pages());
+    pages.extend(aws_page::rule_pages());
     pages
 }
 
@@ -715,6 +726,7 @@ pub(super) fn operation_pages() -> Vec<(&'static str, Html)> {
     ];
     pages.extend(pages_with_little_room());
     pages.extend(tailscale_page::pages());
+    pages.extend(aws_page::pages());
     pages
 }
 
