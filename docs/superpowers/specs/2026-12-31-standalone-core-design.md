@@ -244,6 +244,7 @@ does not. The reasons are fixed codes, each with a sentence for people:
 | `database_older` | waiting | Its schema is older than the program: an update is under way |
 | `another_service` | waiting | Another process holds the lease |
 | `audit_unreadable` | waiting | The audit log cannot be read |
+| `state_unwritable` | waiting | Reading or writing in the state directory failed, as when the disk is full |
 | `database_newer` | refused | Its schema is newer than the program |
 | `database_refused` | refused | Its directory is not safe, the role has too many or too few rights, or the layout is damaged |
 | `audit_refused` | refused | The audit log does not verify, so it takes no entry |
@@ -255,7 +256,8 @@ database.
 
 A control socket that is in use or cannot be made safe ends the process with the reason on
 standard error, as there is no way to report. Losing the lease later ends the process at once, as
-today.
+today. A running service also ends when it finds that its database
+[was restored](#a-database-that-was-restored) under it.
 
 ### What listens
 
@@ -470,13 +472,21 @@ must follow the rule, and the guide states it:
 
 1. When the dump is made, with the service stopped, note the number and the hash of the log's last
    entry, as `audit verify` prints them. Make it only if no entry waits.
-2. Before restoring, stop the service and run `audit verify` again, with the new program, which has just
-   migrated this database: the old one refuses its schema. **Restore only if the number and the
-   hash are the same and no entry waits.** If any of the three cannot be read, do not restore. A change
-   that ends access takes effect even when the log refuses its entry, which then waits: the number and
-   the hash alone do not show it. `audit verify` reports waiting entries as a warning on standard error
-   and still exits 0, so an updater must read that warning.
-3. If anything differs, do not go back. Go forward with a fixed release.
+2. Before restoring, stop the service and run `audit export`, then `audit verify`, with the new program,
+   which has just migrated this database: the old one refuses its schema. **Restore only if all of this
+   holds:**
+   - both commands exit 0, and name the same last number and hash;
+   - the exported entry with the noted number has the noted hash. If the noted number is 0, there is no
+     such entry to compare;
+   - every exported entry with a higher number has the `event.type` `start_refused`;
+   - no entry waits. `audit verify` reports waiting entries as a warning on standard error and still
+     exits 0, so an updater must read that warning.
+3. If one of these does not hold or cannot be read, do not go back. Go forward with a fixed release.
+
+   Entries of the type `start_refused` do not count, because a new program that refuses to start writes
+   one, and that is the failure that the dump is for. Such an entry records only that refusal: it ends no
+   access, so losing it brings none back. No other type is let through. A change that ends access takes
+   effect even when the log refuses its entry, which then waits: the log alone does not show it.
 4. Any other restore is one from a backup. Whoever does it is told that what was ended since may work
    again, and goes through the lists of phones, agents and rules.
 
@@ -486,7 +496,8 @@ The service keeps a fact about the database outside of it: the file `mark`, besi
 far the audit log had come when the service last looked:
 
 - the hash of the log's first entry, which says which log it is;
-- the number and the hash of its last entry;
+- the number and the hash of its last entry that is not a `start_refused`, by the reason that the
+  [rule for going back](#an-update) gives. Otherwise the service would refuse a dump that the rule allows;
 - the highest number of an entry that waits in `unwritten_audit`, or 0.
 
 **At each start, before a key is loaded or a row added, the database must still hold all of it**: the
@@ -497,10 +508,20 @@ was still waiting counts too. The start ends in `refused` with `database_restore
 
 - **A log that `audit accept` started anew** has another first entry. It passes if that entry is
   `audit_log_accepted` and names a last entry that is not before the mark's (with the same hash, if it is
-  the same number). Two in a row without a start between them are refused.
-- **The mark moves forward only.** The service writes it at each start that passed the check, and looks
-  again every 5 seconds while it runs. It writes a new file, syncs it, renames it over the old one and
-  syncs the directory. The first one is made together with the keys, so a missing or unreadable one is
+  the same number). Two in a row without a start between them are refused, so in this mode
+  `audit accept` says to start the service before accepting again.
+- **The mark moves forward only.** The service moves it at the end of each start that passed the check, and
+  looks again every 5 seconds while it runs. Each time it first checks that the database still holds the
+  stored mark, in the same transaction that reads the new position. If it does not, nothing is written.
+  One caller at a time does this, from reading the file to renaming the new one. It writes a new file,
+  syncs it, renames it over the old one and syncs the directory.
+- **A database restored under a running service ends that service.** A dump can be restored in place
+  without ending the session that holds the lease. The next look finds that the mark is not in the
+  database. The service logs it, adds `start_refused` with `database_restored` if the log takes entries,
+  waiting at most a second for that, and ends the process with 1. The next start is `refused` with
+  `database_restored`. A mark that is lost or damaged while the service runs ends it in the same way, with
+  `keys_refused`. If the database, the log or the disk only fails, the service logs that and looks again.
+- **The first mark is made together with the keys**, so a missing, unreadable or damaged one is
   `keys_refused`, as a lost key is.
 - **The ways out** are the right database, the state directory and the database from the same backup, or
   starting over. A backup copies the state directory first and the database after it, so that the
@@ -508,14 +529,15 @@ was still waiting counts too. The start ends in `refused` with `database_restore
 
 **What stays unsolved:**
 
-- What was ended after the last mark: in the seconds before the service looks again, or by a command
-  while the service was stopped or refused to start. The rule above covers these, and nothing else does.
+- What was ended after the last mark: in the seconds before the service looks again, for as long as the
+  mark cannot be written, as on a full disk, or by a command while the service was stopped or refused to
+  start. The rule above covers these, and nothing else does.
 - **A restore of the state directory together with the database**, as from a snapshot of the whole
   computer. Both agree, and warden has no witness elsewhere. The Mac app's part owes an answer: its
   updater follows the rule, it never restores a backup by itself, and it settles what a restored Mac tells
   the owner.
-- Whoever can write to the database as its owner can forge its log. The mark is against a restore, not
-  against them.
+- Whoever can write to the database as its owner can forge its log, or damage a restored one and have it
+  accepted anew with a number above the mark's. The mark is against a restore, not against them.
 
 ### Keys
 
@@ -812,7 +834,7 @@ a failure: a new warden is not broken.
 | Entry | When | Holds |
 |---|---|---|
 | `service_keys_made` | The first start | Both fingerprints |
-| `start_refused` | A start ends in `refused` and the log takes entries | The code |
+| `start_refused` | A start ends in `refused`, or a running service ends because its database was restored or its mark was lost, and the log takes entries | The code |
 | `started_over` | `start-over` | The old ID, the counts, an ID also forgotten, and whether a helper vouched |
 | `former_secrets_removing` | The start after it, before the deletion | The old ID |
 

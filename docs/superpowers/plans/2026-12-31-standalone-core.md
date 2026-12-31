@@ -194,7 +194,8 @@ pub async fn look() -> Result<Found>;
 pub(crate) async fn is_standalone(conn: &mut PgConnection) -> Result<bool, sqlx::Error>;
 
 // store/deployment.rs: `Deployment` gains a private field, whether `look` found it. `parse` and
-// `random` make a hosted one, and `Display` does not show the difference.
+// `random` make a hosted one, and `Display` does not show the difference. `==` does see it, so `prepare`
+// and `start_over` make a new one with `standalone` on a random `Id`, never with `random`.
 pub(super) fn standalone(id: Id) -> Self;
 pub(crate) const fn is_standalone(&self) -> bool;
 // `WrongDatabase` gains
@@ -783,13 +784,13 @@ pub(crate) fn has_any(state_dir: &Path) -> Result<bool, KeysError>;
 
 pub async fn start_over(confirmed: &Id, role: &RoleName, word: Option<&Word>, also_forget: Option<&Id>) -> Result<(Deployment, Forgotten)>;
 
-// `Reason` gains KeysRefused, DatabaseLost. AuditEvent gains:
+// `Reason` gains KeysRefused, DatabaseLost, StateUnwritable (waiting). AuditEvent gains:
 ServiceKeysMade(ServiceKeysMade)               // { receipt_key, listener_key }: fingerprints
 StartRefused(StartRefused)                     // { reason: String }, a code of `Reason`
 FormerSecretsRemoving(FormerSecretsRemoving)   // { deployment: Id }
 ```
 
-`KeysError` separates `Refused(&'static str)` and `Unknown(Id)` from `Database(…)` and `Audit(…)`, which can pass: they are `Waiting(DatabaseUnreachable)` and `Waiting(AuditUnreadable)`. Its text never has a path or a file's content. `Unknown` names the ID, for the service's log.
+`KeysError` separates `Refused(&'static str)` and `Unknown(Id)` from `Database(…)`, `Audit(…)` and `Files(io::Error)`, which can pass: they are `Waiting(DatabaseUnreachable)`, `Waiting(AuditUnreadable)` and `Waiting(StateUnwritable)`. `Files` is any I/O error in the state directory, as on a full disk, but these are `Refused`: a file or directory that must be there and is missing, may not be read, is a link, or has another owner or mode. Its text never has a path or a file's content. `Unknown` names the ID, for the service's log.
 
 Read both files with `files::open_directory` and `open_regular`, and require this user and exactly `0600`. Do not use `ReceiptKey::load`: it follows links and takes `0640`. `ReceiptKey::new` takes the parsed key.
 
@@ -861,7 +862,7 @@ Read both files with `files::open_directory` and `open_regular`, and require thi
 pub(crate) struct Position {
     /// The hash of entry 1, which says which log it is. That of `KnownEntry::genesis` if there is none.
     pub(crate) log: String,
-    /// The last entry, number 0 if there is none.
+    /// The last entry that is not a `start_refused`, number 0 if there is none.
     pub(crate) seq: u64,
     pub(crate) hash: String,
     /// The highest `id` in `unwritten_audit`, or 0.
@@ -876,7 +877,9 @@ impl Position {
 }
 
 // standalone/mark.rs
-/// Store how far the log has come, if that changed.
+/// Check that the database still holds the stored mark, then store how far the log has come, if that
+/// changed. `Restored` if the database does not hold it, `Refused` if the mark is missing or damaged:
+/// then nothing was written. One caller at a time.
 pub async fn advance(state_dir: &Path, deployment: &Deployment, pool: &PgPool) -> Result<(), KeysError>;
 
 // `KeysError` gains Restored, `Reason` gains DatabaseRestored (refused).
@@ -900,9 +903,21 @@ pub async fn status(socket: &Path, json: bool) -> Result<u8>;
 
 Clippy refuses a struct of more than three `bool`s: `Facts` has `#[expect(clippy::struct_excessive_bools, reason = "…")]`, as its fields are the JSON of the status. The router now gets what the start sequence fills in: the state, the audit log, the pool and the receipt key's fingerprint. `setup` in the status is read at each question, within 2 seconds, and is `null` before `running` and when it cannot be read.
 
+**`Position::read`** reads `audit_entries` and `unwritten_audit`, not `audit_head`, and does not use `known::last`: that one fails on a log that takes no entry, which is when a revocation waits and the mark matters most. `seq` and `hash` are those of the last row whose `line::json #>> '{event,type}'` is not `start_refused`, by the spec's reason. `log` is the hash of entry 1, whatever its type.
+
 **`Position::is_in`:** a mark with `seq` 0 passes on the first three. Otherwise, if entry 1 has the hash `log`, entry `seq` must have `hash`. If entry 1 is another, it must be an `AuditLogAccepted` with `missing_seq` above `seq`, or equal to it with `missing_hash` equal to `hash`. In every case the sequence of `unwritten_audit.id` must have reached `waiting`. The service's role may only use that sequence, so read its `last_value` from the view `pg_sequences`, `NULL` being 0. Do not read the mark's `waiting` from that sequence: a number that was taken and not committed can be given again after a crash.
 
-**In `keys::open`:** the first mark is written into `.new-<id>` with the keys. Where `<id>` is there, its mark is checked first, before a row is added or a key loaded. A mark that is missing, damaged or not `0600` is `Refused`, as a lost key is. At the end `open` calls `advance`. In `start.rs` the running service calls `advance` after each wait of the same `Limit` as between tries. A failure is logged when it begins, and tried again. `advance` writes `mark.new` (`create_new`, `0600`, after removing one that is left), syncs it, renames it and syncs the directory, in `spawn_blocking`.
+**In `keys::open`:** the first mark is written into `.new-<id>` with the keys. Where `<id>` is there, its mark is checked first, before a row is added or a key loaded. A mark that is missing, damaged or not `0600` is `Refused`, as a lost key is. At the end `open` calls `advance`.
+
+**`advance`**, in this order:
+
+1. Take the turn: `static TURN: tokio::sync::Mutex<()>` in `mark.rs`, held until the end. The guard moves into the closure of step 5, so that a caller that is dropped does not let a second writer in.
+2. Read the file `mark`, with the checks of a key file. Missing, damaged or not `0600`: `Refused`.
+3. Begin one transaction, `REPEATABLE READ READ ONLY`. Its first statement is `LOCK TABLE audit_entries, unwritten_audit IN ACCESS SHARE MODE`, so that no restore replaces either between the check and the reading. In it call `is_in` on the stored mark: false is `Restored`, and nothing is written. Then call `Position::read`, and end the transaction.
+4. If the position equals the stored mark, return `Ok`.
+5. In `spawn_blocking`: write `mark.new` (`create_new`, `0600`, after removing one that is left), sync it, rename it over `mark` and sync the directory.
+
+**In `start.rs`** the running service calls `advance` after each wait of the same `Limit` as between tries. `Database`, `Audit` and `Files` are logged when they begin, and tried again. `Restored` and `Refused` end the service: log an error, append `StartRefused` with the code `database_restored` or `keys_refused`, waiting for that at most 1 second and only logging a failure of it, then `run` returns an error at once, without waiting for calls under way, and the process ends with 1. Do not call `lost`, whose line names the lease. The next start reports `refused`.
 
 - [ ] **Step 1: Write the failing tests** of a restored database (in `restore.rs`; a copy is `CREATE DATABASE … TEMPLATE`)
 
@@ -918,7 +933,19 @@ Clippy refuses a struct of more than three `bool`s: `Facts` has `#[expect(clippy
     // entry's number and hash are as in the copy. `advance`. On the copy: Restored.
 }
 #[tokio::test] async fn a_restore_that_loses_nothing_is_taken() {
-    // open, copy, and nothing since: open on the copy is Ok, with the same fingerprints.
+    // open, copy. On the original append a StartRefused, as a new program that does not start does, and
+    // `advance`: Ok, and the file `mark` is byte for byte the same. open on the copy is Ok, with the same
+    // fingerprints.
+}
+#[tokio::test] async fn a_restore_under_a_running_service_does_not_move_the_mark() {
+    // The real binary, running. The test appends an entry on a pool of its own (not a StartRefused): wait
+    // until the file `mark` has its number and hash, and keep the file's bytes. Then, as the schema's
+    // owner and in one transaction, delete that entry and set audit_head to the one before, as a restore
+    // in place leaves it. Wait until the process has ended: exit code 1. The file is byte for byte the
+    // same, and there is no `mark.new`. `advance` and `open`, called by the test: both Restored, and the
+    // file is still the same. Start the binary again and wait for refused database_restored: the last entry
+    // is a start_refused with that code. Do not count them: the first process gives its own entry only a
+    // second, which a busy machine can exceed.
 }
 #[tokio::test] async fn a_log_accepted_anew_is_taken() {
     // Delete the last entry, AuditLog::accept: open is Ok. Copy; append an entry; `advance`. On the copy,
@@ -999,7 +1026,7 @@ pub(super) async fn report(asked: Asked) -> Report;
 async fn report_for(asked: Asked, settings: &Standalone, runner: u32) -> Report;
 ```
 
-Refused in the mode: the list of the spec's section "Commands in this mode", `launcher from-delegate` and `healthcheck` included. The match over `Command` that decides it has no `_` arm, down to the subcommands, so a new command must choose.
+Refused in the mode: the list of the spec's section "Commands in this mode", `launcher from-delegate` and `healthcheck` included. The match over `Command` that decides it has no `_` arm, down to the subcommands, so a new command must choose. In the mode, `audit accept` ends by saying to start the service before accepting again: the mark does not pass two in a row.
 
 Doctor's checks, by name: `config`, `settings`, `standalone.state_dir`, `standalone.keys`, `control.socket`, `control.answer`, `database`, `database.directory`, `audit.log`, `audit.access`, `audit.size`, `administrator`, `setup.owner`, `setup.secret_store`, `setup.agent`, `setup.first_request`. The database checks reuse `audit_log::probe` and `audit_table::probe`. `database.directory` also fails when `WARDEN_DATABASE_UID` is the user that runs doctor. `administrator` passes with a helper, and with `root` passes with the text of what that gives up. `--check-github` and `--send-test-notification` say that this mode has none.
 
@@ -1074,9 +1101,9 @@ The other documents: `configuration.md` has the table of the spec, the refused s
 
 ## For the parts that follow
 
-- **The phone** adds rows to `approver_devices` and the first operation under `/v1/begin/`, with the code for the spec's eight rules, `Operation::BeginFirstPhone` and `Operation::ConfirmFirstPhone`, and the one-time ID. Its tests: a begin statement is refused as a confirm, a confirm for another phone's key is refused, each is refused the second time, and a copy of the database from before the link is `database_restored`. It reports a link complete only after `mark::advance`. It brings the first listener, so it follows the spec's section "What the first listener must bring": the gate, the identity source with `device_of` behind it, and their tests with the real binary. It uses `ListenerKey`.
+- **The phone** adds rows to `approver_devices` and the first operation under `/v1/begin/`, with the code for the spec's eight rules, `Operation::BeginFirstPhone` and `Operation::ConfirmFirstPhone`, and the one-time ID. Its tests: a begin statement is refused as a confirm, a confirm for another phone's key is refused, each is refused the second time, and a copy of the database from before the link is `database_restored`. It reports a link complete only after `mark::advance` returned `Ok`. On any error it reports none, and the loop of `start.rs` ends the service if it must. It brings the first listener, so it follows the spec's section "What the first listener must bring": the gate, the identity source with `device_of` behind it, and their tests with the real binary. It uses `ListenerKey`.
 - **Secrets** puts its token in the deployment's directory, and gives `Facts::read` the fact `secret_store`.
-- **The Mac app** builds the root helper of the spec's section "With a helper", and proves on a Mac that a launch daemon can have the system ask, and that it asks each time. It follows "What the installer has to do", the rule for restoring a dump, which no test here covers, and the rules for the watcher. It owes the answer to a restore of the state directory and the database together, which the service cannot see. It releases `warden-server` for macOS.
+- **The Mac app** builds the root helper of the spec's section "With a helper", and proves on a Mac that a launch daemon can have the system ask, and that it asks each time. It follows "What the installer has to do", the rule for restoring a dump, whose steps no test here covers (Task 9 tests only that the service takes a dump that lacks nothing but `start_refused` entries), and the rules for the watcher. It owes the answer to a restore of the state directory and the database together, which the service cannot see. It releases `warden-server` for macOS.
 
 ## Open questions for the owner
 
