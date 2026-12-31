@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Cloudflare calls covered by a saved rule or temporary approval now use the
+  rule's daily allowance even when the agent's new request window is full.
+
 ## [0.46.0] - 2026-12-31
 
 **Schedule a stopped upgrade, and upgrade the broker before the CLIs.** Stop the broker, back up the database, apply the
