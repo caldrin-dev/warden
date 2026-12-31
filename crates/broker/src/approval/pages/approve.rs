@@ -12,6 +12,7 @@ use super::{
     release_rule, stated_fields, trusted_app, window_words,
 };
 use crate::api::launch::{AppCall, Review};
+use crate::launcher::words::{carries_over, hides_body, left_asks_again};
 use crate::requests::automatic::{ENROLL_COMMAND, Eligibility, offered};
 use crate::requests::{Destination, LinkHosts, PendingView};
 
@@ -45,11 +46,13 @@ fn question(view: &PendingView) -> Html {
     if let Destination::TrustedApp(terms) = &view.destination {
         return trusted_app::question(terms);
     }
+    // As the script has it once a request ended: there is nothing to allow.
+    let is_asked = !nothing_once(view);
     html! {
         h1 {
-            span.prompt { "Allow " } em { bdi { (view.agent) } }
+            span.prompt { (if is_asked { "Allow " } else { "Request for " }) } em { bdi { (view.agent) } }
             (asks(&view.request, Some(view)))
-            span.prompt { "?" }
+            @if is_asked { span.prompt { "?" } }
         }
     }
 }
@@ -80,6 +83,12 @@ fn app_call_in(view: &PendingView) -> Option<(&CallAccess, &AppCall)> {
     }
 }
 
+/// Whether `view` is of a call that nothing can approve once any more: its command left, and no later
+/// call can be held to an answer to what is not shown.
+fn nothing_once(view: &PendingView) -> bool {
+    view.is_left && app_call_in(view).is_some_and(|(_, held)| hides_body(held.call()))
+}
+
 /// Why `agent` says it needs what `request` asks for.
 pub(super) fn reason(agent: &AgentName, request: &CreateRequest) -> Html {
     html! {
@@ -95,15 +104,31 @@ pub(super) fn technical_details(view: &PendingView) -> Html {
     let heading = of_app.map_or("Technical details", |(access, _)| {
         call::details_heading(access)
     });
-    html! { details.disclosure { summary { (heading) } (in_details(view)) } }
+    let retried = of_app.and_then(|(access, held)| {
+        if view.is_left {
+            Some(left_asks_again(held.call()).to_owned())
+        } else {
+            carries_over(access, held.call())
+        }
+    });
+    html! {
+        details.disclosure {
+            summary { (heading) }
+            @if let Some(said) = retried { p.detail { (said) } }
+            (in_details(view, false))
+        }
+    }
 }
 
-/// What the details of a request have.
-pub(super) fn in_details(view: &PendingView) -> Html {
+/// What the details of a request have. `of_left_rule` says that they are those of the review of a
+/// rule for a call whose command left.
+pub(super) fn in_details(view: &PendingView, of_left_rule: bool) -> Html {
     html! {
         (super::connection_details(&view.request, &view.destination))
         @if let Some((_, review)) = call_in(view) { (operation_details::details(review)) }
-        @if let Some((access, held)) = app_call_in(view) { (call::details(access, held, &view.request.goal)) }
+        @if let Some((access, held)) = app_call_in(view) {
+            (call::details(access, held, &view.request.goal, !nothing_once(view), of_left_rule))
+        }
         span.fp-hex { "In hex " code { (view.fingerprint) } }
     }
 }
@@ -164,6 +189,7 @@ pub(in crate::approval) fn for_identity(
     // ended.
     let is_app = matches!(view.destination, Destination::TrustedApp(_));
     let of_app = app_call_in(view);
+    let nothing_once = nothing_once(view);
     let is_single =
         is_app || of_app.is_some() || call.is_some_and(|(access, _)| !access.deployment);
     // For the call of an app, the script looks whether its names leave room above the panel.
@@ -185,7 +211,7 @@ pub(in crate::approval) fn for_identity(
                     // Not in the decision panel, which would then cover the call on a small phone.
                     (technical_details(view))
                 } @else if let Some((access, held)) = of_app {
-                    (call::request(access, held, &view.request.goal))
+                    (call::request(access, held, &view.request.goal, !nothing_once))
                     (technical_details(view))
                 } @else {
                     (access_asked(view, now))
@@ -216,9 +242,14 @@ pub(in crate::approval) fn for_identity(
                 }
                 @if call.is_none() && of_app.is_none() { (technical_details(view)) }
                 div.actions {
+                    // Beside the buttons, as it says what they do: it is read before them wherever they
+                    // are, and what is asked for keeps the first view.
+                    @if let Some((access, held)) = of_app.filter(|_| view.is_left) {
+                        (call::left(access, Some(held.call())))
+                    }
                     div.btns {
                         button.btn.deny #deny type="button" { "Deny" }
-                        @if not_approvable.is_none() {
+                        @if not_approvable.is_none() && !nothing_once {
                             // What saves a rule is for more than once in the time above, and an
                             // app keeps its role for that time.
                             @let how = if is_app || view.destination.saves_rule() { "Approve" } else { "Approve once" };

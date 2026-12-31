@@ -53,6 +53,11 @@ can approve, which takes JavaScript, something of the next one shows. Where it o
 does not start above the screen. The run fails if no review of a rule opens pinned at PINS_AT in text of the
 usual size.
 
+The page of a call whose command stopped waiting says so, and what an approval does then, right above the
+buttons, and shows all of it if it shows any of them. At LEFT_PINS_AT it is pinned if the page of the same call
+that waits is. The run fails if it found no such page of a pinned call. One with nothing to approve once has only
+Deny, which then stands for that button in every rule above.
+
 Once an end date is typed, the button that approves is off, the message that says why is in view, and the field and
 the button that reviews the date can be brought above the panel.
 """
@@ -71,7 +76,7 @@ LARGE = 1.5
 # The names of the warnings that are out of sight although a button that approves is not.
 UNSEEN = """() => {
   const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
-    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning, #release-count';
+    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning, .caller-left, #release-count';
   const seen = (node, points) => {
     const box = node.getBoundingClientRect();
     return points.every(([x, y]) => {
@@ -79,7 +84,8 @@ UNSEEN = """() => {
       return at !== null && (node.contains(at) || at.contains(node));
     });
   };
-  const offers = [...document.querySelectorAll('#approve, #set-up-rule, #enable-rule')];
+  const offers = [...document.querySelectorAll(
+    '#approve, #set-up-rule, #enable-rule, .split:has(.caller-left):not(:has(#approve)) #deny')];
   if (!offers.some((button) => seen(button, [[0.5, 0.5]]))) return [];
   return [...document.querySelectorAll(`main :is(${WARNINGS})`)]
     .filter((warning) => warning.checkVisibility() && !seen(warning, [[0.1, 0], [0.1, 0.5], [0.1, 1]]))
@@ -95,8 +101,10 @@ TOO_WIDE = """() => {
 # What is wrong with what the page of a launcher's call says of its parts that are out of sight,
 # or null on any other page.
 UNSAID = """() => {
-  const end = document.querySelector('#approval > .col > .receipt-row');
-  const button = document.getElementById('approve');
+  // A left call with nothing to approve once does not say what is approved. It has the same notice.
+  const end = document.querySelector('#approval > .col > .receipt-row, '
+    + '.split:has(.caller-left):not(:has(#approve)) > .col > .call-length');
+  const button = document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny');
   if (!end || !button || !/(Call|Command|Commit|Author) \\(from the launcher\\)/.test(document.body.innerText)) return null;
   const box = (node) => node.getBoundingClientRect();
   const shows = (node) => node !== null && node.checkVisibility();
@@ -124,7 +132,7 @@ UNSAID = """() => {
 # what the owner is not shown of it, or null on any other page. The line is between the badge and the
 # call. All of it is in view as the page opens, and so is the badge of a push, which names the branch.
 UNSHOWN = """() => {
-  if (!document.getElementById('approve')) return null;
+  if (!document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny')) return null;
   const calls = [...document.querySelectorAll('#approval .request-bytes')].map((call) => call.innerText.trim());
   const push = calls.find((call) => call.startsWith('git push '));
   const of = push ? { kind: 'push', badge: '.badge.modify', says: ['git push', 'is not shown'] }
@@ -164,7 +172,7 @@ GIT_KINDS = ("fetch", "list for a push", "push")
 # two it is, and the call: its service, its method and its path. Of one that is longer than a few lines
 # the start is, up to the first line of the path, and the page says that there is more below.
 SERVICE = """() => {
-  if (!document.getElementById('approve')) return null;
+  if (!document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny')) return null;
   const calls = [...document.querySelectorAll('#approval .request-bytes')];
   const call = calls.find((node) => /^[\\w.-]+: [A-Z]+ \\//.test(node.innerText.trim()));
   if (!call) return null;
@@ -202,7 +210,7 @@ SERVICE_KINDS = ("read", "change")
 # runs a command, where and as whom, and the command: all of a short one, and the first line of a long one.
 # In large text the command may start lower, if the buttons come after it.
 COMMAND = """(large) => {
-  if (!document.getElementById('approve')) return null;
+  if (!document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny')) return null;
   const part = (label) => [...document.querySelectorAll('#approval > .col > .reason')]
     .find((node) => node.firstElementChild.textContent === `${label} (from the launcher)`);
   const command = part('Command')?.querySelector('.request-bytes');
@@ -230,7 +238,7 @@ COMMAND = """(large) => {
   if (!line || !lines(line).every(inView)) wrong.push('where and as whom it runs is out of sight');
   const all = lines(command);
   const shown = command.innerText.length <= 80 ? all : all.slice(0, 1);
-  const button = document.getElementById('approve').getBoundingClientRect();
+  const button = document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny').getBoundingClientRect();
   const passed = large && button.top > innerHeight && button.top > all.at(-1).bottom;
   if (!shown.length || !(shown.every(inView) || passed)) wrong.push('the command, or the start of a long one, is out of sight');
   return { kind, wrong };
@@ -240,13 +248,48 @@ COMMAND = """(large) => {
 COMMAND_KINDS = ("without input", "with its input shown", "with its input not shown")
 
 
+# What is wrong with what the page of a launcher's call says once its command stopped waiting, or null on
+# any other page. It says what the buttons do, so it is read before them: it comes before them on the page
+# and ends above them. All of it is in view as the page opens if anything of a button is, and it is right above
+# them, so that it is on the way to them if the page has to be scrolled there. It names nothing.
+LEFT = """() => {
+  const line = document.querySelector("#approval .caller-left");
+  const approve = document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny');
+  if (!line || !approve) return null;
+  const wrong = [];
+  if (/[0-9a-f]{12}/.test(line.innerText)) wrong.push("what says that the command left has an identifier");
+  const box = line.getBoundingClientRect();
+  const buttons = [...document.querySelectorAll("#deny, #approve, #set-up-rule")];
+  if (!buttons.every((button) => line.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING
+      && button.getBoundingClientRect().top >= box.bottom)) {
+    wrong.push("what says that the command left is not above the buttons");
+  }
+  const shows = (button) => {
+    const at = button.getBoundingClientRect();
+    return at.bottom > 0 && at.top < innerHeight;
+  };
+  const inView = [0, 0.5, 1].every((y) => {
+    const at = document.elementFromPoint(box.left + box.width * 0.1, box.top + 1 + (box.height - 2) * y);
+    return at !== null && line.contains(at);
+  });
+  if (buttons.some(shows) && !inView) wrong.push("a button is in view, and what says that the command left is not");
+  if (!line.nextElementSibling?.contains(approve)) wrong.push("what says that the command left is not right above the buttons");
+  return wrong;
+}"""
+
+# The size of screen at which that line takes no page its pinned panel, in the usual text: where the page of a
+# call that waits is pinned, that of the same call is once its command left. The two have the same name but for
+# "left-".
+LEFT_PINS_AT = (320, 568)
+
+
 # Which commit the page of a signature is of, and what is wrong with what it shows as it opens, or null on
 # any other page. What the page is of is warden's own word for the access. In view are all of the title, the
 # badge and the line right under it, and the label and the first line of the message, which in large text
 # may start lower if the buttons come after them. Of a commit that is not shown, a warning says so instead.
 # No hash and no written-out character is in view anywhere, but for the SHA-256 of a commit not shown.
 COMMIT = """(large) => {
-  if (!document.getElementById('approve')) return null;
+  if (!document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny')) return null;
   const access = [...document.querySelectorAll('#approval > .col .field.tight code')];
   if (!access.some((node) => node.textContent.trim() === 'commit signature')) return null;
   const parts = [...document.querySelectorAll('#approval > .col > .field')];
@@ -290,9 +333,14 @@ COMMIT = """(large) => {
   const badge = document.querySelector('#approval .badge');
   const line = document.querySelector('.badge.modify + .unseen');
   if (!message && !unshown) wrong.push('no part of it is the message');
-  if (!/^Allow \\S+ to sign one commit for \\S+\\?$/.test(title?.textContent.trim() ?? '')) wrong.push('the title does not say that it signs one commit');
+  // Once its command left, nothing has a commit signed of which a part is not shown.
+  const isOver = document.querySelector('#approve') === null;
+  const asks = isOver ? /^Request for \\S+ to sign one commit for \\S+$/ : /^Allow \\S+ to sign one commit for \\S+\\?$/;
+  if (!asks.test(title?.textContent.trim() ?? '')) wrong.push('the title does not say that it signs one commit');
   if (badge?.innerText.trim() !== 'Can sign one commit') wrong.push('the badge does not say that it can sign one commit');
-  if (line?.innerText.trim() !== 'Warden signs this commit. It does not check what the commit changes, and the signature is valid in any repository.') wrong.push('nothing right under the badge says that the changes are not checked and that the signature is valid in any repository');
+  const unchecked = isOver ? 'Warden does not check what a commit changes, and a signature is valid in any repository.'
+    : 'Warden signs this commit. It does not check what the commit changes, and the signature is valid in any repository.';
+  if (line?.innerText.trim() !== unchecked) wrong.push('nothing right under the badge says that the changes are not checked and that the signature is valid in any repository');
   const inView = (box) => [0, 0.5, 1].every((y) => {
     const at = document.elementFromPoint(box.left + Math.min(box.width * 0.1, 10), box.top + 1 + (box.height - 2) * y);
     return at !== null && document.getElementById('approval').firstElementChild.contains(at);
@@ -311,7 +359,7 @@ COMMIT = """(large) => {
     const subject = message.querySelector('.subject') ?? message.lastElementChild;
     if (blank && subject.textContent !== 'No message') wrong.push('it does not say that there is no message');
     const all = [message.firstElementChild, subject].flatMap(lines);
-    const button = document.getElementById('approve').getBoundingClientRect();
+    const button = document.querySelector('#approve, .split:has(.caller-left):not(:has(#approve)) #deny').getBoundingClientRect();
     const passed = large && button.top > innerHeight && button.top > all.at(-1).bottom;
     if (!all.every(inView) && !passed) wrong.push('the first line of the message is out of sight');
   } else if (!/size and the hash of this commit/.test(document.querySelector('#approval .danger-note')?.innerText ?? '')) {
@@ -496,10 +544,11 @@ def main():
         return 2
     pages = Path(sys.argv[1])
     names = sorted(page.stem for page in pages.glob("*.html")
-                   if re.search(r'id="(approve|enable-rule)"', page.read_text()))
+                   if re.search(r'id="(approve|enable-rule)"|class="caller-left"', page.read_text()))
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=pages))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    failed, checked, launcher_calls, pinned, pinned_rules = 0, 0, 0, 0, 0
+    failed, checked, launcher_calls, left_calls, pinned, pinned_rules = 0, 0, 0, 0, 0, 0
+    pinned_left = 0
     of_git = dict.fromkeys(GIT_KINDS, 0)
     of_service = dict.fromkeys(SERVICE_KINDS, 0)
     of_command = dict.fromkeys(COMMAND_KINDS, 0)
@@ -522,6 +571,7 @@ def main():
                         if styles:
                             context.route("**/*.css", styles)
                         page = context.new_page()
+                        pinned_names = set()
                         for name in names:
                             page.goto(f"http://127.0.0.1:{server.server_port}/{name}.html")
                             unsaid = page.evaluate(UNSAID)
@@ -541,6 +591,9 @@ def main():
                             if command is not None:
                                 of_command[command["kind"]] += 1
                                 unseen += command["wrong"]
+                            left = page.evaluate(LEFT)
+                            left_calls += left is not None
+                            unseen += left or []
                             commit = page.evaluate(COMMIT, text == "large")
                             if commit is not None:
                                 of_commit[commit["kind"]] += 1
@@ -558,11 +611,22 @@ def main():
                             cut = page.evaluate(CUT) if unsaid is not None else None
                             pinned += cut is not None
                             unseen += cut or []
+                            if cut is not None:
+                                pinned_names.add(name)
                             checked += 1
                             if unseen:
                                 failed += 1
                                 print(f"FAILED: {name} at {width}x{height}, {mode}, {text} text: {unseen}")
                         context.close()
+                        if text == "usual" and (width, height) == LEFT_PINS_AT:
+                            for name in names:
+                                if "-left-" not in name or name.replace("-left-", "-") not in pinned_names:
+                                    continue
+                                pinned_left += 1
+                                if name not in pinned_names:
+                                    failed += 1
+                                    print(f"FAILED: {name} at {width}x{height}, {mode}: it is not pinned, "
+                                          "and the page of the same call that waits is")
         finally:
             browser.close()
             server.shutdown()
@@ -595,7 +659,11 @@ def main():
           + ", of a rule: " + ", ".join(f"{found} {kind}" for kind, found in of_rule.items())
           + f" ({pinned_rules} of them pinned at {PINS_AT[0]}x{PINS_AT[1]})")
     kinds = [*of_git.values(), *of_service.values(), *of_command.values(), *of_commit.values(), *of_rule.values()]
-    all_found = checked and launcher_calls and pinned and pinned_rules and all(kinds)
+    if not left_calls:
+        print("FAILED: found no page of a call whose command stopped waiting to check")
+    if not pinned_left:
+        print(f"FAILED: found no call to compare at {LEFT_PINS_AT[0]}x{LEFT_PINS_AT[1]} with the same one once its command left")
+    all_found = checked and launcher_calls and left_calls and pinned_left and pinned and pinned_rules and all(kinds)
     return 1 if failed or not all_found else 0
 
 

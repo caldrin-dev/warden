@@ -6,6 +6,25 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0025, then start the new
+version. Follow [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0440) in order. The migration
+takes the state version from 15 to 16, and 0.44.0 and earlier refuse the database once it is applied. **The backup made
+before is the only way back.**
+
+**Update your launchers before the broker, or with it.** A launcher built with `warden-broker-proto` 0.44.0 or earlier
+cannot read the new field `pass` in an answer of `POST /v1/launch/status` or `/v1/launch/cancel`. See [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0440).
+
+### Added
+
+- An answer to a launcher's call is no longer lost when [its command stops
+  waiting](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#when-the-command-stops-waiting). The request
+  goes on waiting and says that the command left. If you approve it once, the same call from the same session goes
+  through one time within 10 minutes. **Access** shows such an approval and ends it, and **History** links it with
+  the call that used it. A launcher says that its command left with `POST /v1/launch/abandon`. A page or an approver
+  device that showed the request before the command left cannot approve it: load it again.
+
 ## [0.44.0] - 2026-12-30
 
 **No migration.** [Upgrading from 0.43.0](https://github.com/caldrin-dev/warden/blob/v0.44.0/docs/upgrading.md#upgrading-from-0430)

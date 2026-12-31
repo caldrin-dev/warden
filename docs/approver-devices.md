@@ -138,6 +138,7 @@ change with any version.
 | `permissions`, `beyond the default` | For GitHub tokens: what they can do, and which of it is not in your default. For a launcher's call of GitHub: the permissions that it needs. |
 | `credential`, `address` | For a launcher's call to a service: the service whose credential warden adds, and the scheme and host that warden sends the call to. Both are from the broker's own configuration. For a launcher's command over SSH, `address` is the host and the port that warden connects to. A `detail` says that the command can go on running after its connection is closed. |
 | `signing key` | For a launcher's signature on a commit: the fingerprint of the key that signs, from the broker's own configuration. A `detail` says that warden does not check what the commit changes, and that the signature is valid in any repository. |
+| `caller` | Of a launcher's call only, once [the command behind it stopped waiting](launchers.md#when-the-command-stops-waiting): that it did, and what approving once does now. |
 | `then` | For a deployment: the call that follows the first one. |
 | `the agent gets back` | What the agent reads of the answer to a call. |
 | `detail` | Anything else that matters to the decision. |
@@ -195,6 +196,20 @@ change with any version.
 - The text has no time that passes, so it is the same bytes until the request or its destination
   changes. For GitHub tokens it also changes with the grants of the agent that approving would end.
   It does not name the agent's other grants, which approving leaves as they are.
+
+### When the command stops waiting
+
+The command behind a launcher's call can [stop waiting](launchers.md#when-the-command-stops-waiting) before you answer.
+The request goes on waiting, and its text then says so and what an approval for one time gives: the same call once
+more, if the same session asks for it within 10 minutes. For a call that is not shown whole there is no text, as before.
+
+- **The text and its hash change.** A statement from before the command left is not taken any more: a challenge for it
+  is refused with `display_changed`, and a decision gets a signed `outcome: refused`. Nothing is approved. Get the
+  statement again, show the new text and ask for a new signature.
+- **A device is not told beforehand.** While the command waits, the text does not say that an approval can outlive it.
+  If you approve and the command leaves before the call is sent, that approval lets the same call from the same
+  session through once, until 10 minutes after your answer. The approval page says this under **Details**, and an
+  approver device does not. You can end such an approval on **Access**.
 
 ## Saving a rule with an approval
 

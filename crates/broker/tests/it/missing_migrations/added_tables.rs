@@ -2,7 +2,7 @@
 
 use super::{
     APP_LAUNCHES, APPROVERS, BY_DEVICE, BrokerLease, CHILDREN, DEVICES, ENROLMENT, GIVING,
-    LAUNCH_CALL_USES, LAUNCH_CALLS, LAUNCHER_RULES, NOT_FIRST, REMOVE_PASSKEY, Server,
+    LAUNCH_CALL_USES, LAUNCH_CALLS, LAUNCHER_RULES, LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server,
     UNDO_APPROVERS, UNDO_CHILDREN, UNDO_UNSENT, with_database,
 };
 
@@ -24,6 +24,7 @@ fn without_0014_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(LAUNCH_CALLS);
     server.change(LAUNCH_CALL_USES);
     server.change(LAUNCHER_RULES);
+    server.change(LEFT_CALLS);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -68,6 +69,7 @@ fn without_0015_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(LAUNCH_CALLS);
     server.change(LAUNCH_CALL_USES);
     server.change(LAUNCHER_RULES);
+    server.change(LEFT_CALLS);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -109,6 +111,7 @@ fn applying_0015_leaves_what_a_new_database_has() {
     earlier.change(LAUNCH_CALLS);
     earlier.change(LAUNCH_CALL_USES);
     earlier.change(LAUNCHER_RULES);
+    earlier.change(LEFT_CALLS);
     assert_eq!(earlier.schema(), new);
     let of_requests = "tailscale_children_request_id_fkey FOREIGN KEY";
     assert!(
@@ -132,6 +135,7 @@ fn applying_0014_leaves_what_a_new_database_has() {
     earlier.change(LAUNCH_CALLS);
     earlier.change(LAUNCH_CALL_USES);
     earlier.change(LAUNCHER_RULES);
+    earlier.change(LEFT_CALLS);
     assert_eq!(earlier.schema(), new);
     for start in [
         "trusted_apps_key_fingerprint_key UNIQUE",

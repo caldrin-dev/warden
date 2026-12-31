@@ -159,6 +159,7 @@ fn pending_with_set() -> Html {
             },
             destination: one.view.ok().map(|view| view.destination),
             expires_at: NOW + 200,
+            is_left: false,
         })
         .collect();
     let list = PendingList {

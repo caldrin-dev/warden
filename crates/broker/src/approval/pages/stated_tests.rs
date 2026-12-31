@@ -69,6 +69,7 @@ fn destination() -> Destination {
 fn pages(link: &str, hosts: &LinkHosts) -> Vec<(&'static str, String)> {
     let request = request(link);
     let view = PendingView {
+        is_left: false,
         id: id(),
         agent: agent(),
         fingerprint: fingerprint(),
@@ -87,6 +88,7 @@ fn pages(link: &str, hosts: &LinkHosts) -> Vec<(&'static str, String)> {
         request: request.clone(),
         destination: Some(destination()),
         expires_at: NOW + 240,
+        is_left: false,
     };
     let grant = ActiveGrant {
         grant_id: id(),
@@ -269,6 +271,7 @@ fn a_request_without_them_shows_neither() {
     plain.session = None;
     plain.link = None;
     let view = PendingView {
+        is_left: false,
         id: id(),
         agent: agent(),
         fingerprint: fingerprint(),

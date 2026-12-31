@@ -101,7 +101,7 @@ pub(super) async fn always(
 }
 
 /// What saves a rule of the app `name` with the approval of the call behind `link`.
-fn saving(name: &str, link: &str, reach: &str, expires_at: Option<i64>) -> Value {
+pub(super) fn saving(name: &str, link: &str, reach: &str, expires_at: Option<i64>) -> Value {
     json!({
         "rule": {"agent": name, "repositories": [], "extras": null, "cap": "15m",
                  "expires_at": expires_at, "replace": null, "reach": reach},

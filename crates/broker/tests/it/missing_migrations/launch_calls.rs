@@ -3,9 +3,9 @@
 use sqlx::{PgPool, postgres::PgDatabaseError};
 
 use super::{
-    BrokerLease, GIVING, LAUNCH_CALL_USES, LAUNCH_CALLS, LAUNCHER_RULES, NOT_FIRST, REMOVE_PASSKEY,
-    Server, UNDO_CHILDREN, UNDO_DEVICES, undo_launch_call_uses, undo_launch_calls,
-    undo_launcher_rules, with_database,
+    BrokerLease, GIVING, LAUNCH_CALL_USES, LAUNCH_CALLS, LAUNCHER_RULES, LEFT_CALLS, NOT_FIRST,
+    REMOVE_PASSKEY, Server, UNDO_CHILDREN, UNDO_DEVICES, undo_launch_call_uses, undo_launch_calls,
+    undo_launcher_rules, undo_left_calls, with_database,
 };
 
 const UNDO_LAUNCH_CALLS: &str = concat!(
@@ -36,6 +36,7 @@ fn without_0020_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(LAUNCH_CALLS);
     server.change(LAUNCH_CALL_USES);
     server.change(LAUNCHER_RULES);
+    server.change(LEFT_CALLS);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -92,6 +93,7 @@ fn applying_0020_leaves_what_a_new_database_has() {
     earlier.change(LAUNCH_CALLS);
     earlier.change(LAUNCH_CALL_USES);
     earlier.change(LAUNCHER_RULES);
+    earlier.change(LEFT_CALLS);
     assert_eq!(earlier.schema(), new);
     for line in [
         "requests_launcher_app_fkey FOREIGN KEY",
@@ -182,6 +184,7 @@ fn migration_0020_keeps_every_request() {
     server.change(LAUNCH_CALL_USES);
     server.change(LAUNCHER_RULES);
     assert_eq!(read(), before);
+    server.change(LEFT_CALLS);
     let of_agents = "SELECT count(*) FROM requests WHERE agent_ref = agent
                      AND num_nonnulls(launcher_app, call_nonce, call_description) = 0";
     assert_eq!(server.count(of_agents), 63);

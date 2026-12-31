@@ -22,7 +22,7 @@ mod cut;
 
 const SERVICE: &str = "status-api";
 const CREDENTIAL: &str = "canary-4f1d7c";
-const STATUS: &str = "/v1/status/a";
+pub(super) const STATUS: &str = "/v1/status/a";
 
 /// An entry for each of `calls`, a method and a prefix of the service.
 pub(super) fn may_call(calls: &[(&str, &str)]) -> Value {

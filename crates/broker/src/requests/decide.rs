@@ -30,7 +30,8 @@ macro_rules! select_viewed {
         concat!(
             "SELECT id, ",
             asker!("requests"),
-            " AS agent, fingerprint, body, expires_at, accepts_partial = 1 AS partial \
+            " AS agent, fingerprint, body, expires_at, accepts_partial = 1 AS partial, \
+                    left_at IS NOT NULL AS is_left \
              FROM requests WHERE ",
             $which,
             " = $1 AND status = 'pending' AND expires_at > $2"
@@ -241,6 +242,7 @@ impl Requests {
             _ => None,
         };
         Ok(PendingView {
+            is_left: row.try_get("is_left")?,
             id,
             operation,
             api,

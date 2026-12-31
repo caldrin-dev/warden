@@ -8,7 +8,7 @@ use super::format::{bytes, idle_label};
 use super::stated::stated_lines;
 use super::{
     Nav, automatic, clock, commit_signing, ends, fingerprint_forms, github_token, grant_access,
-    layout, operation_access, release, server_clock, unreadable,
+    layout, operation_access, pass_access, release, server_clock, unreadable,
 };
 use crate::requests::{
     ActiveGrant, ActiveGrants, ActiveOperations, LISTED_BY_WRONG_CLOCK, LinkHosts, is_unusable,
@@ -238,6 +238,7 @@ pub(in crate::approval) fn access_page(
                 SSH certificates and GitHub tokens already issued work until they end."))
             (unwritten_warning(unwritten, now))
             (heading(calls.count(), grants.count(), now))
+            @for pass in &calls.passes { (pass_access::card(pass, now)) }
             @for call in &calls.readable { (operation_access::card(call, now)) }
             @for call in &calls.unreadable { (unreadable::operation(call, now)) }
             @for grant in &grants.readable {

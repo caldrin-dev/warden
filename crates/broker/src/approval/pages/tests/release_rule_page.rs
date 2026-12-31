@@ -85,6 +85,7 @@ fn ahead_view(replaces: Option<Rule>) -> PendingView {
         github: None,
         api: None,
         operation: None,
+        is_left: false,
     }
 }
 
@@ -127,6 +128,7 @@ fn ahead_pending() -> Html {
         request: ahead_request(),
         destination: Some(ahead_destination(None)),
         expires_at: NOW + 240,
+        is_left: false,
     };
     super::super::pending(&[entry], &LinkHosts::default(), NOW)
 }

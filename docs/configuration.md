@@ -134,6 +134,12 @@ its database did not answer or it stood still, so its own downtime ends no reque
 that no client ever waited for this way stays until it expires, such as a renewal the owner
 started.
 
+**A trusted app's call does not end this way.** After the same two minutes, or at once when its launcher
+says so, the request goes on waiting for you until it expires. Its page says that the command stopped waiting, and an
+approval for one time then covers the next same call: see [When the command stops
+waiting](launchers.md#when-the-command-stops-waiting). The audit log has `launch_call_left` for it, not `request_ended`,
+and the History filter for caller timeouts does not list it while it waits.
+
 ### Request limits
 
 A request that is approved automatically or gets an active grant back counts as a new
@@ -496,7 +502,7 @@ the relay's host key in `/data/relay_host_ed25519`. Reuse that key: a new one en
 that are pinned to the old one.
 
 A deployment that an earlier version initialized and never started has no audience in its
-database, and does not start. If it has an audience file, apply migrations 0009 to 0022, then, as the
+database, and does not start. If it has an audience file, apply migrations 0009 to 0025, then, as the
 owner of the schema, set `audience` to the file's content where it is null:
 `UPDATE broker_identity SET audience = '<content>' WHERE audience IS NULL`. Otherwise run
 `init-database` again and use the new deployment.

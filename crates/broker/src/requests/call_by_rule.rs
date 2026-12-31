@@ -16,7 +16,8 @@ use super::insert::created_event;
 use super::operation::slot;
 use super::transition::detached;
 use super::{
-    ActingApp, Destination, PendingView, RequestError, Requests, begin_recorded, commit_recorded,
+    ActingApp, Destination, PendingView, RequestError, Requests, WriteTx, begin_recorded,
+    commit_recorded,
 };
 use crate::AppState;
 use crate::launcher::enrolment::{self, Enrolment};
@@ -35,6 +36,48 @@ pub(super) struct Covered {
     pub(super) access: CallAccess,
     pub(super) request: CreateRequest,
     pub(super) op: Operation,
+}
+
+/// The request of a call that never waits, as something approves it when the app asks.
+pub(super) struct ApprovedAtOnce<'a> {
+    pub(super) id: &'a Id,
+    /// In place of the hash of a link's token, as nobody gets a link.
+    pub(super) hash: &'a str,
+    /// The approver device that answered for it, for History.
+    pub(super) device: Option<&'a Id>,
+    pub(super) app: &'a ActingApp,
+    pub(super) named: &'a Named,
+    pub(super) request: &'a CreateRequest,
+    pub(super) op: &'a Operation,
+}
+
+impl ApprovedAtOnce<'_> {
+    /// Store it in `tx`, at `now`.
+    pub(super) async fn insert(&self, tx: &mut WriteTx, now: i64) -> Result<(), RequestError> {
+        let scope = self.op.scope();
+        let who = principal(&scope.principal);
+        sqlx::query(
+            "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash, \
+                                   status, created_at, decided_at, expires_at, launcher_app, \
+                                   call_nonce, call_description, approver_device_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, 'approved', $7, $7, $8, $9, $10, $11, $12)",
+        )
+        .bind(self.id.as_str())
+        .bind(&who)
+        .bind(fingerprint(&self.app.name.signer(), self.request).as_str())
+        .bind(slot(&who, &scope.operation))
+        .bind(serde_json::to_string(self.request)?)
+        .bind(self.hash)
+        .bind(now)
+        .bind(scope.end_before)
+        .bind(self.app.id.as_str())
+        .bind(self.named.nonce.as_str())
+        .bind(self.named.description.as_str())
+        .bind(self.device.map(Id::as_str))
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
 }
 
 impl Requests {
@@ -70,7 +113,6 @@ impl Requests {
         } = call;
         let id = Id::random();
         let (scope, signer) = (op.scope(), app.name.signer());
-        let who = principal(&scope.principal);
         let (version, fp) = ((&rule.id, rule.revision), fingerprint(&signer, request));
         let subject = summary(access);
         let mut events = vec![
@@ -101,26 +143,17 @@ impl Requests {
         if !enrolment.is_some_and(|enrolment| saved.is_enrolled(&enrolment, access.into())) {
             return Ok(None);
         }
-        // History and the limits tell by this that a rule decided. No link has it as its token.
-        let hash = format!("automatic:{id}");
-        sqlx::query(
-            "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash, \
-                                   status, created_at, decided_at, expires_at, launcher_app, \
-                                   call_nonce, call_description) \
-             VALUES ($1, $2, $3, $4, $5, $6, 'approved', $7, $7, $8, $9, $10, $11)",
-        )
-        .bind(id.as_str())
-        .bind(&who)
-        .bind(fp.as_str())
-        .bind(slot(&who, &scope.operation))
-        .bind(serde_json::to_string(request)?)
-        .bind(&hash)
-        .bind(now)
-        .bind(scope.end_before)
-        .bind(app.id.as_str())
-        .bind(named.nonce.as_str())
-        .bind(named.description.as_str())
-        .execute(&mut *tx)
+        ApprovedAtOnce {
+            id: &id,
+            // History and the limits tell by this that a rule decided. No link has it as its token.
+            hash: &format!("automatic:{id}"),
+            device: None,
+            app,
+            named,
+            request,
+            op,
+        }
+        .insert(&mut tx, now)
         .await?;
         let origin = Origin::Call {
             request: &id,

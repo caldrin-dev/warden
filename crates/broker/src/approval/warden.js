@@ -133,7 +133,7 @@
    *  says that a part of the call of an app is out of sight. So must the number of releases that the
    *  owner approves unseen, which comes after all that the page says of them. */
   const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
-    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning, #release-count';
+    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning, .caller-left, #release-count';
 
   /** The height of a line of a call with the space around it. */
   const A_LINE = 30;
@@ -180,7 +180,8 @@
     let fold = 0;
     const look = () => {
       // A phone also changes its height, while it scrolls: the page must not move then.
-      if (window.innerWidth === width || !document.querySelector('#approve, #enable-rule')) return;
+      // A call that its command left can have nothing to approve, and still a question to answer.
+      if (window.innerWidth === width || !document.querySelector('#approve, #enable-rule, .split .caller-left')) return;
       width = window.innerWidth;
       approval.classList.remove('unpinned');
       uncut();
@@ -190,7 +191,10 @@
         notice.hidden = true;
         notice.hidden = at(parts.at(-1), 'bottom') <= fold;
       }
-      const hidden = Boolean(warnings().some((warning) => at(warning, 'bottom') > fold)
+      // A warning in the panel itself is in view with the buttons, unless the panel is too high.
+      const isOut = (warning) => (panel.contains(warning)
+        ? warning.getBoundingClientRect().bottom > window.innerHeight : at(warning, 'bottom') > fold);
+      const hidden = Boolean(warnings().some(isOut)
         // Nor is there anything to decide on before the first line of the call.
         || (notice && at(parts[0].lastElementChild, 'top') + A_LINE > fold)
         // Nor before the whole of what the rule covers, and the start of the row after it.
@@ -283,7 +287,7 @@
       approval.querySelector('.expiry').replaceWith(status);
       const prompts = approval.querySelectorAll('.prompt');
       prompts[0].textContent = 'Request for ';
-      prompts[1].remove();
+      prompts[1]?.remove();
       // There is nothing left to choose, or to say of denying. What was not approved grants
       // nothing, so it leaves nothing out; the chip stays, as it describes the list below it.
       approval.querySelector('.choice-links')?.remove();
@@ -310,7 +314,7 @@
       const focused = panel.contains(document.activeElement);
       close(ended.title, false);
       document.title = document.title.replace('Approve access', 'Request ended');
-      for (const gone of panel.querySelectorAll('.btns, .duration, #grant-window, #set-up-rule, #no-rule')) {
+      for (const gone of panel.querySelectorAll('.caller-left, .btns, .duration, #grant-window, #set-up-rule, #no-rule')) {
         gone.remove();
       }
       const result = document.getElementById('result');
@@ -444,7 +448,8 @@
       }
     });
 
-    // Asks only whether the request ended: what it asks for never changes on an open page.
+    // Asks only whether the request ended. What it asks for never changes on an open page, and if its
+    // command stops waiting, the server refuses the answer and says to load the page again.
     const { request } = approval.dataset;
     follow = pollEvery(() => `/pending/live?shown=${request}`, (data) => {
       if (over) return;
@@ -554,7 +559,7 @@
     });
     for (const button of document.querySelectorAll('button[data-remove-rule]')) {
       button.addEventListener('click', () => {
-        const dialogs = button.closest('.rule-card').querySelectorAll('dialog');
+        const dialogs = button.closest('.rule-card, .grant').querySelectorAll('dialog');
         const dialog = [...dialogs].find((each) => each.dataset.rule === button.dataset.removeRule);
         dialog.showModal();
         dialog.querySelector('form[method="dialog"] button').focus();
@@ -566,11 +571,11 @@
         try {
           const result = await post(button.dataset.stopRule, {});
           show(result.message, true);
-          const card = button.closest('.rule-card');
+          const card = button.closest('.rule-card, .grant');
           if (reloads) {
             sessionStorage.setItem('warden-rule-stop', result.message);
             window.location.reload();
-          } else if (card && button.dataset.stopRule.endsWith('/delete')) card.remove();
+          } else if (card && /\/(delete|revoke)$/.test(button.dataset.stopRule)) card.remove();
           else if (card) window.location.reload();
         } catch (error) {
           const errorBox = button.closest('dialog')?.querySelector('.result');
@@ -585,7 +590,8 @@
   // --- grants page --------------------------------------------------------------
 
   const setupGrants = () => {
-    for (const button of document.querySelectorAll('button.revoke')) {
+    // The one of a pass opens a dialog that asks first.
+    for (const button of document.querySelectorAll('button.revoke:not([data-remove-rule])')) {
       const { grant, request } = button.dataset;
       const what = grant ? `/grants/${encodeURIComponent(grant)}` : `/requests/${encodeURIComponent(request)}`;
       button.addEventListener('click', async () => {

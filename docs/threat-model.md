@@ -173,6 +173,28 @@ approver is still there in the transaction that spends the approval and before e
 approval screen app of the device, or its role, removes no device, and so leaves the approval for the rest of its 5
 minutes. Removing the device or passkey does not end what it approved for agents, which the owner revokes on Access.
 
+**An approval can outlive the command it was for.** When the command behind a call [stops
+waiting](launchers.md#when-the-command-stops-waiting), the approval of that call becomes a pass for the next identical
+one. This moves the approved call in time: the pass covers one call from the same app and session, under the same
+enrolment and to the same destination, that is the same in all that the owner was shown of what it does. Two kinds are
+held to less than that. The pass of a push covers a push of the same branch from the same old to the same new commit, but
+the pack may be another one than that whose size and SHA-256 the owner was shown, such as one with more objects in it.
+The branch still ends at the approved commit. The pass of a fetch covers any one fetch of that repository: what a fetch
+asks for is never shown. A pass can be used once, up to 10 minutes after the owner's answer, and the call then has its
+own 5 minutes. A call that was not shown in full gives none.
+
+The passkey and the signature of a device are bound to whether the page or the display said that the command had left, so
+nobody approves a pass unawares there; that an approval becomes a pass if the command leaves later is in the details of
+the page, and an approver device does not say it. A revocation on Access, the launcher's cancel, the end of the launch,
+the removal of the app, of its role or of the approver, and a broker restart end it, the restart also while the clock is
+unusable. If a later call used the pass, a revocation of the answered request stops that call in the same transaction,
+also while it is being sent: that is as if the owner had revoked the later call itself, so the audit log says that the
+owner stopped it, and what was already sent may still take effect. One that is finished stays as it is, and the owner is
+told that nothing was left to revoke. The removal of the app or of the approver stops the later call as any other of
+theirs. The launcher's cancel of the answered request does not: the launcher withdraws the later call by its own ID.
+What remains: whoever controls the session within those minutes chooses when the approved call happens, and the owner
+may no longer expect it then.
+
 Two things stay open. A token that the broker got for a use is not revoked afterwards: it is only in the broker's
 memory, and GitHub accepts it for up to an hour. And once an approval is spent, reading the secret backend is not
 counted with the launcher's other reads. A use reads the GitHub App once before it spends the approval, which counts
@@ -1445,6 +1467,8 @@ These were recorded during implementation and are accepted for this release.
     (`POST /v1/launch/abandon`). Only the agent that made the operation can, and it can only
     end it, never one that was sent. The cause is the agent's word: an agent that
     withdraws a request can have it shown as a caller timeout, which gives it nothing.
+    The call of a trusted app is not cancelled for this. It waits on until it expires, marked as one whose
+    command left, and [an approval can then outlive the command](#calls-from-a-trusted-launcher).
     A page left open says how its request ended, and reads that from a route that only the
     owner's login reaches and that says nothing of what was asked.
 

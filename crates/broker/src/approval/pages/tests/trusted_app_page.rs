@@ -80,6 +80,7 @@ fn waiting(n: u8, view: PendingView) -> PendingEntry {
         request: view.request,
         destination: Some(view.destination),
         expires_at: view.expires_at,
+        is_left: false,
     }
 }
 

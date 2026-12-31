@@ -61,6 +61,7 @@ pub(super) const CHANGELOG: &str = "### Added\n\n- The release workflow.\n- A `-
 
 pub(super) fn release_view(facts: ReleaseFacts) -> PendingView {
     PendingView {
+        is_left: false,
         id: id(1),
         agent: agent("build-agent"),
         fingerprint: fingerprint(1),
@@ -135,6 +136,7 @@ fn pending_entry() -> PendingEntry {
         request: release_request(),
         destination: Some(Destination::Release(release_policy())),
         expires_at: NOW + 240,
+        is_left: false,
     }
 }
 

@@ -203,6 +203,7 @@ impl Requests {
         );
         let id = Id::random();
         let view = |destination| PendingView {
+            is_left: false,
             id: id.clone(),
             agent: agent.clone(),
             request: request.clone(),

@@ -24,6 +24,7 @@ mod launch_call_uses;
 mod launch_calls;
 mod launcher_enrolment;
 mod launcher_rules;
+mod left_calls;
 mod one_approval_path;
 mod request_sets;
 
@@ -41,20 +42,35 @@ const LAUNCH_CALLS: &str = include_str!("../../postgres/0020_launch_calls.sql");
 const LAUNCH_CALL_USES: &str = include_str!("../../postgres/0021_launch_call_uses.sql");
 const LAUNCHER_RULES: &str = include_str!("../../postgres/0022_launcher_rules.sql");
 const CLOUDFLARE_TOKENS: &str = include_str!("../../postgres/0023_cloudflare_tokens.sql");
-/// What 0022 changed but for the version. Its other constraints and its index go with their columns.
+const LEFT_CALLS: &str = include_str!("../../postgres/0025_left_calls.sql");
+/// What 0025 changed but for the version. Its index goes with its table.
+macro_rules! undo_left_calls {
+    () => {
+        "DROP TABLE launch_passes; \
+         ALTER TABLE requests DROP COLUMN left_at, DROP COLUMN pass_kind; "
+    };
+}
+use undo_left_calls;
+/// What 0022 changed but for the version, and what came after. Its other constraints and its index
+/// go with their columns.
 macro_rules! undo_launcher_rules {
     () => {
-        "DROP TABLE cloudflare_tokens; DROP VIEW current_automatic_rules; \
-         ALTER TABLE automatic_rules DROP COLUMN agent_ref, DROP COLUMN launcher_app, \
-             ADD CONSTRAINT automatic_rules_agent_fkey FOREIGN KEY (agent) REFERENCES agents(name); \
-         CREATE VIEW current_automatic_rules AS \
-             SELECT r.id, r.agent, r.repository, r.extras, r.revision, r.state, r.generation, \
-                 r.file_limit, v.scope FROM automatic_rules r \
-             LEFT JOIN automatic_rule_versions v ON v.rule_id = r.id AND v.revision = r.revision; "
+        concat!(
+            undo_left_calls!(),
+            "DROP TABLE cloudflare_tokens; DROP VIEW current_automatic_rules; \
+             ALTER TABLE automatic_rules DROP COLUMN agent_ref, DROP COLUMN launcher_app, \
+                 ADD CONSTRAINT automatic_rules_agent_fkey FOREIGN KEY (agent) \
+                     REFERENCES agents(name); \
+             CREATE VIEW current_automatic_rules AS \
+                 SELECT r.id, r.agent, r.repository, r.extras, r.revision, r.state, r.generation, \
+                     r.file_limit, v.scope FROM automatic_rules r \
+                 LEFT JOIN automatic_rule_versions v \
+                     ON v.rule_id = r.id AND v.revision = r.revision; "
+        )
     };
 }
 use undo_launcher_rules;
-/// What 0021 changed but for the version, and 0022. Its constraint and its index go with their
+/// What 0021 changed but for the version, and what came after. Its constraint and its index go with their
 /// columns.
 macro_rules! undo_launch_call_uses {
     () => {
@@ -303,7 +319,7 @@ impl Server {
     fn change(&self, sql: &'static str) {
         with_database(&self.db(), async |pool| {
             sqlx::raw_sql(sql).execute(pool).await.unwrap();
-            // Tests upgrading from earlier schemas finish at the current version.
+            // The tests of an upgrade from an earlier schema go on with 0025, which needs it.
             if sql == LAUNCHER_RULES {
                 sqlx::raw_sql(CLOUDFLARE_TOKENS)
                     .execute(pool)
@@ -355,6 +371,8 @@ impl Server {
             "\"Upgrading from 0.39.0\" in docs/upgrading.md"
         } else if file.starts_with("0022") {
             "\"Upgrading from 0.41.0\" in docs/upgrading.md"
+        } else if file.starts_with("0025") {
+            "\"Upgrading from 0.44.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
         };
@@ -386,8 +404,9 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
-            LAUNCHER_RULES => "0022",
+            LEFT_CALLS => "0025",
             CLOUDFLARE_TOKENS => "0023",
+            LAUNCHER_RULES => "0022",
             LAUNCH_CALL_USES => "0021",
             LAUNCH_CALLS => "0020",
             APP_LAUNCHES => "0019",
@@ -534,6 +553,7 @@ fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied
     server.change(LAUNCH_CALLS);
     server.change(LAUNCH_CALL_USES);
     server.change(LAUNCHER_RULES);
+    server.change(LEFT_CALLS);
     server.succeeds(&["agent", "add", "other"]);
 }
 

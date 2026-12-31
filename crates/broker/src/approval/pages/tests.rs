@@ -171,6 +171,7 @@ fn any_method_destination() -> Destination {
 
 fn pending(agent: AgentName, request: CreateRequest, destination: Destination) -> PendingView {
     PendingView {
+        is_left: false,
         id: id(1),
         agent,
         fingerprint: fingerprint(1),
@@ -351,6 +352,7 @@ fn pending_entries() -> Vec<PendingEntry> {
         request,
         destination,
         expires_at: NOW + 60 * i64::from(n),
+        is_left: false,
     };
     vec![
         entry(
@@ -494,6 +496,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(app_call_page::ssh::pages())
         .chain(app_call_page::commit::pages())
         .chain(call_page::pages())
+        .chain(call_page::left::pages())
         .chain(apps_page::pages())
         .chain(devices_page::pages())
         .chain(longest_fingerprint_pages())

@@ -232,7 +232,7 @@ fn launch_routes(
         )
         .route(
             "/v1/launch/abandon",
-            ending(post(launch::abandon), BODY_LIMIT),
+            ending(post(launch::call::abandon), BODY_LIMIT),
         )
         .route(
             "/v1/launch/use",

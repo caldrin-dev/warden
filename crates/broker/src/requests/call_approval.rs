@@ -15,6 +15,7 @@ use super::automatic::{PreparedRules, REVIEWED_RULE_CHANGED, RulePlan, StoppedRu
 use super::call::is_used;
 use super::launches::Cancelled;
 use super::operation::slot;
+use super::passes::{keep_pass_kind, stop_left_approval};
 use super::transition::detached;
 use super::{LinkHash, RequestError, Requests, WriteTx, commit_recorded};
 use crate::AppState;
@@ -23,6 +24,7 @@ use crate::approver::Proof;
 use crate::launcher::call::Bound;
 use crate::launcher::call::destination::{NoDestination, Sent, destination_to_ask};
 use crate::launcher::enrolment;
+use crate::launcher::words::LEFT_SINCE;
 use crate::operation::{EndedBy, Ledger, Origin, approved_event, live_app_lease, principal};
 
 /// What the owner is told of a call whose launch is not live.
@@ -99,6 +101,24 @@ pub(super) async fn standing(
     destination: &Digest,
     now: i64,
 ) -> Result<i64, RequestError> {
+    let revision = still_lets(conn, (op, access), destination, now).await?;
+    // Apps choose their nonces, and two can wait for the owner with the same one.
+    if is_used(conn, &op.scope().nonce).await? {
+        return Err(refused(NONCE_USED));
+    }
+    Ok(revision)
+}
+
+/// As [`standing`], whether or not a call with the nonce of `op` was approved.
+///
+/// # Errors
+/// Those of [`standing`].
+pub(super) async fn still_lets(
+    conn: &mut PgConnection,
+    (op, access): (&Operation, &CallAccess),
+    destination: &Digest,
+    now: i64,
+) -> Result<i64, RequestError> {
     let lease = live_app_lease(conn, &access.app, &access.generation, now).await?;
     if lease.is_none() {
         return Err(refused(LAUNCH_OVER));
@@ -118,16 +138,12 @@ pub(super) async fn standing(
     if fresh.destination != asked.destination || fresh.output != asked.output {
         return Err(refused(other_destination(&access.action)));
     }
-    // Apps choose their nonces, and two can wait for the owner with the same one.
-    if is_used(conn, &asked.nonce).await? {
-        return Err(refused(NONCE_USED));
-    }
     Ok(row.revision)
 }
 
 /// Mark the request `id` behind the link hashed as `hash` approved in `tx`, at `now`, if it is the
-/// one of `held`. Returns what it stores of the call. History names the approver device `device`,
-/// if one approved it.
+/// one of `held`. Returns what it stores of the call, and whether its command had left. History names
+/// the approver device `device`, if one approved it.
 ///
 /// # Errors
 /// [`RequestError::AlreadyDecided`] if it does not wait any more, and [`RequestError::Corrupt`] if
@@ -138,11 +154,11 @@ async fn approve_row(
     held: &AppCall,
     device: Option<&Id>,
     now: i64,
-) -> Result<CallAccess, RequestError> {
+) -> Result<(CallAccess, bool), RequestError> {
     let row = sqlx::query(
         "UPDATE requests SET status = 'approved', decided_at = $1, approver_device_id = $4
          WHERE id = $2 AND approval_token_hash = $3 AND status = 'pending' AND expires_at > $1
-         RETURNING launcher_app, dedupe_key, call_nonce, body",
+         RETURNING launcher_app, dedupe_key, call_nonce, body, left_at IS NOT NULL AS is_left",
     )
     .bind(now)
     .bind(id.as_str())
@@ -164,7 +180,7 @@ async fn approve_row(
         && row.try_get::<&str, _>("dedupe_key")? == slot
         && row.try_get::<Option<&str>, _>("call_nonce")? == Some(scope.nonce.as_str());
     if is_its_own {
-        Ok(*access)
+        Ok((*access, row.try_get("is_left")?))
     } else {
         Err(RequestError::Corrupt(
             "a request does not match its call".to_owned(),
@@ -221,6 +237,10 @@ impl Requests {
     ///
     /// The same commit cancels the calls of other apps that wait by the nonce of this one.
     ///
+    /// If the command behind the call stopped waiting, which the owner was shown if it `was_left`, no
+    /// command can use the approval: the same commit [ends it](stop_left_approval), and it covers the
+    /// next same call instead.
+    ///
     /// The broker does not hold the call after that: whoever sends it hands over its bytes, and the
     /// ledger has what they must be.
     ///
@@ -230,7 +250,7 @@ impl Requests {
     pub(crate) async fn approve_call(
         &self,
         state: &AppState,
-        (link, id): (&LinkHash, &Id),
+        (link, id, was_left): (&LinkHash, &Id, bool),
         held: Arc<AppCall>,
         access: &CallAccess,
         proof: Proof,
@@ -255,7 +275,12 @@ impl Requests {
             // enrolment takes it, so what holds now holds until the commit.
             let now = this.clock.now();
             let (hash, device) = (link.as_str(), enrolled.approver().device_id());
-            let access = approve_row(&mut tx, (&id, hash), &held, device, now).await?;
+            let (access, is_left) = approve_row(&mut tx, (&id, hash), &held, device, now).await?;
+            // The text of a device says whether the command still waits, which decides what the
+            // approval is worth.
+            if is_left != was_left {
+                return Err(RequestError::Rejected(LEFT_SINCE.to_owned()));
+            }
             let revision = standing(&mut tx, (&held.op, &access), &destination, now).await?;
             let origin = Origin::Call {
                 request: &id,
@@ -279,6 +304,20 @@ impl Requests {
                     .await?;
                 let operation = &held.op.scope().operation;
                 prepared.link_operation(&mut tx, &id, operation).await?;
+            }
+            // A rule covers the next call, so only an approval for one time becomes a pass.
+            if rules.is_none() {
+                keep_pass_kind(&mut tx, &id, (&held, &access)).await?;
+            }
+            if is_left {
+                let of = (&access.app, &access.generation);
+                let stopped = stop_left_approval(&mut tx, &id, of, now).await?;
+                if stopped.is_empty() {
+                    return Err(RequestError::Internal(
+                        "the approval of a left call goes on",
+                    ));
+                }
+                events.extend(stopped);
             }
             let overtaken = end_overtaken(&mut tx, &held.op.scope().nonce, now).await?;
             events.extend(overtaken.events);

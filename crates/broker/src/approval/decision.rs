@@ -12,9 +12,8 @@ use super::checked::{self, Gave, Recorded};
 use super::passkeys::ApprovalBinding;
 use super::refusal::{Refusal, ended};
 use super::{
-    BeginApproval, CeremonyStarted, DENIED_UNAUDITED, DESTINATION_CHANGED, FinishApproval,
-    REVOKED_BY_OWNER, REVOKED_UNAUDITED, done, github_token, json_error, passkey_error,
-    request_error,
+    BeginApproval, CeremonyStarted, DENIED_UNAUDITED, FinishApproval, REVOKED_BY_OWNER,
+    REVOKED_UNAUDITED, changed_since, done, github_token, json_error, passkey_error, request_error,
 };
 use crate::AppState;
 use crate::operation::{CHANGED, EndedBy};
@@ -114,7 +113,7 @@ pub(super) async fn approve_begin(
     // send it, or sends another one, does not match.
     let destination_digest = view.destination_digest();
     if body.target != destination_digest {
-        return json_error(StatusCode::CONFLICT, DESTINATION_CHANGED);
+        return json_error(StatusCode::CONFLICT, changed_since(&view, &body.target));
     }
     let window = match body.window.parse::<Window>() {
         Ok(window) => window,
