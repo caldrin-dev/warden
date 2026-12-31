@@ -43,7 +43,7 @@ const MIGRATIONS: [&str; 25] = [
 
 /// The files of the policy catalog, which has a schema of its own, in order. Each names that
 /// schema.
-pub(crate) const CATALOG_MIGRATIONS: [&str; 3] = [
+pub(crate) const CATALOG: [&str; 3] = [
     include_str!("../../postgres/0002_catalog.sql"),
     include_str!("../../postgres/0013_federation_kinds.sql"),
     include_str!("../../postgres/0024_cloudflare_catalog.sql"),

@@ -50,7 +50,7 @@ enum Command {
     InitDatabase,
     /// Validate shared Connect items and stage a PostgreSQL policy catalog.
     StageCatalog(catalog::StageCatalog),
-    /// The standalone mode, which this version does not have yet.
+    /// The commands of the standalone mode.
     #[command(subcommand, hide = true)]
     Standalone(standalone::StandaloneCommand),
     /// Run the agent API and approval UI.

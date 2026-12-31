@@ -25,7 +25,7 @@ pub(crate) use deployment::STANDALONE_DATABASE;
 pub use deployment::{DEPLOYMENT, Deployment, WrongDatabase};
 #[cfg(any(test, feature = "testkit"))]
 pub use fixture::open;
-pub(crate) use migrations::CATALOG_MIGRATIONS;
+pub(crate) use migrations::CATALOG;
 use migrations::{STATE_VERSION, make_state};
 
 /// Longest a statement of the server waits for a lock, in milliseconds. Twice what a write

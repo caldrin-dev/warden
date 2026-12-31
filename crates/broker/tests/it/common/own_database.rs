@@ -76,6 +76,18 @@ impl OwnDatabase {
         sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
     }
 
+    /// Run `warden-server` with `args` on this database as `role`, with no other setting.
+    pub(crate) fn run_as(&self, role: &str, args: &[&str]) -> Output {
+        run_server(
+            &[],
+            args,
+            &[
+                ("PGDATABASE", OsString::from(&self.name)),
+                ("PGUSER", OsString::from(role)),
+            ],
+        )
+    }
+
     /// Run `warden-server` with `args` on this database, with `settings` alone.
     pub(crate) fn run(&self, settings: &[(&str, &str)], args: &[&str]) -> Output {
         run_server(

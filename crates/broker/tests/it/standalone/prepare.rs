@@ -87,6 +87,17 @@ async fn the_service_role_can_do_its_work_and_no_more() {
         "UPDATE warden_standalone.deployments SET made_at = 0".to_owned(),
         "DELETE FROM warden_standalone.deployments".to_owned(),
         "DELETE FROM warden_standalone.service_keys".to_owned(),
+        "UPDATE warden_standalone.layout SET version = version".to_owned(),
+        "DELETE FROM warden_catalog.entries".to_owned(),
+        format!("TRUNCATE {state}.audit_entries"),
+        format!(
+            "CREATE TRIGGER mine BEFORE INSERT ON {state}.audit_entries FOR EACH ROW \
+             EXECUTE FUNCTION suppress_redundant_updates_trigger()"
+        ),
+        format!("ALTER TABLE {state}.audit_entries ADD mine INTEGER"),
+        format!("DROP TABLE {state}.audit_entries"),
+        "CREATE TEMPORARY TABLE mine (x INTEGER)".to_owned(),
+        "CREATE SCHEMA mine".to_owned(),
     ] {
         denied(&mut conn, sql).await;
     }
@@ -113,6 +124,13 @@ async fn nobody_else_can_connect() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("permission denied"), "{error}");
+    let uses_public: bool =
+        sqlx::query_scalar("SELECT has_schema_privilege($1, 'public', 'USAGE')")
+            .bind(other.to_string())
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert!(!uses_public);
 }
 
 #[tokio::test]
@@ -166,7 +184,7 @@ async fn a_role_that_is_too_powerful_or_missing_is_refused() {
         ("ALTER ROLE {role} REPLICATION", "replicate"),
         ("GRANT {owner} TO {role}", "member"),
         ("GRANT pg_write_server_files TO {role}", "member"),
-        ("ALTER ROLE {role} NOLOGIN", "log in"),
+        ("ALTER ROLE {role} NOLOGIN", "may not log in"),
     ] {
         let role = database.service_role().await.to_string();
         let change = change.replace("{role}", &role).replace("{owner}", &owner);
@@ -201,6 +219,7 @@ async fn a_database_of_another_encoding_or_collation_is_refused() {
         let (code, said) = run_prepare(&database, &role.to_string());
         assert_eq!(code, Some(1), "{made}: {said}");
         assert!(said.contains(reason), "{made}: {said}");
+        assert!(said.contains("--locale-provider=libc"), "{made}: {said}");
         assert_eq!(snapshot(&database.pool).await, before);
     }
 }
@@ -219,7 +238,14 @@ async fn a_host_that_is_not_a_socket_directory_is_refused() {
 
 #[tokio::test]
 async fn a_database_that_is_not_this_modes_is_refused() {
-    for case in ["hosted", "somebody's", "no deployment", "no schema"] {
+    for case in [
+        "hosted",
+        "somebody's",
+        "no deployment",
+        "no schema",
+        "no catalog",
+        "no keys",
+    ] {
         let database = OwnDatabase::new().await;
         let role = database.service_role().await;
         match case {
@@ -235,11 +261,16 @@ async fn a_database_that_is_not_this_modes_is_refused() {
             _ => {
                 let (code, said) = run_prepare(&database, &role.to_string());
                 assert_eq!(code, Some(0), "{said}");
-                let damage = if case == "no deployment" {
-                    "UPDATE warden_standalone.deployments SET started_over_at = 1".to_owned()
-                } else {
-                    let schema = found(&database, &role).await.schema().to_owned();
-                    format!("DROP SCHEMA {schema} CASCADE")
+                let damage = match case {
+                    "no deployment" => {
+                        "UPDATE warden_standalone.deployments SET started_over_at = 1".to_owned()
+                    }
+                    "no catalog" => "DROP SCHEMA warden_catalog CASCADE".to_owned(),
+                    "no keys" => "DROP TABLE warden_standalone.service_keys".to_owned(),
+                    _ => {
+                        let schema = found(&database, &role).await.schema().to_owned();
+                        format!("DROP SCHEMA {schema} CASCADE")
+                    }
                 };
                 sqlx::raw_sql(sqlx::AssertSqlSafe(damage))
                     .execute(&database.pool)
@@ -285,4 +316,156 @@ async fn the_search_path_of_the_connection_places_nothing() {
             .unwrap();
         assert!(there, "{table}");
     }
+}
+
+/// Run `sql` on `database` as who the other tests are.
+async fn run_sql(database: &OwnDatabase, sql: String) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&database.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_right_that_public_holds_is_taken_back() {
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await;
+    let (code, said) = run_prepare(&database, &role.to_string());
+    assert_eq!(code, Some(0), "{said}");
+    let state = found(&database, &role).await.schema().to_owned();
+    run_sql(
+        &database,
+        format!(
+            "CREATE TABLE {state}.audit_entries_archive_1 AS TABLE {state}.audit_entries;
+             GRANT ALL ON {state}.audit_entries, {state}.audit_entries_archive_1 TO PUBLIC;
+             GRANT UPDATE (seq) ON {state}.audit_entries TO PUBLIC;
+             GRANT CREATE ON SCHEMA {state} TO PUBLIC;"
+        ),
+    )
+    .await;
+
+    let (code, said) = run_prepare(&database, &role.to_string());
+    assert_eq!(code, Some(0), "{said}");
+    let mut conn = log_in(&database, &role).await;
+    for sql in [
+        format!("DELETE FROM {state}.audit_entries"),
+        format!("UPDATE {state}.audit_entries SET seq = seq"),
+        format!("TRUNCATE {state}.audit_entries"),
+        format!("DELETE FROM {state}.audit_entries_archive_1"),
+        format!("CREATE TABLE {state}.mine (x INTEGER)"),
+    ] {
+        denied(&mut conn, sql).await;
+    }
+}
+
+#[tokio::test]
+async fn default_rights_of_public_give_the_role_nothing() {
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await;
+    database
+        .change("ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO PUBLIC")
+        .await;
+    let (code, said) = run_prepare(&database, &role.to_string());
+    assert_eq!(code, Some(0), "{said}");
+    let state = found(&database, &role).await.schema().to_owned();
+    let mut conn = log_in(&database, &role).await;
+    for sql in [
+        format!("DELETE FROM {state}.audit_entries"),
+        format!("TRUNCATE {state}.audit_entries"),
+        "DELETE FROM warden_standalone.deployments".to_owned(),
+    ] {
+        denied(&mut conn, sql).await;
+    }
+}
+
+/// What another role than the owner gave, the owner's `REVOKE` leaves in place.
+#[tokio::test]
+async fn a_right_that_cannot_be_taken_back_is_refused() {
+    for to_public in [true, false] {
+        let database = OwnDatabase::new().await;
+        let role = database.service_role().await;
+        let (code, said) = run_prepare(&database, &role.to_string());
+        assert_eq!(code, Some(0), "{said}");
+        let state = found(&database, &role).await.schema().to_owned();
+        let other = database.service_role().await;
+        let holder = if to_public {
+            "PUBLIC".to_owned()
+        } else {
+            role.to_string()
+        };
+        run_sql(
+            &database,
+            format!(
+                "GRANT USAGE ON SCHEMA {state} TO {other};
+                 GRANT DELETE ON {state}.audit_entries TO {other} WITH GRANT OPTION;
+                 SET ROLE {other};
+                 GRANT DELETE ON {state}.audit_entries TO {holder};
+                 RESET ROLE;"
+            ),
+        )
+        .await;
+        let before = snapshot(&database.pool).await;
+
+        let (code, said) = run_prepare(&database, &role.to_string());
+        assert_eq!(code, Some(1), "{holder}: {said}");
+        assert!(said.contains("audit_entries"), "{holder}: {said}");
+        assert_eq!(snapshot(&database.pool).await, before, "{holder}");
+    }
+}
+
+#[tokio::test]
+async fn only_the_owner_of_the_database_prepares_it() {
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await.to_string();
+    let owner = database.service_role().await.to_string();
+    let member = database.service_role().await.to_string();
+    let name: String = sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    run_sql(
+        &database,
+        format!("ALTER DATABASE {name} OWNER TO {owner}; GRANT {owner} TO {member};"),
+    )
+    .await;
+    let before = snapshot(&database.pool).await;
+    let args = ["standalone", "prepare-database", "--service-role", &role];
+
+    // A superuser, then a member of the owner.
+    let (code, said) = run_prepare(&database, &role);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("owner of the database"), "{said}");
+    let output = database.run_as(&member, &args);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(snapshot(&database.pool).await, before);
+
+    for expected in ["made", "up to date"] {
+        let output = database.run_as(&owner, &args);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(output.stdout.starts_with(expected.as_bytes()), "{output:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_database_without_the_schema_public_is_prepared() {
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await;
+    database.change("DROP SCHEMA public").await;
+    let (code, said) = run_prepare(&database, &role.to_string());
+    assert_eq!(code, Some(0), "{said}");
+}
+
+/// Without the limit this run would wait as long as the lock is held.
+#[tokio::test]
+async fn a_lock_that_is_not_given_up_ends_the_run() {
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await;
+    let mut holder = database.options(None).connect().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended('warden_standalone', 0))")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    let (code, said) = run_prepare(&database, &role.to_string());
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("lock timeout"), "{said}");
 }

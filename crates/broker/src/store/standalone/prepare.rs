@@ -7,7 +7,7 @@ use warden_broker_proto::Id;
 
 use super::{Found, LAYOUT_VERSION, RoleName, found};
 use crate::requests::{Clock as _, SystemClock};
-use crate::store::migrations::{CATALOG_MIGRATIONS, make_state};
+use crate::store::migrations::{CATALOG, make_state};
 use crate::store::{Deployment, connection_options};
 
 const LAYOUT: &str = include_str!("../../../postgres/standalone/0001_layout.sql");
@@ -22,7 +22,7 @@ const GRANTS: &str = include_str!("../../../postgres/standalone/grants.sql");
     clippy::cast_possible_wrap,
     reason = "a list of a few files"
 )]
-pub(super) const CATALOG_COUNT: i32 = CATALOG_MIGRATIONS.len() as i32;
+pub(super) const CATALOG_COUNT: i32 = CATALOG.len() as i32;
 
 /// What [`prepare`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +44,10 @@ pub async fn prepare(role: &RoleName) -> Result<Prepared> {
     // Read committed, so that what follows the lock sees what an earlier run committed.
     let mut tx = conn
         .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE")
+        .await?;
+    // A session that holds a lock ends this run, and what the run reports as done is kept.
+    sqlx::raw_sql("SET LOCAL lock_timeout = '10s'; SET LOCAL synchronous_commit = on")
+        .execute(&mut *tx)
         .await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('warden_standalone', 0))")
         .execute(&mut *tx)
@@ -80,7 +84,7 @@ async fn check_server(conn: &mut PgConnection) -> Result<()> {
     ensure!(
         is_utf8,
         "the database must have the encoding UTF-8: make one with `createdb --encoding=UTF8 \
-         --locale=C --template=template0`"
+         --locale-provider=libc --locale=C --template=template0`"
     );
     let is_c: bool = sqlx::query_scalar(
         "SELECT datlocprovider = 'c' AND datcollate = 'C' FROM pg_catalog.pg_database \
@@ -91,7 +95,7 @@ async fn check_server(conn: &mut PgConnection) -> Result<()> {
     ensure!(
         is_c,
         "the database must have the C collation: make one with `createdb --encoding=UTF8 \
-         --locale=C --template=template0`"
+         --locale-provider=libc --locale=C --template=template0`"
     );
     let is_durable: bool = sqlx::query_scalar("SELECT current_setting('fsync') = 'on'")
         .fetch_one(&mut *conn)
@@ -100,10 +104,13 @@ async fn check_server(conn: &mut PgConnection) -> Result<()> {
         is_durable,
         "the server runs with fsync off, so it can lose what it confirmed: turn fsync on"
     );
-    // Anyone else who takes a right from PUBLIC is only warned that nothing was taken.
+    // What this makes belongs to who runs it, and a later run by the owner must reach it: a
+    // superuser or a member of the owner will not do. Anyone else who takes a right from PUBLIC
+    // is only warned that nothing was taken.
     let is_owner: bool = sqlx::query_scalar(
-        "SELECT pg_has_role(d.datdba, 'USAGE') AND NOT EXISTS (SELECT FROM \
-             pg_catalog.pg_namespace n WHERE n.nspname = 'public' \
+        "SELECT d.datdba = (SELECT r.oid FROM pg_catalog.pg_roles r \
+                 WHERE r.rolname = current_user) \
+             AND NOT EXISTS (SELECT FROM pg_catalog.pg_namespace n WHERE n.nspname = 'public' \
                  AND NOT pg_has_role(n.nspowner, 'USAGE')) \
          FROM pg_catalog.pg_database d WHERE d.datname = current_database()",
     )
@@ -111,8 +118,8 @@ async fn check_server(conn: &mut PgConnection) -> Result<()> {
     .await?;
     ensure!(
         is_owner,
-        "run this as the owner of the database, who also has the rights of the owner of its \
-         schema public"
+        "run this as the owner of the database itself, not as a superuser or a member of that \
+         role. The owner also needs the rights of the owner of the schema public"
     );
     Ok(())
 }
@@ -162,7 +169,7 @@ async fn check_role(conn: &mut PgConnection, role: &RoleName) -> Result<()> {
 
 /// The catalog's schema, the state schema of a new deployment, and the schema of this mode.
 async fn make(conn: &mut PgConnection) -> Result<Deployment> {
-    for migration in CATALOG_MIGRATIONS {
+    for migration in CATALOG {
         sqlx::raw_sql(migration).execute(&mut *conn).await?;
     }
     let deployment = Deployment::standalone(Id::random());
@@ -181,23 +188,25 @@ async fn make(conn: &mut PgConnection) -> Result<Deployment> {
     Ok(deployment)
 }
 
-/// Takes every right from `role` and those of PUBLIC on the database, then grants the
-/// documented ones.
+/// Takes every right of `role` and of PUBLIC on warden's three schemas, on the database and on
+/// the schema `public`, then grants `role` the documented ones, and refuses if it can do more.
 async fn set_grants(
     conn: &mut PgConnection,
     deployment: &Deployment,
     role: &RoleName,
 ) -> Result<()> {
     let schema = deployment.schema();
+    let schemas = [schema, "warden_catalog", "warden_standalone"];
     // Quoted, so that no name is taken for a word such as `current_user`. A `RoleName` holds
     // no quote.
-    let role = format!("\"{role}\"");
-    for schema in [schema, "warden_catalog", "warden_standalone"] {
+    let name = role;
+    let role = format!("\"{name}\"");
+    for schema in schemas {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "REVOKE ALL ON ALL TABLES IN SCHEMA {schema} FROM {role}; \
-             REVOKE ALL ON ALL SEQUENCES IN SCHEMA {schema} FROM {role}; \
-             REVOKE ALL ON ALL FUNCTIONS IN SCHEMA {schema} FROM {role}; \
-             REVOKE ALL ON SCHEMA {schema} FROM {role}"
+            "REVOKE ALL ON ALL TABLES IN SCHEMA {schema} FROM PUBLIC, {role}; \
+             REVOKE ALL ON ALL SEQUENCES IN SCHEMA {schema} FROM PUBLIC, {role}; \
+             REVOKE ALL ON ALL FUNCTIONS IN SCHEMA {schema} FROM PUBLIC, {role}; \
+             REVOKE ALL ON SCHEMA {schema} FROM PUBLIC, {role}"
         )))
         .execute(&mut *conn)
         .await?;
@@ -222,7 +231,7 @@ async fn set_grants(
     .await?;
     for archive in archives {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "REVOKE ALL ON {archive} FROM {role}"
+            "REVOKE ALL ON {archive} FROM PUBLIC, {role}"
         )))
         .execute(&mut *conn)
         .await?;
@@ -232,11 +241,67 @@ async fn set_grants(
         .await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "REVOKE ALL ON DATABASE {database} FROM PUBLIC, {role}; \
-         REVOKE ALL ON SCHEMA public FROM PUBLIC, {role}; \
          GRANT CONNECT ON DATABASE {database} TO {role}"
     )))
-    .execute(conn)
+    .execute(&mut *conn)
     .await?;
+    let has_public: bool = sqlx::query_scalar("SELECT to_regnamespace('public') IS NOT NULL")
+        .fetch_one(&mut *conn)
+        .await?;
+    if has_public {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "REVOKE ALL ON SCHEMA public FROM PUBLIC, {role}"
+        )))
+        .execute(&mut *conn)
+        .await?;
+    }
+    check_rights(conn, &schemas, name).await
+}
+
+/// Every object of warden's, the database and the schema `public` where `role` can still do
+/// more than it was just granted: PUBLIC has a right on it, another than its owner granted
+/// `role` one, or `role` owns it. A `REVOKE` by the owner leaves what another role granted,
+/// and only warns.
+const BEYOND_GRANTS: &str = "WITH places(name, owner, acl) AS (
+    SELECT format('the schema %I', nspname), nspowner, nspacl FROM pg_catalog.pg_namespace
+        WHERE nspname = ANY($1) OR nspname = 'public'
+    UNION ALL
+    SELECT format('%I.%I', n.nspname, c.relname), c.relowner, c.relacl
+        FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = ANY($1)
+    UNION ALL
+    SELECT format('%I.%I', n.nspname, c.relname), c.relowner, a.attacl
+        FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = ANY($1) AND NOT a.attisdropped
+    UNION ALL
+    SELECT format('the function %I.%I', n.nspname, p.proname), p.proowner,
+            coalesce(p.proacl, acldefault('f', p.proowner))
+        FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = ANY($1)
+    UNION ALL
+    SELECT 'the database', datdba, datacl FROM pg_catalog.pg_database
+        WHERE datname = current_database()
+)
+SELECT DISTINCT p.name FROM places p JOIN pg_catalog.pg_roles r ON r.rolname = $2
+WHERE p.owner = r.oid OR EXISTS (SELECT FROM aclexplode(p.acl) a
+    WHERE a.grantee = 0 OR a.grantee = r.oid AND a.grantor <> p.owner)
+ORDER BY p.name";
+
+/// That `role` can do nothing on warden's objects that the grants of [`set_grants`] do not say.
+async fn check_rights(conn: &mut PgConnection, schemas: &[&str], role: &RoleName) -> Result<()> {
+    let beyond: Vec<String> = sqlx::query_scalar(BEYOND_GRANTS)
+        .bind(schemas)
+        .bind(&role.0)
+        .fetch_all(conn)
+        .await?;
+    ensure!(
+        beyond.is_empty(),
+        "nothing was changed, as the role {role} could still do more than the service may on: \
+         {}. It owns that, or another role than the owner granted it, to the role or to PUBLIC. \
+         Take that back as who granted it, then run this again",
+        beyond.join(", ")
+    );
     Ok(())
 }
 

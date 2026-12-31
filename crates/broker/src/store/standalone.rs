@@ -103,15 +103,19 @@ async fn found(conn: &mut PgConnection) -> Result<Found, sqlx::Error> {
         });
     }
     let has_tables: bool = sqlx::query_scalar(
-        "SELECT count(*) = 2 FROM pg_catalog.pg_class c \
+        "SELECT count(*) = 3 AND EXISTS (SELECT FROM pg_catalog.pg_namespace \
+             WHERE nspname = 'warden_catalog') \
+         FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = 'warden_standalone' AND c.relname IN ('layout', 'deployments') \
-             AND c.relkind = 'r'",
+         WHERE n.nspname = 'warden_standalone' \
+             AND c.relname IN ('layout', 'deployments', 'service_keys') AND c.relkind = 'r'",
     )
     .fetch_one(&mut *conn)
     .await?;
     if !has_tables {
-        return Ok(Found::Refused("its schema warden_standalone lacks a table"));
+        return Ok(Found::Refused(
+            "it lacks a table of the schema warden_standalone, or the schema warden_catalog",
+        ));
     }
     let layouts: Vec<(i32, i32)> =
         sqlx::query_as("SELECT version, catalog FROM warden_standalone.layout")

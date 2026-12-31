@@ -425,7 +425,7 @@ impl Catalog {
     }
 
     async fn insert(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
-        for migration in crate::store::CATALOG_MIGRATIONS {
+        for migration in crate::store::CATALOG {
             sqlx::raw_sql(migration).execute(&mut *db).await?;
         }
         self.write_rows(db).await
