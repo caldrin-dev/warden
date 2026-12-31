@@ -227,6 +227,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             .map(|(n, call)| active(n, stored(call), WHY, OperationState::Ready))
             .collect(),
         unreadable: Vec::new(),
+        passes: Vec::new(),
     };
     let mut over = calls.map(|call| past(stored(call), WHY, "approved", Some(ANSWERED)));
     let of = |entry: &mut HistoryEntry, call| entry.details.call = Some(call);
@@ -676,6 +677,7 @@ fn every_page_says_what_else_there_is_to_know() {
         let calls = ActiveOperations {
             readable: vec![active(11, stored(shown), WHY, OperationState::Ready)],
             unreadable: Vec::new(),
+            passes: Vec::new(),
         };
         let [review, edited, saved] = pages_of(shown, None);
         for (name, page, told) in [

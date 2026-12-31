@@ -3,8 +3,9 @@
 use sqlx::{PgPool, postgres::PgDatabaseError};
 
 use super::{
-    BrokerLease, GIVING, LAUNCH_CALL_USES, LAUNCHER_RULES, NOT_FIRST, REMOVE_PASSKEY, Server,
-    UNDO_CHILDREN, UNDO_DEVICES, undo_launch_call_uses, undo_launcher_rules, with_database,
+    BrokerLease, GIVING, LAUNCH_CALL_USES, LAUNCHER_RULES, LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY,
+    Server, UNDO_CHILDREN, UNDO_DEVICES, undo_launch_call_uses, undo_launcher_rules,
+    undo_left_calls, with_database,
 };
 
 const UNDO_LAUNCH_CALL_USES: &str = concat!(
@@ -28,6 +29,7 @@ fn without_0021_a_change_that_gives_access_names_it_and_the_others_work() {
     server.succeeds(&["agent", "revoke", "bot"]);
     server.change(LAUNCH_CALL_USES);
     server.change(LAUNCHER_RULES);
+    server.change(LEFT_CALLS);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -65,6 +67,7 @@ fn applying_0021_leaves_what_a_new_database_has() {
     assert_ne!(earlier.schema(), new);
     earlier.change(LAUNCH_CALL_USES);
     earlier.change(LAUNCHER_RULES);
+    earlier.change(LEFT_CALLS);
     assert_eq!(earlier.schema(), new);
     for line in [
         "proxy_operations budget text YES",
@@ -109,6 +112,7 @@ fn migration_0021_keeps_every_operation_and_counts_none() {
     assert_eq!(before.len(), 12, "{before:#?}");
     server.change(LAUNCH_CALL_USES);
     server.change(LAUNCHER_RULES);
+    server.change(LEFT_CALLS);
     assert_eq!(read(), before);
     let counted = "SELECT count(*) FROM proxy_operations
                    WHERE num_nonnulls(budget, used_at, exit_status) > 0";

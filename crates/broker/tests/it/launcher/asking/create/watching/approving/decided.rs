@@ -263,14 +263,13 @@ async fn what_sends_the_calls_of_agents_refuses_an_approved_call_of_an_app() {
         let answer = broker.api_signed(&agent, AGENT, "POST", path, &bytes).await;
         is_refused(answer, path).await;
     }
-    // These two take the signature of an agent only, whatever the body.
-    for (path, body) in [
-        ("/v1/launch/use", &used),
-        ("/v1/launch/abandon", &reference),
-    ] {
-        let answer = launch.post(&broker, path, body).await;
-        is_refused(answer, path).await;
-    }
+    // This takes the signature of an agent only, whatever the body.
+    let answer = launch.post(&broker, "/v1/launch/use", &used).await;
+    is_refused(answer, "by the launch").await;
+    // This one is for apps too, which name a call by its operation.
+    let answer = launch.post(&broker, "/v1/launch/abandon", &reference).await;
+    refused(&answer, StatusCode::BAD_REQUEST, "invalid");
+    assert_eq!(row(&broker).await, before);
 
     // The ledger sends what an agent's call commits to, and that of an app commits to something else.
     // So this refuses the right bytes too, and says nothing of a way that is made for the calls of

@@ -10,6 +10,7 @@ use warden_broker_proto::operation::Principal;
 use warden_broker_proto::{AgentName, Id};
 
 use super::operation::is_operation;
+use super::passes::{Passes, end_passes};
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{RequestError, Requests, WriteTx, begin, over_by, parse};
@@ -478,6 +479,10 @@ async fn retire(
     };
     let mut events = cancelled.events;
     events.extend(stop_launch(tx, who, generation, ending.ended_by(), now).await?);
+    if let Principal::Launcher(app) = who {
+        let passes = Passes::OfLaunch(app, generation);
+        events.extend(end_passes(tx, passes, ending.ended_by(), now).await?);
+    }
     events.push(AuditEvent::ProxyLaunchClosed {
         principal: who.clone(),
         generation: generation.clone(),
@@ -541,6 +546,11 @@ pub(super) async fn end_launches_of_app(
         .flat_map(|launch| launch.events.clone())
         .collect();
     events.extend(cancelled.events);
+    if let Principal::Launcher(app) = app {
+        // Also those of a launch whose record is damaged.
+        let passes = Passes::OfApp(app);
+        events.extend(end_passes(tx, passes, EndedBy::LaunchClosed, now).await?);
+    }
     Ok(OfApp {
         launches,
         cancelled: cancelled.requests,

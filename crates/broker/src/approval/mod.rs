@@ -22,11 +22,12 @@ use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 use crate::AppState;
 use crate::identity::{Owner, clock_wrong, refuse_funnel, require_usable_clock};
+use crate::launcher::words::LEFT_SINCE;
 use crate::proxy::CallInfo;
 use crate::relay::LiveSessionInfo;
 use crate::requests::{
-    ActiveGrants, BACKEND_UNAVAILABLE, Choice, LinkHash, NotPending, RELAY_NOT_CONFIGURED,
-    RequestError, is_not_held,
+    ActiveGrants, BACKEND_UNAVAILABLE, Choice, LinkHash, NotPending, PendingView,
+    RELAY_NOT_CONFIGURED, RequestError, is_not_held,
 };
 
 pub(crate) use self::decision::{api_scope, call_ended, check_policy};
@@ -88,6 +89,15 @@ const HISTORY_LIMIT: u32 = 100;
 /// The destination (SSH host, port, host keys; API origin, path prefix,
 /// methods, header, format, CA) differs from what the owner was shown.
 const DESTINATION_CHANGED: &str = "policy changed; reload and review";
+
+/// Why what the owner was shown with the destination digest `shown` is not what `view` is now.
+fn changed_since(view: &PendingView, shown: &str) -> &'static str {
+    if view.digest_before_leaving().as_deref() == Some(shown) {
+        LEFT_SINCE
+    } else {
+        DESTINATION_CHANGED
+    }
+}
 
 /// The agent an automatic rule was reviewed for no longer holds the reviewed key.
 const RULE_AGENT_CHANGED: &str = "the agent was revoked or its key changed, so nothing was \
@@ -515,7 +525,7 @@ async fn no_page(state: &AppState, token: &str, error: RequestError) -> Response
 }
 
 async fn grants_page(State(state): State<AppState>) -> Response {
-    let operations = match state.requests.active_operations().await {
+    let operations = match state.requests.calls_and_passes(&state).await {
         Ok(operations) => operations,
         Err(e) => return internal_page("approved calls", &e),
     };
@@ -581,7 +591,7 @@ async fn grants_live(State(state): State<AppState>) -> Response {
         Ok(grants) => grants,
         Err(e) => return internal("live activity", &e),
     };
-    let operations = match state.requests.active_operations().await {
+    let operations = match state.requests.calls_and_passes(&state).await {
         Ok(operations) => operations,
         Err(e) => return internal("live calls", &e),
     };

@@ -18,13 +18,14 @@ use super::call_decision::{Judged, Judging, Known};
 use super::call_limits::{Admitted, CallLimit, Refused};
 use super::insert::{AskedBy, Attached, Call};
 use super::operation::slot;
+use super::passes::{Passing, pass_kind};
 use super::transition::detached;
 use super::{ActingApp, RequestError, Requests, Scope, approval_token, parse};
 use crate::AppState;
 use crate::api::launch::{AppCall, AppLaunch};
 use crate::audit::AuditError;
 use crate::launcher::call::Bound;
-use crate::launcher::call::destination::{NoDestination, Sent, destination_to_ask};
+use crate::launcher::call::destination::{NoDestination, Place, Sent, destination_to_ask};
 use crate::launcher::enrolment::{self, Enrolled, Enrolment};
 use crate::launcher::words::summary;
 use crate::load::AppLookups;
@@ -392,6 +393,9 @@ impl Requests {
             named: &named,
             now,
         };
+        if let Some(approved) = self.by_pass(asking, judging, &mut known).await? {
+            return Ok(approved);
+        }
         if let Some((rule, destination)) = by_rule
             && let Some(approved) = self.by_rule(asking, rule, destination).await?
         {
@@ -458,6 +462,37 @@ impl Requests {
         let this = self.clone();
         // Insert and ring as one detached unit, as for any other request.
         Ok(detached(&self.background, async move { this.store_call(new).await }).await?)
+    }
+
+    /// Have the owner's earlier answer approve the call, if a pass covers it. It goes before the rules,
+    /// also if the app wants nobody asked. The backend is read only for a call that has a pass.
+    async fn by_pass(
+        &self,
+        asking: Asking<'_>,
+        judging: Judging<'_>,
+        known: &mut Known,
+    ) -> Result<Option<Decided>, NotAsked> {
+        let (access, now) = (asking.access, asking.now);
+        let Some(kind) = pass_kind(access, asking.call) else {
+            return Ok(None);
+        };
+        let whose = (&access.app, &access.session);
+        if !self.has_pass(whose, &kind, now).await? {
+            return Ok(None);
+        }
+        let place = Place::of(&access.repository, &access.action);
+        let found = known.at(judging, &access.app, place).await?;
+        let sent = Sent::of(asking.call);
+        let destination = found.destination(asking.state, &access.action, sent)?;
+        let passing = Passing {
+            op: asking.bind(destination.digest, now.saturating_add(LIVE_SECS))?,
+            app: asking.launch.app(),
+            named: asking.named.clone(),
+            access: access.clone(),
+            kind,
+            request: asking.request()?,
+        };
+        Ok(self.approve_passed(asking.state, passing).await?)
     }
 
     /// Have `rule`, which covers the call and is for its `destination`, approve it. `None`, with

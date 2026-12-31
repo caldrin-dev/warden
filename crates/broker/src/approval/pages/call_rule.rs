@@ -11,8 +11,9 @@ use super::{
 };
 use crate::api::launch::AppCall;
 use crate::launcher::words::{
-    ALSO_APPROVES, CHOOSE_LATER, END_IS_OVER, FROM_LAUNCHER, NO_RULE_UNSHOWN, RuleNote,
-    UNTIL_REMOVED, approves_now, reach_name, rule_does, rule_lets, rule_limits, rule_note, whose,
+    ALSO_APPROVES, CHOOSE_LATER, END_IS_OVER, FROM_LAUNCHER, LEFT_ASKED, LEFT_NOT_SENT,
+    NO_RULE_UNSHOWN, RuleNote, UNTIL_REMOVED, approves_now, reach_name, rule_does, rule_lets,
+    rule_limits, rule_note, whose,
 };
 use crate::requests::automatic::{
     CallReach, CallScope, ReachKind, RulePlan, RuleScope, RuleTarget, offered,
@@ -90,11 +91,12 @@ impl<'a> ForCall<'a> {
                         span { "Fingerprint · match with the app" }
                         code.fingerprint { (view.fingerprint.words()) }
                     }
-                    p.detail { (ALSO_APPROVES) }
+                    p.detail { (if view.is_left { LEFT_NOT_SENT } else { ALSO_APPROVES }) }
                     div.btns {
                         a.btn.ghost href=(format!("/approve/{token}")) { "Back" }
+                        @let save = if view.is_left { "Save rule" } else { "Approve and save rule" };
                         button.btn.approve #enable-rule type="button" data-input=(input) data-digest=(digest)
-                            aria-label="Approve and save rule with passkey" { "Approve and save rule" }
+                            aria-label={ (save) " with passkey" } { (save) }
                     }
                     p.result #result role="status" {}
                 }
@@ -178,9 +180,9 @@ impl<'a> ForCall<'a> {
                 @if let Some(replaced) = self.replaced.filter(|replaced| *replaced != self.rule) {
                     (rule_changes::section(replaced, self.rule, None, None))
                 }
-                h2 { (approves_now(self.access)) }
-                (call::in_review(self.access, self.held, &self.view.request.goal))
-                (approve::in_details(self.view))
+                h2 { (if self.view.is_left { LEFT_ASKED } else { approves_now(self.access) }) }
+                (call::in_review(self.access, self.held, &self.view.request.goal, self.view.is_left))
+                (approve::in_details(self.view, self.view.is_left))
             }
         }
     }

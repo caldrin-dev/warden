@@ -12,13 +12,13 @@ use warden_broker_proto::{Access, Fingerprint, Id, Window};
 use super::decision::{call_ended, check_policy};
 
 use super::refusal::{Refusal, not_approved, undecidable};
-use super::{DESTINATION_CHANGED, grant, permission, release, trusted_app};
+use super::{changed_since, grant, permission, release, trusted_app};
 use crate::AppState;
 use crate::api::launch::{AppCall, Review};
 use crate::approver::Proof;
 use crate::approver::challenge::Chosen;
 use crate::approver::display::{display, display_offering};
-use crate::launcher::words::{SAVED_TOO, extent};
+use crate::launcher::words::{RULE_SAVED, SAVED_TOO, approved_left, extent};
 use crate::requests::automatic::{OnOffer, RulePlan};
 use crate::requests::{Choice, Destination, Extent, LinkHash, PendingView, RequestError};
 
@@ -140,7 +140,10 @@ pub(crate) async fn check(state: &AppState, binding: ApprovalBinding) -> Result<
     // keys; API origin, prefix, methods and header); it must be the one the
     // owner approved.
     if view.destination_digest() != binding.destination_digest {
-        return Err(Refusal::new(StatusCode::CONFLICT, DESTINATION_CHANGED));
+        return Err(Refusal::new(
+            StatusCode::CONFLICT,
+            changed_since(&view, &binding.destination_digest),
+        ));
     }
     // The policy was fetched fresh by `pending_with_choice`; the window is the
     // one stored when the ceremony began.
@@ -240,7 +243,7 @@ pub(crate) async fn record(
     } else if let (Access::Call(access), Destination::Call(held)) =
         (&view.request.access, &view.destination)
     {
-        let of = (&link, &view.id);
+        let of = (&link, &view.id, view.is_left);
         Box::pin(record_app_call(
             state,
             of,
@@ -294,25 +297,28 @@ pub(crate) async fn record(
 /// that this stores as `access`, and save `rule` with that, if there is one.
 async fn record_app_call(
     state: &AppState,
-    (link, id): (&LinkHash, &Id),
+    (link, id, is_left): (&LinkHash, &Id, bool),
     (held, access): (Arc<AppCall>, &CallAccess),
     proof: Proof,
     rule: Option<RulePlan>,
 ) -> Result<Recorded, RequestError> {
+    let approved_left = is_left.then(|| approved_left(access, held.call()));
     let saved = state
         .requests
-        .approve_call(state, (link, id), held, access, proof, rule)
+        .approve_call(state, (link, id, is_left), held, access, proof, rule)
         .await?;
     let rule = saved.as_ref().map(Id::as_str);
     tracing::info!(request = %id, rule, "the call of an app approved");
     Ok(match saved {
         Some(id) => Recorded {
-            message: SAVED_TOO.to_owned(),
+            message: (if is_left { RULE_SAVED } else { SAVED_TOO }).to_owned(),
             // Only an approver device saves one here, and that offers no end date.
             gave: Gave::Rule { id, ends: None },
         },
         None => Recorded {
-            message: format!("Approved for {}.", extent(access).to_ascii_lowercase()),
+            message: approved_left.unwrap_or_else(|| {
+                format!("Approved for {}.", extent(access).to_ascii_lowercase())
+            }),
             gave: Gave::Call,
         },
     })

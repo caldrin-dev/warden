@@ -34,6 +34,7 @@ mod history;
 pub(super) mod operation_access;
 mod operation_details;
 mod operation_rule;
+pub(super) mod pass_access;
 mod pending;
 mod release;
 mod release_rule;

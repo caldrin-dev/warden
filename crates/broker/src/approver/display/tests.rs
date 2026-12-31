@@ -23,6 +23,7 @@ fn a_call_of_a_trusted_app_is_approved_once() {
     let request = serde_json::from_value(request).unwrap();
     let agent: AgentName = "desk-app".parse().unwrap();
     let view = PendingView {
+        is_left: false,
         id: id(5).parse().unwrap(),
         fingerprint: fingerprint(&agent, &request),
         agent,

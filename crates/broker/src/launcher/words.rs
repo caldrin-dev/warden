@@ -15,12 +15,18 @@ use crate::requests::call_outcome::COMPLETED;
 
 mod commit;
 mod git;
+mod left;
 mod outcome;
 mod rule;
 mod service;
 mod ssh;
 
 pub(crate) use commit::{Block, Commit, Message};
+pub(crate) use left::{
+    END_PASS, ENDING_PASS, LEFT_ASKED, LEFT_NOT_SENT, LEFT_SINCE, PASS_COVERS_NOTHING, PASS_ENDED,
+    PASS_UNUSED, PASS_USED, RULE_SAVED, STOPPED, approved_left, carries_over, left_answer,
+    left_asks_again, pass_covers_until, pass_lets,
+};
 pub(crate) use outcome::{
     CALL_NOT_PREPARED, READY_UNREAD, UNANSWERED_CALL, Unanswered, and_ask_again, has_status,
     not_prepared, not_sent, nothing, unanswered, uncertain,
@@ -425,22 +431,27 @@ const READ_IN_ROUTE: &str = "Warden read the permissions from the method and the
 
 const NO_BODY: &str = "The call has no body.";
 
-/// Of a call whose body does not decide its permissions.
+/// Of a call whose body does not decide its permissions, and of one to a service.
 const BODY_CLAIMED: &str = "The launcher did not give the body, only its size and its hash. What \
-                            the body does is the launcher’s claim. Warden checks it before the \
-                            call is sent.";
+                            the body does is the launcher’s claim.";
+const BODY_CHECKED: &str = "Warden checks it before the call is sent.";
 
 /// Of a GraphQL call, before the permissions that the launcher says it needs and after them.
 const RIGHT_CLAIMED: [&str; 2] = [
     "The launcher did not give the body. What the call does, and that it needs ",
-    ", is the launcher’s claim. Warden has not checked yet that this is in the repository above. \
-     It checks both before the call is sent.",
+    ", is the launcher’s claim. Warden has not checked yet that this is in the repository above.",
 ];
+const RIGHT_CHECKED: &str = "It checks both before the call is sent.";
 
 /// Of a GraphQL call that changes something.
 const NODE_UNCHECKED: &str = "The body names what the call changes by an ID. Warden has not \
                               checked yet that this is in the repository above. It does so before \
                               the call is sent.";
+
+/// As [`NODE_UNCHECKED`], of the calls that a rule covers.
+const NODE_UNCHECKED_EACH: &str = "The body names what the call changes by an ID. Warden has not \
+                                   checked yet that this is in the repository above. It does so \
+                                   before it sends such a call.";
 
 /// The body of a call that is not empty.
 pub(crate) enum Body {
@@ -516,18 +527,37 @@ fn body_of(what: &'static str, body: &Shown, line: fn(&str, &str) -> Line) -> Op
 }
 
 /// What only the launcher says of a call whose body it did not give.
-pub(crate) enum Warning {
+pub(crate) enum Claim {
     /// What the body does.
     Body(&'static str),
     /// What the call does and the permissions that it needs, which stand between the two.
     Permissions([&'static str; 2], String),
 }
 
+/// The warning of what only the launcher says.
+pub(crate) struct Warning {
+    pub(crate) claim: Claim,
+    /// What warden checks of that before it sends the call. `None` if it does not send it.
+    pub(crate) checked: Option<&'static str>,
+}
+
 impl Warning {
+    /// That `claimed` says all that is known of a body, which warden `checked`.
+    const fn of_body(claimed: &'static str, checked: &'static str) -> Self {
+        Self {
+            claim: Claim::Body(claimed),
+            checked: Some(checked),
+        }
+    }
+
     fn text(&self) -> String {
-        match self {
-            Self::Body(said) => (*said).to_owned(),
-            Self::Permissions([before, after], claimed) => format!("{before}{claimed}{after}"),
+        let claim = match &self.claim {
+            Claim::Body(said) => (*said).to_owned(),
+            Claim::Permissions([before, after], claimed) => format!("{before}{claimed}{after}"),
+        };
+        match self.checked {
+            Some(checked) => format!("{claim} {checked}"),
+            None => claim,
         }
     }
 }
@@ -661,7 +691,10 @@ pub(crate) fn told(
     let mut details = Vec::new();
     let permissions = permissions(access, Some(call));
     let warning = if let Permissions::Claimed(claimed) = &permissions {
-        Some(Warning::Permissions(RIGHT_CLAIMED, claimed.value.clone()))
+        Some(Warning {
+            claim: Claim::Permissions(RIGHT_CLAIMED, claimed.value.clone()),
+            checked: Some(RIGHT_CHECKED),
+        })
     } else {
         let hidden = hides_body(call);
         details.push(if hidden { READ_IN_ROUTE } else { READ_IN_CALL });
@@ -669,7 +702,7 @@ pub(crate) fn told(
         if path == GRAPHQL && !reads {
             details.push(NODE_UNCHECKED);
         }
-        hidden.then_some(Warning::Body(BODY_CLAIMED))
+        hidden.then_some(Warning::of_body(BODY_CLAIMED, BODY_CHECKED))
     };
     if body.bytes == 0 {
         details.push(NO_BODY);

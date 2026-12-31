@@ -36,6 +36,11 @@ fn restart(stdin: Shown) -> Call {
     ssh("systemctl restart app", stdin)
 }
 
+/// A command with two lines of input.
+pub(super) fn with_input() -> Call {
+    ssh(COMMAND, Shown::of(b"first line\nsecond line\n"))
+}
+
 /// A command of 32 KiB, for the longest names of a target and of a user.
 pub(super) fn longest() -> Call {
     let mut command = "systemctl restart app && ".repeat(1_400);
@@ -53,13 +58,12 @@ pub(super) const RUNS: &str =
     "<span>This runs a command on build-host as the user deploy.</span></div>";
 
 pub(super) fn pages() -> Vec<(&'static str, Html)> {
-    let shown = || Shown::of(b"first line\nsecond line\n");
     let unshown = || Shown::unshown(&[b'x'; 9_000]);
     let of = |call| page_of(&view(call));
     vec![
         ("approve-app-call-ssh", of(restart(Shown::of(b"")))),
         // Two lines on the smallest phone.
-        ("approve-app-call-ssh-input", of(ssh(COMMAND, shown()))),
+        ("approve-app-call-ssh-input", of(with_input())),
         ("approve-app-call-ssh-unshown", of(restart(unshown()))),
         ("approve-app-call-ssh-long", of(longest())),
         (

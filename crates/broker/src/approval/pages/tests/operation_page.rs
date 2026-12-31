@@ -24,6 +24,7 @@ fn access_with(call: OperationAccess, state: OperationState) -> String {
     let calls = ActiveOperations {
         readable: vec![active(11, call, "why", state)],
         unreadable: Vec::new(),
+        passes: Vec::new(),
     };
     access(&calls, 4, NOW).into_string()
 }
@@ -386,6 +387,7 @@ fn access_links_the_rule_behind_a_call() {
                 ..active(11, stored(&DEPLOY), "why", OperationState::Ready)
             }],
             unreadable: Vec::new(),
+            passes: Vec::new(),
         };
         let page = access(&calls, 4, NOW).into_string();
         assert!(page.contains("One deployment"), "{page}");

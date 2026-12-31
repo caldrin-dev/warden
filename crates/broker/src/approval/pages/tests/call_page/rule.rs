@@ -79,7 +79,7 @@ fn permission(access: &CallAccess) -> Value {
     }
 }
 
-fn review_of(view: &PendingView, plan: &RulePlan) -> Html {
+pub(super) fn review_of(view: &PendingView, plan: &RulePlan) -> Html {
     let of_call = ForCall::of(plan, view).unwrap();
     of_call.review(TOKEN, "reviewed", "{}")
 }

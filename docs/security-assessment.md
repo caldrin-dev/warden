@@ -1,5 +1,17 @@
 # Security assessment
 
+**2026-12-30, an approval of a launcher's call can cover the next identical one.** When the command behind a call stops
+waiting, an approval for one time becomes a pass: the same call from the same session goes through once, within 10
+minutes of the answer. Reviewed: that the pass is compared by a digest of all that the owner is shown of what the call
+does, but for the pack of a push, which may be another one for the same branch and commits, and for a fetch, whose pass
+covers any one fetch of the repository; that
+the call that uses it is checked as any other, and against the enrolment and the destination of the answered one; that a
+call that is not shown in full gives none; that the passkey and a device's signature are bound to whether the owner was
+told that the command had left; that a revocation, the launcher's cancel, the end of the launch, a removal and a
+restart, by any clock, end it; and that revoking the answered request also stops the call that used the pass, before it is
+sent or while it is, when what was already sent may still take effect. New point: whoever controls the session within
+those minutes chooses when the approved call happens. No rating changes.
+
 **2026-12-30, release 0.44.0.** Since 0.43.0, the owner can approve the next releases of a repository ahead. The assessment below covers it. No rule exists until the owner approves one with the passkey, so the upgrade itself gives no access. It has no migration and keeps state version 15. Once an agent has asked for releases ahead, 0.43.0 cannot read what is stored, and going back means restoring a backup. See [Upgrading from 0.43.0](upgrading.md#upgrading-from-0430). No rating changes.
 
 **2026-12-30, the next releases of a repository can be approved ahead.** An agent can ask for the next 1 to 20

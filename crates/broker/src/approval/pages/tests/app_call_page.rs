@@ -103,6 +103,7 @@ fn waiting(access: CallAccess, goal: Goal) -> PendingEntry {
         destination: None,
         request: request(access, goal),
         expires_at: NOW + 240,
+        is_left: false,
     }
 }
 
@@ -188,6 +189,7 @@ fn access(access: CallAccess, goal: Goal) -> Html {
     let calls = ActiveOperations {
         readable: vec![approved(access, goal)],
         unreadable: Vec::new(),
+        passes: Vec::new(),
     };
     operation_fixtures::access(&calls, 3, NOW)
 }

@@ -92,9 +92,9 @@ async fn a_cancelled_call_gives_its_place_back() {
 }
 
 #[tokio::test]
-async fn a_caller_that_stops_listening_ends_its_call() {
+async fn a_caller_that_stops_listening_leaves_its_call() {
     let broker = TestBroker::new().await;
-    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let (launcher, launch) = with_calls(&broker, "desk-app").await;
     let (operation, request, link) = rung(&broker, &launch).await;
     // Nobody ever asked for this one, so nobody stopped.
     let (unheard, _, _) = rung(&broker, &launch).await;
@@ -106,7 +106,12 @@ async fn a_caller_that_stops_listening_ends_its_call() {
     let held: Vec<_> = (0..MAX_WAITS_PER_AGENT)
         .map(|_| waits.try_acquire(&"desk-app".parse().unwrap()).unwrap())
         .collect();
-    let mut cancelled = Vec::new();
+    let are_left = async || -> Vec<String> {
+        let left = "SELECT id FROM requests WHERE left_at IS NOT NULL";
+        let left = sqlx::query_scalar(left).fetch_all(&broker.state().pool);
+        left.await.unwrap()
+    };
+    let mut first_left = None;
     let still = StillClock::new();
     for sweep in 1..=16 {
         tokio::time::advance(Duration::from_secs(15)).await;
@@ -115,26 +120,29 @@ async fn a_caller_that_stops_listening_ends_its_call() {
             let answer = waited(&broker, &launch, &operation, 30).await;
             refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
         }
-        if broker.state().requests.cancel_unheard().await.unwrap() == 1 {
-            cancelled.push(sweep);
+        // None of them ends.
+        let cancelled = broker.state().requests.cancel_unheard().await.unwrap();
+        assert_eq!(cancelled, 0);
+        if first_left.is_none() && !are_left().await.is_empty() {
+            first_left = Some(sweep);
         }
     }
     drop((still, held));
     // 120 s after the refused call.
-    assert_eq!(cancelled, [15]);
-    let expected = json!({"status": "cancelled", "request": request,
-                          "ended": {"by": "caller timeout",
-                                    "reason": "the launcher stopped waiting, or lost contact with \
-                                               warden, before the owner decided"}});
+    assert_eq!(first_left, Some(15));
+    assert_eq!(are_left().await, [request.to_string()]);
+    let expected = json!({"status": "pending", "request": request});
     assert_eq!(told(&broker, &launch, &operation).await, expected);
-    let entry = json!({"type": "request_ended", "id": request, "by": "caller timeout"});
-    assert_eq!(broker.audit_events("request_ended").await, [entry]);
-    let shown = broker.get(&format!("/approve/{link}")).await;
-    assert!(
-        shown.body.contains("The launcher stopped waiting"),
-        "{}",
-        shown.body
+    assert_eq!(
+        broker.audit_events("request_ended").await,
+        Vec::<Value>::new()
     );
+    let entry = json!({"type": "launch_call_left", "app_id": launcher.id().await,
+                       "request_id": request});
+    assert_eq!(broker.audit_events("launch_call_left").await, [entry]);
+    // The owner can still answer it.
+    let denied = broker.deny(&link).await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
     assert_eq!(told(&broker, &launch, &unheard).await["status"], "pending");
     cancel(&broker, &launch, &unheard).await;
     assert!(!broker.holds_calls());

@@ -119,7 +119,7 @@ impl Requests {
     pub(crate) async fn set_for_token(&self, token: &str) -> Result<SetReview, RequestError> {
         let rows = sqlx::query(
             "SELECT id, set_id, agent, fingerprint, body, expires_at, \
-                    accepts_partial = 1 AS partial \
+                    accepts_partial = 1 AS partial, left_at IS NOT NULL AS is_left \
              FROM requests WHERE set_token_hash = $1 AND status = 'pending' AND expires_at > $2 \
              ORDER BY set_position",
         )

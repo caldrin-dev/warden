@@ -736,6 +736,14 @@ second and before each request to GitHub, and compares the GitHub App before eac
 `completed`, with the HTTP status, or, for a signature on a commit, with 200, which stands for no answer over HTTP and which nobody is told. Or it becomes `revoked` with `ended_by` of `login refused`, or `not prepared` for a launcher's call, if the call was never sent. It stays
 `consumed` if nobody knows what became of it. [Using a call](launchers.md#using-a-call) says what the app is told.
 
+When [the command behind a call stops waiting](launchers.md#when-the-command-stops-waiting) after the approval and
+before the use, the row becomes `revoked` with `ended_by` of `caller timeout`, and can never be consumed. The approval is
+then a pass: a row of [`launch_passes`](postgres.md#migration-0025), which is no operation. A pass gives a later request
+its approval, and that request gets an operation of its own, with its own digest, limit of 5 minutes and single use. The
+approval of a call whose command had already left does the same at once: its row is written and `revoked` in one
+transaction. What a pass covers is held as a digest of what the call does. A pass is marked as used in the transaction
+that writes the row of the call that uses it.
+
 A git fetch has nothing to derive but that its bytes only read, which the broker checks before it spends the approval.
 Of a push it derives the branch, both commits and the pack from the bytes. The bytes `advertise` are the same for a fetch
 and for a push, and the stored action says which list is asked for. The answer of each is a stream inside the supervised send. The row becomes `completed` after the last byte was handed to the app's connection,

@@ -387,6 +387,7 @@ pub(super) fn pending_page(names: &[&str], readable: bool) -> String {
         request: github_token_request_for(access(names, None)),
         destination: readable.then(|| Destination::GithubToken(github_token_policy())),
         expires_at: NOW + 240,
+        is_left: false,
     };
     super::super::pending(&[entry], &LinkHosts::default(), NOW).into_string()
 }
@@ -450,6 +451,7 @@ pub(super) fn github_token_pages() -> Vec<(&'static str, Html)> {
         request: github_token_request(),
         destination: Some(Destination::GithubToken(github_token_policy())),
         expires_at: NOW + 240,
+        is_left: false,
     }];
     let single = github_view(
         access(&[REPO], None),

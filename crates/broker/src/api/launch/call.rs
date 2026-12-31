@@ -311,13 +311,47 @@ async fn cancel_by_launch(
     CodedJson(asked): CodedJson<CallReference>,
 ) -> Result<Json<CallStatus>, Refused> {
     let call = named(&launch, asked)?;
-    let requests = &state.requests;
-    match requests.withdraw_call(&call, launch.app()).await {
+    let done = state.requests.withdraw_call(&call, launch.app()).await;
+    given_up(&state, &call, done).await
+}
+
+/// `POST /v1/launch/abandon`: by the credential of an app's launch, or by an agent.
+pub(in crate::api) async fn abandon(State(state): State<AppState>, request: Request) -> Response {
+    if is_by_launch(&request) {
+        abandon_by_launch.call(request, state).await
+    } else {
+        operation::abandon.call(request, state).await
+    }
+}
+
+/// Take note that the command behind a call of the launch stopped waiting, and tell its app where the
+/// call stands. The owner can still answer one that waits. An approval that was not sent ends, and one
+/// that the owner gave for one time is kept as a pass for the next same call. This works whenever
+/// [`cancel_by_launch`] does, also while the audit log takes no entries: a pass gives nothing by
+/// itself, and the call that uses one is approved only with its entries in the log. The entry that
+/// the pass was given can then come after those.
+async fn abandon_by_launch(
+    State(state): State<AppState>,
+    launch: AnyLaunch,
+    CodedJson(asked): CodedJson<CallReference>,
+) -> Result<Json<CallStatus>, Refused> {
+    let call = named(&launch, asked)?;
+    let done = state.requests.leave_call(&call, launch.app()).await;
+    given_up(&state, &call, done).await
+}
+
+/// Where `call` stands once its app gave it up, which is `done`.
+async fn given_up(
+    state: &AppState,
+    call: &NamedCall,
+    done: Result<(), RequestError>,
+) -> Result<Json<CallStatus>, Refused> {
+    match done {
         Ok(()) => {}
         Err(RequestError::NotFound) => return Err(no_call()),
         Err(e) => return Err(failed(e, "Its status says whether it was cancelled")),
     }
-    let status = requests.call_status(&call, Duration::ZERO).await;
+    let status = state.requests.call_status(call, Duration::ZERO).await;
     Ok(Json(status.map_err(not_told)?))
 }
 

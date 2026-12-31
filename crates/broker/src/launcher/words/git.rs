@@ -20,14 +20,25 @@ const NO_COMMIT: &str = "none, as the push creates the branch";
 /// Of a push, in short. Like that of a fetch it is in view beside the buttons.
 const PUSH_UNSEEN: &str = "This is a git push. What its commits contain is not shown.";
 
-const PUSH_CHECKED: &str = "Before it is sent, Warden checks that the push changes only this \
-                            branch, between these two commits, and that its pack has this size and \
-                            SHA-256. Warden does not read the commits.";
+pub(super) const PUSH_CHECKED: &str = "Before it is sent, Warden checks that the push changes only \
+                                       this branch, between these two commits, and that its pack \
+                                       has this size and SHA-256. Warden does not read the commits.";
+
+/// As [`PUSH_CHECKED`], of the pushes that a rule covers.
+pub(super) const PUSH_CHECKED_EACH: &str = "Before Warden sends a push, it checks that the push \
+                                            changes only its branch, between its two commits, and \
+                                            that its pack has the stated size and SHA-256. Warden \
+                                            does not read the commits.";
 
 /// When a push that moves a branch is sent.
-const PUSH_MOVES: &str = "Warden sends the push once, and only if the branch is still at the old \
-                          commit, GitHub has no protection or rule for it, and it is not the \
-                          default branch.";
+pub(super) const PUSH_MOVES: &str = "Warden sends the push once, and only if the branch is still \
+                                     at the old commit, GitHub has no protection or rule for it, \
+                                     and it is not the default branch.";
+
+/// As [`PUSH_MOVES`], of the pushes that a rule covers.
+pub(super) const PUSH_MOVES_EACH: &str = "Warden sends a push only if its branch is still at the old \
+                                          commit that the push names, GitHub has no protection or \
+                                          rule for the branch, and it is not the default branch.";
 
 /// What a push that moves a branch can do beside adding to it. Whether git was told to force it is
 /// not in its bytes.
@@ -35,29 +46,58 @@ const PUSH_REMOVES: &str = "It can also remove commits from the branch: Warden d
                             the new commit follows the old one.";
 
 /// When one that creates a branch is sent.
-const PUSH_CREATES: &str = "Warden sends the push once, and only if the branch does not exist yet, \
-                            GitHub has no rule for it, and it is not the default branch.";
+pub(super) const PUSH_CREATES: &str = "Warden sends the push once, and only if the branch does not \
+                                       exist yet, GitHub has no rule for it, and it is not the \
+                                       default branch.";
+
+/// As [`PUSH_CREATES`], of the pushes that a rule covers.
+pub(super) const PUSH_CREATES_EACH: &str = "Warden sends a push that creates a branch only if the \
+                                            branch does not exist yet, GitHub has no rule for it, \
+                                            and it is not the default branch.";
 
 /// Of the request for the branches, in short.
 const PUSH_REFS_ONLY: &str = "It only lists the branches and tags. The push itself \
                                          needs its own approval.";
 
+/// What the list of branches before a push takes, and who has the token for it.
+pub(super) const PUSH_REFS_TOKEN: &str = "GitHub gives this list only to a token that may write. \
+                                          Warden uses the token for this request alone, and the \
+                                          launcher never gets it.";
+
+/// As [`PUSH_REFS_TOKEN`], of the lists that a rule covers.
+pub(super) const PUSH_REFS_TOKEN_EACH: &str = "GitHub gives this list only to a token that may \
+                                               write. Warden uses such a token for one request \
+                                               alone, and the launcher never gets it.";
+
 const PUSH_REFS_DETAILS: [&str; 2] = [
     "This is the first request of a git push: for the list of branches and tags. It changes \
      nothing.",
-    "GitHub gives this list only to a token that may write. Warden uses the token for this request \
-     alone, and the launcher never gets it.",
+    PUSH_REFS_TOKEN,
 ];
 
 /// Of a fetch, in short. It is two lines on the smallest phone, where no more fits above the call.
-const FETCH_UNSEEN: &str = "What it asks git for is not shown. Warden checks that it only reads.";
+pub(super) const FETCH_UNSEEN: &str =
+    "What it asks git for is not shown. Warden checks that it only reads.";
+
+/// As [`FETCH_UNSEEN`], of the fetches that a rule covers.
+pub(super) const FETCH_UNSEEN_EACH: &str =
+    "What a fetch asks git for is not shown. Warden checks that each only reads.";
+
+/// What a fetch asks for, which the owner does not see, and what warden checks of it.
+pub(super) const FETCH_ASKS: &str = "What this request asks git for is not shown here. It can be \
+                                     anything in this repository. Warden checks that the request \
+                                     only reads before it is sent.";
+
+/// As [`FETCH_ASKS`], of the fetches that a rule covers.
+pub(super) const FETCH_ASKS_EACH: &str = "What such a request asks git for is not shown here. It \
+                                          can be anything in this repository. Before Warden sends \
+                                          such a request, it checks that it only reads.";
 
 /// Of a fetch. What it asks git for is no part of what the owner approves, and this says so.
 const FETCH_DETAILS: [&str; 2] = [
     "This is one request of a git fetch: for the list of branches and tags, or for commits and \
      files. A whole fetch takes several.",
-    "What this request asks git for is not shown here. It can be anything in this repository. \
-     Warden checks that the request only reads before it is sent.",
+    FETCH_ASKS,
 ];
 
 /// What is told of a fetch.

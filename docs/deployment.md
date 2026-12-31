@@ -1275,6 +1275,9 @@ at once, including database session limits and support for concurrent Connect in
 
 ### Upgrades
 
+The release after 0.44.0 needs migration 0025, applied while the broker is stopped: follow
+[Upgrading from 0.44.0](upgrading.md#upgrading-from-0440), which also has the way back.
+
 0.44.0 has no migration. Follow [Upgrading from 0.43.0](upgrading.md#upgrading-from-0430), which also
 has the way back.
 

@@ -15,6 +15,7 @@ use super::{
 };
 use crate::audit::{AuditEvent, Log};
 use crate::requests::launches::Ending;
+use crate::requests::passes::{Passes, end_passes};
 use crate::requests::revocation::{commit_ending, end_access};
 use crate::requests::{RequestError, begin, is_unusable, over_by, parse};
 
@@ -282,7 +283,7 @@ pub(crate) async fn stop_agent(
 }
 
 /// Stop in `tx`, at `now`, the approved call that the launch `generation` of `who` asked for with
-/// `request` and gives up, if it was not sent. Returns the audit entry for that.
+/// `request` and gives up, if it was not sent, because of `by`. Returns the audit entry for that.
 ///
 /// # Errors
 /// Storage failures.
@@ -290,9 +291,9 @@ pub(crate) async fn stop_unsent_call(
     tx: &mut Tx,
     request: &Id,
     (who, generation): (&Principal, &Id),
+    by: EndedBy,
     now: i64,
 ) -> Result<Option<AuditEvent>, RequestError> {
-    let by = EndedBy::Agent;
     let stopped = sqlx::query(stop_those!(
         "phase='approved' AND request_id=$4 AND principal=$5 AND generation=$6"
     ))
@@ -306,6 +307,71 @@ pub(crate) async fn stop_unsent_call(
     .await?;
     let event = stopped.map(|row| stopped_event(&row, by)).transpose()?;
     Ok(event)
+}
+
+/// Stop `op` in `tx`, at `now`, because of `by`: also the steps that a deployment has left, if the
+/// owner ends it. Returns the audit entries, none if there was nothing to stop.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn stop_operation(
+    tx: &mut Tx,
+    op: &Operation,
+    by: EndedBy,
+    now: i64,
+) -> Result<Vec<AuditEvent>, RequestError> {
+    let stopped = sqlx::query(stop_those!("operation=$4 AND digest=$5 AND envelope=$6"))
+        .bind(now)
+        .bind(over_by(now))
+        .bind(by.as_str())
+        .bind(op.scope().operation.as_str())
+        .bind(op.digest().as_str())
+        .bind(op.encode())
+        .fetch_optional(&mut **tx)
+        .await?;
+    let Some(stopped) = stopped else {
+        return Ok(Vec::new());
+    };
+    let mut events = vec![stopped_event(&stopped, by)?];
+    // The same schema write lock protects approve_step and every advance. Either the new child is
+    // stopped by this transaction, or it finds a stopped root and is not made.
+    if by == EndedBy::Owner {
+        let stopped = sqlx::query(stop_those!("parent=$4"))
+            .bind(now)
+            .bind(over_by(now))
+            .bind(by.as_str())
+            .bind(op.scope().operation.as_str())
+            .fetch_all(&mut **tx)
+            .await?;
+        events.extend(stopped_events(&stopped, by)?);
+    }
+    Ok(events)
+}
+
+/// Stop in `tx`, at `now`, the call that was approved by the pass of the request `answered`, as the
+/// owner takes that answer back: also one that is being sent, or of which nobody knows what became,
+/// as its own revocation does. Returns its request and the audit entry, or `None` if there is nothing
+/// left to stop.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn stop_later_call(
+    tx: &mut Tx,
+    answered: &Id,
+    now: i64,
+) -> Result<Option<(Id, AuditEvent)>, RequestError> {
+    let by = EndedBy::Owner;
+    let stopped = sqlx::query(stop_those!(
+        "request_id=(SELECT p.used_by FROM launch_passes p WHERE p.request_id=$4)"
+    ))
+    .bind(now)
+    .bind(over_by(now))
+    .bind(by.as_str())
+    .bind(answered.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    let ended = stopped.map(|row| Ok((parse(&row, "request_id")?, stopped_event(&row, by)?)));
+    ended.transpose()
 }
 
 /// The approvals that ended with the trust in the approver device or the passkey that gave them.
@@ -348,10 +414,10 @@ pub(crate) async fn stop_without_approver(
     let requests = stopped
         .iter()
         .filter_map(|row| parse(row, "request_id").ok());
-    Ok(NoApprover {
-        requests: requests.collect(),
-        events: stopped_events(&stopped, by)?,
-    })
+    let requests = requests.collect();
+    let mut events = stopped_events(&stopped, by)?;
+    events.extend(end_passes(tx, Passes::WithoutApprover, by, now).await?);
+    Ok(NoApprover { requests, events })
 }
 
 /// Whether the database can hold the uses of the calls of apps.
@@ -454,31 +520,9 @@ impl Ledger<'_> {
     async fn stop_once(self, log: Log, op: &Operation, by: EndedBy) -> Result<bool, RequestError> {
         let mut tx = begin(&self.0.pool).await?;
         let now = self.0.clock.now();
-        let stopped = sqlx::query(stop_those!("operation=$4 AND digest=$5 AND envelope=$6"))
-            .bind(now)
-            .bind(over_by(now))
-            .bind(by.as_str())
-            .bind(op.scope().operation.as_str())
-            .bind(op.digest().as_str())
-            .bind(op.encode())
-            .fetch_optional(&mut *tx)
-            .await?;
-        let Some(stopped) = stopped else {
+        let events = stop_operation(&mut tx, op, by, now).await?;
+        if events.is_empty() {
             return Ok(false);
-        };
-        let mut events = vec![stopped_event(&stopped, by)?];
-        // The same schema write lock protects approve_step and every
-        // advance. Either the new child is stopped by this transaction,
-        // or it finds a stopped root and is not made.
-        if by == EndedBy::Owner {
-            let stopped = sqlx::query(stop_those!("parent=$4"))
-                .bind(now)
-                .bind(over_by(now))
-                .bind(by.as_str())
-                .bind(op.scope().operation.as_str())
-                .fetch_all(&mut *tx)
-                .await?;
-            events.extend(stopped_events(&stopped, by)?);
         }
         commit_ending(&log, tx, events, now).await?;
         Ok(true)
@@ -569,30 +613,36 @@ impl Ledger<'_> {
         Ok(())
     }
 
-    /// Does nothing while the clock is unusable: it would also end every call whose time ran
+    /// Leaves the calls while the clock is unusable: it would also end every one whose time ran
     /// out long ago. None of an agent can be sent, as no broker holds its bytes. One of an app, which
     /// has the bytes, can be once the clock is right, if its approval goes on by then. A call whose
     /// launch ended while the clock was wrong ended by that, so it is left alone.
+    ///
+    /// Passes end by any clock. By an unusable one that includes those whose time ran out, as nobody
+    /// can tell them from one that a call could use once the clock is right.
     async fn stop_lost_once(self, log: Log) -> Result<usize, RequestError> {
         let now = self.0.clock.now();
-        if is_unusable(now) {
-            return Ok(0);
-        }
         let mut tx = begin(&self.0.pool).await?;
         let by = EndedBy::BrokerRestarted;
-        let stopped = sqlx::query(stop_those!(
-            "NOT EXISTS (SELECT 1 FROM proxy_closed c
-                         WHERE (c.principal,c.generation)=(o.principal,o.generation))"
-        ))
-        .bind(now)
-        .bind(now)
-        .bind(by.as_str())
-        .fetch_all(&mut *tx)
-        .await?;
-        if stopped.is_empty() {
+        let stopped = if is_unusable(now) {
+            Vec::new()
+        } else {
+            sqlx::query(stop_those!(
+                "NOT EXISTS (SELECT 1 FROM proxy_closed c
+                             WHERE (c.principal,c.generation)=(o.principal,o.generation))"
+            ))
+            .bind(now)
+            .bind(now)
+            .bind(by.as_str())
+            .fetch_all(&mut *tx)
+            .await?
+        };
+        let mut events = stopped_events(&stopped, by)?;
+        events.extend(end_passes(&mut tx, Passes::All, by, now).await?);
+        if events.is_empty() {
             return Ok(0);
         }
-        let events = stopped_events(&stopped, by)?;
+
         commit_ending(&log, tx, events, now).await?;
         Ok(stopped.len())
     }
@@ -631,7 +681,13 @@ mod tests {
             ("once more", &app, &launch.generation, false),
         ] {
             let of = (who, generation);
-            let stopped = stop_unsent_call(&mut tx, &asked.request, of, broker.clock.now());
+            let stopped = stop_unsent_call(
+                &mut tx,
+                &asked.request,
+                of,
+                EndedBy::Agent,
+                broker.clock.now(),
+            );
             assert_eq!(stopped.await.unwrap().is_some(), is_stopped, "{what}");
         }
     }

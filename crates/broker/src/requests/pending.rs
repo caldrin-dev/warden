@@ -54,6 +54,8 @@ pub struct PendingEntry {
     pub destination: Option<Destination>,
     /// When the request expires, Unix seconds.
     pub expires_at: i64,
+    /// Whether the command behind the call of a trusted app stopped waiting.
+    pub(crate) is_left: bool,
 }
 
 /// Requests that an agent made together and that still wait. They expire together, and the
@@ -159,6 +161,7 @@ fn read_pending(row: &PgRow) -> Result<PendingEntry, RequestError> {
         request: serde_json::from_str(&body)?,
         destination: None,
         expires_at: row.try_get("expires_at")?,
+        is_left: row.try_get("is_left")?,
     })
 }
 
@@ -174,7 +177,7 @@ impl Requests {
     /// [`PendingEntry::destination`].
     pub async fn pending_requests(&self) -> Result<PendingList, RequestError> {
         let rows = sqlx::query(concat!(
-            "SELECT id, set_id, ",
+            "SELECT id, set_id, left_at IS NOT NULL AS is_left, ",
             asker!("requests"),
             " AS agent, launcher_app IS NOT NULL AS is_app, fingerprint, body, expires_at \
              FROM requests WHERE status = 'pending' AND expires_at > $1 \

@@ -10,11 +10,12 @@ use super::format::secs_label;
 use super::server_clock::{timestamp, warning};
 use super::stated::stated_lines;
 use super::{Chip, Nav, empty_icon, fingerprint_forms, is_of_app, layout, utc_parts};
-use crate::launcher::words::{kept, subject};
+use crate::launcher::words::{PASS_UNUSED, PASS_USED, STOPPED, kept, pass_covers_until, subject};
 use crate::operation::EndedBy;
 use crate::operation::permission::summary_ahead;
 use crate::policy::methods_label;
 use crate::requests::history::{ApprovedBy, Details, Filter, ListedLimited, OUTCOMES};
+use crate::requests::passes::PassUse;
 use crate::requests::{HistoryEntry, LinkHosts, UNUSED, is_unusable};
 
 /// What still works while the clock is wrong. Nothing can be ended from this page.
@@ -296,6 +297,12 @@ fn unused_for(secs: Option<i64>) -> String {
 fn decided_with(details: &Details) -> Html {
     html! {
         @match &details.approved_by {
+            // It has the passkey or the device of that answer, which was to another command.
+            Some(_) if let Some(answered) = &details.carried.answered => {
+                span.detail {
+                    a.text-link href=(format!("/history?request={answered}")) { "Approved by your earlier answer" }
+                }
+            }
             Some(ApprovedBy::Passkey) => { span.detail { "Approved with your passkey." } }
             Some(ApprovedBy::Device { label, app }) => {
                 span.detail {
@@ -306,6 +313,26 @@ fn decided_with(details: &Details) -> Html {
         }
         @if let Some(app) = &details.denied_in {
             span.detail { "The app " bdi { (app) } " sent the denial." }
+        }
+    }
+}
+
+/// That the command behind the call `access` stopped waiting, and what became of the answer to it.
+fn carried(details: &Details, access: &Access) -> Html {
+    let (Access::Call(access), true) = (access, details.carried.is_left) else {
+        return html! {};
+    };
+    html! {
+        span.detail {
+            (STOPPED)
+            @match &details.carried.pass {
+                Some(PassUse::Open { until }) => { " " (pass_covers_until(access)) (timestamp(*until)) "." }
+                Some(PassUse::By(request)) => {
+                    " " a href=(format!("/history?request={request}")) { (PASS_USED) } "."
+                }
+                Some(PassUse::Unused) => { " " (PASS_UNUSED) }
+                None => {}
+            }
         }
     }
 }
@@ -358,7 +385,10 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
         @if let Some(became) = details.call.as_ref().and_then(|call| call.words_of(&entry.request.access)) {
             span { (became) }
         }
-        @if let Some(ended) = details.revoked_at
+        (carried(details, &entry.request.access))
+        @if details.carried.pass.is_some() {
+            // Its approval went on as a pass, so when the call itself ended says nothing.
+        } @else if let Some(ended) = details.revoked_at
             && details.revoked_by.as_deref() == Some(UNUSED) {
             span { "Ended " (timestamp(ended)) " · " (unused_for(details.unused_secs)) }
         } @else if let Some(revoked) = details.revoked_at {

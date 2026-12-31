@@ -402,6 +402,22 @@ pub struct CallStatus {
     /// The end of the time in which an approved call may be sent, in Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_before: Option<i64>,
+    /// What the approval covers since the command behind the call stopped waiting. Left out if that is
+    /// over and no later call used it. It covers nothing while what the app may ask for, or where the
+    /// call goes, is not as it was, which this does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass: Option<CallPass>,
+}
+
+/// An approval that covers the next same call of the session, once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CallPass {
+    /// When it ends if nothing uses it, in Unix seconds.
+    pub ends_at: i64,
+    /// The request of the later call that used it. It covers nothing more then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_by: Option<Id>,
 }
 
 /// One call that a trusted app asks for, as its request stores it. It holds no query, header, body,

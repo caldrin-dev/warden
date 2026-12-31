@@ -33,25 +33,39 @@ const COMMIT: &str = "commit";
 const KEY: &str = "signing key";
 
 /// In short: what is not checked, and that the repository in the title limits nothing.
-const SIGNS: &str = "Warden signs this commit. It does not check what the commit changes, and the \
+pub(super) const SIGNS: &str = "Warden signs this commit. It does not check what the commit changes, and the \
                      signature is valid in any repository.";
 
-const MEANING: &str = "The signature says that this commit was signed with Warden’s key, not that \
+/// As [`SIGNS`], of a commit that no answer has signed.
+pub(super) const UNSIGNED: &str = "Warden does not check what a commit changes, and a signature is \
+                                   valid in any repository.";
+
+pub(super) const MEANING: &str = "The signature says that this commit was signed with Warden’s key, not that \
                        anybody reviewed it. The commit names its files only by a hash, so they are \
                        not shown.";
+
+/// As [`MEANING`], of the commits that a rule covers.
+pub(super) const MEANING_EACH: &str = "A signature says that its commit was signed with Warden’s \
+                                       key, not that anybody reviewed it. The commit names its \
+                                       files only by a hash, so they are not shown.";
 
 const CLAIMS: &str = "The author, the committer and the message are what the launcher wrote. The \
                       commit does not say which repository it is for, so nothing ties the signature \
                       to the one that this request names.";
 
-const ONCE: &str = "Warden checks that this is one commit and nothing else, and signs it once. The \
+/// What warden does once the signature is approved.
+pub(super) const ONCE: &str = "Warden checks that this is one commit and nothing else, and signs it once. The \
                     launcher gets the signature, never the key.";
+
+/// As [`ONCE`], of the commits that a rule covers.
+pub(super) const EACH: &str = "Warden checks that each is one commit and nothing else before it \
+                               signs it. The launcher gets the signature, never the key.";
 
 /// Of a commit that has only its size and its hash here.
 const OBJECT_CLAIMED: &str = "The launcher gave only the size and the hash of this commit, so its \
-                              author and its message are not shown. Before Warden signs it, Warden \
-                              checks that it is a commit with this size and hash, and nothing \
-                              else of it.";
+                              author and its message are not shown.";
+const OBJECT_CHECKED: &str = "Before Warden signs it, Warden checks that it is a commit with this \
+                              size and hash, and nothing else of it.";
 
 /// What revoking the approval does.
 pub(super) const REVOKING: &str = "Revoke stops the signature if the launcher does not have it \
@@ -253,7 +267,7 @@ pub(super) fn told(
         // says that it is a signature, and the launcher said no more.
         None => (
             None,
-            Some(Warning::Body(OBJECT_CLAIMED)),
+            Some(Warning::of_body(OBJECT_CLAIMED, OBJECT_CHECKED)),
             Some(Body::Hidden(Unshown::of(COMMIT, object))),
         ),
     };
