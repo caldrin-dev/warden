@@ -1,5 +1,9 @@
 # Security assessment
 
+**2026-12-31, release 0.45.0.** Review covers the Cloudflare project and upload limits,
+public catalog discovery without issuer reads, and the launch approval changes below.
+An initial stream snapshot now precedes timer and notification processing.
+
 **2026-12-30, Wrangler projects and uploads.** A selected project may include sensitive visible
 files. Staging checks opened paths and link counts and bounds depth, entries and bytes.
 The larger signed routes are restricted to Cloudflare uploads, share two processing slots,
