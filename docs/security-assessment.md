@@ -12,7 +12,7 @@ credential works at AWS for 15 minutes, also after its call was revoked; and war
 next proposed call. No launcher can make such a call yet. Signatures were compared with AWS's published example and with
 botocore's. The broker's code was tested against a fake and has made no call at AWS. No rating changes.
 
-**2026-12-31, per-agent request limits.** Only the schema owner changes the
+**2026-12-31, release 0.47.0, per-agent request limits.** Only the schema owner changes the
 stored policy. The higher default increases the possible notification load
 and secret backend work, especially when agents cancel and reissue sets.
 Five sets can wait at once. Automatic GitHub checks keep a separate counter.

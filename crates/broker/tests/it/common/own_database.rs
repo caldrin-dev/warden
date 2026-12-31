@@ -6,6 +6,7 @@ use std::process::{Command, Output, Stdio};
 
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use warden_broker::store::standalone::RoleName;
 use warden_broker_proto::Id;
 
 pub(crate) struct OwnDatabase {
@@ -16,6 +17,18 @@ pub(crate) struct OwnDatabase {
 impl OwnDatabase {
     /// An empty one. It goes with the server of the test run.
     pub(crate) async fn new() -> Self {
+        Self::made_with("").await
+    }
+
+    /// An empty one, made with `clauses` of `CREATE DATABASE` in place of what the shared one
+    /// has.
+    pub(crate) async fn made_with(clauses: &str) -> Self {
+        // Only the template that nobody changes can be copied into another encoding.
+        let clauses = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("TEMPLATE template0 {clauses}")
+        };
         let name = format!("own_{}", Id::random());
         let options = PgConnectOptions::new().ssl_mode(PgSslMode::Disable);
         let connect = async |options| {
@@ -26,17 +39,53 @@ impl OwnDatabase {
                 .unwrap()
         };
         let shared = connect(options.clone()).await;
-        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
-            .execute(&shared)
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE {name} {clauses}"
+        )))
+        .execute(&shared)
+        .await
+        .unwrap();
         shared.close().await;
         let pool = connect(options.database(&name)).await;
         Self { name, pool }
     }
 
+    /// To connect to it as `role`, or as who the other tests are.
+    pub(crate) fn options(&self, role: Option<&str>) -> PgConnectOptions {
+        let options = PgConnectOptions::new()
+            .ssl_mode(PgSslMode::Disable)
+            .database(&self.name);
+        match role {
+            Some(role) => options.username(role),
+            None => options,
+        }
+    }
+
+    /// A new role that may log in and do nothing else yet, with a name that no other test
+    /// has: roles are shared by the whole server.
+    pub(crate) async fn service_role(&self) -> RoleName {
+        let name = format!("run_{}", Id::random());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE ROLE {name} LOGIN")))
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        name.parse().unwrap()
+    }
+
     pub(crate) async fn change(&self, sql: &'static str) {
         sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
+    }
+
+    /// Run `warden-server` with `args` on this database as `role`, with no other setting.
+    pub(crate) fn run_as(&self, role: &str, args: &[&str]) -> Output {
+        run_server(
+            &[],
+            args,
+            &[
+                ("PGDATABASE", OsString::from(&self.name)),
+                ("PGUSER", OsString::from(role)),
+            ],
+        )
     }
 
     /// Run `warden-server` with `args` on this database, with `settings` alone.

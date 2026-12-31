@@ -60,7 +60,7 @@ approve** reviews the exact permission for that agent and lets you limit each
 future grant and set an end date. In **Access**, revoke a grant to stop it now,
 or remove the rule to stop future approvals too.
 
-**Status: early.** The current release is **0.46.0**. warden has a single
+**Status: early.** The current release is **0.47.0**. warden has a single
 maintainer and has not had an independent security review. Before 1.0,
 expect this to change:
 
@@ -241,7 +241,7 @@ it; follow it for a real setup.
    before deployment.
 
    ```sh
-   gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.46.0 --owner caldrin-dev
+   gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.47.0 --owner caldrin-dev
    ```
 
    [The Compose file](docs/deployment.md#5-run-warden),
