@@ -429,6 +429,25 @@ class Catalog(unittest.TestCase):
                 text, _ = self.generate({"x/2020-01-01": service}, {})
                 self.assertEqual(text.splitlines()[0].split("\t")[-1], flag)
 
+    def test_a_service_with_an_endpoint_of_any_region_is_not_global(self):
+        everywhere = {
+            "hostname": "x.amazonaws.com",
+            "credentialScope": {"region": "us-east-1"},
+        }
+        for others, is_global in [
+            ([], True),
+            # Names of botocore that are no regions.
+            (["aws-global-fips", "fips-aws-global", "x", "x-fips"], True),
+            (["us-east-1"], False),
+            (["us-east-2"], False),
+            (["fips-us-east-2"], False),
+            (["ap-southeast-2"], False),
+        ]:
+            with self.subTest(others):
+                known = {"aws-global": everywhere, **{name: {} for name in others}}
+                found = aws.global_host("x", {"x": {"endpoints": known}})
+                self.assertEqual(found, ("x.amazonaws.com", is_global))
+
     def test_refuses_services_of_one_prefix_that_are_not_signed_alike(self):
         models = {
             "a/2020-01-01": model("x", ["query"], ["Get"]),

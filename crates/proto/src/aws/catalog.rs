@@ -45,7 +45,8 @@ pub struct Service {
     pub cbor_name: Option<&'static str>,
     /// The host that is signed for `us-east-1` whatever the region of the tool.
     pub global_host: Option<&'static str>,
-    /// It has no endpoints of regions, so its global host is the one for all of them.
+    /// botocore has a global endpoint for it and none of a region, so its global host is
+    /// the one for all of them.
     /// The global host of any other service is one of `us-east-1`.
     pub global: bool,
     /// It takes a bearer token instead of a signature.

@@ -371,13 +371,15 @@ The broker names the call from four things:
 1. **The host.** It must be `<prefix>.<region>.amazonaws.com` with a region of the
    target, or the exact host of a global service in the catalog (`iam.amazonaws.com`,
    `route53.amazonaws.com`, `cloudfront.amazonaws.com` and the like). A service is
-   global only if it has no endpoints of regions. A service that has them can have a
-   host without a region too (`s3.amazonaws.com`, `sdb.amazonaws.com`,
+   global only if botocore has no endpoint of any region for it. A service that has one
+   can have a host without a region too (`s3.amazonaws.com`, `sdb.amazonaws.com`,
    `sts.amazonaws.com`): that is its host in `us-east-1`, which the target must then
-   have among its regions. The prefix gives the
-   service. Any other host is refused before the owner is asked, and the answer names
-   the host. This includes S3's bucket-in-the-host-name form: the launcher's config
-   makes the CLI use the path form. A prefix that the catalog does not have is
+   have among its regions. AWS Health is such a service, because it has an endpoint in
+   `us-east-2`: a call to `global.health.amazonaws.com` or to
+   `health.us-east-1.amazonaws.com` needs `us-east-1`. The prefix gives the service.
+   Any other host is refused before the owner is asked, and the answer names the host.
+   This includes S3's bucket-in-the-host-name form: the launcher's config makes the CLI
+   use the path form. A prefix that the catalog does not have is
    refused too: warden would not know the name to sign for, and will not take it from
    the session. So is a service that takes a bearer token instead of a signature, such
    as `codecatalyst`.
@@ -402,8 +404,9 @@ operation, and says that it covers any resource the role can reach.
 `routes.tsv` is: for each service its prefix, signing name, protocols, the host that is
 signed for `us-east-1`, whether it is global and whether it takes a bearer token, and
 for each operation its wire name or method and template, its actions and their
-properties, and whether its answer has anything that botocore marks as sensitive. `scripts/` gains the generator, which reads a botocore release and a dated
-copy of the Service Reference, both named by version and SHA-256 in the script. A test
+properties, and whether its answer has anything that botocore marks as sensitive.
+`scripts/` gains the generator, which reads a botocore release and a dated copy of the
+Service Reference, both named by version and SHA-256 in the script. A test
 fails when the file is not what the generator writes from the pinned inputs. It covers
 every service from the first release.
 
@@ -481,9 +484,11 @@ the arguments of a job, and the list is written by hand. Therefore **a read is n
 worded as harmless: it returns data from the account to the session**.
 
 The curated list is one file with its reason per line. Where an operation is also
-marked, the reason of the list is shown. A call in two groups shows both warnings. A test fails for an operation whose name looks like it returns a
-credential and that is neither in the list nor in a second file, which says why it
-returns none. So a new catalog cannot add one unseen.
+marked, the reason of the list is shown. A call in two groups shows both warnings.
+A test fails for an operation whose name looks like it returns a credential and that is
+neither in the list nor in a second file, which says why it returns none. So a new
+catalog cannot add one unseen. The second file answers only for the name: it does not
+take away what the models mark.
 
 ### Answers
 

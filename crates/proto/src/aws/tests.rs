@@ -95,7 +95,13 @@ fn a_service_with_regions_is_not_global_whatever_its_host() {
     ] {
         assert!(is_global(host), "{host}");
     }
-    for host in ["s3.amazonaws.com", "sdb.amazonaws.com", "sts.amazonaws.com"] {
+    for host in [
+        "s3.amazonaws.com",
+        "sdb.amazonaws.com",
+        "sts.amazonaws.com",
+        // Its other endpoint is of us-east-2.
+        "global.health.amazonaws.com",
+    ] {
         assert!(!is_global(host), "{host}");
     }
 }

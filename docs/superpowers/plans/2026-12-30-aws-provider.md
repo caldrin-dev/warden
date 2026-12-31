@@ -185,7 +185,7 @@ pub struct Service {
     pub target_prefixes: &'static [&'static str],   // for Json
     pub cbor_name: Option<&'static str>,
     pub global_host: Option<&'static str>,     // "iam.amazonaws.com"; signed for us-east-1
-    pub global: bool,                  // no endpoints of regions; false for s3, sdb and sts
+    pub global: bool,                  // no endpoint of any region; false for health, s3, sdb and sts
     pub bearer: bool,                  // takes a token, not a signature: refused
 }
 pub struct Operation {

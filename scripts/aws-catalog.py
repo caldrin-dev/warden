@@ -31,8 +31,9 @@ and the values of a list are in order:
     <tab>operation, routes ("GET /path", separated by "|"), actions
         [, X-Amz-Target prefixes[, markers]]
 
-A service has the property "global" if it has no endpoints of regions, so that its host is
-the one for all of them. The host of any other, such as s3.amazonaws.com, is of us-east-1.
+A service has the property "global" if botocore has an aws-global endpoint for it and none
+of a region in the partition aws, so that its host is the one for all regions. The host of
+any other, such as s3.amazonaws.com or global.health.amazonaws.com, is of us-east-1.
 It has "bearer" if it takes a token instead of a signature: warden cannot call it.
 
 An action is followed by "=" and its properties, if it has any: w writes, l lists,
@@ -71,7 +72,7 @@ BOTOCORE = "1.45.8"
 BOTOCORE_DIGEST = "af24fc2f48b7219ebf327d277c0f1be9bced28151f8a3635e98a5c3c8f4f48b6"
 REFERENCE_DATE = "2026-12-30"
 REFERENCE_DIGEST = "258e975e57851ed31b374df32d6c26c0db86e407acbcd5a72d27cf72c55da03b"
-OUTPUT_DIGEST = "e7bc606e7dc42c5cd0b65d90e78d9d01d4d9dcf5379768d6c87dc9947fcbc7f1"
+OUTPUT_DIGEST = "5f56a0499fe8c42cce1d3f6bfdfe68c2145f1e8720aaf039acba6771f7c2907c"
 OUTPUT = Path(__file__).resolve().parents[1] / "crates/proto/src/aws/catalog.tsv"
 
 ROOT = f"botocore-{BOTOCORE}"
@@ -84,6 +85,8 @@ PROTOCOLS = {
     "smithy-rpc-v2-cbor": "cbor",
 }
 FLAGS = {"IsWrite": "w", "IsList": "l", "IsPermissionManagement": "p", "IsTaggingOnly": "t"}
+# An endpoint of a region. The names of others, such as aws-global-fips, have no number.
+REGION = re.compile(r"(fips-)?[a-z]+(-[a-z]+)+-\d+")
 HOST = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*")
 NAME = re.compile(r"[A-Za-z0-9_.-]+")
 ROUTE = re.compile(r"(GET|PUT|POST|PATCH|DELETE|HEAD) /[A-Za-z0-9{}/+._:@$?&=-]*")
@@ -162,7 +165,7 @@ def global_host(prefix, endpoints):
     if endpoint.get("credentialScope", {}).get("region") == "us-east-1" and host.endswith(
         ".amazonaws.com"
     ):
-        return host, "us-east-1" not in known
+        return host, not any(REGION.fullmatch(name) for name in known)
     # A regional service whose name in us-east-1 leaves the region out.
     host = known.get("us-east-1", {}).get("hostname")
     return host if host == f"{prefix}.amazonaws.com" else None, False

@@ -10779,7 +10779,7 @@ guardduty	guardduty	guardduty	rest-json	-	-	-	-
 	UpdateThreatEntitySet	POST /detector/{DetectorId}/threatentityset/{ThreatEntitySetId}	guardduty:UpdateThreatEntitySet=w
 	UpdateThreatIntelSet	POST /detector/{DetectorId}/threatintelset/{ThreatIntelSetId}	guardduty:UpdateThreatIntelSet=w
 	UpdateTrustedEntitySet	POST /detector/{DetectorId}/trustedentityset/{TrustedEntitySetId}	guardduty:UpdateTrustedEntitySet=w
-health	health	health	cbor json	AWSHealth_20160804	AWSHealth_20160804	global.health.amazonaws.com	global
+health	health	health	cbor json	AWSHealth_20160804	AWSHealth_20160804	global.health.amazonaws.com	-
 	ConfigureTags	-	health:ConfigureTags=w
 	ConfigureTagsForOrganization	-	health:ConfigureTagsForOrganization=w
 	DescribeAffectedAccountsForOrganization	-	health:DescribeAffectedAccountsForOrganization organizations:ListAccounts=l

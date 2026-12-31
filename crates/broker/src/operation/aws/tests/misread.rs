@@ -2,7 +2,7 @@
 //! region or be signed in a way that the target does not have.
 
 use super::super::{Whole, wire};
-use super::{Call, EC2, FORM, actions, call, chosen, ec2, lambda, operation, target_in};
+use super::{Call, EC2, FORM, JSON, actions, call, chosen, ec2, lambda, operation, target_in};
 
 fn email(method: &str, uri: &str) -> Call {
     let host = "email.eu-west-1.amazonaws.com";
@@ -11,6 +11,11 @@ fn email(method: &str, uri: &str) -> Call {
 
 #[test]
 fn a_host_without_a_region_needs_us_east_1_if_the_service_has_regions() {
+    let health = |host: &str| {
+        call("POST", host, "/", ("health", "us-east-1"))
+            .with("content-type", JSON)
+            .with("x-amz-target", "AWSHealth_20160804.DescribeEvents")
+    };
     let calls = [
         (
             call("DELETE", "s3.amazonaws.com", "/bucket", ("s3", "us-east-1")),
@@ -24,6 +29,14 @@ fn a_host_without_a_region_needs_us_east_1_if_the_service_has_regions() {
                 ("sdb", "us-east-1"),
             ),
             "sdb:StartDomainExport",
+        ),
+        (
+            health("global.health.amazonaws.com"),
+            "health:DescribeEvents",
+        ),
+        (
+            health("health.us-east-1.amazonaws.com"),
+            "health:DescribeEvents",
         ),
         (
             call("POST", "sts.amazonaws.com", "/", ("sts", "us-east-1"))
