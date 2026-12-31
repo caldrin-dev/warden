@@ -365,6 +365,14 @@ pub trait SecretBackend: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
+    /// The pinned permission fields only. Must not read the secret backend.
+    ///
+    /// # Errors
+    /// Missing, ambiguous or invalid catalog binding.
+    fn cloudflare_binding(&self, name: &TargetName) -> Result<cloudflare::Binding, PolicyError> {
+        Err(PolicyError::NotFound(name.to_string()))
+    }
+
     /// Read the account and its private issuer, including the current catalog binding.
     async fn cloudflare(&self, name: &TargetName) -> Result<cloudflare::Target, PolicyError> {
         Err(PolicyError::NotFound(name.to_string()))

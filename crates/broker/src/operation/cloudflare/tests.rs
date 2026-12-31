@@ -1,19 +1,10 @@
-use super::{Request, Target, Transport, classify};
+use super::{Binding, Request, Transport, classify};
 use http::{HeaderName, HeaderValue, Method};
-use zeroize::Zeroizing;
 
 #[test]
 fn wrangler_subdomain_post_is_a_write_and_cannot_override_the_method() {
     let account = "11111111111111111111111111111111";
-    let target = Target::new(
-        "cloud",
-        "item",
-        account,
-        "",
-        "",
-        Zeroizing::new("cfat_example_issuer_for_local_test_only".to_owned()),
-    )
-    .unwrap();
+    let target = Binding::new("cloud", "item", account, "", "").unwrap();
     let path = format!("/client/v4/accounts/{account}/workers/scripts/example/subdomain")
         .parse()
         .unwrap();

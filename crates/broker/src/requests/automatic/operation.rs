@@ -313,8 +313,8 @@ impl Requests {
         let (is_enrolled, destination) = if origin == crate::policy::cloudflare::ORIGIN {
             let account = self.backend.cloudflare(place.2).await?;
             (
-                crate::operation::cloudflare::covers(&account, &permission.action),
-                account.destination.parse(),
+                crate::operation::cloudflare::covers(&account.binding, &permission.action),
+                account.binding.destination.parse(),
             )
         } else if matches!(
             permission.action,

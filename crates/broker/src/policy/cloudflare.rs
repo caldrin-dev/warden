@@ -9,12 +9,18 @@ pub(crate) const ORIGIN: &str = "https://api.cloudflare.com";
 #[derive(Clone)]
 pub struct Target {
     pub(crate) origin: String,
+    pub(crate) binding: Binding,
+    pub(crate) issuer: Zeroizing<String>,
+    pub(crate) client: reqwest::Client,
+}
+
+/// Pinned fields sufficient to identify a permission before reading any secret.
+#[derive(Clone)]
+pub struct Binding {
     pub(crate) account: String,
     pub(crate) zones: BTreeSet<String>,
     pub(crate) permissions: BTreeMap<String, String>,
     pub(crate) destination: String,
-    pub(crate) issuer: Zeroizing<String>,
-    pub(crate) client: reqwest::Client,
 }
 
 pub(crate) fn valid_id(s: &str) -> bool {
@@ -32,6 +38,38 @@ impl Target {
         permissions: &str,
         issuer: Zeroizing<String>,
     ) -> Result<Self, PolicyError> {
+        let binding = Binding::new(title, id, account, zones, permissions)?;
+        if !(32..=512).contains(&issuer.len())
+            || !issuer.starts_with("cfat_")
+            || !issuer
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(PolicyError::Invalid {
+                item: title.into(),
+                field: "credential".into(),
+                reason: "expected an account API token".into(),
+            });
+        }
+        let client = crate::github_http::client(None)
+            .map_err(|_| PolicyError::Unavailable("Cloudflare HTTPS client unavailable".into()))?;
+        Ok(Self {
+            origin: ORIGIN.into(),
+            binding,
+            issuer,
+            client,
+        })
+    }
+}
+
+impl Binding {
+    pub(crate) fn new(
+        title: &str,
+        id: &str,
+        account: &str,
+        zones: &str,
+        permissions: &str,
+    ) -> Result<Self, PolicyError> {
         let invalid = |field: &str, reason: &str| PolicyError::Invalid {
             item: title.into(),
             field: field.into(),
@@ -39,14 +77,6 @@ impl Target {
         };
         if !valid_id(account) {
             return Err(invalid("account", "expected the 32 character account ID"));
-        }
-        if !(32..=512).contains(&issuer.len())
-            || !issuer.starts_with("cfat_")
-            || !issuer
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        {
-            return Err(invalid("credential", "expected an account API token"));
         }
         let destination = digest_parts(["cloudflare-v1", id, ORIGIN, account, zones, permissions]);
         let mut enrolled = BTreeSet::new();
@@ -74,16 +104,11 @@ impl Target {
                 return Err(bad());
             }
         }
-        let client = crate::github_http::client(None)
-            .map_err(|_| PolicyError::Unavailable("Cloudflare HTTPS client unavailable".into()))?;
         Ok(Self {
-            origin: ORIGIN.into(),
             account: account.to_owned(),
             zones: enrolled,
             permissions: choices,
             destination,
-            issuer,
-            client,
         })
     }
 }

@@ -258,8 +258,7 @@ async fn register_agents(
             Some(
                 state
                     .backend
-                    .cloudflare(&request.target)
-                    .await
+                    .cloudflare_binding(&request.target)
                     .map_err(|_| unavailable())?
                     .account,
             )

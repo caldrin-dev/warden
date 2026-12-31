@@ -591,6 +591,16 @@ impl SecretBackend for OnePasswordConnect {
         self.read_tailscale(name).await
     }
 
+    fn cloudflare_binding(
+        &self,
+        name: &TargetName,
+    ) -> Result<super::cloudflare::Binding, PolicyError> {
+        self.catalog
+            .as_ref()
+            .ok_or_else(|| PolicyError::NotFound(name.to_string()))?
+            .cloudflare_binding(name)
+    }
+
     fn list_cloudflare(
         &self,
     ) -> Result<Vec<warden_broker_proto::offers::CloudflareOffer>, PolicyError> {
