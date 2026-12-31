@@ -137,12 +137,8 @@ pub(super) fn parse(text: &'static str) -> Option<Vec<Service>> {
                     prefix: token(prefix)?,
                     signing_name: token(signing_name)?,
                     iam: token(iam)?,
-                    protocols: list(protocols, ' ', token)
-                        .filter(|names| ascending(names, |name| name))?
-                        .iter()
-                        .map(|name| protocol(name))
-                        .collect::<Option<Vec<_>>>()?
-                        .leak(),
+                    protocols: list(protocols, ' ', protocol)
+                        .filter(|_| protocols.split(' ').is_sorted_by(|a, b| a < b))?,
                     target_prefixes: list(targets, ' ', token)
                         .filter(|targets| ascending(targets, |target| target))?,
                     cbor_name: optional(written(cbor)?),
