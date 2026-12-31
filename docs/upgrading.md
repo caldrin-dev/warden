@@ -15,6 +15,15 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading from 0.45.0
+
+`warden launch` works across the two versions for Nomad, Tailscale and Cloudflare, whichever side you upgrade first:
+their calls are written and hashed as before. A call can now also name its host, which only a launch to AWS does. No
+launch to AWS can be set up yet. One needs both the broker and the launcher to be newer than 0.45.0: otherwise it is
+refused and nothing is sent. The words do not say which side to upgrade, so upgrade both. A newer launcher against an
+older broker is refused at registration, with `broker refused the launch operation (403 Forbidden): launch refused`. An
+older launcher refuses the tool's connection itself, with `unauthorized tunnel`, and the call never reaches the broker.
+
 ## Upgrading from 0.44.0
 
 **0.45.0 needs the migrations [0025](postgres.md#migration-0025) and [0026](postgres.md#migration-0026),

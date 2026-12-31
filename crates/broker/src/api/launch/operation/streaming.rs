@@ -2,8 +2,8 @@
 //! alone conveys no permission to contact the provider. The signed
 //! request nonce is consumed before switching protocols.
 use super::{
-    AppState, Bytes, Digest, Execute, Failure, Identity, Launcher, Request, Transport, consume,
-    denied, nomad, release, unavailable,
+    AppState, Digest, Execute, Failure, Identity, Launcher, Request, Transport, consume, denied,
+    nomad, release, unavailable,
 };
 use crate::{
     load::WaitSlots,
@@ -120,7 +120,7 @@ async fn run(
         .reviews
         .authenticated(signer, &operation_b64)
         .ok()?;
-    let bytes = Bytes::decode(&request).ok()?;
+    let bytes = review.launch.decode(&request, false).ok()?;
     let mut headers = Vec::new();
     let request = bytes.request(&mut headers);
     // Keep the same spend and deadline across heartbeats. No application

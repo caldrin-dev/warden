@@ -8,6 +8,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A call of `warden launch` can [name its host](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#request-and-operation-hashes),
+  and an approval is then bound to it. This prepares launches to AWS, which cannot be set up yet. Calls to Nomad,
+  Tailscale and Cloudflare are unchanged. `GET /v1/info` has `launch_hosts`.
 - A trusted app with the role `launcher` can [read its own rules and
   requests](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#reading-rules-and-requests-back), to show
   them in its own interface: `GET /v1/launch/rules` and `GET /v1/launch/requests`. They give no access and hold no

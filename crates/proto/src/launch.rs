@@ -201,6 +201,11 @@ pub enum Transport {
 pub struct Request {
     pub transport: Transport,
     pub method: String,
+    /// The host the tool called, lower-case and without a port. Every call of a launch to
+    /// [`aws::ORIGIN`](crate::aws::ORIGIN) has it, and no other call: an earlier broker refuses a
+    /// body that has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     pub path_and_query: String,
     #[serde(deserialize_with = "request_headers")]
     pub headers: Vec<(String, String)>,

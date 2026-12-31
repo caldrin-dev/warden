@@ -531,6 +531,7 @@ async fn info(State(state): State<AppState>) -> Json<InfoResponse> {
         github_token_permissions: true,
         launch_protocol: warden_broker_proto::launch::LAUNCH_PROTOCOL,
         trusted_apps: true,
+        launch_hosts: vec![warden_broker_proto::aws::DOMAIN.to_owned()],
     })
 }
 

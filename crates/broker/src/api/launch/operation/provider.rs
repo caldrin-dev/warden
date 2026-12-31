@@ -112,6 +112,10 @@ impl Policy {
         launch: &Launch,
         request: Request<'_>,
     ) -> Result<(Self, Option<Place>), Failure> {
+        // Before the other providers read what the call is: it is none of theirs.
+        if launch.origin == warden_broker_proto::aws::ORIGIN {
+            return Err(refused("warden does not send calls to AWS yet".to_owned()));
+        }
         if launch.origin == crate::policy::cloudflare::ORIGIN {
             let place = state.requests.take_place(&launch.agent).await?;
             return Ok((

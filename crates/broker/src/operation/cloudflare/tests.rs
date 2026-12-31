@@ -20,6 +20,7 @@ fn wrangler_subdomain_post_is_a_write_and_cannot_override_the_method() {
     let request = Request {
         transport: Transport::Http,
         method: &Method::POST,
+        host: None,
         path_and_query: &path,
         headers: &[(
             &HeaderName::from_static("cloudflare-workers-script-api-date"),

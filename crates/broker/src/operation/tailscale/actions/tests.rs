@@ -42,6 +42,7 @@ fn request_with(line: &str, header: &str, body: &str) -> Result<Classification, 
     let request = Request {
         transport: Transport::Http,
         method: &method.parse().expect("a method"),
+        host: None,
         path_and_query: &path,
         headers: &[(&name, &value)],
         body: body.as_bytes(),
@@ -551,6 +552,7 @@ fn a_websocket_is_refused() {
     let request = Request {
         transport: Transport::WebSocket,
         method: &Method::GET,
+        host: None,
         path_and_query: &PathAndQuery::from_static("/api/v2/tailnet/-/devices"),
         headers: &[],
         body: b"",

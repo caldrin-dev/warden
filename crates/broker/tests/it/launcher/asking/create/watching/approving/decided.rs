@@ -279,6 +279,7 @@ async fn what_sends_the_calls_of_agents_refuses_an_approved_call_of_an_app() {
     let request = Sent {
         transport: Transport::Http,
         method: &Method::POST,
+        host: None,
         path_and_query: &path,
         headers: &[],
         body: br#"{"title":"a new one"}"#,
