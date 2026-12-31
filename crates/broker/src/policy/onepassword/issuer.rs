@@ -12,6 +12,19 @@ pub(super) const POLICY_FIELDS: &[&str] = &[URL_FIELD];
 pub(super) const CREDENTIAL: &str = KEY_FIELD;
 
 impl OnePasswordConnect {
+    /// The issuer of `items`, which must have one.
+    ///
+    /// # Errors
+    /// [`PolicyError::NotFound`] without one, or as [`Self::read_issuer`].
+    pub(super) async fn issuer_among(&self, items: &[ItemSummary]) -> Result<Issuer, PolicyError> {
+        let none = || PolicyError::NotFound(TAG.to_owned());
+        if with_tag(items, TAG)?.is_empty() {
+            return Err(none());
+        }
+        let nomad = self.nomad_batch(items).await;
+        self.read_issuer(items, &nomad).await?.ok_or_else(none)
+    }
+
     /// The issuer of `items`, or `None` without one.
     ///
     /// # Errors

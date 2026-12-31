@@ -163,24 +163,25 @@ cannot see the calls inside it, and `TRACE` because it echoes the secret back.
 A `max_window` field, which earlier versions read, is ignored on SSH targets and
 API secrets.
 
-## AWS source and roles
+## AWS target
 
-These items let the broker validate its AWS configuration. Doctor reads
-them locally through Connect. It does not contact AWS or issue credentials.
-
-Use one item tagged `warden:aws` for a dedicated IAM user with only
-`sts:AssumeRole` and `sts:SetSourceIdentity` for the intended roles. Set the concealed fields
-`access_key_id` and `secret_access_key` and set `region` to the commercial
-STS region. A missing source with no targets leaves AWS disabled. Two
-sources or a target without a source fail the item check.
+An IAM role that warden can log in to, without a stored AWS key: it signs a pass with its
+[issuer](#issuer), which AWS exchanges for a credential of 15 minutes. [AWS](aws.md) has the identity
+provider and the role's trust policy, ready to paste. A target without a usable issuer fails the item check.
 
 Each `warden:aws-target` item names one target in its title. Use letters
 a to z, digits and hyphens, starting with a letter or digit, up to 32
-characters. Do not put another Warden tag on either kind of item.
+characters. The role's trust policy names that title. Do not put another Warden tag on the item. It holds
+no secret, and a field that is not in this table refuses it.
+
+An item tagged `warden:aws`, which held an IAM user's access key in 0.45.0 and earlier, is an error:
+delete the item and its IAM user.
 
 | Field | Meaning |
 | --- | --- |
 | `role_arn` | Exact commercial IAM role ARN including its path. |
+| `regions` | Required. The commercial regions that calls may go to, 1 to 16, with one space between them, such as `eu-west-1 us-east-1`. A native controller calls the first. |
+| `whole_role` | Optional. The operations that are to be sent without a session policy, limited by the role alone, 1 to 64, one on each line or with spaces between them, such as `cloudformation:CreateStack`. Nothing uses it yet: a native controller's operation always has a session policy. |
 | `max_window` | One of `15m`, `30m`, `1h`, `4h`, `1d`, `7d`, `30d`. |
 | `policy` | Optional IAM session policy. Leave absent to select the role without a preset restriction. A blank policy is invalid. |
 | `custom` | Only `allow` opts into custom requests. |
@@ -198,9 +199,7 @@ and ambiguous input. Use strings for fractional condition values. The
 input limit is 10,240 bytes and the compact form must fit 1,800 characters.
 Validation does not establish what the role or a resource policy permits.
 
-To enable [native AWS calls](native-controller.md#aws), grant the issuer
-only the intended roles. Their trust policies must allow the issuer to
-assume the role and set source identity (`sts:SetSourceIdentity`). Configure
+To enable [native AWS calls](native-controller.md#aws), configure
 a service and an explicit controller ceiling. Without a service the role
 cannot be used by a native controller. The regional endpoint is
 `https://<service>.<region>.amazonaws.com`. Keep the target specific to a
@@ -321,7 +320,8 @@ change the item, and before you restart.
 To add the item to a catalog that is pinned already, export the catalog, add the item's entry and run
 `warden-server stage-catalog --from FILE --extend OLD_DIGEST` while the broker is stopped: see [Adding to a
 pinned catalog](postgres.md#adding-to-a-pinned-catalog). Your grants, rules and pending requests stay. Add
-the issuer before any Tailscale target, or with the first one: `--extend` refuses it after that.
+the issuer before any Tailscale target, or with the first one: `--extend` refuses it after that. It also refuses
+an issuer for a catalog that has an [AWS target](#aws-target), and adds no AWS target: use `--replace` for those.
 
 Services verify a pass with two public files under the issuer's URL. `warden-server
 issuer files` writes them from this item, and you publish them: see [Publish the issuer's

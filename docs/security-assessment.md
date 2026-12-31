@@ -1,5 +1,17 @@
 # Security assessment
 
+**2026-12-31, warden logs in to AWS without a stored key.** The broker signs a pass with its own issuer and exchanges
+it at STS (`AssumeRoleWithWebIdentity`) for a credential of 15 minutes, narrowed by the session policy of the operation. The
+IAM user's access key in 1Password is retired: no code reads it, and doctor asks for its deletion. Reviewed: that the pass
+is for STS alone, names one target and one role, and lives for 60 seconds; that the target and the issuer that signs for it
+come from one read, and an approval is bound to the issuer's URL, the role, the regions and the fields of the native
+controller; that a refused login, or a credential that is not temporary or lasts longer than asked, sends nothing to the
+service; that nothing AWS said except its status, and no pass or credential, reaches a log, an error or an answer; and that
+no setting sends the login anywhere but to AWS. New points: **the issuer's key, and whoever can change its published
+files, now also open the role of every AWS target**; a role whose trust policy lacks the subject condition is open to the
+passes of every target; and AWS has no call that ends a session early. One long-lived secret less to steal. This was tested
+against a fake that behaves as AWS's documentation says, not yet against AWS. No rating changes.
+
 **2026-12-31, asking for releases that a rule allows no longer uses up the agent's limits.** An agent that asks, among
 several permissions, for the next releases that a rule allows by what is stored of it gets the place in its limits back
 once the broker compared the rule with the release policy, if the rule allows them or a request for the repository waits.

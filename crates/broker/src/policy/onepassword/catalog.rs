@@ -94,7 +94,7 @@ fn public_fields(tag: &str) -> Result<&'static [&'static str]> {
         tailscale::TAG => tailscale::POLICY_FIELDS,
         super::cloudflare::TAG => &["account", "zones", "permissions"],
         super::aws::KEY => &["region"],
-        super::aws::TARGET => super::aws::ROLE_FIELDS,
+        super::aws::TARGET => super::aws::POLICY_FIELDS,
         GITHUB_APP_TAG => &[
             "owner",
             "app_id",

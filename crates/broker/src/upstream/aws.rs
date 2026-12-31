@@ -1,9 +1,12 @@
 //! A regional AWS operation with one use of an attenuated STS session.
 //! The controller never chooses an origin or receives the credentials.
+pub(crate) mod login;
+
+use self::login::{Names, login};
 use super::Failure;
 use crate::{
     delegate::{intent::AwsRequest, run::DelegateUse},
-    policy::{AwsKey, AwsTarget},
+    policy::AwsTarget,
     proxy,
 };
 use aws_credential_types::Credentials;
@@ -31,56 +34,8 @@ struct Call {
     body_b64: String,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Answer<'a> {
-    #[serde(borrow)]
-    assume_role_result: ResultBody<'a>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct ResultBody<'a> {
-    #[serde(borrow)]
-    credentials: TemporaryKeys<'a>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct TemporaryKeys<'a> {
-    access_key_id: &'a str,
-    secret_access_key: &'a str,
-    session_token: &'a str,
-    expiration: &'a str,
-}
-
 fn unavailable<T>(_: T) -> Failure {
     Failure::Unavailable
-}
-
-fn origin(key: &AwsKey, service: &str) -> String {
-    #[cfg(feature = "testkit")]
-    if let Some((url, _)) = &key.fixture {
-        return url.clone();
-    }
-    format!("https://{service}.{}.amazonaws.com", key.region)
-}
-
-fn client(grant: &DelegateUse<'_>, key: &AwsKey) -> Result<Client, Failure> {
-    #[cfg(not(feature = "testkit"))]
-    let _ = key;
-    let builder = Client::builder()
-        .https_only(true)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .timeout(grant.state.config.proxy.timeout);
-    #[cfg(feature = "testkit")]
-    let builder = if let Some((_, pem)) = &key.fixture {
-        builder
-            .tls_certs_only([reqwest::Certificate::from_pem(pem.as_bytes()).map_err(unavailable)?])
-    } else {
-        builder
-    };
-    builder.build().map_err(unavailable)
 }
 
 pub(crate) fn signed(
@@ -163,57 +118,34 @@ async fn send(
 }
 
 pub(crate) fn policy(r: &AwsRequest) -> Result<PolicyDocument, Failure> {
+    only(&r.actions, &r.resource)
+}
+
+/// The session policy that allows `actions` on `resource` and nothing else.
+pub(crate) fn only<T: AsRef<str>>(
+    actions: &[T],
+    resource: &str,
+) -> Result<PolicyDocument, Failure> {
+    let actions: Vec<&str> = actions.iter().map(AsRef::as_ref).collect();
     // Explicit denies also constrain permissions from resource policies.
     let mut statements = vec![
-        json!({"Effect":"Allow","Action":r.actions,"Resource":r.resource}),
-        json!({"Effect":"Deny","NotAction":r.actions,"Resource":"*"}),
+        json!({"Effect":"Allow","Action":actions,"Resource":resource}),
+        json!({"Effect":"Deny","NotAction":actions,"Resource":"*"}),
     ];
-    if r.resource != "*" {
-        statements.push(json!({"Effect":"Deny","Action":"*","NotResource":r.resource}));
+    if resource != "*" {
+        statements.push(json!({"Effect":"Deny","Action":"*","NotResource":resource}));
     }
     PolicyDocument::parse(&json!({"Version":"2012-10-17","Statement":statements}).to_string())
         .map_err(|_| Failure::Invalid)
 }
 
-fn assume(
-    client: &Client,
-    key: &AwsKey,
-    role: &AwsTarget,
-    r: &AwsRequest,
-    grant: &DelegateUse<'_>,
-) -> Result<Request, Failure> {
-    let doc = policy(r)?;
-    let payload = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("Action", "AssumeRole")
-        .append_pair("Version", "2011-06-15")
-        .append_pair("RoleArn", role.role.as_str())
-        .append_pair("DurationSeconds", "900")
-        .append_pair("RoleSessionName", &grant.entry.fingerprint)
-        .append_pair("SourceIdentity", &grant.entry.intent.session)
-        .append_pair("Policy", doc.canonical())
-        .finish();
-    let request = client
-        .post(origin(key, "sts"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(payload)
-        .build()
-        .map_err(unavailable)?;
-    let source = Credentials::new(
-        key.access_key_id.expose(),
-        key.secret_access_key.expose(),
-        None,
-        None,
-        "warden",
-    );
-    signed(request, &key.region, "sts", source, grant.state.clock.now())
-}
-
 fn operation(
-    client: &Client,
-    key: &AwsKey,
+    role: &AwsTarget,
+    region: &str,
     service: &str,
     r: &AwsRequest,
     data: &[u8],
+    timeout: Duration,
 ) -> Result<Request, Failure> {
     let invalid = |_| Failure::Invalid;
     let call: Call = serde_json::from_slice(data).map_err(invalid)?;
@@ -227,7 +159,8 @@ fn operation(
     {
         return Err(Failure::Invalid);
     }
-    let mut url = url::Url::parse(&origin(key, service)).map_err(unavailable)?;
+    let mut url = url::Url::parse(&format!("https://{service}.{region}.amazonaws.com"))
+        .map_err(unavailable)?;
     url.set_path(&r.path);
     if url.path() != r.path {
         return Err(Failure::Invalid);
@@ -235,8 +168,10 @@ fn operation(
     if !call.query.is_empty() {
         url.query_pairs_mut().extend_pairs(call.query);
     }
-    let mut req = client
+    let mut req = role
+        .client
         .request(r.method.parse().map_err(|_| Failure::Invalid)?, url)
+        .timeout(timeout)
         .header("content-type", call.content_type);
     if let Some(target) = call.target {
         req = req.header("x-amz-target", target);
@@ -256,52 +191,39 @@ pub(crate) async fn execute(
     bytes: &[u8],
 ) -> Result<Value, Failure> {
     let state = grant.state;
-    let key = state.backend.aws_key().await?.ok_or(Failure::Denied)?;
     let role = state.backend.aws_target(&r.target).await?;
-    if key.destination(&role) != grant.entry.destination {
+    if role.controller_destination() != grant.entry.destination {
         return Err(Failure::Denied);
     }
     let service = role.service.as_deref().ok_or(Failure::Denied)?;
-    let client = client(grant, &key)?;
-    let op = operation(&client, &key, service, r, bytes)?;
-    let request = assume(&client, &key, &role, r, grant)?;
-    let (_, xml) = send(grant, &client, request, 64 * 1024).await?;
-    let answer: Answer<'_> =
-        quick_xml::de::from_str(std::str::from_utf8(&xml).map_err(unavailable)?)
-            .map_err(unavailable)?;
-    let session = answer.assume_role_result.credentials;
-    let now = state.clock.now();
-    let expires = session
-        .expiration
-        .parse::<jiff::Timestamp>()
-        .map_err(unavailable)?
-        .as_second();
-    if expires <= now
-        || expires > now.saturating_add(960)
-        || !session.access_key_id.starts_with("ASIA")
-        || session.secret_access_key.is_empty()
-        || session.session_token.is_empty()
-    {
-        return Err(Failure::Unavailable);
-    }
-    let creds = Credentials::new(
-        session.access_key_id,
-        session.secret_access_key,
-        Some(session.session_token.to_owned()),
-        None,
-        "sts",
-    );
-    let request = signed(op, &key.region, service, creds, now)?;
+    let region = role.regions.first().ok_or(Failure::Denied)?;
+    let op = operation(&role, region, service, r, bytes, state.config.proxy.timeout)?;
+    let names = Names {
+        source_identity: &grant.entry.intent.session,
+        session_name: &grant.entry.fingerprint,
+    };
+    let narrowed = policy(r)?;
+    grant.before_send().await?;
+    let session = login(&role, region, names, Some(&narrowed), state.clock.now())
+        .await
+        .map_err(unavailable)?;
+    let request = signed(
+        op,
+        region,
+        service,
+        session.credentials(),
+        state.clock.now(),
+    )?;
     let auth = request
         .headers()
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .ok_or(Failure::Unavailable)?;
-    let credentials = proxy::Needles::new(session.session_token, auth);
-    let keys = proxy::Needles::new(session.secret_access_key, session.access_key_id);
+    let credentials = proxy::Needles::new(&session.token, auth);
+    let keys = proxy::Needles::new(&session.secret_access_key, &session.access_key_id);
     let (status, body) = send(
         grant,
-        &client,
+        &role.client,
         request,
         state.config.proxy.max_response_bytes,
     )

@@ -171,7 +171,7 @@ Never treat this response as a credential.
 
 ## AWS
 
-Use a [regional role target](1password-items.md#aws-source-and-roles).
+Use an [AWS target](1password-items.md#aws-target) with a `service`. [AWS](aws.md) says how to set up the account.
 For each requested action, configure the corresponding `aws` permission
 from the preview table with both session and generation. All native
 role calls require launch-bound entries, including ordinary actions.
@@ -193,9 +193,11 @@ safe paths and methods as API calls. The response contains a numeric
 Failures with an unknown outcome require checking
 the service before retrying.
 
-The broker requests [AssumeRole](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html)
-for 900 seconds with the verified session UUID as source identity and
-the request fingerprint as role session name. It supplies an allow for
+The broker signs a pass with its own issuer and requests
+[AssumeRoleWithWebIdentity](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html)
+in the first of the target's `regions`, for 900 seconds, with the verified session UUID as source identity and
+the request fingerprint as role session name. An approval ends if the item's role, regions or native
+fields, or the issuer's URL, change. It supplies an allow for
 the exact actions and resource, an explicit deny outside those actions
 and, for a restricted resource, an explicit deny outside that resource.
 The compact policy must fit 1,800 characters. The broker uses the

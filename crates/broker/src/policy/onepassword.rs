@@ -57,7 +57,6 @@ mod transport;
 mod vault;
 
 use super::github_app::{parse_item as parse_github_app, parse_permission_fields};
-pub use aws::{AwsKey, AwsTarget};
 pub use catalog::Removal;
 pub use item_probe::ItemsProbe;
 use items::invalid;
@@ -243,10 +242,8 @@ fn titled_among(
 /// recreated).
 pub struct OnePasswordConnect {
     catalog: Option<Box<catalog::Catalog>>,
-    /// The origin and CA of the server that stands in for AWS.
-    #[cfg(feature = "testkit")]
-    aws_fixture: Option<Box<(String, String)>>,
     client: reqwest::Client,
+    aws_client: std::sync::OnceLock<reqwest::Client>,
     tailscale_client: std::sync::OnceLock<reqwest::Client>,
     base: Url,
     token: SecretString,
@@ -255,11 +252,11 @@ pub struct OnePasswordConnect {
 }
 
 impl OnePasswordConnect {
-    /// Pin STS and service calls to one local HTTPS fixture.
+    /// Send every call to AWS to `aws`.
     #[cfg(feature = "testkit")]
     #[must_use]
-    pub fn with_aws_fixture(mut self, server: &crate::testkit::HttpsUpstream) -> Self {
-        self.aws_fixture = Some(Box::new((server.origin(), server.ca_pem().to_owned())));
+    pub fn with_aws(mut self, aws: &crate::testkit::aws::FakeAws) -> Self {
+        self.aws_client = aws.client().into();
         self
     }
     /// Create a client for `vault` on the Connect server at `url`.
@@ -278,9 +275,8 @@ impl OnePasswordConnect {
             .build()?;
         Ok(Self {
             catalog: None,
-            #[cfg(feature = "testkit")]
-            aws_fixture: None,
             client,
+            aws_client: std::sync::OnceLock::new(),
             tailscale_client: std::sync::OnceLock::new(),
             base: url,
             token,
@@ -576,20 +572,14 @@ fn check_id(id: &str) -> Result<(), PolicyError> {
 
 #[async_trait]
 impl SecretBackend for OnePasswordConnect {
-    async fn aws_key(&self) -> Result<Option<AwsKey>, PolicyError> {
-        self.read_aws_key(&self.summaries().await?).await
-    }
-    async fn aws_target(&self, name: &TargetName) -> Result<AwsTarget, PolicyError> {
+    async fn aws_target(&self, name: &TargetName) -> Result<super::AwsTarget, PolicyError> {
         self.read_aws_target(name).await
     }
+    async fn list_aws(&self) -> Result<Vec<(TargetName, super::AwsTarget)>, PolicyError> {
+        self.listed_aws().await
+    }
     async fn issuer(&self) -> Result<Issuer, PolicyError> {
-        let items = self.summaries().await?;
-        let none = || PolicyError::NotFound(issuer::TAG.to_owned());
-        if with_tag(&items, issuer::TAG)?.is_empty() {
-            return Err(none());
-        }
-        let nomad = self.nomad_batch(&items).await;
-        self.read_issuer(&items, &nomad).await?.ok_or_else(none)
+        self.issuer_among(&self.summaries().await?).await
     }
     async fn tailscale(&self, name: &TargetName) -> Result<super::TailscaleTarget, PolicyError> {
         self.read_tailscale(name).await

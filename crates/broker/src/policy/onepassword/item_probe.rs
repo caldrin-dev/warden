@@ -26,8 +26,6 @@ pub struct ItemsProbe {
     pub cloudflare: usize,
     /// Valid AWS role items.
     pub aws_targets: usize,
-    /// A unique, structurally valid AWS issuer was configured.
-    pub aws_issuer: bool,
     /// What the public files of warden's own issuer must say, if there is a valid one.
     pub issuer: Option<Published>,
     /// What is wrong, each naming the item and the field.
@@ -89,18 +87,26 @@ impl OnePasswordConnect {
                 &mut probe,
             )
             .await;
-        match self.read_aws_key(&items).await {
-            Ok(Some(_)) => probe.aws_issuer = true,
-            Ok(None) if probe.aws_targets > 0 => {
-                probe.problems.push("AWS targets require an issuer".into());
-            }
-            Ok(None) => (),
-            Err(PolicyError::Unavailable(reason)) => probe.unread.push(reason),
-            Err(e) => probe.problems.push(e.to_string()),
+        // Its key is not read: it is of no use to warden any more.
+        match with_tag(&items, super::aws::KEY) {
+            Ok(keys) => probe.problems.extend(keys.iter().map(|key| {
+                format!(
+                    "the item \"{}\" holds an AWS access key that warden no longer uses: delete \
+                     the item and its IAM user",
+                    key.title.escape_debug()
+                )
+            })),
+            Err(e) => probe
+                .problems
+                .push(format!("items tagged {}: {e}", super::aws::KEY)),
         }
         // Read once, for the issuer to compare its key with and for the Nomad items.
         let nomad = self.nomad_batch(&items).await;
         match self.read_issuer(&items, &nomad).await {
+            Ok(None) if probe.aws_targets > 0 => probe.problems.push(
+                "an AWS target needs warden's own issuer, and no item is tagged warden:issuer"
+                    .to_owned(),
+            ),
             Ok(issuer) => probe.issuer = issuer.map(|issuer| issuer.published()),
             Err(PolicyError::Unavailable(reason)) => probe.unread.push(reason),
             Err(e) => probe.problems.push(e.to_string()),

@@ -12,7 +12,7 @@ use warden_broker_proto::doctor::{Check, Report};
 
 use super::{
     Asked, AuditLogProbe, AuditTable, Environment, GithubAccess, ListenerProbe, PasskeyProbe,
-    audit_log, audit_table, examine, github, invalid_config_report, issuer, tailscale,
+    audit_log, audit_table, aws, examine, github, invalid_config_report, issuer, tailscale,
     unusable_client_report,
 };
 use crate::approval::passkeys;
@@ -122,6 +122,13 @@ impl Environment for Live {
     async fn tailscale(&self) -> Vec<Check> {
         match self {
             Self::OnePassword(connect) => tailscale::ask(connect, &SystemClock).await,
+            Self::Local(_) => Vec::new(),
+        }
+    }
+
+    async fn aws(&self) -> Vec<Check> {
+        match self {
+            Self::OnePassword(connect) => aws::ask(connect, &SystemClock).await,
             Self::Local(_) => Vec::new(),
         }
     }

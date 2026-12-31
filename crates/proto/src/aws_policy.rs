@@ -15,7 +15,7 @@ fn invalid() -> ParseError {
 }
 
 /// Validated, compact JSON for the supported IAM session policy grammar.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PolicyDocument {
     canonical: String,
     sensitive: bool,

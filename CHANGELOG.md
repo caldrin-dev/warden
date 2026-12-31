@@ -19,6 +19,16 @@ All notable changes to this project are recorded here. The format follows
   rules](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#a-launcher-stops-its-own-rule) that is
   enabled, with `POST /v1/launch/rules/{id}/pause` and `/remove`. This only ends access, and the audit log names the
   app. Only you remove a rule that is paused or needs review.
+- `warden-server doctor` logs in to the role of each AWS target and reports the account and the role, as `aws.login`.
+
+### Changed
+
+- **Breaking, if you use AWS:** warden [logs in to AWS without a stored
+  key](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md). It signs a pass with its own issuer, which AWS
+  exchanges for a credential of 15 minutes. An item tagged `warden:aws` is now an error: delete it and its IAM user. An
+  AWS target needs the new field `regions` and a new trust policy on its role. The new broker does not start until the
+  catalog is changed: follow [the upgrade
+  steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0450) first.
 
 ### Fixed
 

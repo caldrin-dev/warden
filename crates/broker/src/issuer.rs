@@ -16,7 +16,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rustls_pki_types::SubjectPublicKeyInfoDer;
 use rustls_pki_types::pem::PemObject as _;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 use url::Url;
 use zeroize::Zeroizing;
@@ -27,6 +27,8 @@ pub mod files;
 
 /// How long a pass lives, in seconds.
 const PASS_SECS: i64 = 60;
+/// The claims of every pass.
+const OWN_CLAIMS: [&str; 7] = ["iss", "sub", "aud", "iat", "nbf", "exp", "jti"];
 /// Where a verifier looks for the two files, under the issuer's URL.
 const DISCOVERY_PATH: &str = "/.well-known/openid-configuration";
 const JWKS_PATH: &str = "/.well-known/jwks.json";
@@ -243,21 +245,44 @@ impl Issuer {
         audience: &str,
         now: i64,
     ) -> Result<Zeroizing<String>, PolicyError> {
+        self.pass_with(subject, audience, now, &Map::new())
+    }
+
+    /// [`Self::pass`], with `claims` too.
+    ///
+    /// # Errors
+    /// As [`Self::pass`], and [`PolicyError::Invalid`] if `claims` has one that every pass has.
+    pub fn pass_with(
+        &self,
+        subject: &str,
+        audience: &str,
+        now: i64,
+        claims: &Map<String, Value>,
+    ) -> Result<Zeroizing<String>, PolicyError> {
+        if let Some(own) = OWN_CLAIMS.iter().find(|name| claims.contains_key(**name)) {
+            return Err(PolicyError::Invalid {
+                item: "pass".to_owned(),
+                field: (*own).to_owned(),
+                reason: "is a claim that warden sets itself".to_owned(),
+            });
+        }
         let failed = || PolicyError::Unavailable("the issuer's key could not sign".to_owned());
         let random = SystemRandom::new();
         let mut id = [0_u8; 16];
         random.fill(&mut id).map_err(|_| failed())?;
         let header = json!({"alg": "RS256", "typ": "JWT", "kid": self.jwk.kid}).to_string();
-        let claims = json!({
-            "iss": self.name,
-            "sub": subject,
-            "aud": audience,
-            "iat": now,
-            "nbf": now,
-            "exp": now.saturating_add(PASS_SECS),
-            "jti": hex::encode(id),
-        })
-        .to_string();
+        let own = [
+            json!(self.name),
+            json!(subject),
+            json!(audience),
+            json!(now),
+            json!(now),
+            json!(now.saturating_add(PASS_SECS)),
+            json!(hex::encode(id)),
+        ];
+        let mut claims = claims.clone();
+        claims.extend(OWN_CLAIMS.map(str::to_owned).into_iter().zip(own));
+        let claims = Value::Object(claims).to_string();
         let mut signature = Zeroizing::new(vec![0_u8; self.key.public_modulus_len()]);
         // Room for all of it, so that no copy is left behind when it grows. Base64 makes 4
         // bytes of 3.

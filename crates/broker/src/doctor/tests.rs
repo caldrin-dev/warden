@@ -25,6 +25,7 @@ use crate::relay::host_key::HostKeyError;
 use crate::store::Deployment;
 use crate::testkit::{FakeBackend, ManualClock, TEST_START};
 
+mod aws;
 mod github_flag;
 mod issuer;
 mod receipt_key;
@@ -96,7 +97,7 @@ struct Fake {
     asked_github: Mutex<bool>,
     /// What reads a public file.
     public: Option<reqwest::Client>,
-    /// What holds the tailnets and the issuer.
+    /// What holds the tailnets, the AWS targets and the issuer.
     tailnets: Option<FakeBackend>,
 }
 
@@ -144,6 +145,11 @@ impl Environment for Fake {
     async fn tailscale(&self) -> Vec<Check> {
         let clock = ManualClock::new(TEST_START);
         super::tailscale::ask(self.tailnets.as_ref().unwrap(), &clock).await
+    }
+
+    async fn aws(&self) -> Vec<Check> {
+        let clock = ManualClock::new(TEST_START);
+        super::aws::ask(self.tailnets.as_ref().unwrap(), &clock).await
     }
 
     async fn commit_signing(&self) -> CommitSigningProbe {

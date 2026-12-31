@@ -24,6 +24,23 @@ refused and nothing is sent. The words do not say which side to upgrade, so upgr
 older broker is refused at registration, with `broker refused the launch operation (403 Forbidden): launch refused`. An
 older launcher refuses the tool's connection itself, with `unauthorized tunnel`, and the call never reaches the broker.
 
+**If the catalog has an item tagged `warden:aws` or `warden:aws-target`, change it before you start the new
+broker, which does not start with it as it is.** Without such an item, skip this. warden now [logs in to AWS with its own
+issuer](aws.md) and no longer uses an access key. A target needs the new field `regions`, and is invalid
+until it has it.
+
+1. While the old broker runs, set up the [issuer](1password-items.md#issuer) if you have none, and publish its files. In
+   the AWS account, add the [identity provider](aws.md#1-the-identity-provider) and replace the trust policy of each
+   role with [the new one](aws.md#2-the-role). Operations of native controllers on AWS fail from then until the upgrade
+   is done.
+2. In a copy of the [catalog's document](postgres.md#catalog), remove the `warden:aws` entry, add the issuer's entry if it
+   is new, and add `regions` to each `warden:aws-target` entry. Put the region that the `warden:aws` entry had
+   first: that is the one native controllers call. Set the same field in the 1Password item.
+3. Stop the broker. With the new version, run `warden-server stage-catalog --from FILE --replace OLD_DIGEST`. Like
+   every `--replace`, it needs what is in force to be ended first. Start the new broker with the new revision.
+4. Run `warden-server doctor`: `aws.login` must pass for each target. Then **delete the `warden:aws` item in 1Password and
+   its IAM user in AWS**.
+
 ## Upgrading from 0.44.0
 
 **0.45.0 needs the migrations [0025](postgres.md#migration-0025) and [0026](postgres.md#migration-0026),

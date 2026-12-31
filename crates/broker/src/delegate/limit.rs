@@ -490,8 +490,7 @@ pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<Str
             {
                 return Err(Failure::Denied);
             }
-            let source = backend.aws_key().await?.ok_or(Failure::Denied)?;
-            Ok(source.destination(&target))
+            Ok(target.controller_destination())
         }
         Action::NomadApi { target, .. } => {
             let item = backend.nomad_target(target).await?;

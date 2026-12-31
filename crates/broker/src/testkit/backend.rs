@@ -28,6 +28,7 @@ pub struct FakeBackend {
     cloudflare: Mutex<HashMap<String, crate::policy::cloudflare::Target>>,
     nomad: Mutex<HashMap<String, Zeroizing<String>>>,
     has_issuer: std::sync::atomic::AtomicBool,
+    aws: Mutex<std::collections::BTreeMap<String, crate::policy::AwsTarget>>,
     tailscale: Mutex<std::collections::BTreeMap<String, TailscaleTarget>>,
     /// Where the fake of Tailscale's API is, once there was a target.
     tailscale_origin: Mutex<Option<String>>,
@@ -139,6 +140,18 @@ impl FakeBackend {
         };
     }
 
+    /// Set the AWS target `name`, or remove it with `None`.
+    ///
+    /// # Panics
+    /// If the lock is poisoned.
+    pub fn set_aws(&self, name: &str, target: Option<crate::policy::AwsTarget>) {
+        let mut targets = self.aws.lock().expect("fake backend lock poisoned");
+        match target {
+            Some(target) => targets.insert(name.to_owned(), target),
+            None => targets.remove(name),
+        };
+    }
+
     /// A backend holding [`FakeBackend::pi_target`] and a fresh Ed25519 CA.
     ///
     /// # Panics
@@ -149,6 +162,7 @@ impl FakeBackend {
         Self {
             nomad: Mutex::default(),
             has_issuer: std::sync::atomic::AtomicBool::new(false),
+            aws: Mutex::default(),
             tailscale: Mutex::default(),
             cloudflare: Mutex::default(),
             tailscale_origin: Mutex::default(),

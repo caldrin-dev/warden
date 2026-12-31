@@ -10,8 +10,6 @@ pub(super) struct ProviderItem {
     tags: Vec<String>,
     state: Option<String>,
     fields: Vec<SecretField>,
-    #[serde(rename = "updatedAt")]
-    pub(super) updated: Option<String>,
 }
 
 impl ProviderItem {

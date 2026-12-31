@@ -1,76 +1,78 @@
-use super::{backend, connect_mock, mount_item, mount_items, single_item};
+use super::{replace_items, with_items};
 use serde_json::{Value, json};
-use warden_broker::policy::SecretBackend;
+use warden_broker::policy::{OnePasswordConnect, PolicyError, SecretBackend};
+use warden_broker::testkit::aws::{FakeAws, ROLE};
+use warden_broker::testkit::github_app::RSA2048_PKCS8;
+use warden_broker::testkit::tailscale::ISSUER_URL;
 use warden_broker_proto::{TargetName, aws::RoleArn, aws_policy::PolicyDocument};
 
+/// The item of the issuer that `testkit::tailscale::issuer` also is.
 fn issuer() -> Value {
-    json!({"id":"source","title":"issuer","tags":["warden:aws"],"fields":[
-        {"label":"access_key_id","value":format!("AKIA{}","X".repeat(16))},
-        {"label":"secret_access_key","value":"x".repeat(40)},
-        {"label":"region","value":"eu-west-1"}
+    json!({"id":"source","title":"issuer","tags":["warden:issuer"],"fields":[
+        {"label":"issuer","value":ISSUER_URL},
+        {"label":"jwt_key","value":String::from_utf8(RSA2048_PKCS8.to_vec()).unwrap()}
     ]})
-}
-
-pub(crate) async fn regional(
-    upstream: &warden_broker::testkit::HttpsUpstream,
-    body: bool,
-) -> (
-    wiremock::MockServer,
-    warden_broker::policy::OnePasswordConnect,
-) {
-    let server = connect_mock().await;
-    let mut role = target();
-    if body {
-        role["fields"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"label":"return_body","value":"yes"}));
-    }
-    role["fields"][2] = json!({"label":"custom","value":"allow"});
-    role["fields"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"label":"service","value":"ec2"}));
-    role["fields"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"label":"sensitive","value":"yes"}));
-    mount_items(&server,&json!([{"id":"source","title":"issuer","tags":["warden:aws"]},{"id":"target","title":"build","tags":["warden:aws-target"]}])).await;
-    mount_item(&server, "source", &issuer()).await;
-    mount_item(&server, "target", &role).await;
-    let connect = backend(&server).with_aws_fixture(upstream);
-    (server, connect)
 }
 
 fn target() -> Value {
     json!({"id":"target","title":"build","tags":["warden:aws-target"],"fields":[
-        {"label":"role_arn","value":"arn:aws:iam::111122223333:role/ops/build"},
+        {"label":"role_arn","value":ROLE},
         {"label":"max_window","value":"1h"},
-        {"label":"policy","value":r#"{"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":["newservice:NewAction","s3:GetObject"],"Resource":"*"}}"#}
+        {"label":"policy","value":r#"{"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":["newservice:NewAction","s3:GetObject"],"Resource":"*"}}"#},
+        {"label":"regions","value":"eu-west-1 us-east-1"}
     ]})
 }
 
+/// The target of a native controller for `ec2`, which gets the answers if `body`.
+fn native(body: bool) -> Value {
+    let mut role = target();
+    role["fields"][2] = json!({"label":"custom","value":"allow"});
+    let fields = role["fields"].as_array_mut().unwrap();
+    fields.push(json!({"label":"service","value":"ec2"}));
+    fields.push(json!({"label":"sensitive","value":"yes"}));
+    if body {
+        fields.push(json!({"label":"return_body","value":"yes"}));
+    }
+    role
+}
+
+pub(crate) async fn regional(
+    aws: &FakeAws,
+    body: bool,
+) -> (wiremock::MockServer, OnePasswordConnect) {
+    let (server, connect) = with_items(&[&issuer(), &native(body)]).await;
+    (server, connect.with_aws(aws))
+}
+
+/// Change the only region of the target of [`regional`] to `region`.
+pub(crate) async fn move_to(server: &wiremock::MockServer, region: &str) {
+    let mut role = native(true);
+    role["fields"][3]["value"] = json!(region);
+    replace_items(server, &[&issuer(), &role]).await;
+}
+
+fn build() -> TargetName {
+    "build".parse().unwrap()
+}
+
 #[tokio::test]
-async fn connect_checks_the_issuer_and_role_separately_without_contacting_aws() {
-    let server = connect_mock().await;
-    let source = issuer();
-    let role = target();
-    mount_items(&server,&json!([{"id":"source","title":"issuer","tags":["warden:aws"]},{"id":"target","title":"build","tags":["warden:aws-target"]}])).await;
-    mount_item(&server, "source", &source).await;
-    mount_item(&server, "target", &role).await;
-    let backend = backend(&server);
+async fn connect_checks_the_issuer_and_role_without_contacting_aws() {
+    let (issuer, role) = (issuer(), target());
+    let (_server, backend) = with_items(&[&issuer, &role]).await;
     let result = backend.probe_items().await;
-    assert!(result.aws_issuer);
     assert_eq!(result.aws_targets, 1);
     assert_eq!(result.problems, Vec::<String>::new());
-    let name = TargetName::try_from("build".to_owned()).unwrap();
-    let configured = backend.aws_target(&name).await.unwrap();
-    assert_eq!(
-        configured.role.as_str(),
-        "arn:aws:iam::111122223333:role/ops/build"
-    );
+    let configured = backend.aws_target(&build()).await.unwrap();
+    assert_eq!(configured.role.as_str(), ROLE);
+    assert_eq!(configured.regions, ["eu-west-1", "us-east-1"]);
+    assert_eq!(configured.issuer.url(), ISSUER_URL);
     assert!(!configured.custom);
     assert!(configured.is_sensitive());
+    let [(name, listed)] = &backend.list_aws().await.unwrap()[..] else {
+        panic!("one target");
+    };
+    assert_eq!(name, &build());
+    assert_eq!(listed.destination, configured.destination);
     for (action, expected) in [
         (None, true),
         (Some("sts:GetCallerIdentity"), false),
@@ -81,11 +83,11 @@ async fn connect_checks_the_issuer_and_role_separately_without_contacting_aws() 
         if let Some(action) = action {
             changed["fields"][2]["value"]=json!(json!({"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":action,"Resource":"*"}}).to_string());
         } else {
-            changed["fields"].as_array_mut().unwrap().pop();
+            changed["fields"].as_array_mut().unwrap().remove(2);
         }
-        let (_server, connect) = single_item(&changed).await;
+        let (_server, connect) = with_items(&[&issuer, &changed]).await;
         assert_eq!(
-            connect.aws_target(&name).await.unwrap().is_sensitive(),
+            connect.aws_target(&build()).await.unwrap().is_sensitive(),
             expected
         );
     }
@@ -96,52 +98,57 @@ async fn connect_checks_the_issuer_and_role_separately_without_contacting_aws() 
             .canonical()
             .contains("newservice:NewAction")
     );
-    for label in ["policy ", "polciy", "Policy", "role_arn"] {
+    for (field, value) in [
+        ("label", "policy "),
+        ("label", "polciy"),
+        ("label", "Policy"),
+        ("label", "role_arn"),
+        ("value", ""),
+    ] {
         let mut changed = role.clone();
-        changed["fields"][2]["label"] = json!(label);
-        let (_server, bad) = single_item(&changed).await;
-        assert!(bad.aws_target(&name).await.is_err());
+        changed["fields"][2][field] = json!(value);
+        let (_server, bad) = with_items(&[&issuer, &changed]).await;
+        let refused = bad.aws_target(&build()).await.unwrap_err();
+        assert!(matches!(refused, PolicyError::Invalid { .. }), "{refused}");
+        assert!(bad.list_aws().await.unwrap().is_empty());
+        assert_eq!(bad.probe_items().await.problems.len(), 1);
     }
-    let mut changed = role;
-    changed["fields"][2]["value"] = json!("");
-    let (_server, bad) = single_item(&changed).await;
-    assert!(bad.aws_target(&name).await.is_err());
 }
 
 #[tokio::test]
-async fn invalid_source_keys_never_reach_diagnostics_and_duplicate_issuers_fail_closed() {
-    for (idx, bad) in [
-        (0, "ASIAEXAMPLEEXAMPLE12"),
-        (1, "bad-sensitive-value"),
-        (2, "cn-north-1"),
-        (2, "us-gov-west-1"),
-        (2, "us-east-1.example.net"),
-    ] {
-        let mut item = issuer();
-        item["fields"][idx]["value"] = json!(bad);
-        let (_server, connect) = single_item(&item).await;
-        assert!(connect.aws_key().await.is_err());
+async fn a_target_needs_wardens_own_issuer() {
+    let mut unusable = issuer();
+    unusable["fields"][1]["value"] = json!("not-a-key-marker");
+    let role = target();
+    for items in [vec![&role], vec![&role, &unusable]] {
+        let (_server, connect) = with_items(&items).await;
+        assert!(connect.aws_target(&build()).await.is_err());
+        assert!(connect.list_aws().await.is_err());
         let result = connect.probe_items().await;
-        assert!(!result.aws_issuer);
-        assert_eq!(result.problems.len(), 1);
-        assert!(!format!("{result:?}").contains(bad));
+        assert_eq!(result.problems.len(), 1, "{result:?}");
+        assert!(!format!("{result:?}").contains("not-a-key-marker"));
     }
-    let mut source = issuer();
-    source["title"] = json!("bad\nissuer");
-    source["fields"][0]["value"] = Value::Null;
-    let (_server, connect) = single_item(&source).await;
-    assert!(
-        !connect
-            .aws_key()
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("bad\nissuer")
+}
+
+#[tokio::test]
+async fn a_key_item_is_an_error_that_says_to_delete_it() {
+    let secret = "x".repeat(40);
+    let key = json!({"id":"old","title":"old\nkey","tags":["warden:aws"],"fields":[
+        {"label":"secret_access_key","value":secret}
+    ]});
+    let (server, connect) = with_items(&[&issuer(), &target(), &key]).await;
+    let result = connect.probe_items().await;
+    assert_eq!(
+        result.problems,
+        [
+            "the item \"old\\nkey\" holds an AWS access key that warden no longer uses: delete \
+             the item and its IAM user"
+        ]
     );
-    let server = connect_mock().await;
-    mount_items(&server,&json!([{"id":"one","title":"a","tags":["warden:aws"]},{"id":"two","title":"b","tags":["warden:aws"]}])).await;
-    assert!(backend(&server).aws_key().await.is_err());
+    // The target works without it, and nothing ever reads the key.
+    assert!(connect.aws_target(&build()).await.is_ok());
+    let read = server.received_requests().await.unwrap();
+    assert!(read.iter().all(|call| !call.url.path().ends_with("/old")));
 }
 
 #[test]

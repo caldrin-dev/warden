@@ -484,8 +484,14 @@ secrets from arbitrary JSON. Authorize only routes whose full request
 and response the controller may handle, including resource creation and
 changes to repository state.
 
-An AWS source key is long lived. Restrict it to assuming explicitly
-trusted roles. A host or vault compromise exposes those roles. Local
+Warden stores no AWS secret. An [AWS target](aws.md) trusts [warden's own
+issuer](1password-items.md#issuer), so whoever has the issuer's key, or can change its
+published files, can log in to the role of every target with all that the role may do, until the key is
+replaced. Restrict each role to one task. The role's trust policy must name the target's subject: with the
+audience alone, a pass for any target opens it. A pass lives for 60 seconds and is sent to STS alone.
+The credential that STS gives lives for 15 minutes in the broker's memory and works for as long at AWS,
+which has no call to end it, also after its operation was revoked. Whoever reads that memory can do what
+the operations of the last 15 minutes could. Local
 session policy validation checks syntax only. AWS remains authoritative
 for the role's identity policies and any resource-based grants.
 The [native AWS adapter](native-controller.md#aws) trusts regional AWS
@@ -1741,8 +1747,9 @@ not, because it only adds, and only what cannot change the meaning of anything y
   differ from every other one, of any kind and in any case. An approval for a call through `warden launch` is
   also bound to a digest of its destination: for a tailnet that is the item's ID, the address, the tailnet and
   the parent. A new target has another item ID.
-- **An issuer signs only for Tailscale targets.** Nomad targets sign with their own key, AWS roles with
-  their own source key, and neither looks for an issuer. The issuer's key must differ from those of Nomad targets
+- **An issuer signs only for Tailscale and AWS targets.** Nomad targets sign with their own key and do not look
+  for an issuer. `--extend` adds no AWS target, and no issuer to a catalog that has one, because what a native
+  controller may do with that target would start to work. The issuer's key must differ from those of Nomad targets
   and GitHub Apps, which the command checks, so it cannot stand in for one of them.
 - **A new target gives nobody access.** Each call to it still needs an approval or a rule, and a [launcher
   enrolled](postgres.md#trusted-launchers) for it. Every enrolled agent sees a tailnet's name and ceiling.
@@ -1800,7 +1807,7 @@ for other entries stay in force. It only ends access:
 - **The other kinds are refused.** A live SSH grant does not name its target and an issued certificate works
   until it ends. warden can still have identities to delete at a tailnet. Launches and approved calls of
   `warden launch` lead to Nomad targets. Grants and rules name a GitHub repository or a signing key rather than
-  the entry, and other entries need the issuer and source keys.
+  the entry, and other entries need the issuer.
 
 A device's read access has no way to be ended on its own that the audit log would record, so a device that
 reads with a removed secret has to be revoked first. As for `--extend`, the operator is trusted: they read
