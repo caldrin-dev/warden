@@ -166,12 +166,15 @@ Steps 4, 6 and 7 can be skipped and done later from the app.
   daemon restarts the service, checks it, and goes back to the old release if it does not
   answer. launchd runs that daemon again for as long as a switch is unfinished, also after a
   reboot. The installer reports the daemon's result, never its own exit: the switch can
-  succeed after the installer has given up. How to go back once the database is migrated is
-  for the design of the part.
-- **A supervisor owned by root resumes a service that starts suspended.** Any local user can
-  cause that, without `sudo`, and the service then answers nothing: a denial of service. The
-  prototype recovers from it during an update only. The supervisor watches for it all the
-  time, resumes the service, and the owner gets an alert on the phone.
+  succeed after the installer has given up. In the prototype a failed update showed only a
+  generic script error, so the Mac app has to say what happened. How to go
+  back once the database is migrated is for the design of the part.
+- **A watcher owned by root resumes a service that starts suspended, at any time.** An
+  unprivileged local user can start an idle system job, and can cause a job to start suspended.
+  The service then answers nothing: a denial of service. The prototype resumes the service only
+  during an update. So the watcher is required, together with an alert to the owner's phone, and
+  neither is built. The watcher is a system job too, so its design must say what happens when
+  it is itself started suspended.
 - **The user can turn the service off** in System Settings, under background items. A stopped
   service cannot say so. The Mac app notices and says how to turn it on again.
 - The Mac app, the service and the `warden` command line are signed with a Developer ID and
@@ -370,10 +373,12 @@ introduction says the same in plain words.
 
 - **Holds:** an agent running as the owner cannot read the service's files or memory, cannot
   approve anything, and cannot change the service without a phone or the administrator's
-  password. The prototype confirmed the files, the memory and the programs.
-- **Does not fully hold: keeping the service running.** An agent running as the owner can make
-  the service's next start come up suspended. It cannot force that start, and gains no access
-  by it: warden stops answering until the supervisor resumes it, and the phone is alerted.
+  password. The prototype confirmed the files, the memory and the programs, in a virtual machine.
+  Root ownership and file modes protect the files and the programs.
+- **Does not fully hold: keeping the service running.** An agent running as the owner can start an
+  idle system job, and can cause a job to start suspended: the service's next start, or the job
+  that switches versions. In the prototype it could not restart the running service. It gains no
+  access by this: warden stops answering until the watcher resumes it, and the phone is alerted.
 - **Does not hold against root.** Most Mac owners are administrators. An agent that obtains
   the owner's password, or an approval of a system prompt, can read the 1Password token.
 - **Does not cover the owner's own credentials.** The agent runs as the owner and reaches
@@ -397,13 +402,15 @@ install needs the phone, and the recovery alert needs the relay.
 Four things had no confirmed recipe. Each got a throwaway prototype on 2026-12-31. None used a
 Developer ID or notarization, so both are untested everywhere.
 
-- **The service on macOS: proven in a virtual machine, with one weakness**
+- **The service on macOS: works in a virtual machine, with one weakness**
   ([findings](../../design/standalone-prototypes/service-install.md)). With System Integrity
-  Protection on, other users of the Mac were kept out, and an update that was killed, cut off
-  by a reboot or broken always ended on a version that runs. The weakness: any local user can
-  make the next start come up suspended. Untested: the real PostgreSQL in that layout, where a
-  small stand-in ran. Not solved: after an ordinary crash, a service made to start suspended
-  stays that way.
+  Protection on, an administrator who does not use `sudo` and an ordinary user could not read or
+  change the service, debug it, or restart it while it ran. What kept them from the files and
+  programs is root ownership and file modes. An update that was killed, cut off by a reboot or by
+  a forced kill of the virtual machine, or broken, always ended on a version that runs. The
+  weakness: an unprivileged local user can start an idle system job and can cause a job to start
+  suspended, and the prototype resumes the service only during an update. After an ordinary crash
+  it stays suspended. The packages were unsigned, and a small stand-in ran in place of PostgreSQL.
 - **Tailscale inside the service: proven on one Mac**
   ([findings](../../design/standalone-prototypes/tailnet.md)). A Rust program joined by key and
   by login link, and another device of the tailnet reached it: the same Mac, through its own
@@ -420,10 +427,26 @@ Developer ID or notarization, so both are untested everywhere.
   about 2 s by dump and restore, and the release that makes it carries both versions. Untested:
   the same under launchd and a user of its own, and macOS versions before 27.3.
 
+### Still to test
+
+Before the Mac app part relies on them:
+
+- An update, and a failed upgrade, seen in the Installer app. Only a first install and a refused
+  older package were seen there.
+- A real loss of power during an update. The prototype's virtual machine was killed instead.
+- The `launchctl` commands not tried from an account without `sudo`, `enable` among them, and
+  whether unloading and loading a job again clears a prepared suspended start.
+- Recovery from a suspended start after an ordinary crash, by the watcher, with its alert.
+- The service's and the database's own checks of who connects. The permissions in front of them
+  refused first, so their refusals never ran.
+- Everything about Developer ID signing and notarization: a signed package, Gatekeeper on a
+  download, and how System Settings names the service.
+
 ## Open risks
 
-- **A service that starts suspended.** Any local user can cause it. The supervisor and the alert
-  that answer it are not built, and the prototype showed the recovery during an update only.
+- **A service that starts suspended.** An unprivileged local user can cause it, and can also start
+  an idle system job. The root-owned watcher and the alert to the phone that answer it are
+  required and not built. The prototype resumes the service only during an update.
 - **1Password's terms.** They forbid using its developer tools for a product that competes with
   1Password, and 1Password lists a credential broker of its own. Whether warden falls under that
   is for 1Password to say. Bead `warden-t6ea.18` tracks getting its answer before the Mac app
@@ -440,7 +463,8 @@ Developer ID or notarization, so both are untested everywhere.
    key, starting over, the direct listener with its call authentication, and the statements
    for setup changes.
 4. The 1Password service-account backend, and changes to what warden holds while it runs.
-5. The Mac app: signing, notarization, installing and updating the service.
+5. The Mac app: signing, notarization, installing and updating the service. It starts with what
+   is [still to test](#still-to-test).
 6. Reaching the service: local discovery, the two ways to use Tailscale.
 7. Agents: pairing by code, `warden-server setup`, machine-readable output, the skill.
 8. The threat model, the assurance case and the documentation, with each part.
