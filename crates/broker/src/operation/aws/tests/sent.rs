@@ -1,5 +1,7 @@
 //! What the owner reads of the headers and the body of a call.
 
+use http::{HeaderName, HeaderValue};
+
 use super::super::{Body, Sent};
 use super::{Call, FORM, JSON, call, cbor, ec2, json};
 
@@ -51,12 +53,21 @@ fn what_does_not_show_as_itself_in_a_form_is_written_out() {
         ("a%00%1B%5B2J", r"Name = a\u{0}\u{1b}[2J"),
         ("a+++b", r"Name = a \u{20}\u{20}b"),
         ("a%5Cu%7Ba%7D", r"Name = a\u{5c}u{a}"),
-        // Bytes that are no text stay as they were sent.
-        ("a%FFb", "Name=a%FFb"),
+        // Only the bytes that are no text are written as bytes, which no text can imitate.
+        ("%7B%22a%22%3A%22%FF%C3%22%7D", r#"Name = {"a":"\xff\xc3"}"#),
+        (r"a%5Cxff", r"Name = a\u{5c}xff"),
+        ("a%EF%BF%BDb", "Name = a\u{fffd}b"),
+        ("100%25+%zz", "Name = 100% %zz"),
     ] {
         let form = ec2(&format!("Action=StopInstances&Name={value}"));
         assert_eq!(text(&form), format!("Action = StopInstances\n{line}"));
     }
+    // The first ` = ` of a line is where its value starts.
+    let form = ec2("Action=StopInstances&InstanceId.1+%3D+i-aaa=x&a=b=c");
+    assert_eq!(
+        text(&form),
+        "Action = StopInstances\nInstanceId.1 \\u{3d} i-aaa = x\na = b=c"
+    );
 }
 
 #[test]
@@ -74,6 +85,8 @@ fn json_and_other_texts_are_shown_as_they_are() {
         ),
         // No gap looks like the end.
         ("{\n\n\n\"a\":1}", "{\n\\u{a}\n\\u{a}\n\"a\":1}"),
+        // Nor is it said to be another one.
+        ("{\n  \n\"a\":1}", "{\n\\u{20}\\u{20}\n\"a\":1}"),
         // Outside JSON, a backslash could be one of warden's.
         (r"{\u{a}", r"{\u{5c}u{a}"),
     ] {
@@ -123,6 +136,14 @@ fn a_long_body_says_how_much_of_it_is_shown() {
         assert_eq!((found, total), (shown, start.len() + before + 6));
         assert_eq!(text.ends_with('{'), shown == 1000, "{before}");
     }
+    // Nor within a character that takes several escapes.
+    for (before, shown) in [(971, 994), (970, 993), (968, 1000), (967, 999)] {
+        let form = ec2(&format!("{start}{}%E2%82%AC%7B", "x".repeat(before)));
+        let (text, found, _) = body(&form).unwrap();
+        assert_eq!(found, shown, "{before}");
+        assert_eq!(text.ends_with('€'), before < 970, "{before}");
+        assert!(!text.contains('\\'), "{before}: {text}");
+    }
     let sent = sent(&object("x", 1001));
     assert!(sent.is_cut());
     assert_eq!(sent.characters(), 1000);
@@ -144,4 +165,37 @@ fn the_headers_that_a_tool_does_not_always_send_are_shown() {
     let headers = sent(&long).headers.unwrap();
     assert_eq!((headers.shown, headers.total), (1000, both.len() + 2023));
     assert_eq!(shown(&ec2("Action=DescribeInstances")), None);
+}
+
+/// Bytes of a header that are no text are written once, and counted as what is sent.
+#[test]
+fn a_header_that_is_no_text_is_readable_around_its_bytes() {
+    let mut invoke = super::lambda("POST", "/2015-03-31/functions/nightly/invocations");
+    let value = HeaderValue::from_bytes(b"caf\xc3\xa9 \\ \xff.").unwrap();
+    let name = HeaderName::from_static("x-amz-client-context");
+    invoke.headers.push((name, value));
+    let headers = sent(&invoke).headers.unwrap();
+    let text = "x-amz-client-context: café \\u{5c}\\u{20}\\xff.";
+    assert_eq!(headers.text.as_str(), text);
+    assert_eq!((headers.shown, headers.total), (32, 32));
+}
+
+/// The marker of a large upload to Cloudflare stands for a body that is not sent with the call. It
+/// says nothing of a call to AWS, whose body is all there is.
+#[test]
+fn a_marker_of_cloudflare_hides_no_body() {
+    let mut body = b"\0\0\0\0\x06\x40\0\x01".to_vec();
+    body.extend("a".repeat(1992).bytes());
+    body.extend(b"HIDDEN");
+    body.extend("a".repeat(1266).bytes());
+    let host = "data-ats.iot.eu-west-1.amazonaws.com";
+    let publish = call("POST", host, "/topics/door", ("iotdata", "eu-west-1")).bytes(&body);
+    let action = publish.found().permission.action;
+    let marked = publish.with("warden-cloudflare-upload", "sha256-v1");
+    assert!(marked.refused().contains("warden-cloudflare-upload"));
+    // The details would have every byte, even if it were not refused.
+    let details = marked.shown(&action).details;
+    let (headers, shown) = details.split_once("Body: ").unwrap();
+    assert_eq!(headers, "warden-cloudflare-upload: sha256-v1\n");
+    assert_eq!(shown, body.escape_ascii().to_string());
 }

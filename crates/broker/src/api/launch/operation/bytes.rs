@@ -4,10 +4,12 @@ use super::{Failure, denied, launch};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{HeaderName, HeaderValue, Method, StatusCode, uri::PathAndQuery};
 use warden_broker_proto::aws;
+use warden_broker_proto::cloudflare::upload::Manifest;
 use warden_broker_proto::operation::{Request, Transport, is_host};
 use zeroize::Zeroizing;
 
 use crate::operation::aws::Sent;
+use crate::operation::cloudflare;
 use crate::operation::permission::Action;
 
 pub(super) struct Bytes {
@@ -109,7 +111,7 @@ impl Bytes {
     }
 
     pub(super) fn details(&self) -> Zeroizing<String> {
-        details(self.request(&mut Vec::new()))
+        details(self.request(&mut Vec::new()), None)
     }
 }
 
@@ -132,12 +134,17 @@ impl Shown {
     /// That of `request`, which does `action`.
     pub(crate) fn of(request: Request<'_>, action: &Action) -> Self {
         let line = format!("{} {}", request.method, request.path_and_query);
+        // Only to Cloudflare does the marker of an upload mean that the body is not the contents.
+        let upload = match action {
+            Action::Cloudflare { .. } => cloudflare::manifest(request).ok().flatten(),
+            Action::Aws(_) | Action::Nomad(_) | Action::Tailscale(_) => None,
+        };
         Self {
             line: match request.transport {
                 Transport::Http => line,
                 Transport::WebSocket => format!("WebSocket {line}"),
             },
-            details: details(request),
+            details: details(request, upload.as_ref()),
             sent: match action {
                 Action::Aws(call) => Some(Sent::of(request, call)),
                 Action::Nomad(_) | Action::Tailscale(_) | Action::Cloudflare { .. } => None,
@@ -146,12 +153,10 @@ impl Shown {
     }
 }
 
-fn details(request: Request<'_>) -> Zeroizing<String> {
+/// The headers and the body of `request`, or what `upload` says of contents that are not in it.
+fn details(request: Request<'_>, upload: Option<&Manifest>) -> Zeroizing<String> {
     let mut details = Zeroizing::new(String::new());
-    let manifest = crate::operation::cloudflare::manifest(request)
-        .ok()
-        .flatten();
-    if let Some(info) = &manifest {
+    if let Some(info) = upload {
         use std::fmt::Write as _;
         let _ = writeln!(
             details,
@@ -166,7 +171,7 @@ fn details(request: Request<'_>) -> Zeroizing<String> {
         details.extend(value.as_bytes().escape_ascii().map(char::from));
         details.push('\n');
     }
-    if manifest.is_some() {
+    if upload.is_some() {
         return details;
     }
     if request.body.len() > 1024 * 1024

@@ -511,14 +511,16 @@ mod tests {
         other_role.place.role = Some("warden-other".to_owned());
         let mut other_account = saved.clone();
         other_account.place.account = Some("210987654321".to_owned());
-        for other in [
-            of_aws(&describe("eu-central-1", "DescribeInstances"), &target),
-            of_aws(&describe("eu-west-1", "DescribeImages"), &target),
-            other_role,
-            other_account,
+        let other_region = of_aws(&describe("eu-central-1", "DescribeInstances"), &target);
+        let other_operation = of_aws(&describe("eu-west-1", "DescribeImages"), &target);
+        for (what, other) in [
+            ("region", other_region),
+            ("operation", other_operation),
+            ("role", other_role),
+            ("account", other_account),
         ] {
-            assert_ne!(other.slot().unwrap(), slot, "{other:?}");
-            assert!(!saved.covers(other));
+            assert_ne!(other.slot().unwrap(), slot, "{what}");
+            assert!(!saved.covers(other), "{what}");
         }
     }
 

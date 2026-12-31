@@ -150,8 +150,8 @@ const SEEN_WHOLE: usize = 64;
 /// long the call is.
 const SEEN_NAMES: usize = 52;
 
-/// Characters of the headers and the body of a call to AWS that fit on a phone's screen with what is
-/// above them, under one warning.
+/// The [room](Sent::room) of the headers and the body of a call to AWS that fit on a phone's screen
+/// with what is above them, under one warning.
 const SEEN_SENT: usize = 160;
 
 /// Characters by which both limits are lower when [`unchecked`] adds its lines to [`target`].
@@ -245,7 +245,8 @@ fn target(access: &OperationAccess, review: &Review) -> Html {
     let line = review.line.chars().count() + registration + quoted;
     let length = line + sent;
     let is_whole = review.sent.as_ref().is_none_or(Sent::is_whole);
-    let is_long = is_cut || names(access, review) + line > SEEN_WHOLE || sent > SEEN_SENT;
+    let room = review.sent.as_ref().map_or(0, Sent::room);
+    let is_long = is_cut || names(access, review) + line > SEEN_WHOLE || room > SEEN_SENT;
     html! {
         div.field.target {
             @if is_known == Some(true) { (does(action, None)) }

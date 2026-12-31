@@ -328,10 +328,15 @@ fn header<'a>(request: Request<'a>, name: &str) -> Result<Option<&'a str>, Strin
         .ok_or_else(|| format!("the {name} header is too long or not printable"))
 }
 
-/// Refuse what would change how AWS reads the call, or who AWS takes the caller for.
+/// Refuse what would change how AWS reads the call, or who AWS takes the caller for, and what only
+/// warden has a meaning for.
 fn check_headers(request: Request<'_>) -> Result<(), String> {
     for (name, _) in request.headers {
         let name = name.as_str();
+        let is_of_warden = name
+            .strip_prefix("x-")
+            .unwrap_or(name)
+            .starts_with("warden-");
         if matches!(
             name,
             "x-amz-security-token"
@@ -341,7 +346,7 @@ fn check_headers(request: Request<'_>) -> Result<(), String> {
                 | "x-http-method-override"
                 | "x-method-override"
                 | "x-amz-s3session-token"
-        ) || (name.starts_with("x-warden-") && !matches!(name, SCOPE_REGION | SCOPE_SERVICE))
+        ) || (is_of_warden && !matches!(name, SCOPE_REGION | SCOPE_SERVICE))
         {
             return Err(format!("warden does not send the header {name} to AWS"));
         }

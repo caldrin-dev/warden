@@ -2,6 +2,10 @@
 //! session's text, and Technical details has every byte. Here it is readable and bounded, and says
 //! how much of it is left out.
 
+use std::fmt::Write as _;
+
+use http::HeaderName;
+use percent_encoding::percent_decode_str;
 use serde::de::IgnoredAny;
 use warden_broker_proto::aws::catalog::{self, Protocol};
 use warden_broker_proto::operation::Request;
@@ -13,6 +17,10 @@ use crate::approver::display::{plain, plain_json};
 
 /// The most that a page shows of the headers, and of the body, in bytes of what is sent.
 const SHOWN: usize = 1000;
+
+/// The fewest characters that a line counts for in the room that it takes: about as many as a phone
+/// has on one.
+const LINE: usize = 32;
 
 /// The headers of every tool that say nothing of what the call does, or that warden reads to tell
 /// which call it is.
@@ -37,6 +45,8 @@ const USUAL: [&str; 14] = [
 pub(crate) struct Sent {
     /// Those that can change what the call does, one on each line.
     pub(crate) headers: Option<Excerpt>,
+    /// Whether it has others, which only the details show.
+    has_usual: bool,
     pub(crate) body: Option<Body>,
 }
 
@@ -75,6 +85,7 @@ impl Sent {
     pub(crate) fn of(request: Request<'_>, call: &Call) -> Self {
         Self {
             headers: headers(request),
+            has_usual: request.headers.iter().any(|(name, _)| is_usual(name)),
             body: (!request.body.is_empty()).then(|| body(request, call)),
         }
     }
@@ -84,14 +95,20 @@ impl Sent {
         self.excerpts().map(|part| part.text.chars().count()).sum()
     }
 
-    /// Whether the page leaves out a part of it.
+    /// The room that it takes on the page, in characters: a short line takes that of a whole one.
+    pub(crate) fn room(&self) -> usize {
+        let lines = self.excerpts().flat_map(|part| part.text.split('\n'));
+        lines.map(|line| line.chars().count().max(LINE)).sum()
+    }
+
+    /// Whether the page shows only the start of its headers or of its body.
     pub(crate) fn is_cut(&self) -> bool {
         self.excerpts().any(Excerpt::is_cut)
     }
 
     /// Whether a page can say that it has all of it.
     pub(crate) fn is_whole(&self) -> bool {
-        !self.is_cut() && !matches!(self.body, Some(Body::Bytes(_)))
+        !self.is_cut() && !self.has_usual && !matches!(self.body, Some(Body::Bytes(_)))
     }
 
     fn excerpts(&self) -> impl Iterator<Item = &Excerpt> {
@@ -103,23 +120,31 @@ impl Sent {
     }
 }
 
+fn is_usual(name: &HeaderName) -> bool {
+    USUAL.contains(&name.as_str())
+}
+
 fn headers(request: Request<'_>) -> Option<Excerpt> {
-    let mut sent = Zeroizing::new(String::new());
-    for (name, value) in request.headers {
-        if USUAL.contains(&name.as_str()) {
-            continue;
-        }
+    let mut sent = Zeroizing::new(Vec::new());
+    for (name, value) in request.headers.iter().filter(|(name, _)| !is_usual(name)) {
         if !sent.is_empty() {
-            sent.push('\n');
+            sent.push(b'\n');
         }
-        sent.push_str(name.as_str());
-        sent.push_str(": ");
-        match std::str::from_utf8(value.as_bytes()) {
-            Ok(value) => sent.push_str(value),
-            Err(_) => sent.extend(value.as_bytes().escape_ascii().map(char::from)),
-        }
+        sent.extend(name.as_str().bytes().chain(*b": "));
+        sent.extend(value.as_bytes());
     }
-    (!sent.is_empty()).then(|| Excerpt::new(&sent, start(&sent), |text| lines(text, plain)))
+    let mut start = sent.get(..SHOWN).unwrap_or(&sent);
+    if start.len() < sent.len() {
+        start = start.split_at(start.len() - unfinished(start)).0;
+    }
+    // No value has a line feed of its own.
+    let shown = start.strip_suffix(b"\n").unwrap_or(start);
+    let shown: Vec<_> = shown.split(|byte| *byte == b'\n').map(written).collect();
+    (!sent.is_empty()).then(|| Excerpt {
+        text: Zeroizing::new(shown.join("\n")),
+        shown: start.len(),
+        total: sent.len(),
+    })
 }
 
 fn body(request: Request<'_>, call: &Call) -> Body {
@@ -165,23 +190,52 @@ fn start(text: &str) -> &str {
     text.split_at(text.floor_char_boundary(SHOWN)).0
 }
 
-/// The same of a form, without half of an escape at its end.
+/// The same of a form, without half of an escape or of a character at its end.
 fn start_of_form(form: &str) -> &str {
-    let start = start(form);
-    match start.rfind('%') {
-        Some(at) if start.len() < form.len() && start.len() - at < 3 => start.split_at(at).0,
-        _ => start,
+    let mut start = start(form);
+    if start.len() == form.len() {
+        return start;
     }
+    if let Some(at) = start.rfind('%').filter(|at| start.len() - at < 3) {
+        start = start.split_at(at).0;
+    }
+    // Each byte of half a character is an escape, as `form` itself is text.
+    let bytes: Vec<u8> = percent_decode_str(start).collect();
+    start.split_at(start.len() - 3 * unfinished(&bytes)).0
+}
+
+/// How many bytes at the end of `bytes` are the start of a character without its end.
+fn unfinished(bytes: &[u8]) -> usize {
+    let last = bytes.utf8_chunks().last().map(|chunk| chunk.invalid());
+    let half = last
+        .filter(|last| std::str::from_utf8(last).is_err_and(|error| error.error_len().is_none()));
+    half.map_or(0, <[u8]>::len)
+}
+
+/// `bytes` as [`plain`] writes text, with each byte that is no text as `\xff`. A backslash that is
+/// sent is written out, so that no text looks like such a byte.
+fn written(bytes: &[u8]) -> String {
+    let mut line = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        line.push_str(&plain(chunk.valid()));
+        // Writing to a string cannot fail.
+        let _ = write!(line, "{}", chunk.invalid().escape_ascii());
+    }
+    line
 }
 
 /// `text` with its own line feeds and the spaces that start a line, where `write` writes the rest of
-/// each line. A line with nothing on it is written out, so that no gap looks like the end.
+/// each line. A line that is empty or has only spaces is written out, so that no gap looks like the
+/// end.
 fn lines(text: &str, write: fn(&str) -> String) -> String {
     let text = text.strip_suffix('\n').unwrap_or(text);
     let lines = text.split('\n').map(|line| {
+        if line.is_empty() {
+            return "\\u{a}".to_owned();
+        }
         let rest = line.trim_start_matches(' ');
         if rest.is_empty() {
-            return "\\u{a}".to_owned();
+            return write(line);
         }
         let (indent, _) = line.split_at(line.len() - rest.len());
         format!("{indent}{}", write(rest))
@@ -196,15 +250,13 @@ fn fields(form: &str) -> String {
 }
 
 fn field(sent: &str) -> String {
-    let Some((name, value)) = url::form_urlencoded::parse(sent.as_bytes()).next() else {
-        return String::new();
+    let read = |part: &str| {
+        let part = part.replace('+', " ");
+        written(&percent_decode_str(&part).collect::<Vec<u8>>())
     };
-    // It stands for bytes that are no text, which the field as it was sent shows.
-    let is_lost = |text: &str| text.contains(char::REPLACEMENT_CHARACTER);
-    if is_lost(&name) || is_lost(&value) {
-        return plain(sent);
-    }
-    let (name, value) = (plain(&name), plain(&value));
+    let (name, value) = sent.split_once('=').unwrap_or((sent, ""));
+    // The first `=` of the line is where the value starts.
+    let (name, value) = (read(name).replace('=', "\\u{3d}"), read(value));
     let space = if value.is_empty() { "" } else { " " };
     format!("{name} ={space}{value}")
 }

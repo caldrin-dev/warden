@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 use warden_broker_proto::operation::{OperationAccess, Provider, Transport};
 use warden_broker_proto::{Access, CreateRequest};
@@ -314,6 +315,44 @@ fn a_stored_action_that_cannot_be_read_is_unknown() {
             assert!(!page.contains("Read-only"), "{damaged:?} {name}: {page}");
         }
         assert!(summary(&kept).contains("to send a call that warden does not know: GET /v1/jobs"));
+    }
+}
+
+/// An action says what a call of its own provider does, and nothing of a call to another one.
+#[test]
+fn a_stored_action_of_another_provider_has_the_strongest_warning() {
+    let id = || "123".to_owned();
+    let cloudflare = Action::Cloudflare {
+        method: "GET".to_owned(),
+        path: "/zones".to_owned(),
+        account: id(),
+        group: "Zone Read".to_owned(),
+    };
+    let nomad = json!({"nomad": "list_jobs"});
+    let tailscale = json!({"tailscale": "list_devices"});
+    let of_nomad = stored(&READ).provider;
+    let of_tailscale = Provider::Tailscale {
+        tailnet: "tailnet-01".to_owned(),
+    };
+    let of_cloudflare = Provider::Cloudflare { account: id() };
+    let unknown = "Unknown to warden: sent with all that warden can give in this tailnet";
+    let any = "The client receives the response, including any secrets.";
+    for (provider, others, warning) in [
+        (of_nomad, [&cloudflare.stored(), &tailscale], UNKNOWN),
+        (of_tailscale, [&cloudflare.stored(), &nomad], unknown),
+        (of_cloudflare, [&nomad, &tailscale], any),
+    ] {
+        for other in others {
+            // It is one that warden reads, so that only the provider is wrong.
+            assert!(Action::deserialize(other).is_ok(), "{other}");
+            let mut kept = stored(&READ);
+            kept.provider = provider.clone();
+            kept.action = other.clone();
+            for (name, page) in lists(&kept) {
+                assert!(page.contains(warning), "{other} {name}: {page}");
+                assert!(!page.contains("Read-only"), "{other} {name}: {page}");
+            }
+        }
     }
 }
 
