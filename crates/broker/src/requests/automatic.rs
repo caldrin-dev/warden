@@ -15,7 +15,8 @@ use super::grants::revoke_request_of;
 use super::revocation::{StoredEntries, commit_ending, end_access};
 use super::transition::detached;
 use super::{
-    AuditOutcome, RequestError, Requests, begin, commit_recorded, over_by, parse, sha256_hex,
+    ActingApp, AuditOutcome, RequestError, Requests, begin, commit_recorded, over_by, parse,
+    sha256_hex,
 };
 use crate::agents::BEARER_IDENTITY_PREFIX;
 use crate::approval::passkeys::Assertion;
@@ -583,9 +584,31 @@ impl Requests {
         let this = self.clone();
         let state = if deleted { "deleted" } else { PAUSED };
         detached(&self.background, async move {
-            this.stop_rule_now(&id, state, None).await
+            this.stop_rule_now(&id, state, None, None).await
         })
         .await
+    }
+
+    /// Pause the rule `id` for the app `by`, or with `deleted` remove it, if it is a rule of
+    /// that app. A pause leaves one that approves nothing already as it is, so that it takes
+    /// nothing from what the owner sees of why, and a removed one stays removed.
+    ///
+    /// # Errors
+    /// [`RequestError::NotFound`] if the app has no such rule, and for a pause of one that it
+    /// removed, or a storage failure.
+    pub(crate) async fn stop_app_rule(
+        &self,
+        id: Id,
+        deleted: bool,
+        by: ActingApp,
+    ) -> Result<(), RequestError> {
+        let this = self.clone();
+        let state = if deleted { "deleted" } else { PAUSED };
+        detached(&self.background, async move {
+            this.stop_rule_now(&id, state, None, Some(&by)).await
+        })
+        .await
+        .map(drop)
     }
 
     async fn stop_rule_now(
@@ -593,8 +616,9 @@ impl Requests {
         id: &Id,
         state: &'static str,
         generation: Option<i64>,
+        app: Option<&ActingApp>,
     ) -> Result<AuditOutcome, RequestError> {
-        let entries = self.stop_rule(id, state, generation).await?;
+        let entries = self.stop_rule(id, state, generation, app).await?;
         let outcome = self.settle_entries(&entries).await;
         if outcome == AuditOutcome::Missing {
             self.tell_owner_unaudited(format!("Stopping automatic approval rule {id}"));
@@ -609,9 +633,10 @@ impl Requests {
         id: &Id,
         state: &'static str,
         generation: Option<i64>,
+        app: Option<&ActingApp>,
     ) -> Result<StoredEntries, RequestError> {
         end_access(&self.audit, |log| {
-            self.stop_rule_once(log, id, state, generation)
+            self.stop_rule_once(log, id, state, generation, app)
         })
         .await
     }
@@ -622,10 +647,11 @@ impl Requests {
         id: &Id,
         state: &'static str,
         generation: Option<i64>,
+        app: Option<&ActingApp>,
     ) -> Result<StoredEntries, RequestError> {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
-        let (events, affected) = end_rule(&mut tx, id, state, generation, now).await?;
+        let (events, affected) = end_rule(&mut tx, id, state, generation, app, now).await?;
         let entries = commit_ending(&log, tx, events, now).await?;
         self.end_rule_activity(affected);
         Ok(entries)
@@ -645,7 +671,7 @@ impl Requests {
     async fn mark_rule_for_review(&self, rule: Rule) -> Result<(), RequestError> {
         let this = self.clone();
         let applied = detached(&self.background, async move {
-            this.stop_rule_now(&rule.id, NEEDS_REVIEW, Some(rule.generation))
+            this.stop_rule_now(&rule.id, NEEDS_REVIEW, Some(rule.generation), None)
                 .await
         })
         .await;

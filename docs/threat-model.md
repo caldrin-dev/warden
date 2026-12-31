@@ -160,6 +160,11 @@ let the app do without asking, and what every session of the app asked for and h
 the projects and sessions, repository names, methods and paths, targets and users. No query, header, body, command or
 commit is in it, nothing of an agent or of another app, and nothing of an earlier app of the same name.
 
+The app can also [pause or remove](launchers.md#pausing-and-removing-a-rule) one of those rules, by the same key. That
+only reduces what is allowed: no request of an app resumes, edits or adds a rule, a pause leaves a rule that already
+approves nothing as it is, so that its need for review is not lost, and the write itself names the app's ID. Whoever
+holds the app's key can use this to stop its rules and cut the calls that they approved, so that it must ask you again.
+
 The broker can store one **call** of such an app among the requests: a method, path and permissions on one
 repository, for one launch. The owner sees it on Pending, Access and History
 under the app's name, and can [approve or deny it](launchers.md#deciding-a-call) once, with the passkey or, for a call

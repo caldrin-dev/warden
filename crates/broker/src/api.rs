@@ -7,7 +7,8 @@
 //! second with a role (`identity::WithRole`). `/v1/launch/register` and
 //! `/v1/launch/close` take an agent, or such an app with a role, and `/v1/launch/check` only the
 //! app. `/v1/launch/rules` and `/v1/launch/requests` take only the app, with the role
-//! `launcher`, and only read what is its own.
+//! `launcher`, and so do the two routes under a rule that pause and remove it: it reaches only
+//! what is its own, and none of these gives access.
 //! `/v1/launch/renew`, `/v1/launch/describe` and `/v1/launch/use/{operation}` take
 //! the credential of an app's launch (`launch::auth`), and
 //! `/v1/launch/{close,create,status,cancel}` take it as well as an agent. Every route refuses requests that came through Tailscale Funnel ([`refuse_funnel`]).
@@ -193,6 +194,14 @@ fn launch_routes(
         .route(
             "/v1/launch/rules",
             agent(get(launch::read::rules), BODY_LIMIT),
+        )
+        .route(
+            "/v1/launch/rules/{id}/pause",
+            ending(post(launch::read::pause), BODY_LIMIT),
+        )
+        .route(
+            "/v1/launch/rules/{id}/remove",
+            ending(post(launch::read::remove), BODY_LIMIT),
         )
         .route(
             "/v1/launch/requests",

@@ -268,7 +268,7 @@ async fn a_request_is_told_as_history_tells_it() {
 
 /// Have the agent `bot` save a rule of its own, and return its ID. Call it before any app is
 /// trusted, as it takes the first link that rings.
-async fn a_rule_of_an_agent(broker: &TestBroker) -> Id {
+pub(super) async fn a_rule_of_an_agent(broker: &TestBroker) -> Id {
     a_command_target(broker);
     let token = broker.add_agent("bot").await;
     let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();

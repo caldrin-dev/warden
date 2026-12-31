@@ -1,10 +1,10 @@
 //! What a launcher reads of its own, so that it can show it to the person: the rules that the owner
-//! saved for its calls, and its requests. It gives no access, and it says no more of a call than
-//! warden's pages do.
+//! saved for its calls, and its requests. It says no more of a call than warden's pages do. It can
+//! also pause or remove one of those rules. None of this gives access.
 
 use axum::Json;
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
 use serde::de::IntoDeserializer as _;
@@ -15,13 +15,14 @@ use warden_broker_proto::launch::read::{
 };
 use warden_broker_proto::{Access, Id};
 
-use super::super::Failure;
+use super::super::coded::Nothing;
+use super::super::{ApiJson, Failure};
 use crate::AppState;
 use crate::identity::{self, WithRole};
 use crate::launcher::words::{extent, rule_lets, short_line};
 use crate::requests::automatic::{AppRule, CallPermission, CallReach};
 use crate::requests::history::{ApprovedBy, Details};
-use crate::requests::{HistoryEntry, RequestError};
+use crate::requests::{ActingApp, HistoryEntry, RequestError};
 
 /// The most requests in one answer, and how many without a `limit`.
 const PAGE: u32 = 100;
@@ -100,6 +101,46 @@ fn permission(permission: CallPermission) -> RulePermission {
         CallPermission::Ssh { target, user } => RulePermission::Ssh { target, user },
         CallPermission::Commit {} => RulePermission::Commit {},
     }
+}
+
+/// `POST /v1/launch/rules/{id}/pause`.
+pub(crate) async fn pause(
+    State(state): State<AppState>,
+    launcher: WithRole<identity::Launcher>,
+    Path(id): Path<String>,
+    ApiJson(Nothing {}): ApiJson<Nothing>,
+) -> Result<StatusCode, Failure> {
+    stop(&state, launcher, &id, false).await
+}
+
+/// `POST /v1/launch/rules/{id}/remove`.
+pub(crate) async fn remove(
+    State(state): State<AppState>,
+    launcher: WithRole<identity::Launcher>,
+    Path(id): Path<String>,
+    ApiJson(Nothing {}): ApiJson<Nothing>,
+) -> Result<StatusCode, Failure> {
+    stop(&state, launcher, &id, true).await
+}
+
+async fn stop(
+    state: &AppState,
+    WithRole { app, .. }: WithRole<identity::Launcher>,
+    id: &str,
+    deleted: bool,
+) -> Result<StatusCode, Failure> {
+    // Nothing has an ID that is none.
+    let id: Id = id.parse().map_err(|_| RequestError::NotFound)?;
+    let by = ActingApp {
+        id: app.id,
+        name: app.name.clone(),
+    };
+    state
+        .requests
+        .stop_app_rule(id.clone(), deleted, by)
+        .await?;
+    tracing::info!(app = %app.name, rule = %id, deleted, "a rule was stopped by its app");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// What `GET /v1/launch/requests` takes.

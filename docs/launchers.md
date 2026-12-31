@@ -512,7 +512,7 @@ lookups are older than 15 minutes.
 
 A launcher can show you its own rules and requests in its own interface. It signs these two requests with its own key,
 while it holds the role `launcher`. A launch's credential cannot make them. They only read: they give no access and
-change nothing.
+change nothing. To stop a rule, see [Pausing and removing a rule](#pausing-and-removing-a-rule).
 
 `GET /v1/launch/rules` lists the rules for the app's calls that are not removed, the last saved first:
 
@@ -552,6 +552,25 @@ is a `404`.
 
 Both lists go by the app as you trusted it: an app that you trust again under the name of a removed one reads nothing of
 that one. If warden cannot read one of the rows that an answer would hold, it answers with an error and no list.
+
+### Pausing and removing a rule
+
+A launcher can stop one of its own rules, signed with its own key while it holds the role `launcher`. This only reduces
+what is allowed: no request of a launcher resumes, edits or adds a rule.
+
+| Request, with the body `{}` | What it does |
+|---|---|
+| `POST /v1/launch/rules/{id}/pause` | The rule approves nothing until you approve it again, as after **Pause** on **Access** |
+| `POST /v1/launch/rules/{id}/remove` | The rule is removed, as after **Remove rule** |
+
+Either ends what the rule approved, as on warden's page: a call that was not sent is not sent, and one that is under way
+is cut off. The answer is `204`, also if the rule already approves nothing: a pause of a paused rule, or of one that
+needs your review, changes nothing, and neither does removing a removed one. Anything else is a `404`, such as a rule of
+an agent, of another app or of an earlier app of the same name, and a pause of a removed rule. The audit log names the
+app in `automatic_rule_stopped`.
+
+Both work while the audit log takes no entry: the entry waits in the database. While warden's clock is unusable, warden
+cannot judge a signature and answers `503`, so stop the rule on **Access**.
 
 ### Calls that never ask you
 

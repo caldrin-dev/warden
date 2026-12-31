@@ -41,6 +41,17 @@ fn an_entry_for_a_daily_limit_of_0_38_0_is_written_again_as_it_was() {
     }
 }
 
+/// An app came to the entry of a stopped rule later, and only for the rules it stops itself.
+#[test]
+fn an_entry_for_a_stopped_rule_has_the_app_only_if_one_stopped_it() {
+    const WITHOUT: &str = r#"{"type":"automatic_rule_stopped","rule_id":"00112233445566778899aabbccddeeff","revision":1,"deleted":false,"needs_review":false}"#;
+    let by_app = WITHOUT.replace("false}", r#"false,"app":"desk-app"}"#);
+    for entry in [WITHOUT, by_app.as_str()] {
+        let event: AuditEvent = serde_json::from_str(entry).unwrap();
+        assert_eq!(serde_json::to_string(&event).unwrap(), entry);
+    }
+}
+
 /// 0.28.0 wrote the approval of an API grant without its methods.
 #[test]
 fn an_approved_entry_of_0_28_0_is_written_again_as_it_was() {
