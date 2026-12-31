@@ -51,8 +51,9 @@ approval.
 
 ## What AWS does, as checked on 2026-12-30
 
-Checked against AWS's documentation and published files, not yet against a live
-account. The first task of the plan is a live test of the points marked **(test)**.
+Checked against AWS's documentation and published files. The points marked **(test)**
+were then tested: the CLI's on 2026-12-31 without an account, the login's the same day
+against AWS. Both sections follow.
 
 - `sts:AssumeRoleWithWebIdentity` is an unsigned call: it takes a JWT and needs no AWS
   credential. AWS fetches the issuer's `/.well-known/openid-configuration` and JWKS
@@ -217,14 +218,52 @@ points under [Not observed](#not-observed) are open.
 
 ### Not observed
 
-- Everything that needs an AWS account: the four `https://aws.amazon.com/` claims, the
-  refusals of STS, its latency, a pass of 60 seconds, CloudTrail. `scripts/aws-live-test.py
-  run` and `cloudtrail` are ready for it. They were run only against a fake.
 - The launcher and the broker themselves with `aws`: the profile was read from `launch.rs`
   and applied with `sandbox-exec`, without the launcher's own start.
 - An Intel Mac, another version of the CLI, or one installed another way, such as Homebrew's,
   which is a Python program with its files elsewhere.
 - Commands that stream (`logs tail`, `s3api select-object-content`), `s3 sync` and `s3 mv`.
+
+## Tested on 2026-12-31, against AWS
+
+`scripts/aws-live-test.py run` and `cloudtrail`, against a real account in the commercial
+partition: a throwaway RS256 key, its two public files in a public S3 bucket as the issuer
+(`https://<bucket>.s3.<region>.amazonaws.com`, no thumbprint given), an IAM OIDC provider
+for that URL with the audience `sts.amazonaws.com`, and a role with the AWS managed policy
+`ReadOnlyAccess` whose trust policy is the one of [The login](#the-login). Warden's own
+issuer key was not used. All of it was deleted after the test.
+
+Every point of the design held:
+
+| Pass and request | AWS's answer |
+|---|---|
+| All four claims, a session policy for `ec2:DescribeRegions` | accepted: the session name and the source identity are the claims' values, and the credential ends in 900 seconds |
+| That credential, `ec2:DescribeRegions` | HTTP 200 |
+| That credential, `ec2:DescribeInstances`, which the role allows and the session policy does not | HTTP 403 `UnauthorizedOperation` |
+| `roles` names another role only | refused, `InvalidIdentityToken`: "The target role ARN is not present in the roles claim of the identity token" |
+| `roles` absent | accepted |
+| `source_identity` absent | accepted, with no source identity |
+| `role_session_name` differs from the request's `RoleSessionName` | refused, `ValidationError`: "RoleSessionName does not match the role_session_name claim in the identity token" |
+| `role_session_name` absent | accepted |
+| `session_duration` 900, and `DurationSeconds=3600` in the request | accepted, and the credential ends in 900 seconds: the claim wins |
+| `session_duration` absent, no `DurationSeconds` | accepted, 3,600 seconds |
+| `sub` of another target | refused, `AccessDenied` |
+| `aud` of another service | refused, `InvalidIdentityToken` |
+| A pass that lives 60 seconds | accepted |
+| A role whose trust policy lacks `sts:SetSourceIdentity`, pass with `source_identity` | refused, `AccessDenied` |
+| The same role, pass without `source_identity` | accepted |
+
+- Observed: the login took 0.33 seconds at the median and 0.35 at most, over 13 calls from
+  one machine to the regional endpoint.
+- Observed: a role and an identity provider could be used 5 minutes after they were made.
+  A shorter delay was not tried.
+- Observed: `AccessDenied` does not say whether the subject, the audience condition or the
+  missing `sts:SetSourceIdentity` was the cause. Doctor can therefore name the candidates,
+  not the one.
+CLOUDTRAIL
+
+Not observed: another partition, an issuer URL with a path, a role with a permissions
+boundary, and an account under a service control policy that touches STS.
 
 ## Approaches
 
@@ -430,7 +469,8 @@ these headers: every one whose name starts with `x-amz`, and `Content-Type`,
 `Accept-Ranges`, `ETag`, `Last-Modified`, `Cache-Control`, `Expires`, `Location` and
 `Retry-After`. AWS services return part of their results in headers, so the fixed
 lists of the launcher and of the broker gain this rule for an AWS launch. The session's tool needs them, and filtering would need a
-model of every answer.
+model of every answer. The answer to a `HEAD` carries the object's real
+`Content-Length`: `aws s3 cp` fails without it.
 
 ### What the session does
 
@@ -462,7 +502,33 @@ The tool is the stock AWS CLI v2, enrolled by its path in `launch.toml`. The lau
 A tool entry in `launch.toml` gains optional fixed arguments, which the launcher puts
 before the session's own. The operator sets `--cli-read-timeout 0` there for `aws`, so
 that a call can wait for the owner longer than 60 seconds. Without it the CLI gives up
-after a minute and the request ends as a caller timeout.
+after a minute and the request ends as a caller timeout. The CLI obeys the last such
+flag, so a session's own `--cli-read-timeout` wins over the operator's. The launcher
+does not refuse it: the session only shortens its own wait.
+
+The launcher exits with an error whenever a call of the launch ended as a caller
+timeout, whatever the tool's own exit status. `aws s3 cp` and `aws s3 rm` exit 0 after
+a read timeout, and the session must not take that for success.
+
+What the tests of 2026-12-31 add to the list above:
+
+- The sandbox gives the tool read access to its installation folder, to the metadata of
+  each folder above it, and to the generated config file by name. Without the last the
+  CLI ignores the file silently.
+- `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` does not stop every chunked body: a
+  session's `--checksum-algorithm` brings one back. The launcher's HTTP reader accepts
+  `Transfer-Encoding: chunked` for an AWS launch, undoes it and the `aws-chunked`
+  trailer, and answers `Expect: 100-continue`.
+- One `aws s3 cp` is several calls, each one to approve: `HeadObject` then `GetObject`
+  for a download, and over 8 MiB one call per 8 MiB. The launch path's body limit is
+  1 MiB, so a larger upload is refused, and `docs/aws.md` says so.
+- A command that writes its result to a path fails after its call was sent, so a retry
+  makes the call twice. `docs/aws.md` warns of it.
+- The signature's scope of a call to a global host (IAM, Route 53, CloudFront) is
+  `us-east-1` whatever the target's regions. STS is regional. CloudWatch's host prefix
+  and signing name are `monitoring`.
+- `AWS_MAX_ATTEMPTS=1` is required, not advice: without it the CLI sends a call three
+  times.
 
 `warden prime` and `warden list` show the target, its regions and how to ask.
 

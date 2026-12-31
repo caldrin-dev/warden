@@ -312,6 +312,16 @@ curl = "/usr/bin/curl"
 aws = { path = "/opt/aws-cli/aws", args = ["--cli-read-timeout", "0"] }
 ```
 
+**What Part 1 found, binding here** (the spec's "Tested on 2026-12-31, without an AWS account" has the evidence, and "What the session does" the rule):
+
+- The launcher exits nonzero whenever a call of the launch ended as a caller timeout, whatever the tool's exit status. Test `a_caller_timeout_fails_the_launch_even_when_the_tool_exits_zero`.
+- A session's own `--cli-read-timeout` wins over the fixed one and is not refused.
+- The sandbox for `aws`: read of the installation folder, `file-read-metadata` on each folder above it, read of the generated config file by name. Nothing wider.
+- `supervisor/http.rs` accepts `Transfer-Encoding: chunked` for an AWS launch, undoes it and the `aws-chunked` trailer, and answers `Expect: 100-continue`. Test with the framing the spec records.
+- The answer to a `HEAD` carries the real `Content-Length` (Part 6 on the broker's side, here on the launcher's).
+- `docs/aws.md` says: one `aws s3 cp` is several calls; an upload over 1 MiB is refused; a command that writes to a path fails after its call was sent; `AWS_MAX_ATTEMPTS=1` is required.
+- A global host (IAM, Route 53, CloudFront) is signed for `us-east-1`; CloudWatch is `monitoring`.
+
 ### Task 1: The tool's environment and arguments
 
 - [ ] Write `the_aws_environment_is_complete_and_nothing_else`: exactly the variables of the spec's "What the session does", `AWS_CONFIG_FILE` naming a file the launcher wrote next to the certificate whose content is pinned in the test, `AWS_SHARED_CREDENTIALS_FILE=/dev/null`, and none of the launcher's own environment.
