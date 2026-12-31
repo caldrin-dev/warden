@@ -370,15 +370,23 @@ The broker names the call from four things:
 
 1. **The host.** It must be `<prefix>.<region>.amazonaws.com` with a region of the
    target, or the exact host of a global service in the catalog (`iam.amazonaws.com`,
-   `sts.amazonaws.com`, `route53.amazonaws.com` and the like). The prefix gives the
+   `route53.amazonaws.com`, `cloudfront.amazonaws.com` and the like). A service is
+   global only if it has no endpoints of regions. A service that has them can have a
+   host without a region too (`s3.amazonaws.com`, `sdb.amazonaws.com`,
+   `sts.amazonaws.com`): that is its host in `us-east-1`, which the target must then
+   have among its regions. The prefix gives the
    service. Any other host is refused before the owner is asked, and the answer names
    the host. This includes S3's bucket-in-the-host-name form: the launcher's config
    makes the CLI use the path form. A prefix that the catalog does not have is
    refused too: warden would not know the name to sign for, and will not take it from
-   the session.
+   the session. So is a service that takes a bearer token instead of a signature, such
+   as `codecatalyst`.
 2. **The operation,** found as the service's protocols say: the `Action` field, the
    `X-Amz-Target` header, the rpc-v2-cbor path, or the method and path template. Every
-   protocol that the service's model lists is accepted.
+   protocol that the service's model lists is accepted. The `Version` of a query call
+   is part of what is approved, because another version can do something else by the
+   same name. A path with an escaped slash is refused if it would name another known
+   operation with the slash as a separator.
 3. **The actions,** from the Service Reference: every action in the operation's
    `AuthorizedActions`, including the conditional ones such as `iam:PassRole` for
    `ec2:RunInstances`.
@@ -390,8 +398,9 @@ and the operation. A rule matches the target, the region, the service and the
 operation, and says that it covers any resource the role can reach.
 
 **The catalog** is one generated file in `crates/proto/src/aws/`, as Cloudflare's
-`routes.tsv` is: for each service its prefix, signing name, protocols and global host,
-and for each operation its wire name or method and template, its actions and their
+`routes.tsv` is: for each service its prefix, signing name, protocols, the host that is
+signed for `us-east-1`, whether it is global and whether it takes a bearer token, and
+for each operation its wire name or method and template, its actions and their
 properties. `scripts/` gains the generator, which reads a botocore release and a dated
 copy of the Service Reference, both named by version and SHA-256 in the script. A test
 fails when the file is not what the generator writes from the pinned inputs. It covers
@@ -400,10 +409,13 @@ every service from the first release.
 **Three kinds of call are sent with the whole role,** which means without a session
 policy, and each says so in red on the page and in its rule:
 
-- an operation of a known service that the catalog does not have. Its permission and
-  its rule name the service and the operation's name on the wire, where the protocol
-  has one (`Action`, `X-Amz-Target`, the rpc-v2-cbor path), and the method and exact
-  path otherwise. A request of such a protocol without that name is refused;
+- an operation of a known service that the catalog does not have, or not in the
+  protocol of the request. Its permission and its rule name the service and the
+  operation's name on the wire, where the protocol has one (`Action`, `X-Amz-Target`,
+  the rpc-v2-cbor path). Otherwise they name the method, the exact path and the names
+  of the query's fields, sorted and without their values, such as `PUT /bucket/?acl`:
+  they can decide what the call does. Such a name longer than 1,024 bytes is refused,
+  and so is a request of a protocol with names that has none;
 - an operation whose actions the Service Reference does not give, or whose session
   policy would not fit 1,800 characters. The policy always keeps its `Deny`: it is
   never shortened to fit;

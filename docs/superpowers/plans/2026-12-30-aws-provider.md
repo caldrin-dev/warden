@@ -19,7 +19,7 @@
 - A pass for AWS: `aud` `sts.amazonaws.com`, `sub` `warden:aws:<target name>`, session duration 900, source identity and session name `warden-<request id>` for a launch call.
 - A session policy is `Allow` of the call's actions on `*` plus `Deny` of `NotAction`, at most 1,800 characters in canonical form (`PolicyDocument`). It is never shortened by dropping the `Deny`: a policy that does not fit makes the call a whole-role call.
 - A whole-role call is sent with no session policy and says so in red on its page and in its rule.
-- Commercial partition only. A host is `<prefix>.<region>.amazonaws.com` with a region of the target, or a global host of the catalog. Anything else is refused before the owner is asked.
+- Commercial partition only. A host is `<prefix>.<region>.amazonaws.com` with a region of the target, or the host of a global service of the catalog. The host without a region of any other service, such as `s3.amazonaws.com`, needs `us-east-1` among the target's regions. Anything else is refused before the owner is asked.
 - Never edit a released migration. The next PostgreSQL migration is `0027`: take the next free number if `main` moved, and register it everywhere the Tailscale plan's Global Constraints list (`store.rs`, `doctor/audit_log.rs`, `scripts/migrate_postgres.py`, `scripts/test_stage_catalog.py`, `tests/it/missing_migrations.rs`, `tests/it/database_unavailable.rs`, `docs/postgres.md`, `docs/upgrading.md`).
 - Tests fake STS and the services at the HTTP level, never call AWS and never wait on time (`testkit::clock::ManualClock`).
 - No file passes about 800 lines. New integration tests are modules declared in `crates/broker/tests/it/main.rs` or `crates/cli/tests/it/main.rs`.
@@ -185,12 +185,15 @@ pub struct Service {
     pub target_prefixes: &'static [&'static str],   // for Json
     pub cbor_name: Option<&'static str>,
     pub global_host: Option<&'static str>,     // "iam.amazonaws.com"; signed for us-east-1
+    pub global: bool,                  // no endpoints of regions; false for s3, sdb and sts
+    pub bearer: bool,                  // takes a token, not a signature: refused
 }
 pub struct Operation {
     pub name: &'static str,
     pub routes: &'static [(&'static str, &'static str)],  // method and template, for REST
     pub actions: &'static [Action],    // empty: the Service Reference gives none
     pub target_prefixes: &'static [&'static str],  // set only where the name has several entries
+    pub form: bool,                    // has routes, and a query API of the prefix has it too
 }
 pub struct Action { pub name: &'static str, pub write: bool, pub list: bool, pub permissions: bool, pub tagging: bool }
 pub fn service(prefix: &str) -> Option<&'static Service>;
@@ -228,7 +231,8 @@ Provider::Aws { account: String, role: String, region: String }   // name() == "
 
 // crates/broker/src/operation/permission.rs
 Action::Aws { service: String, operation: String }
-// For an operation that the catalog lacks: operation is the wire name, or "METHOD /exact/path".
+// For an operation that the catalog lacks: operation is the wire name, or "METHOD /exact/path?a&b" with the
+// sorted names of the query's fields.
 
 // crates/broker/src/operation/aws.rs
 pub(crate) enum Narrowing { Actions(Vec<&'static str>), WholeRole(Whole) }

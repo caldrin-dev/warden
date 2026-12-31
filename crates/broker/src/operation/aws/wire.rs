@@ -1,11 +1,14 @@
 //! Which operation a request names, by the protocols that its service speaks. AWS reads some
 //! requests in more than one way, so one that names an operation in two ways is refused.
 
+use std::collections::BTreeSet;
+
 use http::Method;
+use http::uri::PathAndQuery;
 use warden_broker_proto::aws::catalog::{Operation, Protocol, Service, operations};
 use warden_broker_proto::operation::Request;
 
-use super::{header, routes};
+use super::{header, is_of_signature, routes, signs_itself};
 
 /// Longest form that is read for its `Action`, in bytes.
 pub(super) const MAX_FORM: usize = 1024 * 1024;
@@ -13,6 +16,10 @@ pub(super) const MAX_FORM: usize = 1024 * 1024;
 pub(super) const MAX_FIELDS: usize = 8192;
 /// Longest name of an operation, in bytes.
 const MAX_NAME: usize = 128;
+/// Longest name of a call to a path that the catalog lacks, in bytes.
+pub(super) const MAX_PATH_NAME: usize = 1024;
+/// Longest version of an API, in bytes. AWS has dates.
+const MAX_VERSION: usize = 32;
 
 const FORM: &[&str] = &["application/x-www-form-urlencoded"];
 const JSON: &[&str] = &["application/x-amz-json-1.0", "application/x-amz-json-1.1"];
@@ -20,10 +27,14 @@ const CBOR: &[&str] = &["application/cbor"];
 
 /// The operation of a request.
 pub(super) struct Found {
-    /// Its name on the wire. For a path that the catalog lacks, the method and the exact path.
+    /// Its name on the wire. For a path that the catalog lacks, the method, the exact path and the
+    /// keys of the query.
     pub(super) operation: String,
     /// What the catalog says of it, if it has it.
     pub(super) entry: Option<&'static Operation>,
+    /// The version of the API that a query call says it is for. Another version can do something
+    /// else by the same name.
+    pub(super) version: Option<String>,
 }
 
 /// The operation that `request` to `service` names.
@@ -85,27 +96,52 @@ fn form(service: &'static Service, request: Request<'_>) -> Result<Found, String
     let query = request.path_and_query.query().unwrap_or_default();
     let fields = url::form_urlencoded::parse(query.as_bytes())
         .chain(url::form_urlencoded::parse(request.body));
-    let mut action = None;
+    let (mut action, mut version) = (None, None);
     for (index, (name, value)) in fields.enumerate() {
         if index >= MAX_FIELDS {
             return Err(format!("the form has more than {MAX_FIELDS} fields"));
         }
-        // A lenient server could take these for it.
-        if !name.trim().eq_ignore_ascii_case("Action") {
-            continue;
+        if is_of_signature(&name) {
+            return Err(signs_itself());
         }
-        if name != "Action" || action.is_some() {
-            return Err(
-                "the request has more than one Action field, or one spelled in another way"
-                    .to_owned(),
-            );
+        for (wanted, field) in [("Action", &mut action), ("Version", &mut version)] {
+            if !is_like(&name, wanted)? {
+                continue;
+            }
+            if name != wanted || field.is_some() {
+                return Err(format!(
+                    "the request has more than one {wanted} field, or one spelled in another way"
+                ));
+            }
+            *field = Some(value.clone());
         }
-        action = Some(value);
     }
     let name = action.ok_or("the request has no Action field")?;
-    named(service, &name, |entry| {
-        entry.routes.is_empty() && entry.target_prefixes.is_empty()
-    })
+    let is_version = |text: &str| {
+        (1..=MAX_VERSION).contains(&text.len())
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+    };
+    if version.as_deref().is_some_and(|text| !is_version(text)) {
+        return Err("the Version field does not have a version of an API".to_owned());
+    }
+    let mut found = named(service, &name, Operation::is_in_form, |entry| {
+        entry.target_prefixes.is_empty()
+    })?;
+    found.version = version.map(Into::into);
+    Ok(found)
+}
+
+/// Whether a lenient server could take the field `name` for `wanted`.
+///
+/// # Errors
+/// If it has a control character, which servers can cut off or skip.
+fn is_like(name: &str, wanted: &str) -> Result<bool, String> {
+    if name.chars().any(char::is_control) {
+        return Err("the name of a field has a control character".to_owned());
+    }
+    Ok(name.trim().eq_ignore_ascii_case(wanted))
 }
 
 /// A JSON call, by its `X-Amz-Target`.
@@ -129,9 +165,12 @@ fn json(service: &'static Service, request: Request<'_>, target: &str) -> Result
             service.prefix
         ));
     }
-    named(service, name, |entry| {
-        entry.target_prefixes.contains(&prefix)
-    })
+    named(
+        service,
+        name,
+        |entry| entry.routes.is_empty(),
+        |entry| entry.target_prefixes.contains(&prefix),
+    )
 }
 
 /// An rpc-v2-cbor call, by its path.
@@ -161,7 +200,8 @@ fn cbor(service: &'static Service, request: Request<'_>, protocol: &str) -> Resu
                 service.cbor_name.unwrap_or_default()
             )
         })?;
-    named(service, name, |entry| entry.routes.is_empty())
+    // Nothing else in such a call tells several entries apart.
+    named(service, name, |entry| entry.routes.is_empty(), |_| true)
 }
 
 /// A REST call, by its method and path. `forms` says that the service also reads forms.
@@ -174,35 +214,84 @@ fn by_route(service: &'static Service, request: Request<'_>, forms: bool) -> Res
         return Err(format!("warden does not send {method} to AWS"));
     }
     let query = uri.query().unwrap_or_default().as_bytes();
-    if url::form_urlencoded::parse(query).any(|(name, _)| name == "Action")
-        || (forms && is_media(request, FORM)?)
-    {
-        return Err(two_ways());
+    for (name, _) in url::form_urlencoded::parse(query) {
+        if name == "Action" || (forms && is_like(&name, "Action")?) {
+            return Err(two_ways());
+        }
+    }
+    if forms {
+        let media = header(request, "content-type")?.map(media_type);
+        if media.is_some_and(|media| FORM.iter().any(|form| media.eq_ignore_ascii_case(form))) {
+            return Err(two_ways());
+        }
+        if !request.body.is_empty() && media.is_none_or(str::is_empty) {
+            return Err(format!(
+                "a call to {} with a body must say its content-type",
+                service.prefix
+            ));
+        }
     }
     let entry = routes::find(service, method.as_str(), uri)?;
-    let operation = entry.map_or_else(
-        || format!("{method} {}", uri.path()),
-        |entry| entry.name.to_owned(),
-    );
-    Ok(Found { operation, entry })
+    let operation = match entry {
+        Some(entry) => entry.name.to_owned(),
+        None => path_name(method, uri)?,
+    };
+    Ok(Found {
+        operation,
+        entry,
+        version: None,
+    })
 }
 
-/// The operation `name`. If it has several entries, exactly one of them must be one that
-/// `is_meant` by the protocol of the request.
+/// The name of a call to a path that the catalog lacks: `PUT /bucket/?acl`. The keys of the query
+/// can say what it does, so they are in it, in order and without their values.
+fn path_name(method: &Method, uri: &PathAndQuery) -> Result<String, String> {
+    let fields = uri.query().unwrap_or_default().split('&');
+    let keys = fields
+        .filter(|field| !field.is_empty())
+        .map(|field| {
+            let key = field.split_once('=').map_or(field, |(key, _)| key);
+            let key = routes::decoded(&key.replace('+', " "))?;
+            // Written in one way, so that one key is never two names.
+            Some(url::form_urlencoded::byte_serialize(&key).collect::<String>())
+        })
+        .collect::<Option<BTreeSet<_>>>()
+        .ok_or("the query has a broken percent escape")?;
+    let mut name = format!("{method} {}", uri.path());
+    for (index, key) in keys.iter().enumerate() {
+        name.push(if index == 0 { '?' } else { '&' });
+        name.push_str(key);
+    }
+    if name.len() > MAX_PATH_NAME {
+        return Err(format!(
+            "warden does not know this operation, and its path with the keys of its query is \
+             longer than {MAX_PATH_NAME} bytes"
+        ));
+    }
+    Ok(name)
+}
+
+/// The operation `name`, or an unknown one if no entry of that name `speaks` the protocol of the
+/// request. If several do, exactly one of them must be one that `is_meant`.
 fn named(
     service: &'static Service,
     name: &str,
+    speaks: impl Fn(&Operation) -> bool,
     is_meant: impl Fn(&Operation) -> bool,
 ) -> Result<Found, String> {
     // It is shown to the owner, so nothing in it may mislead a reader.
     if !(1..=MAX_NAME).contains(&name.len()) || !name.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err("the request does not name an operation as AWS does".to_owned());
     }
-    let entry = match operations(service, name) {
+    let spoken: Vec<_> = operations(service, name)
+        .iter()
+        .filter(|entry| speaks(entry))
+        .collect();
+    let entry = match *spoken.as_slice() {
         [] => None,
         [one] => Some(one),
-        several => {
-            let mut meant = several.iter().filter(|entry| is_meant(entry));
+        _ => {
+            let mut meant = spoken.into_iter().filter(|entry| is_meant(entry));
             let (Some(one), None) = (meant.next(), meant.next()) else {
                 return Err(format!(
                     "warden cannot tell which {name} of {} this is",
@@ -215,7 +304,13 @@ fn named(
     Ok(Found {
         operation: name.to_owned(),
         entry,
+        version: None,
     })
+}
+
+/// The media type in a content-type header, without its parameters.
+fn media_type(value: &str) -> &str {
+    value.split(';').next().unwrap_or_default().trim()
 }
 
 /// Whether the body is one of `types`, in UTF-8 if it says its character set.
@@ -223,8 +318,8 @@ fn is_media(request: Request<'_>, types: &[&str]) -> Result<bool, String> {
     let Some(value) = header(request, "content-type")? else {
         return Ok(false);
     };
-    let mut parts = value.split(';').map(str::trim);
-    let media = parts.next().unwrap_or_default();
+    let media = media_type(value);
+    let mut parameters = value.split(';').skip(1).map(str::trim);
     Ok(types.iter().any(|known| media.eq_ignore_ascii_case(known))
-        && parts.all(|part| part.eq_ignore_ascii_case("charset=utf-8")))
+        && parameters.all(|part| part.eq_ignore_ascii_case("charset=utf-8")))
 }

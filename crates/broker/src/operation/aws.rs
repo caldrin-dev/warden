@@ -54,9 +54,19 @@ pub struct Narrowed {
 }
 
 impl Narrowed {
-    fn new(actions: Vec<&'static str>) -> Option<Self> {
-        let policy = only(&actions, "*").ok()?;
-        Some(Self { actions, policy })
+    /// `None` if the actions do not fit in a policy.
+    ///
+    /// # Errors
+    /// If they make no policy for any other reason.
+    fn new(actions: Vec<&'static str>) -> Result<Option<Self>, String> {
+        if let Ok(policy) = only(&actions, "*") {
+            return Ok(Some(Self { actions, policy }));
+        }
+        // If each of them makes a policy, only the length of one for all can be wrong.
+        if actions.iter().all(|action| only(&[action], "*").is_ok()) {
+            return Ok(None);
+        }
+        Err("warden cannot make a session policy of the actions of this operation".to_owned())
     }
 
     /// The names of the actions, such as `ec2:DescribeInstances`, in order.
@@ -162,6 +172,12 @@ fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, St
     address(&format!("https://{host}"), request.path_and_query.as_str())
         .map_err(|e| e.to_string())?;
     let (service, region) = place(host, target)?;
+    if service.bearer {
+        return Err(format!(
+            "warden cannot sign calls to {}: the service takes a bearer token",
+            service.prefix
+        ));
+    }
     check_headers(request)?;
     check_scope(request, host, service, region)?;
     let found = wire::find(service, request)?;
@@ -171,7 +187,7 @@ fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, St
         Some(_) if is_listed(target.whole_role, service, &found.operation) => {
             Narrowing::WholeRole(Whole::Listed)
         }
-        Some(entry) => narrowed(entry.actions),
+        Some(entry) => narrowed(entry.actions)?,
     };
     let whole = matches!(narrowing, Narrowing::WholeRole(_));
     let danger = danger::of(service.prefix, &found.operation, whole);
@@ -197,6 +213,7 @@ fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, St
     let does = serde_json::to_string(&(
         (&provider, role, signed_for, &permission),
         (whole, actions, &effects, &danger),
+        found.version,
     ))
     .map_err(|_| invalid())?;
     Ok(Classification {
@@ -215,8 +232,22 @@ fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, St
 
 /// The service that `host` is of, and the region that a call there is signed for.
 fn place<'a>(host: &'a str, target: Limits<'_>) -> Result<(&'static Service, &'a str), String> {
+    let allowed = |region: &str| {
+        if target.regions.iter().any(|allowed| allowed == region) {
+            return Ok(());
+        }
+        Err(format!(
+            "the target {} may not call {region}: its regions are {}",
+            target.name,
+            target.regions.join(", ")
+        ))
+    };
     // Some of these look like a host of a region too.
     if let Some(service) = catalog::service_of_host(host) {
+        // The others have regions, and this is their host in one of them.
+        if !service.global {
+            allowed(GLOBAL_REGION)?;
+        }
         return Ok((service, GLOBAL_REGION));
     }
     let unknown = || format!("warden does not know the AWS service at {host}");
@@ -242,13 +273,7 @@ fn place<'a>(host: &'a str, target: Limits<'_>) -> Result<(&'static Service, &'a
     }
     let (prefix, region) = name.rsplit_once('.').ok_or_else(unknown)?;
     let service = catalog::service(prefix).ok_or_else(unknown)?;
-    if !target.regions.iter().any(|allowed| allowed == region) {
-        return Err(format!(
-            "the target {} may not call {region}: its regions are {}",
-            target.name,
-            target.regions.join(", ")
-        ));
-    }
+    allowed(region)?;
     Ok((service, region))
 }
 
@@ -284,7 +309,9 @@ fn check_headers(request: Request<'_>) -> Result<(), String> {
                 | "x-http-method"
                 | "x-http-method-override"
                 | "x-method-override"
-        ) {
+                | "x-amz-s3session-token"
+        ) || (name.starts_with("x-warden-") && !matches!(name, SCOPE_REGION | SCOPE_SERVICE))
+        {
             return Err(format!("warden does not send the header {name} to AWS"));
         }
     }
@@ -295,15 +322,35 @@ fn check_headers(request: Request<'_>) -> Result<(), String> {
         );
     }
     let query = request.path_and_query.query().unwrap_or_default();
-    let is_signed = url::form_urlencoded::parse(query.as_bytes())
-        .any(|(name, _)| name.trim().to_ascii_lowercase().starts_with("x-amz-"));
-    if is_signed {
-        return Err(
-            "warden signs the call itself: leave out the query parameters that start with X-Amz-"
-                .to_owned(),
-        );
+    if url::form_urlencoded::parse(query.as_bytes()).any(|(name, _)| is_of_signature(&name)) {
+        return Err(signs_itself());
     }
     Ok(())
+}
+
+/// Whether `name` is a field of a query or a form that AWS could read as part of a signature,
+/// of version 4 or 2.
+fn is_of_signature(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "x-amz-algorithm"
+            | "x-amz-credential"
+            | "x-amz-date"
+            | "x-amz-expires"
+            | "x-amz-signedheaders"
+            | "x-amz-signature"
+            | "x-amz-security-token"
+            | "awsaccesskeyid"
+            | "signature"
+            | "signatureversion"
+            | "signaturemethod"
+    )
+}
+
+fn signs_itself() -> String {
+    "warden signs the call itself: leave out the fields of a signature, such as X-Amz-Signature or \
+     AWSAccessKeyId"
+        .to_owned()
 }
 
 /// Refuse a call that the tool signed for another region or service than its host is for.
@@ -355,12 +402,15 @@ fn is_listed(listed: &[String], service: &Service, operation: &str) -> bool {
 }
 
 /// The narrowing to `actions`, which a known operation needs.
-fn narrowed(actions: &[catalog::Action]) -> Narrowing {
+///
+/// # Errors
+/// If one of them is no action. The call is not sent with the whole role then.
+fn narrowed(actions: &[catalog::Action]) -> Result<Narrowing, String> {
     if actions.is_empty() {
-        return Narrowing::WholeRole(Whole::NoActions);
+        return Ok(Narrowing::WholeRole(Whole::NoActions));
     }
-    Narrowed::new(actions.iter().map(|action| action.name).collect())
-        .map_or(Narrowing::WholeRole(Whole::TooLarge), Narrowing::Actions)
+    let narrowed = Narrowed::new(actions.iter().map(|action| action.name).collect())?;
+    Ok(narrowed.map_or(Narrowing::WholeRole(Whole::TooLarge), Narrowing::Actions))
 }
 
 fn effects(narrowing: &Narrowing, role: &RoleArn) -> String {

@@ -7,6 +7,8 @@
 //! query. Otherwise the call is ambiguous and is refused, whatever the operations need: naming one
 //! of them could tell the owner something untrue.
 
+use std::borrow::Cow;
+
 use http::uri::PathAndQuery;
 use warden_broker_proto::aws::catalog::{Operation, Service, routes};
 
@@ -42,6 +44,15 @@ pub(super) fn find(
     method: &str,
     uri: &PathAndQuery,
 ) -> Result<Option<&'static Operation>, String> {
+    // A server that takes the dots away reads another path. Only the keys of S3 can have such parts.
+    let has_dots = |part: Vec<u8>| {
+        part.split(|byte| *byte == b'/')
+            .any(|part| part == b"." || part == b"..")
+    };
+    let mut parts = uri.path().split('/').filter_map(decoded);
+    if service.prefix != "s3" && parts.any(has_dots) {
+        return Err("the path has the parts . or .. after an escaped slash".to_owned());
+    }
     let given = routes(service).flat_map(|entry| {
         let of_method = entry.routes.iter().filter(move |route| route.0 == method);
         of_method.map(move |route| (entry, route.1))
@@ -50,6 +61,10 @@ pub(super) fn find(
 }
 
 /// [`find`] among the `given` operations, each with its template.
+///
+/// AWS keeps an escaped slash inside its part of the path, and so do labels that hold ARNs. A
+/// server that splits the path there would read another one, so a call that would then mean another
+/// known operation is refused. If it would mean none, nothing else can run.
 pub(super) fn choose(
     given: impl Iterator<Item = (&'static Operation, &'static str)>,
     uri: &PathAndQuery,
@@ -62,11 +77,36 @@ pub(super) fn choose(
         .ok_or("the path has a broken percent escape")?;
     let query = uri.query().unwrap_or_default();
     let fields: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
+    let given: Vec<_> = given.collect();
+    let meant = best(&given, &parts, &fields)?;
 
+    let split: Vec<_> = parts
+        .iter()
+        .flat_map(|part| part.split(|byte| *byte == b'/'))
+        .map(<[u8]>::to_vec)
+        .collect();
+    if split.len() == parts.len() {
+        return Ok(meant);
+    }
+    match best(&given, &split, &fields)? {
+        Some(other) if !meant.is_some_and(|meant| std::ptr::eq(meant, other)) => Err(format!(
+            "the path has an escaped slash that could make this call {}",
+            other.name
+        )),
+        _ => Ok(meant),
+    }
+}
+
+/// The one of `given` that a path of `parts` and a query of `fields` mean most exactly.
+fn best(
+    given: &[(&'static Operation, &'static str)],
+    parts: &[Vec<u8>],
+    fields: &[(Cow<'_, str>, Cow<'_, str>)],
+) -> Result<Option<&'static Operation>, String> {
     let mut found: Vec<Match> = Vec::new();
-    for (entry, template) in given {
+    for &(entry, template) in given {
         let (path, literal) = template.split_once('?').unwrap_or((template, ""));
-        let Some(parts) = matched(path, &parts) else {
+        let Some(parts) = matched(path, parts) else {
             continue;
         };
         let query: Vec<_> = literal
@@ -149,9 +189,8 @@ fn exact(template: &[&str], parts: &[Vec<u8>]) -> Option<Vec<Kind>> {
     template.iter().zip(parts).map(kind).collect()
 }
 
-/// `part` of a path without its escapes. An escaped slash stays inside its part, as in the ARNs
-/// that many labels hold.
-fn decoded(part: &str) -> Option<Vec<u8>> {
+/// `part` of a path or a query without its percent escapes, or `None` if one is broken.
+pub(super) fn decoded(part: &str) -> Option<Vec<u8>> {
     let mut bytes = part.bytes();
     let digit = |byte: Option<u8>| char::from(byte?).to_digit(16);
     let mut out = Vec::with_capacity(part.len());

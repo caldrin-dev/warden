@@ -1,0 +1,4 @@
+POST signin.eu-west-1.amazonaws.com /v1/token?x-amz-client-auth-method=iam
+x-warden-aws-service: signin
+x-warden-aws-region: eu-west-1
+

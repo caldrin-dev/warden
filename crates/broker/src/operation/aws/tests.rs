@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use http::uri::PathAndQuery;
 use http::{HeaderName, HeaderValue, Method};
-use warden_broker_proto::aws::catalog::{self, Operation};
+use warden_broker_proto::aws::catalog::Operation;
 use warden_broker_proto::operation::{Provider, Request, Transport};
 use zeroize::Zeroizing;
 
@@ -13,16 +13,21 @@ use crate::operation::permission::{Action, Permission};
 use crate::policy::AwsTarget;
 use crate::testkit::github_app::RSA2048_PKCS8;
 
+mod misread;
 mod narrowing;
+mod whole_catalog;
 
 const EC2: &str = "ec2.eu-west-1.amazonaws.com";
 const FORM: &str = "application/x-www-form-urlencoded; charset=utf-8";
 const JSON: &str = "application/x-amz-json-1.1";
-/// The generated file, to go through every operation.
-const CATALOG: &str = include_str!("../../../../proto/src/aws/catalog.tsv");
 
-/// The target `build`, with `whole_role` if it is not empty.
+/// The target `build` in `eu-west-1`, with `whole_role` if it is not empty.
 fn target_with(whole_role: &str) -> AwsTarget {
+    target_in("eu-west-1", whole_role)
+}
+
+/// The target `build` in `regions`, with `whole_role` if it is not empty.
+fn target_in(regions: &str, whole_role: &str) -> AwsTarget {
     let issuer = Issuer::parse("issuer", |label| {
         Ok(Zeroizing::new(match label {
             "issuer" => "https://issuer.example.org".to_owned(),
@@ -32,7 +37,7 @@ fn target_with(whole_role: &str) -> AwsTarget {
     let make = AwsTarget::parse(&"build".parse().unwrap(), "item", |label| {
         let value = match label {
             "role_arn" => "arn:aws:iam::123456789012:role/warden-build",
-            "regions" => "eu-west-1",
+            "regions" => regions,
             "max_window" => "1h",
             "whole_role" if !whole_role.is_empty() => whole_role,
             _ => return Ok(None),
@@ -506,6 +511,7 @@ fn route(name: &'static str, template: &'static str) -> (&'static Operation, &'s
         routes: &[],
         actions: &[],
         target_prefixes: &[],
+        form: false,
     };
     (Box::leak(Box::new(operation)), template)
 }
@@ -668,7 +674,7 @@ fn an_unknown_operation_of_a_known_service_is_whole_role_unknown() {
         ),
         (
             lambda("GET", "/2015-03-31/unlisted?secret=1"),
-            "lambda:GET /2015-03-31/unlisted",
+            "lambda:GET /2015-03-31/unlisted?secret",
         ),
     ] {
         let found = call.found();
@@ -678,67 +684,6 @@ fn an_unknown_operation_of_a_known_service_is_whole_role_unknown() {
         let groups: Vec<_> = found.danger.iter().map(|warning| warning.group).collect();
         assert_eq!(groups, [Group::WholeRole, Group::Change { deletes: false }]);
     }
-}
-
-/// S3 is left out: its operations differ by more than the catalog has.
-#[test]
-fn every_operation_of_the_catalog_is_found_as_itself() {
-    let mut service = None;
-    let mut checked = 0;
-    for line in CATALOG.lines() {
-        let fields: Vec<_> = line.split('\t').collect();
-        if !fields[0].is_empty() {
-            service = catalog::service(fields[0]);
-            continue;
-        }
-        let service = service.unwrap();
-        let (name, routes) = (fields[1], fields[2]);
-        if service.prefix == "s3" {
-            continue;
-        }
-        let mut calls = Vec::new();
-        for route in routes.split('|').filter(|route| *route != "-") {
-            let (method, template) = route.split_once(' ').unwrap();
-            let (path, query) = template.split_once('?').unwrap_or((template, ""));
-            let label = |part| {
-                if str::starts_with(part, '{') {
-                    "x-1"
-                } else {
-                    part
-                }
-            };
-            let path: Vec<_> = path.split('/').map(label).collect();
-            let uri = format!("{}?{query}", path.join("/"));
-            calls.push(call(method, "", &uri, ("", "")));
-        }
-        if routes == "-" {
-            let bare = call("POST", "", "/", ("", ""));
-            if let Some(target) = service.target_prefixes.first() {
-                let target = format!("{target}.{name}");
-                calls.push(
-                    bare.clone()
-                        .with("content-type", JSON)
-                        .with("x-amz-target", &target),
-                );
-            }
-            if let Some(cbor) = service.cbor_name {
-                let uri = format!("/service/{cbor}/operation/{name}");
-                calls.push(bare.clone().at(&uri).with("smithy-protocol", "rpc-v2-cbor"));
-            }
-            if calls.is_empty() {
-                let form = bare.with("content-type", FORM);
-                calls.push(form.body(&format!("Action={name}")));
-            }
-        }
-        for call in calls {
-            let found = call.read(|request| wire::find(service, request));
-            let found = found.unwrap_or_else(|why| panic!("{}:{name}: {why}", service.prefix));
-            assert_eq!(found.operation, name, "{} {}", service.prefix, call.uri);
-            assert!(found.entry.is_some(), "{}:{name}", service.prefix);
-            checked += 1;
-        }
-    }
-    assert!(checked > 19_000, "{checked}");
 }
 
 #[test]

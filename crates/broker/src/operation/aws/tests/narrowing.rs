@@ -50,10 +50,26 @@ fn a_policy_over_1800_is_whole_role_too_large() {
             permissions: false,
             tagging: false,
         };
-        actions(&narrowed(&(0..count).map(action).collect::<Vec<_>>()))
+        actions(&narrowed(&(0..count).map(action).collect::<Vec<_>>()).unwrap())
     };
     assert_eq!(many(30).unwrap().len(), 30);
     assert_eq!(many(60), Err(Whole::TooLarge));
+}
+
+#[test]
+fn an_action_that_is_none_refuses_the_call() {
+    let action = |name: &'static str| catalog::Action {
+        name,
+        write: false,
+        list: false,
+        permissions: false,
+        tagging: false,
+    };
+    let good = action("ec2:DescribeInstances");
+    narrowed(&[good]).unwrap();
+    narrowed(&[good, action("ec2:Describe Instances")]).unwrap_err();
+    // It is too long for a policy, but not for want of other actions.
+    narrowed(&[action(format!("ec2:{}", "a".repeat(1_800)).leak())]).unwrap_err();
 }
 
 #[test]
