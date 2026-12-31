@@ -187,7 +187,19 @@ pub(in crate::api) async fn create(
         generation,
         request: raw,
     }) = body.map_err(|_| denied())?;
-    propose(&state, &signer, generation, raw, None).await
+    propose(&state, &signer, generation, raw, None, false).await
+}
+
+pub(in crate::api) async fn upload(
+    State(state): State<AppState>,
+    Launcher(signer): Launcher,
+    body: Body<Create>,
+) -> Result<Json<Entry>, Failure> {
+    let Json(Create {
+        generation,
+        request,
+    }) = body.map_err(|_| denied())?;
+    propose(&state, &signer, generation, request, None, true).await
 }
 
 pub(in crate::api) async fn deploy(
@@ -202,6 +214,7 @@ pub(in crate::api) async fn deploy(
         deploy.generation.clone(),
         deploy.plan.clone(),
         Some(&deploy),
+        false,
     )
     .await
 }
@@ -241,12 +254,13 @@ async fn propose(
     generation: Id,
     raw: launch::Request,
     deploy: Option<&launch::Deploy>,
+    upload: bool,
 ) -> Result<Json<Entry>, Failure> {
-    let bytes = Bytes::decode(&raw)?;
-    let mut headers = vec![];
-    let request = bytes.request(&mut headers);
     let (launch, lease) =
         current(state, signer.agent(), signer.key_fingerprint(), &generation).await?;
+    let bytes = launch.decode(&raw, upload)?;
+    let mut headers = vec![];
+    let request = bytes.request(&mut headers);
     let (mut policy, place) = Policy::proposed(state, &launch, request).await?;
     let issued = state.clock.usable_now().ok_or_else(unavailable)?;
     let line = bytes.line();
@@ -584,7 +598,22 @@ pub(in crate::api) async fn abandon(
     entry(&state, &signer, body, Act::Abandon).await
 }
 
-pub(in crate::api) async fn execute(
+impl Launch {
+    fn decode(&self, raw: &launch::Request, upload: bool) -> Result<Bytes, Failure> {
+        if !upload {
+            return Bytes::decode(raw);
+        }
+        if self.origin != crate::policy::cloudflare::ORIGIN
+            || raw.transport != launch::Transport::Http
+            || !matches!(raw.method.as_str(), "POST" | "PUT" | "PATCH")
+        {
+            return Err(denied());
+        }
+        Bytes::bounded(raw, warden_broker_proto::cloudflare::MAX_UPLOAD)
+    }
+}
+
+pub(in crate::api) async fn execute<const UPLOAD: bool>(
     State(state): State<AppState>,
     Launcher(signer): Launcher,
     body: Body<Execute>,
@@ -597,7 +626,8 @@ pub(in crate::api) async fn execute(
         .requests
         .reviews
         .authenticated(&signer, &operation_b64)?;
-    let bytes = Bytes::decode(&request)?;
+    let bytes = review.launch.decode(&request, UPLOAD)?;
+    drop(request);
     let mut headers = vec![];
     let request = bytes.request(&mut headers);
     let dispatch = consume(&state, &review, request, false).await?;

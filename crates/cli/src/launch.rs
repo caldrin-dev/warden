@@ -194,6 +194,7 @@ impl Launch {
         client: &Path,
         (origin, tailnet, account): (&url::Url, Option<&str>, Option<&str>),
         input: &Path,
+        project: Option<&Path>,
         stdin: Stdio,
         args: impl FnOnce(SocketAddr) -> Vec<String>,
     ) -> Result<Self> {
@@ -201,7 +202,13 @@ impl Launch {
         let local = listener.local_addr()?;
         let tls = tls::Endpoint::new(origin)?;
         let mut command_line = args(local);
-        let staged = if account.is_some() {
+        let staged = if let Some(project) = project {
+            ensure!(
+                account.is_some(),
+                "--input-dir requires a Cloudflare launch"
+            );
+            Some(node::snapshot(client, project)?)
+        } else if account.is_some() {
             node::stage(client, input, &mut command_line)?
         } else {
             None
@@ -387,6 +394,7 @@ async fn check_route(route: tls::Route) -> Result<()> {
             Path::new("/usr/bin/curl"),
             (&origin, None, None),
             Path::new("/dev/null"),
+            None,
             Stdio::null(),
             |local| {
                 let mut args = vec![

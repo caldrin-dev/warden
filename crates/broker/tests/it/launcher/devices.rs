@@ -93,7 +93,7 @@ async fn offers(
 }
 
 /// Approve `request` with `phone` for `scope`, through `app`. Returns the outcome.
-async fn choose(
+pub(super) async fn choose(
     broker: &TestBroker,
     (app, phone): (&TrustedAppKey, &Phone),
     (request, scope): (&Id, &str),

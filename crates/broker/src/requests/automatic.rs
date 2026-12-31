@@ -15,13 +15,15 @@ use super::grants::revoke_request_of;
 use super::revocation::{StoredEntries, commit_ending, end_access};
 use super::transition::detached;
 use super::{
-    AuditOutcome, RequestError, Requests, begin, commit_recorded, over_by, parse, sha256_hex,
+    ActingApp, AuditOutcome, RequestError, Requests, begin, commit_recorded, over_by, parse,
+    sha256_hex,
 };
 use crate::agents::BEARER_IDENTITY_PREFIX;
 use crate::approval::passkeys::Assertion;
 use crate::approver::Proof;
 use crate::audit::AuditEvent;
 use crate::audit::Log;
+use crate::load::OwnPlace;
 use crate::operation::stop_of_rule;
 
 /// SQL for whether the request `r` asks for a permission: whether [`permission_slot`] made its
@@ -115,7 +117,7 @@ pub(super) use prepared::PreparedRules;
 pub use release_permission::ReleasePermissionTerms;
 pub(super) use release_permission::release_permission_slot;
 
-pub(crate) use listed::{RuleList, UnreadableRule};
+pub(crate) use listed::{AppRule, RuleList, UnreadableRule};
 pub(crate) use on_offer::{OnOffer, reach_of};
 pub(crate) use releases::ReleasesScope;
 pub(super) use releases::approved_count;
@@ -583,9 +585,35 @@ impl Requests {
         let this = self.clone();
         let state = if deleted { "deleted" } else { PAUSED };
         detached(&self.background, async move {
-            this.stop_rule_now(&id, state, None).await
+            this.stop_rule_now(&id, state, None, None).await
         })
         .await
+    }
+
+    /// Pause the rule `id` for the app `by`, or with `deleted` remove it, if it is a rule of
+    /// that app and enabled. A pause leaves one that is stopped already as it is, so that it takes
+    /// nothing from what the owner sees of why, and a removed one stays removed.
+    ///
+    /// It holds `place` until it is done, also if the app does not wait for that.
+    ///
+    /// # Errors
+    /// [`RequestError::NotFound`] if the app has no such rule, and for a pause of a removed one,
+    /// [`RequestError::OwnerRemoves`] for the removal of a stopped one, or a storage failure.
+    pub(crate) async fn stop_app_rule(
+        &self,
+        id: Id,
+        deleted: bool,
+        by: ActingApp,
+        place: OwnPlace,
+    ) -> Result<(), RequestError> {
+        let this = self.clone();
+        let state = if deleted { "deleted" } else { PAUSED };
+        detached(&self.background, async move {
+            let _place = place;
+            this.stop_rule_now(&id, state, None, Some(&by)).await
+        })
+        .await
+        .map(drop)
     }
 
     async fn stop_rule_now(
@@ -593,8 +621,9 @@ impl Requests {
         id: &Id,
         state: &'static str,
         generation: Option<i64>,
+        app: Option<&ActingApp>,
     ) -> Result<AuditOutcome, RequestError> {
-        let entries = self.stop_rule(id, state, generation).await?;
+        let entries = self.stop_rule(id, state, generation, app).await?;
         let outcome = self.settle_entries(&entries).await;
         if outcome == AuditOutcome::Missing {
             self.tell_owner_unaudited(format!("Stopping automatic approval rule {id}"));
@@ -609,9 +638,10 @@ impl Requests {
         id: &Id,
         state: &'static str,
         generation: Option<i64>,
+        app: Option<&ActingApp>,
     ) -> Result<StoredEntries, RequestError> {
         end_access(&self.audit, |log| {
-            self.stop_rule_once(log, id, state, generation)
+            self.stop_rule_once(log, id, state, generation, app)
         })
         .await
     }
@@ -622,12 +652,17 @@ impl Requests {
         id: &Id,
         state: &'static str,
         generation: Option<i64>,
+        app: Option<&ActingApp>,
     ) -> Result<StoredEntries, RequestError> {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
-        let (events, affected) = end_rule(&mut tx, id, state, generation, now).await?;
+        let (events, affected) = end_rule(&mut tx, id, state, generation, app, now).await?;
+        let by_app = app.filter(|_| !events.is_empty());
         let entries = commit_ending(&log, tx, events, now).await?;
         self.end_rule_activity(affected);
+        if let Some(app) = by_app {
+            tracing::info!(app = %app.name, rule = %id, state, "an app stopped a rule of its own");
+        }
         Ok(entries)
     }
 
@@ -645,7 +680,7 @@ impl Requests {
     async fn mark_rule_for_review(&self, rule: Rule) -> Result<(), RequestError> {
         let this = self.clone();
         let applied = detached(&self.background, async move {
-            this.stop_rule_now(&rule.id, NEEDS_REVIEW, Some(rule.generation))
+            this.stop_rule_now(&rule.id, NEEDS_REVIEW, Some(rule.generation), None)
                 .await
         })
         .await;

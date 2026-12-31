@@ -10,6 +10,8 @@
 //! - [`AppBodies`] and [`LaunchWaits`]: the bodies that trusted apps send for the
 //!   calls of their launches, and their status calls in flight. One more is a 429.
 //! - [`AppChecks`]: the checks of trusted apps under way. One more is a 429.
+//! - [`OwnPlaces`]: what trusted apps read of their own rules and requests, and the
+//!   rules that they stop. One more is a 429.
 //! - [`AppCommands`]: the commands over SSH that run for trusted apps. One more is
 //!   a 429.
 //! - [`AskStreams`]: the streams of asks that approval screens read. One more is
@@ -30,7 +32,7 @@ mod of_apps;
 pub use self::of_apps::{
     AppBodies, AppBody, AppCheck, AppChecks, AppCommand, AppCommands, AskStream, AskStreams,
     CHECKS_PER_APP, COMMANDS, COMMANDS_PER_APP, LaunchWait, LaunchWaits, MAX_WAITS_PER_LAUNCH,
-    STREAMS_PER_APP,
+    OWN_PER_APP, OwnPlace, OwnPlaces, STREAMS_PER_APP,
 };
 
 pub use self::app_lookups::{

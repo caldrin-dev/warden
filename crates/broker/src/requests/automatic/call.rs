@@ -3,6 +3,7 @@
 //! once, and never one that the app is not enrolled for.
 
 use serde::{Deserialize, Serialize};
+use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::launch::call::{CallAccess, CallAction};
@@ -387,6 +388,18 @@ impl CallScope {
 }
 
 impl Rule {
+    /// The rule in `row`, which has `app` as its app, or `None` if what it covers is for another one
+    /// or is not what its index says.
+    ///
+    /// # Errors
+    /// Storage failures, and a rule that cannot be read.
+    pub(super) fn of_app(row: &PgRow, app: &Id) -> Result<Option<Self>, RequestError> {
+        let rule = Self::from_row(row)?;
+        let index = (row.try_get("repository")?, row.try_get("extras")?);
+        let is_its_own = rule.scope.app() == Some(app) && rule.scope.target.slot()? == index;
+        Ok(is_its_own.then_some(rule))
+    }
+
     /// Refuse to change the rule, or to enable it again, by a form. Those are for the rules of
     /// agents. One for the calls of an app is saved only with the approval of such a call, which
     /// checks the call, its enrolment and its destination.
@@ -493,14 +506,8 @@ impl Requests {
             .bind(app.as_str())
             .fetch_all(&self.pool)
             .await?;
-        let read = |row| {
-            let rule = Rule::from_row(row)?;
-            let index = (row.try_get("repository")?, row.try_get("extras")?);
-            let is_its_own = rule.scope.app() == Some(app) && rule.scope.target.slot()? == index;
-            Ok::<_, RequestError>(is_its_own.then_some(rule))
-        };
         let readable = rows.iter().filter_map(|row| {
-            let rule = read(row).ok().flatten();
+            let rule = Rule::of_app(row, app).ok().flatten();
             if rule.is_none() {
                 // Without the error, which can quote the rule.
                 let rule = UnreadableRule::of(row).id;

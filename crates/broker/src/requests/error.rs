@@ -85,6 +85,9 @@ pub enum RequestError {
     /// An approver device decided about what only the passkey approves.
     #[error("this request can be approved only with your passkey, on its approval page")]
     PasskeyOnly,
+    /// An app would remove a rule of its own that is stopped. Only the owner does.
+    #[error("this rule is stopped, and only the owner removes it, on the Access page")]
+    OwnerRemoves,
     /// The requesting agent is revoked (or does not exist).
     #[error("agent revoked")]
     AgentRevoked,

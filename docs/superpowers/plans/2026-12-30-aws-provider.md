@@ -182,19 +182,21 @@ pub struct Service {
     pub signing_name: &'static str,
     pub iam: &'static str,             // the service part of its actions
     pub protocols: &'static [Protocol],
-    pub target_prefix: Option<&'static str>,   // for Json
+    pub target_prefixes: &'static [&'static str],   // for Json
     pub cbor_name: Option<&'static str>,
     pub global_host: Option<&'static str>,     // "iam.amazonaws.com"; signed for us-east-1
 }
 pub struct Operation {
     pub name: &'static str,
-    pub route: Option<(&'static str, &'static str)>,  // method and template, for REST
+    pub routes: &'static [(&'static str, &'static str)],  // method and template, for REST
     pub actions: &'static [Action],    // empty: the Service Reference gives none
+    pub target_prefixes: &'static [&'static str],  // set only where the name has several entries
 }
 pub struct Action { pub name: &'static str, pub write: bool, pub list: bool, pub permissions: bool, pub tagging: bool }
 pub fn service(prefix: &str) -> Option<&'static Service>;
 pub fn service_of_host(host: &str) -> Option<&'static Service>;   // global hosts
-pub fn operation(service: &Service, name: &str) -> Option<&'static Operation>;
+// Several entries where the APIs of one prefix need different actions for a name.
+pub fn operations(service: &Service, name: &str) -> &'static [Operation];
 pub fn routes(service: &Service) -> impl Iterator<Item = &'static Operation>;
 ```
 
@@ -206,7 +208,7 @@ pub fn routes(service: &Service) -> impl Iterator<Item = &'static Operation>;
 
 ### Task 2: Reading it
 
-- [ ] Write tests in `aws/tests.rs` against the real file: `ec2_describe_instances_needs_one_action`; `ec2_run_instances_lists_pass_role` (`iam:PassRole` is among its actions); `iam_is_global` (`service_of_host("iam.amazonaws.com")` is `iam`, signed as `iam`); `dynamodb_has_its_target_prefix` (`DynamoDB_20120810`); `every_line_parses` (the whole file loads, no service prefix or operation name twice); `the_file_is_sorted`.
+- [ ] Write tests in `aws/tests.rs` against the real file: `ec2_describe_instances_needs_one_action`; `ec2_run_instances_lists_pass_role` (`iam:PassRole` is among its actions); `iam_is_global` (`service_of_host("iam.amazonaws.com")` is `iam`, signed as `iam`); `dynamodb_has_its_target_prefix` (`DynamoDB_20120810`); `every_line_parses` (the whole file loads, no service prefix twice); `the_file_is_sorted`.
 - [ ] Implement the reader: parsed once into static tables behind a `LazyLock`. `scripts/gate.sh`. Commit, push, pull request.
 
 ---

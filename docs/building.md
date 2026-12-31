@@ -2,6 +2,11 @@
 
 The Cloudflare route catalog is checked in. Regenerate it from the pinned schema using `scripts/cloudflare-catalog.py`. Builds need no Cloudflare connection. See [Cloudflare](cloudflare.md).
 
+The AWS catalog, `crates/proto/src/aws/catalog.tsv`, is checked in too.
+`scripts/aws-catalog.py` generates it from a pinned botocore release and a dated copy
+of the AWS Service Reference, and its header says how to get both. Never edit the file
+by hand: a test compares its digest with the one in the script.
+
 Install PostgreSQL 16 or later with `pg_config`, `initdb`, `pg_ctl` and
 `psql` from the same installation. Run broker tests with
 `bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked`.

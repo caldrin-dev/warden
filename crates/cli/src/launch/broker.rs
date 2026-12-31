@@ -31,6 +31,14 @@ pub(super) use refused::Refused;
 mod tests;
 
 const USE_PATH: &str = "/v1/launch/use";
+const UPLOAD_USE: &str = "/v1/launch/cloudflare/use";
+
+fn large(request: &Request) -> bool {
+    // Canonical padded base64. Adjacent decoded sizes can have the same encoded length.
+    let encoded = &request.body_b64;
+    let padding = encoded.len() - encoded.trim_end_matches('=').len();
+    (encoded.len() / 4 * 3).saturating_sub(padding) > MAX
+}
 
 /// How long the outcome of an operation that was sent is waited for. The broker allows up to five
 /// minutes from approval through delivery. Leave room for a gateway's 305s read deadline.
@@ -199,7 +207,7 @@ impl Broker {
             .http
             .post(self.server.join(path)?)
             .header("content-type", "application/json");
-        if path == USE_PATH {
+        if matches!(path, USE_PATH | UPLOAD_USE) {
             req = req.timeout(USE);
         }
         let req = self.authenticate(req, "POST", path, &bytes).await?;
@@ -360,7 +368,16 @@ impl Broker {
             generation: self.registration.generation.clone(),
             request: request.clone(),
         };
-        let created: Entry = self.exchange("/v1/launch/create", &body).await?;
+        let path = if large(request) {
+            ensure!(
+                self.cloudflare_account().is_some(),
+                "request body too large"
+            );
+            "/v1/launch/cloudflare/create"
+        } else {
+            "/v1/launch/create"
+        };
+        let created: Entry = self.exchange(path, &body).await?;
         self.proposal(created, request, deployment)
     }
 
@@ -490,7 +507,12 @@ impl Broker {
     /// Sign the request that has the broker send the operation of `body`. A signature can take
     /// long, when a person confirms it.
     pub(super) async fn sign_use(&self, body: &Execute) -> Result<Use> {
-        Ok(Use(self.sign(USE_PATH, body).await?))
+        let path = if large(&body.request) {
+            UPLOAD_USE
+        } else {
+            USE_PATH
+        };
+        Ok(Use(self.sign(path, body).await?))
     }
 
     pub(super) async fn execute(&self, signed: Use) -> Result<Reply> {
@@ -577,7 +599,15 @@ fn check(request: &Request, operation: Option<&Operation>) -> Result<()> {
         .collect::<Result<_>>()?;
     let pairs: Vec<_> = headers.iter().map(|(name, value)| (name, value)).collect();
     let body = Zeroizing::new(STANDARD.decode(&request.body_b64)?);
-    ensure!(body.len() <= MAX, "request body too large");
+    let max = if matches!(request.method.as_str(), "POST" | "PUT" | "PATCH")
+        && operation
+            .is_none_or(|op| matches!(op.scope().provider, Some(Provider::Cloudflare { .. })))
+    {
+        warden_broker_proto::cloudflare::MAX_UPLOAD
+    } else {
+        MAX
+    };
+    ensure!(body.len() <= max, "request body too large");
     let target: hyper::http::uri::PathAndQuery = request.path_and_query.parse()?;
     ensure!(
         target.as_str() == request.path_and_query,
