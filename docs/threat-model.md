@@ -154,6 +154,12 @@ decision of an approver device that it enrolled. It cannot approve by itself. Th
 an app register, renew and close launches of its own, for the projects that the operator enrolled. A launch gives no
 access by itself.
 
+With that role the app can also [read its own rules and requests](launchers.md#reading-rules-and-requests-back), signed
+by its key and not by a launch's credential. That gives no access. Whoever holds the app's key learns from it what you
+let the app do without asking, and what every session of the app asked for and how each call was decided: the labels of
+the projects and sessions, repository names, methods and paths, targets and users. No query, header, body, command or
+commit is in it, nothing of an agent or of another app, and nothing of an earlier app of the same name.
+
 The broker can store one **call** of such an app among the requests: a method, path and permissions on one
 repository, for one launch. The owner sees it on Pending, Access and History
 under the app's name, and can [approve or deny it](launchers.md#deciding-a-call) once, with the passkey or, for a call

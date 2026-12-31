@@ -9,6 +9,7 @@ pub(super) mod app;
 mod auth;
 pub(super) mod call;
 mod operation;
+pub(super) mod read;
 mod reviews;
 use crate::{
     AppState,

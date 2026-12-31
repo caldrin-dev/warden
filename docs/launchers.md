@@ -508,6 +508,51 @@ The one on [lookups](#registering) comes first: 1,024 in 15 minutes for all sess
 that calls in a loop under a rule can use them up, and then warden refuses the calls of every session of the app until
 lookups are older than 15 minutes.
 
+### Reading rules and requests back
+
+A launcher can show you its own rules and requests in its own interface. It signs these two requests with its own key,
+while it holds the role `launcher`. A launch's credential cannot make them. They only read: they give no access and
+change nothing.
+
+`GET /v1/launch/rules` lists the rules for the app's calls that are not removed, the last saved first:
+
+```text
+{"rules":[{"id":"<id>","state":"enabled",
+           "scope":{"scope":"repository","project":"<id>","repository":"example/service","repository_id":1001},
+           "permission":{"kind":"github","rights":"issues:write,metadata:read"},
+           "allows":"desk-app can change issues of example/service in any session of this project",
+           "saved_at":1800000000,"saved_by":"passkey","ends_at":1800086400,"last_used_day":20833}]}
+```
+
+- `state` is `enabled`, `expired`, `paused` or `needs_review`. Only an `enabled` rule approves calls.
+- `scope` is [how far the rule reaches](#how-far-a-rule-reaches), and `permission` which calls it covers. `allows` says
+  both in the words of warden's pages.
+- `saved_by` is `passkey` or `device`. `ends_at` is left out if the rule lasts until you remove it, and
+  `last_used_day`, the last UTC day on which it approved a call, in days since 1970-01-01, if it approved none.
+
+`GET /v1/launch/requests?limit=<1..=100>&before=<request id>` lists the app's requests, the newest first, those that
+wait included. Both parameters can be left out, and `limit` is then 100. To read on, give the ID of the last request as
+`before` while `more` is `true`. A new request does not move the older pages. A `before` that is no request of the app
+is a `404`.
+
+```text
+{"requests":[{"id":"<id>","at":1800000000,"status":"approved","by":"rule","rule":"<id>",
+              "project":"service","repository":"example/service","session":"fix the build",
+              "action":"POST /repos/example/service/issues","allows":"One call"}],
+ "more":false}
+```
+
+- `status` is what History has: `pending`, `approved`, `denied`, `cancelled`, `caller_timeout`, `expired`, `revoked`, or
+  `error` if you could not be notified.
+- `by` is what decided the request: `rule`, `passkey`, `device`, `earlier_answer` (your answer to a call whose [command
+  stopped waiting](#when-the-command-stops-waiting)), `owner` (denied on warden's page) or `app` (denied in a trusted
+  app). It is left out if nobody decided it, and `rule` if no rule did.
+- `project` and `session` are the app's own labels. `action` says what the call does, without its query, its headers,
+  its body, its command or its commit, which warden does not keep.
+
+Both lists go by the app as you trusted it: an app that you trust again under the name of a removed one reads nothing of
+that one. If warden cannot read one of the rows that an answer would hold, it answers with an error and no list.
+
 ### Calls that never ask you
 
 A launcher that runs with nobody at the screen, such as a nightly job, gains nothing from a call that waits: it only

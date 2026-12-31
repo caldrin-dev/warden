@@ -2,9 +2,13 @@
 
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
+use warden_broker_proto::launch::read::RuleState;
 use warden_broker_proto::{AgentName, Id};
 
-use super::{CallReach, RequestError, Requests, Rule, RuleScope, RuleTarget, parse};
+use super::{
+    CallReach, CallScope, ENABLED, NEEDS_REVIEW, PAUSED, RequestError, Requests, Rule, RuleScope,
+    RuleTarget, over_by, parse,
+};
 
 /// The rules that are not deleted.
 #[derive(Debug, Default)]
@@ -58,6 +62,53 @@ impl UnreadableRule {
              if the server runs, and otherwise restore the database and the audit log from a \
              backup{or_revoke}"
         ))
+    }
+}
+
+/// A rule for the calls of a trusted app, with what its launcher is told of it beside what it
+/// covers.
+pub(crate) struct AppRule {
+    pub rule: Rule,
+    pub covers: CallScope,
+    /// Its state as the pages say it.
+    pub state: RuleState,
+    /// When its present version was saved.
+    pub saved_at: i64,
+    /// Whether an approver device saved that, and not the passkey.
+    pub by_device: bool,
+    /// The last day on which it approved a call, in days since 1970-01-01.
+    pub last_used_day: Option<i64>,
+}
+
+impl AppRule {
+    fn from_row(row: &PgRow, now: i64) -> Result<Self, RequestError> {
+        let rule = Rule::from_row(row)?;
+        let RuleTarget::Call(covers) = &rule.scope.target else {
+            return Err(RequestError::Corrupt(
+                "a rule of a trusted app is not for its calls".to_owned(),
+            ));
+        };
+        let state = match rule.state.as_str() {
+            ENABLED if rule.ended(over_by(now)) => RuleState::Expired,
+            ENABLED => RuleState::Enabled,
+            PAUSED => RuleState::Paused,
+            NEEDS_REVIEW => RuleState::NeedsReview,
+            _ => {
+                return Err(RequestError::Corrupt(
+                    "a rule is in no known state".to_owned(),
+                ));
+            }
+        };
+        Ok(Self {
+            covers: CallScope::clone(covers),
+            state,
+            saved_at: row.try_get("saved_at")?,
+            by_device: row
+                .try_get::<Option<String>, _>("approver_device_id")?
+                .is_some(),
+            last_used_day: row.try_get("use_day")?,
+            rule,
+        })
     }
 }
 
@@ -130,6 +181,26 @@ impl Requests {
             tracing::warn!(error = %e, "the names of the launches of rules cannot be read");
         }
         Ok(rules)
+    }
+
+    /// The rules for the calls of the trusted app `app` that are not deleted, the last saved
+    /// first. It goes by the ID, so those of an earlier app of its name are not among them.
+    ///
+    /// # Errors
+    /// Storage failures, and a rule that cannot be read: a list without it would look complete.
+    pub(crate) async fn app_rules(&self, app: &Id) -> Result<Vec<AppRule>, RequestError> {
+        let rows = sqlx::query(concat!(
+            "SELECT q.*, v.created_at AS saved_at, v.approver_device_id, a.use_day FROM (",
+            rules_where!("launcher_app = $1 AND state != 'deleted'"),
+            ") q JOIN automatic_rules a ON a.id = q.id
+             LEFT JOIN automatic_rule_versions v ON v.rule_id = q.id AND v.revision = q.revision
+             ORDER BY v.created_at DESC, q.id"
+        ))
+        .bind(app.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        let now = self.clock.now();
+        rows.iter().map(|row| AppRule::from_row(row, now)).collect()
     }
 
     /// Give each of `rules` that is for one session or one project what its launcher calls that. A
