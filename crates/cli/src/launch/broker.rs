@@ -455,6 +455,7 @@ impl Broker {
         );
         let (provider, tailnet) = match provider {
             Provider::Tailscale { tailnet } => ("tailscale", Some(tailnet.as_str())),
+            Provider::Aws { .. } => ("aws", None),
             Provider::Nomad { .. } => ("nomad", None),
             Provider::Cloudflare { .. } => ("cloudflare", None),
         };

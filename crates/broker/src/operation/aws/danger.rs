@@ -1,0 +1,126 @@
+//! How dangerous an operation is, from what AWS says of its actions and from a curated list.
+
+use std::sync::LazyLock;
+
+use serde::Serialize;
+use warden_broker_proto::aws::catalog::{self, Action};
+
+/// `service:Operation`, group and reason on each line, sorted. The service is the endpoint
+/// prefix. A test checks every line.
+pub(super) const LIST: &str = include_str!("danger.tsv");
+
+static CURATED: LazyLock<Vec<(&str, Warning)>> =
+    LazyLock::new(|| LIST.lines().filter_map(line).collect());
+
+/// What the owner is warned of, the worst first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Group {
+    /// AWS limits the call only by the role.
+    WholeRole,
+    /// It can create access that lives outside warden.
+    Permissions,
+    /// The session receives a secret.
+    Secret,
+    /// It can run anything that the machine or function it acts on may do.
+    Code,
+    /// It changes something, or warden cannot tell that it does not.
+    Change {
+        /// By its name.
+        deletes: bool,
+    },
+    /// It only reads, and is in no other group.
+    Read,
+}
+
+/// One group that an operation is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Warning {
+    pub group: Group,
+    /// What the curated list says of the operation, if the group is from there.
+    pub reason: Option<&'static str>,
+}
+
+impl From<Group> for Warning {
+    fn from(group: Group) -> Self {
+        Self {
+            group,
+            reason: None,
+        }
+    }
+}
+
+/// Every group of `operation` of the service with the endpoint prefix `prefix`, in order. `whole`
+/// says that it is sent with the whole role. If the APIs of the prefix differ on the operation, it
+/// is as dangerous as all of them together.
+pub(super) fn of(prefix: &str, operation: &str, whole: bool) -> Vec<Warning> {
+    let service = catalog::service(prefix);
+    let entries = service.map_or(&[][..], |service| catalog::operations(service, operation));
+    let actions = || entries.iter().flat_map(|entry| entry.actions);
+    let is_known = !entries.is_empty() && entries.iter().all(|entry| !entry.actions.is_empty());
+    let deletes = deletes(operation);
+    let writes = !is_known || deletes || actions().any(|action| action.write);
+    let of_access = service.is_some_and(|service| decides_access(service.iam));
+
+    let mut found = Vec::new();
+    if whole {
+        found.push(Group::WholeRole.into());
+    }
+    if (writes && of_access) || actions().any(gives_access) {
+        found.push(Group::Permissions.into());
+    }
+    if writes {
+        found.push(Group::Change { deletes }.into());
+    }
+    let name = format!("{prefix}:{operation}");
+    let listed = CURATED.iter().filter(|(listed, _)| *listed == name);
+    found.extend(listed.map(|(_, warning)| *warning));
+    if found.is_empty() {
+        found.push(Group::Read.into());
+    }
+    found.sort_unstable();
+    found
+}
+
+/// Whether `action` can give someone access. AWS marks `iam:PassRole` only as a write.
+fn gives_access(action: &Action) -> bool {
+    let service = action.name.split_once(':').map(|(service, _)| service);
+    action.permissions
+        || action.name == "iam:PassRole"
+        || (action.write && service.is_some_and(decides_access))
+}
+
+/// Whether the service that IAM calls `iam` is one of those that decide who has access.
+fn decides_access(iam: &str) -> bool {
+    matches!(iam, "iam" | "sts" | "sso" | "organizations")
+}
+
+/// Whether `operation`, a name or a method and path, says that it deletes.
+fn deletes(operation: &str) -> bool {
+    let starts = [
+        "Delete",
+        "Terminate",
+        "Remove",
+        "Deregister",
+        "Purge",
+        "DELETE ",
+    ];
+    starts.iter().any(|start| operation.starts_with(start))
+}
+
+/// The operation of a line of the list, and its warning.
+pub(super) fn line(text: &'static str) -> Option<(&'static str, Warning)> {
+    let (name, rest) = text.split_once('\t')?;
+    let (group, reason) = rest.split_once('\t')?;
+    let group = match group {
+        "secret" => Group::Secret,
+        "code" => Group::Code,
+        _ => return None,
+    };
+    let reason = Some(reason).filter(|text| !text.is_empty() && !text.contains('\t'))?;
+    let warning = Warning {
+        group,
+        reason: Some(reason),
+    };
+    Some((name, warning))
+}

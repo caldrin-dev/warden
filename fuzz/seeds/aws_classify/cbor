@@ -1,0 +1,7 @@
+POST monitoring.eu-west-1.amazonaws.com /service/GraniteServiceVersion20100801/operation/ListMetrics
+x-warden-aws-service: monitoring
+x-warden-aws-region: eu-west-1
+smithy-protocol: rpc-v2-cbor
+content-type: application/cbor
+
+?

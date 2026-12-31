@@ -1,0 +1,7 @@
+POST ssm.eu-west-1.amazonaws.com /
+x-warden-aws-service: ssm
+x-warden-aws-region: eu-west-1
+content-type: application/x-amz-json-1.1
+x-amz-target: AmazonSSM.SendCommand
+
+{"DocumentName":"AWS-RunShellScript"}

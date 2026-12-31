@@ -1,0 +1,227 @@
+account-access-runtime:GetRoleCredentials	secret	It returns credentials for a role or an account.
+acm:ExportCertificate	secret	It returns a private key.
+airflow:CreateCliToken	secret	It returns a login token for the workflow environment.
+airflow:CreateWebLoginToken	secret	It returns a login token for the workflow environment.
+amplify:StartDeployment	code	It puts code on machines or functions.
+amplify:StartJob	code	It puts code on machines or functions.
+api.ecr-public:GetAuthorizationToken	secret	It returns a login to the container registry.
+api.ecr:GetAuthorizationToken	secret	It returns a login to the container registry.
+api.sagemaker:CreateNotebookInstance	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:CreateNotebookInstanceLifecycleConfig	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:CreatePartnerAppPresignedUrl	secret	It returns a link that logs in whoever has it.
+api.sagemaker:CreatePresignedDomainUrl	secret	It returns a link that logs in whoever has it.
+api.sagemaker:CreatePresignedMlflowAppUrl	secret	It returns a link that logs in whoever has it.
+api.sagemaker:CreatePresignedMlflowTrackingServerUrl	secret	It returns a link that logs in whoever has it.
+api.sagemaker:CreatePresignedNotebookInstanceUrl	secret	It returns a link that logs in whoever has it.
+api.sagemaker:CreateProcessingJob	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:CreateTrainingJob	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:StartNotebookInstance	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:StartPipelineExecution	code	It runs code in a notebook, a training job or a processing job.
+api.sagemaker:UpdateNotebookInstanceLifecycleConfig	code	It runs code in a notebook, a training job or a processing job.
+api.tunneling.iot:OpenTunnel	secret	It returns tokens that open a tunnel to a device.
+api.tunneling.iot:RotateTunnelAccessToken	secret	It returns tokens that open a tunnel to a device.
+apigateway:CreateApiKey	secret	It returns an API key.
+apigateway:GetApiKey	secret	It returns an API key.
+apigateway:GetApiKeys	secret	It returns an API key.
+apigateway:UpdateApiKey	secret	It returns an API key.
+apprunner:CreateService	code	It runs containers.
+apprunner:StartDeployment	code	It runs containers.
+apprunner:UpdateService	code	It runs containers.
+appsync:CreateApiKey	secret	It returns an API key.
+appsync:ListApiKeys	secret	It returns an API key.
+athena:CreatePresignedNotebookUrl	secret	It returns a link that logs in whoever has it.
+athena:StartCalculationExecution	code	It runs a script or a job.
+autoscaling:CreateAutoScalingGroup	code	It sets what new machines run.
+autoscaling:CreateLaunchConfiguration	code	It sets what new machines run.
+autoscaling:StartInstanceRefresh	code	It sets what new machines run.
+autoscaling:UpdateAutoScalingGroup	code	It sets what new machines run.
+batch:RegisterJobDefinition	code	It sets what containers run.
+batch:SubmitJob	code	It runs containers.
+batch:SubmitServiceJob	code	It runs containers.
+bedrock-agent-runtime:InvokeAgent	code	It runs an agent or its commands.
+bedrock-agent-runtime:InvokeFlow	code	It runs an agent or its commands.
+bedrock-agent-runtime:InvokeInlineAgent	code	It runs an agent or its commands.
+bedrock-agentcore:GetResourceApiKey	secret	It returns a key or token that the vault holds for an agent.
+bedrock-agentcore:GetResourceOauth2Token	secret	It returns a key or token that the vault holds for an agent.
+bedrock-agentcore:GetResourcePaymentToken	secret	It returns a key or token that the vault holds for an agent.
+bedrock-agentcore:GetWorkloadAccessToken	secret	It returns a key or token that the vault holds for an agent.
+bedrock-agentcore:GetWorkloadAccessTokenForJWT	secret	It returns a key or token that the vault holds for an agent.
+bedrock-agentcore:GetWorkloadAccessTokenForUserId	secret	It returns a key or token that the vault holds for an agent.
+bedrock-agentcore:InvokeAgentRuntime	code	It runs an agent or its commands.
+bedrock-agentcore:InvokeAgentRuntimeCommand	code	It runs an agent or its commands.
+bedrock-agentcore:InvokeCodeInterpreter	code	It runs an agent or its commands.
+bedrock-agentcore:InvokeHarness	code	It runs an agent or its commands.
+braket:CreateJob	code	It runs a script or a job.
+cloudcontrolapi:CreateResource	code	It creates or changes whatever its template says, which can run code.
+cloudcontrolapi:UpdateResource	code	It creates or changes whatever its template says, which can run code.
+cloudformation:CreateChangeSet	code	It creates or changes whatever its template says, which can run code.
+cloudformation:CreateStack	code	It creates or changes whatever its template says, which can run code.
+cloudformation:CreateStackInstances	code	It creates or changes whatever its template says, which can run code.
+cloudformation:CreateStackSet	code	It creates or changes whatever its template says, which can run code.
+cloudformation:ExecuteChangeSet	code	It creates or changes whatever its template says, which can run code.
+cloudformation:UpdateStack	code	It creates or changes whatever its template says, which can run code.
+cloudformation:UpdateStackInstances	code	It creates or changes whatever its template says, which can run code.
+cloudformation:UpdateStackSet	code	It creates or changes whatever its template says, which can run code.
+codeartifact:GetAuthorizationToken	secret	It returns a login to the package repositories.
+codebuild:CreateProject	code	It sets the commands of a build.
+codebuild:RetryBuild	code	It runs a build, whose commands the call can set.
+codebuild:RetryBuildBatch	code	It runs a build, whose commands the call can set.
+codebuild:StartBuild	code	It runs a build, whose commands the call can set.
+codebuild:StartBuildBatch	code	It runs a build, whose commands the call can set.
+codebuild:StartCommandExecution	code	It runs a build, whose commands the call can set.
+codebuild:StartSandbox	code	It runs a build, whose commands the call can set.
+codebuild:StartSandboxConnection	code	It runs a build, whose commands the call can set.
+codebuild:UpdateProject	code	It sets the commands of a build.
+codedeploy:CreateDeployment	code	It puts code on machines or functions.
+codepipeline:CreatePipeline	code	It runs or sets the steps of a pipeline.
+codepipeline:StartPipelineExecution	code	It runs or sets the steps of a pipeline.
+codepipeline:UpdatePipeline	code	It runs or sets the steps of a pipeline.
+cognito-identity:GetCredentialsForIdentity	secret	It returns credentials for a role or an account.
+cognito-identity:GetOpenIdToken	secret	It returns a token that proves an identity.
+cognito-identity:GetOpenIdTokenForDeveloperIdentity	secret	It returns a token that proves an identity.
+cognito-idp:AddUserPoolClientSecret	secret	It returns a client secret.
+cognito-idp:AdminInitiateAuth	secret	It returns a token that proves an identity.
+cognito-idp:AdminRespondToAuthChallenge	secret	It returns a token that proves an identity.
+cognito-idp:CreateUserPoolClient	secret	It returns a client secret.
+cognito-idp:DescribeUserPoolClient	secret	It returns a client secret.
+cognito-idp:GetTokensFromRefreshToken	secret	It returns a token that proves an identity.
+cognito-idp:InitiateAuth	secret	It returns a token that proves an identity.
+cognito-idp:RespondToAuthChallenge	secret	It returns a token that proves an identity.
+cognito-idp:UpdateUserPoolClient	secret	It returns a client secret.
+credentialbroker:GetApiKey	secret	It returns a key or token that the vault holds for an agent.
+credentialbroker:GetOAuthToken	secret	It returns a key or token that the vault holds for an agent.
+dataplane.payment-cryptography:DecryptData	secret	It returns decrypted data.
+datazone:GetEnvironmentCredentials	secret	It returns credentials for a role or an account.
+deadline:AssumeFleetRoleForRead	secret	It returns credentials for a role or an account.
+deadline:AssumeFleetRoleForWorker	secret	It returns credentials for a role or an account.
+deadline:AssumeQueueRoleForRead	secret	It returns credentials for a role or an account.
+deadline:AssumeQueueRoleForUser	secret	It returns credentials for a role or an account.
+deadline:AssumeQueueRoleForWorker	secret	It returns credentials for a role or an account.
+ec2-instance-connect:SendSSHPublicKey	code	It lets a key log in to a machine.
+ec2-instance-connect:SendSerialConsoleSSHPublicKey	code	It lets a key log in to a machine.
+ec2:CreateFleet	code	It starts machines, which run their start-up scripts.
+ec2:CreateKeyPair	secret	It returns a private key.
+ec2:CreateLaunchTemplate	code	It sets what new machines run.
+ec2:CreateLaunchTemplateVersion	code	It sets what new machines run.
+ec2:GetPasswordData	secret	It returns the administrator password of a machine, encrypted for its key pair.
+ec2:ModifyInstanceAttribute	code	It can change the start-up script of a machine.
+ec2:RequestSpotFleet	code	It starts machines, which run their start-up scripts.
+ec2:RequestSpotInstances	code	It starts machines, which run their start-up scripts.
+ec2:RunInstances	code	It starts machines, which run their start-up scripts.
+ec2:RunScheduledInstances	code	It starts machines, which run their start-up scripts.
+ec2:StartInstances	code	It starts machines, which run their start-up scripts.
+ecs:CreateService	code	It runs containers.
+ecs:CreateTaskSet	code	It runs containers.
+ecs:ExecuteCommand	code	It runs a command in a container.
+ecs:RegisterTaskDefinition	code	It sets what containers run.
+ecs:RunTask	code	It runs containers.
+ecs:StartTask	code	It runs containers.
+ecs:UpdateService	code	It runs containers.
+eks-auth:AssumeRoleForPodIdentity	secret	It returns credentials for a role or an account.
+elasticbeanstalk:CreateEnvironment	code	It puts code on machines or functions.
+elasticbeanstalk:UpdateEnvironment	code	It puts code on machines or functions.
+elasticmapreduce:AddJobFlowSteps	code	It runs a script or a job.
+elasticmapreduce:GetClusterSessionCredentials	secret	It returns a login to the cluster.
+elasticmapreduce:RunJobFlow	code	It runs a script or a job.
+elasticmapreduce:StartNotebookExecution	code	It runs a script or a job.
+emr-containers:GetManagedEndpointSessionCredentials	secret	It returns a login to the cluster.
+emr-containers:StartJobRun	code	It runs a script or a job.
+emr-serverless:StartJobRun	code	It runs a script or a job.
+events:PutTargets	code	It sets what an event or a schedule runs.
+gamelift:GetComputeAccess	code	It opens a shell in a game server or a stream.
+gamelift:GetComputeAccess	secret	It returns credentials for the build files or a game server.
+gamelift:RequestUploadCredentials	secret	It returns credentials for the build files or a game server.
+gameliftstreams:CreateStreamSessionAdminShell	code	It opens a shell in a game server or a stream.
+glue:CreateJob	code	It sets the script of a job.
+glue:RunStatement	code	It runs a script or a job.
+glue:StartJobRun	code	It runs a script or a job.
+glue:StartWorkflowRun	code	It runs a workflow, whose steps can run code.
+glue:UpdateJob	code	It sets the script of a job.
+grafana:CreateWorkspaceApiKey	secret	It returns an API key.
+grafana:CreateWorkspaceServiceAccountToken	secret	It returns a login token of a service account.
+greengrass:CreateDeployment	code	It puts code on machines or functions.
+iam:CreateAccessKey	secret	It returns a lasting access key.
+iam:CreateServiceSpecificCredential	secret	It returns a lasting password or key for one service.
+iam:ResetServiceSpecificCredential	secret	It returns a lasting password or key for one service.
+kms:Decrypt	secret	It returns decrypted data.
+kms:DeriveSharedSecret	secret	It returns a key in clear.
+kms:GenerateDataKey	secret	It returns a key in clear.
+kms:GenerateDataKeyPair	secret	It returns a key in clear.
+lakeformation:GetTemporaryDataLocationCredentials	secret	It returns credentials for data in the data lake.
+lakeformation:GetTemporaryGluePartitionCredentials	secret	It returns credentials for data in the data lake.
+lakeformation:GetTemporaryGlueTableCredentials	secret	It returns credentials for data in the data lake.
+lambda:CreateEventSourceMapping	code	It sets the code that a function runs, or what runs it.
+lambda:CreateFunction	code	It sets the code that a function runs, or what runs it.
+lambda:Invoke	code	It runs a function.
+lambda:InvokeAsync	code	It runs a function.
+lambda:InvokeWithResponseStream	code	It runs a function.
+lambda:PublishLayerVersion	code	It sets the code that a function runs, or what runs it.
+lambda:UpdateEventSourceMapping	code	It sets the code that a function runs, or what runs it.
+lambda:UpdateFunctionCode	code	It sets the code that a function runs, or what runs it.
+lambda:UpdateFunctionConfiguration	code	It sets the code that a function runs, or what runs it.
+license-manager:GetAccessToken	secret	It returns a token that proves an identity.
+lightsail:CreateBucketAccessKey	secret	It returns a lasting access key.
+lightsail:CreateContainerServiceDeployment	code	It runs containers.
+lightsail:CreateInstances	code	It starts machines, which run their start-up scripts.
+lightsail:CreateInstancesFromSnapshot	code	It starts machines, which run their start-up scripts.
+lightsail:CreateKeyPair	secret	It returns a private key.
+lightsail:DownloadDefaultKeyPair	secret	It returns a private key.
+lightsail:GetInstanceAccessDetails	secret	It returns how to log in to a machine.
+lightsail:GetRelationalDatabaseMasterUserPassword	secret	It returns a database password.
+lightsail:StartInstance	code	It starts machines, which run their start-up scripts.
+oidc:CreateToken	secret	It returns a token that proves an identity.
+oidc:CreateTokenWithIAM	secret	It returns a token that proves an identity.
+pipes:CreatePipe	code	It sets what an event or a schedule runs.
+pipes:UpdatePipe	code	It sets what an event or a schedule runs.
+portal.sso:GetRoleCredentials	secret	It returns credentials for a role or an account.
+redshift-serverless:GetCredentials	secret	It returns a login to the database.
+redshift-serverless:GetIdentityCenterAuthToken	secret	It returns a login to the database.
+redshift:GetClusterCredentials	secret	It returns a login to the database.
+redshift:GetClusterCredentialsWithIAM	secret	It returns a login to the database.
+redshift:GetIdentityCenterAuthToken	secret	It returns a login to the database.
+s3-control:GetDataAccess	secret	It returns credentials for objects.
+s3:CreateSession	secret	It returns credentials for objects.
+scheduler:CreateSchedule	code	It sets what an event or a schedule runs.
+scheduler:UpdateSchedule	code	It sets what an event or a schedule runs.
+secretsmanager:BatchGetSecretValue	secret	It returns stored secrets.
+secretsmanager:GetSecretValue	secret	It returns stored secrets.
+signin:CreateBearerToken	secret	It returns a token that proves an identity.
+signin:CreateOAuth2Token	secret	It returns a token that proves an identity.
+signin:CreateOAuth2TokenWithIAM	secret	It returns a token that proves an identity.
+signin:CreateOAuth2TokenWithTokenExchange	secret	It returns a token that proves an identity.
+ssm:CreateAssociation	code	It runs documents, which can hold scripts and commands.
+ssm:CreateAssociationBatch	code	It runs documents, which can hold scripts and commands.
+ssm:GetAccessToken	secret	It returns a token for just-in-time access to machines.
+ssm:GetParameter	secret	It can return the values of secret parameters.
+ssm:GetParameterHistory	secret	It can return the values of secret parameters.
+ssm:GetParameters	secret	It can return the values of secret parameters.
+ssm:GetParametersByPath	secret	It can return the values of secret parameters.
+ssm:RegisterTaskWithMaintenanceWindow	code	It runs documents, which can hold scripts and commands.
+ssm:ResumeSession	code	It opens a shell or a tunnel to a machine.
+ssm:SendCommand	code	It runs commands on machines.
+ssm:StartAssociationsOnce	code	It runs documents, which can hold scripts and commands.
+ssm:StartAutomationExecution	code	It runs documents, which can hold scripts and commands.
+ssm:StartChangeRequestExecution	code	It runs documents, which can hold scripts and commands.
+ssm:StartSession	code	It opens a shell or a tunnel to a machine.
+ssm:UpdateAssociation	code	It runs documents, which can hold scripts and commands.
+ssm:UpdateMaintenanceWindowTask	code	It runs documents, which can hold scripts and commands.
+states:CreateStateMachine	code	It sets the steps of a workflow.
+states:RedriveExecution	code	It runs a workflow, whose steps can run code.
+states:StartExecution	code	It runs a workflow, whose steps can run code.
+states:StartSyncExecution	code	It runs a workflow, whose steps can run code.
+states:TestState	code	It runs a workflow, whose steps can run code.
+states:UpdateStateMachine	code	It sets the steps of a workflow.
+sts:AssumeRole	secret	It returns credentials for a role or an account.
+sts:AssumeRoleWithSAML	secret	It returns credentials for a role or an account.
+sts:AssumeRoleWithWebIdentity	secret	It returns credentials for a role or an account.
+sts:AssumeRoot	secret	It returns credentials for a role or an account.
+sts:GetDelegatedAccessToken	secret	It returns credentials for a role or an account.
+sts:GetFederationToken	secret	It returns credentials for a role or an account.
+sts:GetScopedCredentials	secret	It returns credentials for a role or an account.
+sts:GetSessionToken	secret	It returns credentials for a role or an account.
+sts:GetWebIdentityToken	secret	It returns a token that proves an identity.
+synthetics:CreateCanary	code	It sets or runs a scripted browser check.
+synthetics:StartCanary	code	It sets or runs a scripted browser check.
+synthetics:StartCanaryDryRun	code	It sets or runs a scripted browser check.
+synthetics:UpdateCanary	code	It sets or runs a scripted browser check.
+wafv2:GetDecryptedAPIKey	secret	It returns an API key.

@@ -28,6 +28,13 @@ pub struct Permission {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
+    Aws {
+        /// The start of the hosts of the service, such as `ec2` or `api.ecr`.
+        service: String,
+        /// Its name on the wire, or the method and the exact path of a call that has none and
+        /// that warden does not know.
+        operation: String,
+    },
     Cloudflare {
         method: String,
         path: String,
@@ -96,6 +103,10 @@ impl Action {
         Self::deserialize(&call.action).unwrap_or_else(|_| {
             let (method, path) = (call.method.clone(), call.path.clone());
             match call.provider {
+                Provider::Aws { .. } => Self::Aws {
+                    service: "unknown".into(),
+                    operation: format!("{method} {path}"),
+                },
                 Provider::Nomad { .. } => Self::Nomad(nomad::Action::Unclassified { method, path }),
                 Provider::Cloudflare { ref account } => Self::Cloudflare {
                     method,
@@ -122,6 +133,13 @@ impl Action {
     pub fn place(&self, provider: &Provider) -> Place {
         let (namespace, region) = match provider {
             Provider::Nomad { namespace, region } => (namespace, region),
+            Provider::Aws { region, .. } => {
+                return Place {
+                    namespace: None,
+                    region: Some(region.clone()),
+                    tailnet: None,
+                };
+            }
             Provider::Cloudflare { .. } => {
                 return Place {
                     namespace: None,
@@ -155,6 +173,11 @@ impl Action {
     pub const fn words(&self) -> Words {
         match self {
             Self::Nomad(action) => action.words(),
+            Self::Aws { .. } => Words {
+                call: "call the AWS API",
+                job: None,
+                rule: ("call the AWS API", ""),
+            },
             Self::Cloudflare { .. } => Words {
                 call: "call the Cloudflare API",
                 job: None,
@@ -180,6 +203,7 @@ impl Action {
     pub fn unclassified(&self) -> Option<(&str, &str)> {
         match self {
             Self::Nomad(action) => action.unclassified(),
+            Self::Aws { operation, .. } => operation.split_once(' '),
             Self::Cloudflare { method, path, .. } => Some((method, path)),
             Self::Tailscale(action) => action.unclassified(),
         }
@@ -192,6 +216,9 @@ impl Action {
     pub const fn danger(&self) -> Option<&'static str> {
         match self {
             Self::Nomad(action) => action.danger(),
+            Self::Aws { .. } => Some(
+                "It can do whatever this AWS operation does to anything that the role can reach. The client receives the response, including any secrets.",
+            ),
             Self::Cloudflare { .. } => Some(
                 "The client receives the response, including any secrets. A rule permits every accepted query, header and body for this method, path and permission. Token changes can grant lasting access. Worker uploads can publish code.",
             ),
@@ -204,7 +231,7 @@ impl Action {
     #[must_use]
     pub const fn note(&self) -> Option<&'static str> {
         match self {
-            Self::Nomad(_) | Self::Cloudflare { .. } => None,
+            Self::Aws { .. } | Self::Nomad(_) | Self::Cloudflare { .. } => None,
             Self::Tailscale(action) => action.note(),
         }
     }
@@ -216,6 +243,9 @@ impl Action {
     pub fn more(&self, resource: Option<&str>) -> Option<String> {
         match self {
             Self::Nomad(_) => None,
+            Self::Aws { service, operation } => {
+                Some(format!("The AWS operation is {service}:{operation}."))
+            }
             Self::Tailscale(action) => action.more(resource),
             Self::Cloudflare { account, group, .. } => Some(format!(
                 "Cloudflare account {account} with permission {group}."
@@ -228,7 +258,7 @@ impl Action {
     #[must_use]
     pub const fn quotes_body(&self) -> bool {
         match self {
-            Self::Nomad(_) | Self::Cloudflare { .. } => false,
+            Self::Aws { .. } | Self::Nomad(_) | Self::Cloudflare { .. } => false,
             Self::Tailscale(action) => action.quotes_body(),
         }
     }
@@ -239,10 +269,13 @@ impl Action {
             Self::Nomad(action) => action.reach(),
             Self::Tailscale(tailscale::Action::LogIn) => Reach::OfCredential,
             Self::Tailscale(_) => Reach::Tailnet,
-            Self::Cloudflare { .. } => Reach::Cluster,
+            Self::Aws { .. } | Self::Cloudflare { .. } => Reach::Cluster,
         }
     }
 }
+
+/// Why no permission for AWS can be asked for ahead, for the agent.
+const NOT_FOR_AWS: &str = "warden takes no permission for calls to AWS yet";
 
 impl Permission {
     /// The permission that an agent asks for ahead of any call, as a call that needs it has it.
@@ -262,9 +295,11 @@ impl Permission {
             Provider::Nomad { .. } => OF_NOMAD.as_str(),
             Provider::Tailscale { .. } => OF_TAILSCALE.as_str(),
             Provider::Cloudflare { .. } => "unknown Cloudflare operation",
+            Provider::Aws { .. } => NOT_FOR_AWS,
         })?;
         let (resource, provider) = (wanted.resource.as_deref(), &wanted.provider);
         match &action {
+            Action::Aws { .. } => return Err(NOT_FOR_AWS),
             Action::Nomad(known) => known.check(resource, provider)?,
             Action::Tailscale(known) => known.check(resource, provider)?,
             Action::Cloudflare {

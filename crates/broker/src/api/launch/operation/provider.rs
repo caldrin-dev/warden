@@ -274,6 +274,8 @@ pub(super) async fn destination(
     provider: &Provider,
 ) -> Result<Digest, Failure> {
     let destination = match provider {
+        // Nothing sends one yet: see [`Policy::proposed`].
+        Provider::Aws { .. } => return Err(denied()),
         Provider::Cloudflare { account } => {
             if launch.origin != crate::policy::cloudflare::ORIGIN {
                 return Err(denied());
@@ -312,6 +314,6 @@ pub(super) async fn send(guard: Guard<'_>, request: Request<'_>) -> Sent<Reply> 
         Some((_, Provider::Cloudflare { .. })) => {
             crate::operation::cloudflare::execute(guard, request).await
         }
-        None => Sent::Never(None),
+        Some((_, Provider::Aws { .. })) | None => Sent::Never(None),
     }
 }

@@ -1,0 +1,4 @@
+GET iam.amazonaws.com /?Action=ListRoles&Version=2010-05-08
+x-warden-aws-service: iam
+x-warden-aws-region: us-east-1
+
