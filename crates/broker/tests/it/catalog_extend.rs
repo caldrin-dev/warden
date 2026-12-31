@@ -1,9 +1,12 @@
 //! `stage-catalog --extend`, the real binary, on a deployment with approvals that are in force.
 
+use std::collections::BTreeMap;
 use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use warden_broker::issuer::Issuer;
 use wiremock::matchers::path;
 use wiremock::{Mock, Request, ResponseTemplate};
@@ -234,6 +237,57 @@ async fn a_replacement_that_cannot_be_used_names_the_item_and_the_field() {
 
     let next = revision(&replace(&target(&[("c", "regions", "eu-west-1")])));
     assert_eq!(deployment.pinned().await, next);
+}
+
+/// The digest of a catalog with `entries`, as the broker computes it: the fields in its order.
+fn digest(entries: &Value) -> String {
+    #[derive(Deserialize, Serialize)]
+    struct Entry {
+        vault: String,
+        name: String,
+        kind: String,
+        policy: BTreeMap<String, String>,
+        slots: BTreeMap<String, (String, String)>,
+    }
+    let entries: BTreeMap<String, Entry> = serde_json::from_value(entries.clone()).unwrap();
+    hex::encode(Sha256::digest(serde_json::to_vec(&entries).unwrap()))
+}
+
+/// An approved catalog of 0.45.0 holds an AWS target without `regions`: the broker's start says
+/// what is wrong with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_with_an_aws_target_without_regions_names_the_item_and_the_field() {
+    let own = issuer(&rsa());
+    let role = "arn:aws:iam::123456789012:role/warden-build";
+    let fields = [
+        ("a", "role_arn", role),
+        ("b", "max_window", "1h"),
+        ("c", "regions", "eu-west-1"),
+    ];
+    let target = item("aws1", "warden:aws-target", "build", &fields);
+    let mut deployment = Deployment::with(&[own, target]).await;
+    // No command of this release stages such a catalog, so take the field out of the approved one.
+    let mut entries = deployment.document["entries"].clone();
+    assert_eq!(digest(&entries), deployment.pin);
+    let policy = entries["aws1"]["policy"].as_object_mut().unwrap();
+    policy.remove("regions").unwrap();
+    deployment.pin = digest(&entries);
+    deployment
+        .database
+        .change("UPDATE warden_catalog.entries SET policy = policy - 'regions'")
+        .await;
+    sqlx::query("UPDATE broker_identity SET catalog = $1")
+        .bind(&deployment.pin)
+        .execute(&deployment.database.pool)
+        .await
+        .unwrap();
+
+    let refused = deployment.serve();
+    let text = said(&refused);
+    assert!(!refused.status.success(), "{text}");
+    assert!(text.contains("the catalog cannot be used"), "{text}");
+    assert!(text.contains("item \"build\": field \"regions\""), "{text}");
+    assert!(!text.contains(role), "{text}");
 }
 
 /// The broker pins the catalog at its first start. Until then no change can be bound to the

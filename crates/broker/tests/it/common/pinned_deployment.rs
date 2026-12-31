@@ -236,6 +236,24 @@ impl Deployment {
     }
 
     pub(crate) fn run(&self, args: &[&str]) -> Output {
+        self.run_with(&[], args)
+    }
+
+    /// Run the broker on this deployment, to its end: for a start that must fail.
+    pub(crate) fn serve(&self) -> Output {
+        let topic = format!("{}/topic", self.server.uri());
+        let settings = [
+            ("WARDEN_PUBLIC_URL", "https://warden.example.ts.net"),
+            ("WARDEN_OWNER_LOGIN", "owner@example.com"),
+            ("WARDEN_NOTIFY", "ntfy"),
+            ("WARDEN_NOTIFY_NTFY_URL", &topic),
+            ("WARDEN_API_LISTEN", "127.0.0.1:0"),
+            ("WARDEN_APPROVAL_LISTEN", "127.0.0.1:0"),
+        ];
+        self.run_with(&settings, &["serve"])
+    }
+
+    fn run_with(&self, more: &[(&str, &str)], args: &[&str]) -> Output {
         let url = self.server.uri();
         let mut settings = vec![
             ("WARDEN_OP_CONNECT_URL", url.as_str()),
@@ -248,6 +266,7 @@ impl Deployment {
         if !self.pin.is_empty() {
             settings.push(("WARDEN_CATALOG_REVISION", &self.pin));
         }
+        settings.extend_from_slice(more);
         self.database.run(&settings, args)
     }
 

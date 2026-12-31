@@ -784,9 +784,10 @@ pending requests keep their scopes and expiration times. It takes these kinds, o
 
 Everything else needs [`--replace`](#replacing-policy), and so does an issuer for a catalog that has a
 Tailscale target already: what was approved for that target and needs a token from warden could not be
-carried out, and would start to work. The same holds for an issuer when the catalog has an [AWS
-target](1password-items.md#aws-target), and `--extend` adds no AWS target. [The threat model](threat-model.md#adding-to-the-catalog) says why the
-kinds above are safe to add.
+carried out, and would start to work. In this version, the same holds for an issuer when the catalog has an
+[AWS target](1password-items.md#aws-target). 0.45.0 does not have this limit and adds the issuer with `--extend`, as
+[the upgrade from it](upgrading.md#upgrading-from-0450) does. `--extend` adds no AWS target. [The threat
+model](threat-model.md#adding-to-the-catalog) says why the kinds above are safe to add.
 
 The broker must have started at least once: its first start approves the deployment for its catalog, and
 that approval is what `--extend` and [`--replace`](#replacing-policy) move. Before it, both refuse and change

@@ -536,20 +536,20 @@ impl OnePasswordConnect {
         let wrong = [probe.problems, probe.unread].concat();
         ensure!(wrong.is_empty(), "{}", wrong.join("; "));
         let summaries: Vec<ItemSummary> = self.summaries().await?;
-        ensure!(
-            matches!(
-                self.probe_ca().await,
-                super::CaProbe::Loaded { .. } | super::CaProbe::NotNeeded
-            ),
-            "invalid SSH CA"
-        );
-        ensure!(
-            matches!(
-                self.probe_commit_signing().await,
-                CommitSigningProbe::Loaded { .. } | CommitSigningProbe::NotConfigured
-            ),
-            "invalid signing key"
-        );
+        // A reason names the item and the field where it has them, and never a value.
+        match self.probe_ca().await {
+            super::CaProbe::Loaded { .. } | super::CaProbe::NotNeeded => {}
+            super::CaProbe::Missing { .. } => anyhow::bail!("invalid SSH CA: no item holds it"),
+            super::CaProbe::Invalid(reason) | super::CaProbe::Unknown(reason) => {
+                anyhow::bail!("invalid SSH CA: {reason}")
+            }
+        }
+        match self.probe_commit_signing().await {
+            CommitSigningProbe::Loaded { .. } | CommitSigningProbe::NotConfigured => {}
+            CommitSigningProbe::Invalid(reason) | CommitSigningProbe::Unknown(reason) => {
+                anyhow::bail!("invalid signing key: {reason}")
+            }
+        }
         if !super::with_tag(&summaries, GITHUB_APP_TAG)?.is_empty() {
             self.github_apps().await?;
         }

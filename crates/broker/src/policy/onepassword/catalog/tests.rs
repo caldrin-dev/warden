@@ -73,6 +73,27 @@ async fn discovery_uses_only_public_cloudflare_bindings_without_reading_the_issu
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
+impl OnePasswordConnect {
+    /// A backend with an approved catalog, whose vault also holds the item `old-key` tagged
+    /// `warden:aws`, which is no entry: for the tests of doctor.
+    pub(crate) async fn with_a_leftover_aws_key() -> (MockServer, Self) {
+        let (server, client) = pinned(&[]).await;
+        for (at, body) in [
+            ("/v1/vaults", json!([{"id": "vault1", "name": "Warden"}])),
+            (
+                "/v1/vaults/vault1/items",
+                json!([{"id": "key1", "title": "old-key", "tags": ["warden:aws"]}]),
+            ),
+        ] {
+            Mock::given(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        (server, client)
+    }
+}
+
 /// The catalog no longer has the access key after an upgrade, and the key still works at AWS.
 #[tokio::test]
 async fn doctor_finds_an_aws_key_that_left_the_catalog_and_the_broker_does_not_ask() {

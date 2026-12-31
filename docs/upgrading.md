@@ -46,12 +46,23 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 settings of Connect, as for every change of the catalog.
 
 1. **The issuer.** If the catalog has no `warden:issuer` entry, make [the item](1password-items.md#issuer) and add it with
-   0.45.0: stop the broker, run `warden-server stage-catalog --from FILE --extend OLD_DIGEST`, set
-   `WARDEN_CATALOG_REVISION` to the new digest and start 0.45.0 again, as [Adding to a pinned
-   catalog](postgres.md#adding-to-a-pinned-catalog) says. Do not leave it for step 4: AWS must be able to read the
-   issuer's files before then, and `issuer files` writes them only for an issuer in the approved catalog. If
-   `--extend` refuses because the catalog has a Tailscale target and no issuer, use `--replace` with 0.45.0, which needs
-   what is in force to be ended, as below.
+   0.45.0: stop the broker and preview the change, which changes nothing and prints the new revision:
+
+   ```sh
+   warden-server stage-catalog --from FILE --extend OLD_DIGEST
+   ```
+
+   Then commit it:
+
+   ```sh
+   warden-server stage-catalog --from FILE --extend OLD_DIGEST --commit
+   ```
+
+   Set `WARDEN_CATALOG_REVISION` to the revision that it prints, which must be the one of the preview, and start
+   0.45.0 again, as [Adding to a pinned catalog](postgres.md#adding-to-a-pinned-catalog) says. Do not leave it for
+   step 4: AWS must be able to read the issuer's files before then, and `issuer files` writes them only for an issuer
+   in the approved catalog. If `--extend` refuses because the catalog has a Tailscale target and no issuer, use
+   `--replace` with 0.45.0, which needs what is in force to be ended, as below.
 2. **Its files.** Run `warden-server issuer files <dir>` and [publish them](deployment.md#publish-the-issuers-files).
    `warden-server doctor` must pass `issuer.files`.
 3. **The AWS account.** Add the [identity provider](aws.md#1-the-identity-provider). Add the statement of [the new trust
@@ -115,7 +126,8 @@ This is a preview: it changes nothing and prints the new revision. Run it again 
 
 *If it fails*, the catalog has not changed:
 
-- `the catalog cannot be used: …` names the item and the field to correct in `FILE` or in 1Password. Run it again.
+- `the catalog cannot be used: …` says what is wrong, with the item and the field where warden can name them. Correct
+  it in `FILE` or in 1Password and run it again.
 - `catalog change refused or interrupted` most often says that something is still in force: ask the database as in step
   1.
 - `the catalog in the database has another revision than the one given`: `OLD_DIGEST` is not your

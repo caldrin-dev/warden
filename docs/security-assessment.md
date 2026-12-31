@@ -7,7 +7,7 @@ catalog. For that, doctor lists the titles and tags of the vault's items with th
 pass is for STS alone, names one target and one role, and lives for 60 seconds; that the target and the issuer that signs
 for it come from one read, and an approval is bound to the issuer's URL, the role, the regions, the operations that need no
 session policy and the fields of the native controller; that a catalog that cannot be used is refused, at the broker's
-start and by `stage-catalog --replace`, with the item and the field and without any credential; that a refused login, or a credential that is not temporary or lasts longer than asked, sends nothing to the
+start and by `stage-catalog --replace`, with the item and the field where warden can name them and without any credential; that a refused login, or a credential that is not temporary or lasts longer than asked, sends nothing to the
 service; that nothing AWS said except its status, and no pass or credential, reaches a log, an error or an answer; and that
 no setting sends the login anywhere but to AWS. New points: **the issuer's key, and whoever can change its published
 files, now also open the role of every AWS target**; a role whose trust policy lacks the subject condition is open to the

@@ -36,8 +36,8 @@ before is the only way back.**
   changed, which starts before you stop 0.45.0: follow [the upgrade
   steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0450). **Then delete that item
   and its IAM user**: `warden-server doctor` fails while the item is in the vault.
-- When the catalog cannot be used, the broker's start and `stage-catalog --from`, also with `--replace`, now name the item
-  and the field that are wrong.
+- When the catalog cannot be used, the broker's start and `stage-catalog --from`, also with `--replace`, now say what is
+  wrong, with the item and the field where warden can name them.
 - A rule for the next releases of a repository finds the earlier grants of a release by an index, added by migration
   0027, instead of reading every stored request while other writes wait.
 
