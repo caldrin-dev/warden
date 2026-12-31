@@ -252,7 +252,9 @@ jobs:
       (github.ref_type != 'tag' || needs.main-ci.outputs.checked != 'true')
     name: server tests (macos-arm64)
     runs-on: macos-15
-    timeout-minutes: 45
+    # The whole suite takes the hosted runner over half an hour, so the daily run has all of
+    # it and every other run a part. The budgets are listed in docs/ci-budgets.md.
+    timeout-minutes: ${{ github.event_name == 'schedule' && 55 || 20 }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
@@ -269,15 +271,36 @@ jobs:
         run: |
           brew install --quiet postgresql@16
           echo "$(brew --prefix postgresql@16)/bin" >> "$GITHUB_PATH"
-      # As it ships: the tests build it with the test helpers' feature.
-      - name: Build warden-server
-        run: cargo build --locked -p warden-broker
-      - name: Build the broker's tests
+      # As it ships: the tests build it with the test helpers' feature, which would hide
+      # what compiles only with it.
+      - name: Check warden-server as it ships
+        run: cargo check --locked -p warden-broker
+      # All of the tests, also those that this run leaves out.
+      - name: Build warden-server and the broker's tests
         run: cargo nextest run -p warden-broker --all-features --locked --no-run
+      # The relay's tests run commands through a throwaway sshd as the runner account,
+      # whose startup files would set the locale over the one that a session passes on.
+      - name: Leave the locale to the session
+        run: |
+          for file in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.profile"; do
+            [[ -f $file ]] || continue
+            grep -HnE '(LANG|LC_[A-Z_]+)=' "$file" || continue
+            sed -i '' -E '/^[[:space:]]*(export[[:space:]]+)?(LANG|LC_[A-Z_]+)=/d' "$file"
+          done
+      # The modules left out of all but the daily run are the longest ones, which work
+      # through the broker's HTTP interface and PostgreSQL alone. What a new module tests
+      # runs until it is named here.
       - name: Run the broker's tests
         env:
           NEXTEST_TEST_THREADS: "10"
-        run: bash scripts/postgres-test.sh cargo nextest run -p warden-broker --all-features --locked
+          FULL: ${{ github.event_name == 'schedule' }}
+        run: |
+          slow='approval|github_token|launcher|missing_migrations|native|permission_set_page'
+          slow+='|proxy|release|requests|tailscale|trusted_apps'
+          filter="not (binary(it) & test(/^($slow)::/))"
+          [[ $FULL == true ]] && filter='all()'
+          bash scripts/postgres-test.sh cargo nextest run -p warden-broker --all-features --locked \
+            -E "$filter"
 
   # The required check for all the parts. It has to run when a part fails: a job that is
   # skipped counts as passed.

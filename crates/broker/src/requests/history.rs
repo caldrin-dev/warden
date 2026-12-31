@@ -281,7 +281,7 @@ macro_rules! not_plainly_approved {
 macro_rules! in_repository {
     () => {
         "r.id IN (SELECT request_id FROM history_repositories
-                  WHERE repository_folded = lower($2 COLLATE \"C\"))"
+                  WHERE repository_folded = lower($2 COLLATE \"C\") COLLATE pg_catalog.\"default\")"
     };
 }
 
