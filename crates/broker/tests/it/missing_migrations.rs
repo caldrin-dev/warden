@@ -16,10 +16,10 @@ use warden_broker::testkit::{audit_text, break_audit_log, create_database, with_
 use crate::audit_cutover::UNDO_CUTOVER;
 use crate::common::own_database::OwnDatabase;
 
-/// What 0028 changed but for the version. Here, before the modules, so that they see it.
+/// Undo 0028 and later changes except the version.
 macro_rules! undo_agent_credentials {
     () => {
-        "ALTER TABLE proxy_launches DROP CONSTRAINT proxy_launches_kind, \
+        "DROP TABLE request_limits; ALTER TABLE proxy_launches DROP CONSTRAINT proxy_launches_kind, \
              DROP COLUMN key_fingerprint, \
              ADD CONSTRAINT proxy_launches_kind CHECK (CASE WHEN launcher_app IS NULL \
                  THEN num_nulls(agent, repository, target, goal, origin, revision) = 0 \
@@ -45,6 +45,7 @@ mod launcher_enrolment;
 mod launcher_rules;
 mod left_calls;
 mod one_approval_path;
+mod request_limits;
 mod request_sets;
 
 const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
@@ -65,6 +66,7 @@ const LEFT_CALLS: &str = include_str!("../../postgres/0025_left_calls.sql");
 const LAUNCH_ASKS: &str = include_str!("../../postgres/0026_launch_asks.sql");
 const KEY_INDEX: &str = include_str!("../../postgres/0027_dedupe_key_index.sql");
 const AGENT_CREDENTIALS: &str = include_str!("../../postgres/0028_agent_launch_credentials.sql");
+const REQUEST_LIMITS: &str = include_str!("../../postgres/0029_request_limits.sql");
 /// What 0025 changed but for the version, and what came after. Its index goes with its table, and so
 /// does that of 0026. That of 0027 goes by itself.
 macro_rules! undo_left_calls {
@@ -318,7 +320,7 @@ const REMOVE_PASSKEY: &[&str] = &["passkey", "remove", "passkey-1"];
 
 /// Apply what came after 0025.
 async fn apply_last(pool: &PgPool) {
-    for sql in [LAUNCH_ASKS, KEY_INDEX, AGENT_CREDENTIALS] {
+    for sql in [LAUNCH_ASKS, KEY_INDEX, AGENT_CREDENTIALS, REQUEST_LIMITS] {
         sqlx::raw_sql(sql).execute(pool).await.unwrap();
     }
 }
@@ -372,6 +374,9 @@ impl Server {
                     .await
                     .unwrap();
             }
+            if [LAUNCH_ASKS, KEY_INDEX, AGENT_CREDENTIALS].contains(&sql) {
+                sqlx::raw_sql(REQUEST_LIMITS).execute(pool).await.unwrap();
+            }
         });
     }
 
@@ -421,6 +426,8 @@ impl Server {
             "\"Upgrading from 0.44.0\" in docs/upgrading.md"
         } else if ["0027", "0028"].contains(&&file[..4]) {
             "\"Upgrading from 0.45.0\" in docs/upgrading.md"
+        } else if file.starts_with("0029") {
+            "\"Upgrading from 0.46.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
         };
@@ -452,6 +459,7 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
+            REQUEST_LIMITS => "0029",
             AGENT_CREDENTIALS => "0028",
             KEY_INDEX => "0027",
             LAUNCH_ASKS => "0026",

@@ -1286,6 +1286,9 @@ at once, including database session limits and support for concurrent Connect in
 
 ### Upgrades
 
+Stop the broker for migration 0029 and give the service role read access to the new limits table.
+Follow [Upgrading from 0.46.0](upgrading.md#upgrading-from-0460), including the backup and rollback instructions.
+
 0.46.0 needs the migrations 0027 and 0028, applied while the broker is stopped, and the broker
 upgraded before the CLIs: follow [Upgrading from 0.45.0](upgrading.md#upgrading-from-0450), which also has the way back.
 

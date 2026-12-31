@@ -528,10 +528,22 @@ pub async fn open_standby(deployment: &Deployment) -> Result<PgPool> {
 }
 
 async fn migrated(pool: PgPool) -> Result<PgPool> {
-    match missing_migration(&pool).await? {
-        None => Ok(pool),
-        Some(missing) => Err(missing.into()),
+    if let Some(missing) = missing_migration(&pool).await? {
+        return Err(missing.into());
     }
+    check_request_limits(&pool).await?;
+    Ok(pool)
+}
+
+/// Check the service role can read exactly one row. The table constrains the fields.
+pub(crate) async fn check_request_limits(pool: &PgPool) -> Result<()> {
+    let valid: bool =
+        sqlx::query_scalar("SELECT count(*) = 1 AND bool_and(singleton) FROM request_limits")
+            .fetch_one(pool)
+            .await
+            .context("reading request_limits as the broker")?;
+    ensure!(valid, "request_limits must contain exactly one row");
+    Ok(())
 }
 
 /// [`open_existing`], for the commands that only list or remove approver devices. They need their

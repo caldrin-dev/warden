@@ -50,7 +50,7 @@ pub async fn report(asked: Asked) -> Report {
                 if let Err(e) = check_deployment(&config).await {
                     result.checks.push(Check::fail(
                         "deployment",
-                        format!("The deployment's database, audience or catalog is refused: {e:#}"),
+                        format!("The deployment's database, limits, audience or catalog is refused: {e:#}"),
                         "Check WARDEN_DEPLOYMENT, the PG* variables, the database role and the \
                          approved revision. For a pool timeout, check the PostgreSQL role, \
                          database and server connection limits.",
@@ -66,6 +66,7 @@ pub async fn report(asked: Asked) -> Report {
 async fn check_deployment(config: &Config) -> anyhow::Result<()> {
     let pool = store::open_read_only(&config.deployment).await?;
     store::audience(&pool).await?;
+    store::check_request_limits(&pool).await?;
     let catalog = config
         .backend
         .catalog()
