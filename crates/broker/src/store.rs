@@ -15,6 +15,7 @@ mod deployment;
 pub mod fixture;
 #[cfg(test)]
 mod legacy;
+mod migrations;
 #[cfg(test)]
 #[cfg(feature = "testkit")]
 mod tests;
@@ -22,6 +23,7 @@ mod tests;
 pub use deployment::{DEPLOYMENT, Deployment, WrongDatabase};
 #[cfg(any(test, feature = "testkit"))]
 pub use fixture::open;
+use migrations::{STATE_VERSION, make_state};
 
 /// Longest a statement of the server waits for a lock, in milliseconds. Twice what a write
 /// transaction waits (`requests::LOCK_WAIT`), so that a change under way ends first, and
@@ -43,8 +45,6 @@ enum For {
     /// only a connection that died stays silent.
     Serving,
 }
-
-const BASELINE: &str = include_str!("../postgres/0001_state.sql");
 
 /// Use one explicit destination for the broker and offline catalog commands.
 /// Network connections must authenticate the server even if the environment
@@ -120,8 +120,8 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
                 // version 18 and 0028 version 19. Some commands run before them:
                 // `missing_migration` stops the others.
                 let ours = exists && sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19) AND deployment=$1)")
-                    .bind(expected.id().as_str()).fetch_one(&mut *conn).await?;
+                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,$2) AND deployment=$1)")
+                    .bind(expected.id().as_str()).bind(STATE_VERSION).fetch_one(&mut *conn).await?;
                 if !ours {
                     // An unrecognized connection must never resolve a broker table, even
                     // when the pool reconnects after startup. Refuse through lookup errors
@@ -156,36 +156,6 @@ async fn existing(deployment: &Deployment, used: For) -> Result<PgPool> {
     .into())
 }
 
-/// The migrations that a new schema gets after its baseline, in order.
-const MIGRATIONS: [&str; 25] = [
-    include_str!("../postgres/0003_operations.sql"),
-    include_str!("../postgres/0004_launches.sql"),
-    include_str!("../postgres/0005_review_limits.sql"),
-    include_str!("../postgres/0006_workflows.sql"),
-    include_str!("../postgres/0007_proxy_rules.sql"),
-    include_str!("../postgres/0008_audit_entries.sql"),
-    include_str!("../postgres/0009_audit_cutover.sql"),
-    include_str!("../postgres/0010_one_approval_path.sql"),
-    include_str!("../postgres/0011_request_sets.sql"),
-    include_str!("../postgres/0012_operation_not_sent.sql"),
-    // For a catalog that an earlier version staged: this version applies it with 0002.
-    include_str!("../postgres/0013_federation_kinds.sql"),
-    include_str!("../postgres/0014_approvers.sql"),
-    include_str!("../postgres/0015_tailscale_children.sql"),
-    include_str!("../postgres/0016_approver_devices.sql"),
-    include_str!("../postgres/0017_approvals_by_device.sql"),
-    include_str!("../postgres/0018_launcher_enrolment.sql"),
-    include_str!("../postgres/0019_app_launches.sql"),
-    include_str!("../postgres/0020_launch_calls.sql"),
-    include_str!("../postgres/0021_launch_call_uses.sql"),
-    include_str!("../postgres/0022_launcher_rules.sql"),
-    include_str!("../postgres/0023_cloudflare_tokens.sql"),
-    include_str!("../postgres/0025_left_calls.sql"),
-    include_str!("../postgres/0026_launch_asks.sql"),
-    include_str!("../postgres/0027_dedupe_key_index.sql"),
-    include_str!("../postgres/0028_agent_launch_credentials.sql"),
-];
-
 /// Initialize a fresh private schema, with an audience of its own. The deployment returned
 /// is the only way to it.
 ///
@@ -193,31 +163,9 @@ const MIGRATIONS: [&str; 25] = [
 /// Fails if the database cannot be initialized.
 pub async fn initialize() -> Result<(PgPool, Deployment)> {
     let deployment = Deployment::random();
-    let schema = deployment.schema();
     let pool = connect(&deployment, For::Command, true).await?;
     let mut tx = pool.begin().await?;
-    // The identifier consists only of a fixed prefix and 32 random lowercase hex digits.
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
-        .execute(&mut *tx)
-        .await?;
-    let baseline = BASELINE.replace(
-        "pg_catalog, warden, pg_temp",
-        &format!("pg_catalog, {schema}, pg_temp"),
-    );
-    sqlx::raw_sql(sqlx::AssertSqlSafe(baseline))
-        .execute(&mut *tx)
-        .await?;
-    for migration in MIGRATIONS {
-        sqlx::raw_sql(migration).execute(&mut *tx).await?;
-    }
-    sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(19,$1,$2)")
-        .bind(deployment.id().as_str())
-        .bind(Audience::random().as_str())
-        .execute(&mut *tx)
-        .await?;
+    make_state(&mut tx, &deployment).await?;
     tx.commit().await?;
     Ok((pool, deployment))
 }
