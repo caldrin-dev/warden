@@ -238,7 +238,6 @@ fn target(access: &OperationAccess, review: &Review) -> Html {
                 (place(&access.provider, reach))
                 @if let Some(job) = &review.job { " · job " bdi { (job) } }
             }
-            @if unknown > 0 { (does(action, None)) }
             @if let Some(said) = unchecked(reach) { span.detail { (said) } }
             @if names(access, review) + length > SEEN_WHOLE {
                 strong {
@@ -247,6 +246,7 @@ fn target(access: &OperationAccess, review: &Review) -> Html {
                     @if review.deployment() { "them." } @else { "it." }
                 }
             }
+            @if unknown > 0 { (does(action, None)) }
         }
     }
 }

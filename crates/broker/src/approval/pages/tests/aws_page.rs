@@ -353,7 +353,10 @@ fn a_long_name_is_whole_where_it_is_decided_and_short_in_a_list() {
     let length = operation.name().len() + kept.method.len() + 1 + kept.path.len();
     let query = "?a-setting-that-decides=1&another=2".len();
     let said = format!("This call has {} characters.", length + query);
-    assert!(approval.contains(&said), "{said}: {approval}");
+    let at = approval
+        .find(&said)
+        .unwrap_or_else(|| panic!("{said}: {approval}"));
+    assert!(at < approval.find(&whole).unwrap(), "{approval}");
     for page in rules(&unknown()) {
         let page = page.into_string();
         let line = page
