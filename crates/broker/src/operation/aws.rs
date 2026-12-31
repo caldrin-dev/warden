@@ -16,11 +16,13 @@ use crate::upstream::aws::only;
 
 mod danger;
 mod routes;
+mod sent;
 #[cfg(test)]
 pub(crate) mod tests;
 mod wire;
 mod words;
 pub use danger::{Group, Warning};
+pub(crate) use sent::{Body, Excerpt, Sent};
 pub use words::{Call, Limit};
 
 /// The header in which the launcher says the region that the tool signed for. Like
@@ -118,7 +120,8 @@ pub struct Classification {
     /// one for the whole role.
     pub authority: Digest,
     pub output: Digest,
-    /// What the credential allows, in words. Empty for the whole role, which a warning says.
+    /// What the credential allows, in words. Empty for the whole role and for a call that needs no
+    /// credential, which a warning says.
     pub effects: String,
     /// What the session gets back.
     pub disclosure: &'static str,
@@ -222,16 +225,13 @@ fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, St
         role: target.role.name().to_owned(),
         region: region.to_owned(),
     };
-    let call = Call {
-        service: service.prefix.to_owned(),
-        operation: found.operation,
-        limit: Limit::from(&narrowing),
-    };
-    let effects = call.allows(target.role.name()).unwrap_or_default();
+    let limit = Limit::from(&narrowing);
     let permission = Permission {
-        action: Action::Aws(call),
+        action: Action::Aws(Call::new(service.prefix, found.operation, limit, &danger)),
         resource: None,
     };
+    let at = permission.action.place(&provider);
+    let effects = permission.action.more(&at, None).unwrap_or_default();
     let (whole, actions) = match &narrowing {
         Narrowing::Actions(narrowed) => (None, narrowed.actions()),
         Narrowing::WholeRole(why) => (Some(*why), [].as_slice()),

@@ -7,6 +7,9 @@ use warden_broker_proto::aws;
 use warden_broker_proto::operation::{Request, Transport, is_host};
 use zeroize::Zeroizing;
 
+use crate::operation::aws::Sent;
+use crate::operation::permission::Action;
+
 pub(super) struct Bytes {
     pub(super) transport: Transport,
     pub(super) method: Method,
@@ -105,49 +108,82 @@ impl Bytes {
         }
     }
 
-    /// The first line of the call, as the owner reviews it.
-    pub(super) fn line(&self) -> String {
-        let line = format!("{} {}", self.method, self.path);
-        match self.transport {
-            Transport::Http => line,
-            Transport::WebSocket => format!("WebSocket {line}"),
-        }
+    pub(super) fn details(&self) -> Zeroizing<String> {
+        details(self.request(&mut Vec::new()))
+    }
+}
+
+/// What the owner reviews of the bytes of a call.
+pub(crate) struct Shown {
+    /// Its first line.
+    pub(crate) line: String,
+    /// Every other byte, escaped.
+    pub(crate) details: Zeroizing<String>,
+    /// What a page shows of these before its details, for a call to AWS.
+    pub(crate) sent: Option<Sent>,
+}
+
+impl Shown {
+    /// The bytes that it takes. `sent` is small.
+    pub(super) fn size(&self) -> usize {
+        self.line.len() + self.details.len()
     }
 
-    pub(super) fn details(&self) -> Zeroizing<String> {
-        let mut details = Zeroizing::new(String::new());
-        let manifest = crate::operation::cloudflare::manifest(self.request(&mut Vec::new()))
-            .ok()
-            .flatten();
-        if let Some(info) = &manifest {
-            use std::fmt::Write as _;
-            let _ = writeln!(
-                details,
-                "Large upload: {} bytes. Contents not displayed. SHA-256 {}",
-                info.size,
-                hex::encode(info.hash)
-            );
+    /// That of `request`, which does `action`.
+    pub(crate) fn of(request: Request<'_>, action: &Action) -> Self {
+        let line = format!("{} {}", request.method, request.path_and_query);
+        Self {
+            line: match request.transport {
+                Transport::Http => line,
+                Transport::WebSocket => format!("WebSocket {line}"),
+            },
+            details: details(request),
+            sent: match action {
+                Action::Aws(call) => Some(Sent::of(request, call)),
+                Action::Nomad(_) | Action::Tailscale(_) | Action::Cloudflare { .. } => None,
+            },
         }
-        for (name, value) in &self.headers {
-            details.push_str(name.as_str());
-            details.push_str(": ");
-            details.extend(value.as_bytes().escape_ascii().map(char::from));
-            details.push('\n');
-        }
-        if manifest.is_some() {
-            return details;
-        }
-        if self.body.len() > 1024 * 1024
-            && self.body.escape_ascii().take(8 * 1024 * 1024 + 1).count() > 8 * 1024 * 1024
-        {
-            // An escaped binary upload can expand fourfold, beyond the review budget.
-            // Preserve all bytes and distinguish the encoding from literal body text.
-            details.push_str("Body (base64): ");
-            STANDARD.encode_string(&*self.body, &mut details);
-        } else {
-            details.push_str("Body: ");
-            details.extend(self.body.escape_ascii().map(char::from));
-        }
-        details
     }
+}
+
+fn details(request: Request<'_>) -> Zeroizing<String> {
+    let mut details = Zeroizing::new(String::new());
+    let manifest = crate::operation::cloudflare::manifest(request)
+        .ok()
+        .flatten();
+    if let Some(info) = &manifest {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            details,
+            "Large upload: {} bytes. Contents not displayed. SHA-256 {}",
+            info.size,
+            hex::encode(info.hash)
+        );
+    }
+    for (name, value) in request.headers {
+        details.push_str(name.as_str());
+        details.push_str(": ");
+        details.extend(value.as_bytes().escape_ascii().map(char::from));
+        details.push('\n');
+    }
+    if manifest.is_some() {
+        return details;
+    }
+    if request.body.len() > 1024 * 1024
+        && request
+            .body
+            .escape_ascii()
+            .take(8 * 1024 * 1024 + 1)
+            .count()
+            > 8 * 1024 * 1024
+    {
+        // An escaped binary upload can expand fourfold, beyond the review budget.
+        // Preserve all bytes and distinguish the encoding from literal body text.
+        details.push_str("Body (base64): ");
+        STANDARD.encode_string(request.body, &mut details);
+    } else {
+        details.push_str("Body: ");
+        details.extend(request.body.escape_ascii().map(char::from));
+    }
+    details
 }

@@ -17,11 +17,12 @@ use super::{LinkHosts, NOW, agent, fingerprint, goal};
 use crate::api::launch::{Extent, Review, Texts};
 use crate::approver::display::{display, rule_in_words};
 use crate::notify::doorbell;
-use crate::operation::aws::tests::{Call, call, ec2, json as json_call, lambda, target_with};
+use crate::operation::aws::tests::{
+    Call, call, ec2, json as json_call, lambda, target_in, target_with,
+};
 use crate::operation::permission::{Action, summary};
 use crate::requests::automatic::{RuleTarget, page_fixture};
 use crate::requests::{ActiveOperations, Destination, OperationState, PendingView};
-use zeroize::Zeroizing;
 
 const WHY: &str = "Find out why the nightly build stopped";
 
@@ -53,11 +54,59 @@ fn unknown() -> Call {
     lambda("DELETE", &format!("{start}{path}{end}"))
 }
 
-fn create_stack() -> Call {
-    let host = "cloudformation.eu-west-1.amazonaws.com";
-    call("POST", host, "/", ("cloudformation", "eu-west-1"))
+/// A form with `body` to `host`, signed for `scope`.
+fn form(host: &str, scope: (&str, &str), body: &str) -> Call {
+    call("POST", host, "/", scope)
         .with("content-type", "application/x-www-form-urlencoded")
-        .body("Action=CreateStack&StackName=nightly&TemplateBody=%7B%22Resources%22%3A%7B%7D%7D")
+        .body(body)
+}
+
+fn create_stack() -> Call {
+    form(
+        "cloudformation.eu-west-1.amazonaws.com",
+        ("cloudformation", "eu-west-1"),
+        "Action=CreateStack&StackName=nightly&TemplateBody=%7B%22Resources%22%3A%7B%7D%7D",
+    )
+}
+
+/// AWS takes it without a signature.
+fn assume_role() -> Call {
+    form(
+        "sts.eu-west-1.amazonaws.com",
+        ("sts", "eu-west-1"),
+        "Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleSessionName=nightly&\
+         RoleArn=arn%3Aaws%3Aiam%3A%3A210987654321%3Arole%2Fother&WebIdentityToken=example",
+    )
+}
+
+/// Its service has one host for every region.
+fn create_user() -> Call {
+    form(
+        "iam.amazonaws.com",
+        ("iam", "us-east-1"),
+        "Action=CreateUser&Version=2010-05-08&UserName=nightly",
+    )
+}
+
+/// Its policy is longer than what a page shows of a body, by `filler` characters and some.
+fn put_policy(filler: usize) -> Call {
+    let policy = "%7B%22Effect%22%3A%22Allow%22%2C%22Action%22%3A%22s3%3AGetObject%22%2C\
+                  %22Resource%22%3A%22arn%3Aaws%3As3%3A%3A%3Anightly-build%2F";
+    let body = format!(
+        "Action=PutUserPolicy&Version=2010-05-08&UserName=nightly&PolicyName=read&\
+         PolicyDocument={policy}{}%22%7D",
+        "logs-".repeat(filler / 5)
+    );
+    form("iam.amazonaws.com", ("iam", "us-east-1"), &body)
+}
+
+/// Its body is no text, and a header decides whether it waits.
+fn invoke() -> Call {
+    lambda("POST", "/2015-03-31/functions/nightly/invocations")
+        .with("content-type", "application/json")
+        .with("content-encoding", "gzip")
+        .with("x-amz-invocation-type", "Event")
+        .bytes(b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff")
 }
 
 /// What the approval page of `call` shows, at the target `build`, which sends `CreateStack` with
@@ -72,15 +121,16 @@ fn asked(call: &Call) -> PendingView {
     scope.output = found.output.clone();
     let op = call.read(|request| Operation::bind(&scope, request, SEED_TIME));
     let op = op.unwrap();
-    let [path, line, details] = call.shown();
+    let shown = call.shown(&found.permission.action);
+    let (method, uri) = shown.line.split_once(' ').unwrap();
     let access = OperationAccess {
         provider: found.provider,
         target: "build".parse().unwrap(),
         repository: scope.repository.clone(),
         project: scope.project.clone(),
         transport: Transport::Http,
-        method: line.split(' ').next().unwrap().to_owned(),
-        path,
+        method: method.to_owned(),
+        path: uri.split('?').next().unwrap().to_owned(),
         action: found.permission.action.stored(),
         job: None,
         digest: op.digest(),
@@ -98,9 +148,10 @@ fn asked(call: &Call) -> PendingView {
     let who = (agent("build-agent"), goal(WHY), false);
     let digest = op.digest();
     let mut review = Review::fixture(op, found.permission, who, &texts, Extent::Call);
-    review.line = line;
+    review.line = shown.line;
     review.effects = found.effects;
-    review.details = Zeroizing::new(details);
+    review.details = shown.details;
+    review.sent = shown.sent;
     let mut view = view(&NOMAD, goal(WHY), false, None);
     view.fingerprint = fingerprint(1);
     view.request.access = Access::Operation(Box::new(access));
@@ -163,6 +214,10 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ("approve-aws-secret-and-code", page(&build)),
         ("approve-aws-unknown", page(&unknown)),
         ("approve-aws-whole-role", page(&stack)),
+        ("approve-aws-unsigned", page(&assume_role())),
+        ("approve-aws-global", page(&create_user())),
+        ("approve-aws-cut-body", page(&put_policy(2000))),
+        ("approve-aws-binary-body", page(&invoke())),
         ("pending-aws", pending_page(&waits, &hosts, NOW)),
         ("grants-aws", access(&approved, 4, NOW)),
         ("history-aws", history(&over, &hosts)),
@@ -177,7 +232,11 @@ pub(super) fn rule_pages() -> Vec<(&'static str, Html)> {
     let [build, ..] = rules(&start_build());
     let [unknown, _, unknown_saved] = rules(&unknown());
     let [whole, ..] = rules(&create_stack());
+    let [unsigned, ..] = rules(&assume_role());
+    let [global, ..] = rules(&create_user());
     vec![
+        ("operation-rule-aws-unsigned", unsigned),
+        ("operation-rule-aws-global", global),
         ("operation-rule-aws-change", change),
         ("operation-rule-aws-change-saved", change_saved),
         ("operation-rule-aws-read", read),
@@ -216,13 +275,15 @@ fn a_page_says_what_the_call_is_where_it_goes_and_what_it_sends() {
         "Call ec2:StopInstances",
         PLACE,
         "POST /",
-        "Action=StopInstances&amp;Version=2016-11-15&amp;InstanceId.1=i-0123456789abcdef0",
+        "Body (from the agent)",
+        "Action = StopInstances\nVersion = 2016-11-15\nInstanceId.1 = i-0123456789abcdef0",
         WHY,
         "The credential for this call allows only: ec2:StopInstances.",
         "The agent gets back",
         "may include private data or a new credential",
         "One call",
         "x-www-form-urlencoded",
+        "Body: Action=StopInstances&amp;Version=2016-11-15&amp;InstanceId.1=i-0123456789abcdef0",
     ] {
         let (_, after) = rest
             .split_once(said)
@@ -231,6 +292,8 @@ fn a_page_says_what_the_call_is_where_it_goes_and_what_it_sends() {
     }
     assert!(html.contains(r#"class="badge modify""#), "{html}");
     assert!(!html.contains("danger-note"), "{html}");
+    // All of it is in view.
+    assert!(!html.contains("Scroll to read"), "{html}");
     // The decision never covers a part of it.
     assert!(html.contains("unpinned"), "{html}");
 }
@@ -251,37 +314,129 @@ fn a_read_is_never_said_to_be_harmless() {
     }
 }
 
-/// Every page has every warning of a call in several groups, and its place.
+const EVERYWHERE: &str = "AWS account 123456789012 · role warden-build · every region";
+
+/// Every page has every warning of a call, the worst first, the red ones in red, and its place.
 #[test]
 fn every_page_says_the_same_of_a_call_to_aws() {
-    for call in [
-        read(),
-        stop(),
-        terminate(),
-        start_build(),
-        unknown(),
-        create_stack(),
-    ] {
+    let access = "It can give access that lives outside warden and that warden cannot end.";
+    let changes = "It changes something in the account.";
+    let unsigned = "AWS takes this call without a credential. Neither the role warden-build nor \
+                    warden limits it: what it does depends only on what it sends.";
+    // The red warnings, and the one that is not red if there is one.
+    let cases: [(Call, &str, &[&str], Option<&str>); 6] = [
+        (stop(), PLACE, &[], Some(changes)),
+        (
+            terminate(),
+            PLACE,
+            &["It deletes something in the account."],
+            None,
+        ),
+        (
+            start_build(),
+            PLACE,
+            &[
+                access,
+                "Its answer includes environment variables, which can hold secrets.",
+                "It runs a build, whose commands the call can set.",
+            ],
+            Some(changes),
+        ),
+        (
+            unknown(),
+            PLACE,
+            &[
+                "AWS limits this call only by the role warden-build: warden does not know this \
+                 operation.",
+                "It deletes something in the account.",
+            ],
+            None,
+        ),
+        (
+            assume_role(),
+            PLACE,
+            &[
+                unsigned,
+                access,
+                "It returns credentials for a role or an account.",
+            ],
+            Some("It can change something in the account."),
+        ),
+        (create_user(), EVERYWHERE, &[access], Some(changes)),
+    ];
+    for (call, place, red, change) in cases {
         let kept = stored(&call);
-        let action = Action::of(&kept);
-        let warnings = action.warnings(&action.place(&kept.provider));
-        let approval = ("approve", page(&call).into_string());
-        for (name, page) in lists(&kept).into_iter().chain([approval]) {
-            let shown = text(&page);
-            assert!(shown.contains(PLACE), "{name}: {page}");
-            for warning in &warnings {
-                assert!(shown.contains(&*warning.text), "{name}: {page}");
+        let approval = [("approve", page(&call))];
+        let rule = rules(&call).map(|page| ("rule", page));
+        let pages = approval.into_iter().chain(rule);
+        let pages = pages.map(|(name, page)| (name, page.into_string()));
+        for (name, page) in pages.chain(lists(&kept)) {
+            assert!(text(&page).contains(place), "{name}: {page}");
+            let mut rest = page.as_str();
+            for said in red.iter().copied().chain(change) {
+                let (before, after) = rest
+                    .split_once(said)
+                    .unwrap_or_else(|| panic!("{name}: {said} is missing or late: {page}"));
+                rest = after;
+                // Nothing is red in History, where nothing is decided.
+                if name == "history" {
+                    continue;
+                }
+                let is_change = change == Some(said);
+                let opened = before.rfind(r#"class="danger-note""#);
+                let badge = before.rfind(r#"class="badge modify""#);
+                assert_eq!(badge > opened, is_change, "{name}: {said}: {page}");
             }
         }
-        for page in rules(&call) {
-            let page = text(&page.into_string());
-            let place =
-                "On build · AWS account 123456789012 · role warden-build · region eu-west-1";
-            assert!(page.contains(place), "{page}");
-            for warning in &warnings {
-                assert!(page.contains(&*warning.text), "{page}");
-            }
-        }
+    }
+}
+
+/// Where the role limits nothing, no page says that the call is on what the role can reach.
+#[test]
+fn a_rule_for_a_call_that_needs_no_signature_names_no_limit() {
+    let first = "build-agent can make any sts:AssumeRoleWithWebIdentity call in eu-west-1, which \
+                 AWS takes without a credential, so that neither the role warden-build nor warden \
+                 limits it";
+    let again = "Warden asks you again if what it knows of this operation changes, or if the kinds \
+                 of warning for it change.";
+    for page in rules(&assume_role()) {
+        let page = text(&page.into_string());
+        assert!(page.contains(first) && page.contains(again), "{page}");
+        assert!(!page.contains("can reach"), "{page}");
+        assert!(!page.contains("only by the role"), "{page}");
+    }
+    let said = told(&assume_role());
+    assert_eq!(said, format!("{first}, on build, with no end date"));
+}
+
+/// The region of a global service is only the one that its calls are signed for.
+#[test]
+fn nothing_names_a_region_as_the_limit_of_a_global_service() {
+    let first = "build-agent can make any iam:CreateUser call, in the whole account, on anything \
+                 the role warden-build can reach";
+    for page in rules(&create_user()) {
+        let page = text(&page.into_string());
+        assert!(page.contains(first), "{page}");
+        assert!(page.contains(&format!("On build · {EVERYWHERE}")), "{page}");
+        assert!(!page.contains("us-east-1"), "{page}");
+    }
+    assert!(told(&create_user()).starts_with(first));
+    assert!(summary(&stored(&create_user())).contains("in every region: POST /"));
+    let shown = display(&asked(&create_user())).unwrap().text;
+    assert!(shown.contains(EVERYWHERE), "{shown}");
+    // It has a host without a region too, and regions.
+    let s3 = call(
+        "GET",
+        "s3.amazonaws.com",
+        "/bucket?location",
+        ("s3", "us-east-1"),
+    );
+    let found = s3.at_target(&target_in("us-east-1", "")).ok().unwrap();
+    let mut kept = stored(&read());
+    kept.action = found.permission.action.stored();
+    kept.provider = found.provider;
+    for (name, page) in lists(&kept) {
+        assert!(text(&page).contains("region us-east-1"), "{name}: {page}");
     }
 }
 
@@ -310,9 +465,9 @@ fn a_whole_role_call_says_so_first_and_in_red() {
 
 #[test]
 fn a_rule_page_says_what_the_rule_covers() {
-    let forms = "The rule covers every such call, whatever else it says, in any version of the \
-                 API. Warden asks you again if the credential for it would allow other actions than \
-                 these.";
+    let forms = "The rule covers every such call, whatever else it says, in any version or \
+                 generation of the API. Warden asks you again if the credential for it would allow \
+                 other actions than these, or if the kinds of warning for it change.";
     for page in rules(&stop()) {
         let page = text(&page.into_string());
         for said in [
@@ -324,17 +479,42 @@ fn a_rule_page_says_what_the_rule_covers() {
             assert!(page.contains(said), "{said}: {page}");
         }
     }
-    let [build, ..] = rules(&start_build());
-    let build = text(&build.into_string());
-    assert!(
-        build.contains("whatever else it says. Warden asks"),
-        "{build}"
-    );
     let [stack, ..] = rules(&create_stack());
     let stack = text(&stack.into_string());
     let whole = "Warden asks you again if warden no longer sends it with the whole role for this \
-                 reason.";
+                 reason, or if the kinds of warning for it change.";
     assert!(stack.contains(whole), "{stack}");
+}
+
+/// Two generations of an API can share a host and a name, and a rule tells them apart only where it
+/// has the exact path.
+#[test]
+fn a_rule_page_says_that_it_covers_every_generation_of_an_operation() {
+    let gateway = |uri: &str| {
+        let host = "apigateway.eu-west-1.amazonaws.com";
+        call("DELETE", host, uri, ("apigateway", "eu-west-1"))
+    };
+    let es = |uri: &str| {
+        let host = "es.eu-west-1.amazonaws.com";
+        call("POST", host, uri, ("es", "eu-west-1"))
+    };
+    let analytics = "KinesisAnalytics_20180523.DeleteApplication";
+    for (call, is_said) in [
+        // One line of the catalog with two routes, two lines, and one with two targets.
+        (gateway("/restapis/abc/stages/prod"), true),
+        (gateway("/v2/apis/abc/stages/prod"), true),
+        (es("/2021-01-01/packages/associate/a/b"), true),
+        (json_call("kinesisanalytics", analytics), true),
+        (start_build(), false),
+        (gateway("/v2/unlisted"), false),
+    ] {
+        let [page, ..] = rules(&call);
+        let page = text(&page.into_string());
+        let said = "whatever else it says, in any version or generation of the API. Warden";
+        assert_eq!(page.contains(said), is_said, "{page}");
+        let plain = "whatever else it says. Warden";
+        assert_eq!(page.contains(plain), !is_said, "{page}");
+    }
 }
 
 /// The agent chooses the name of a call that warden does not know.
@@ -344,13 +524,16 @@ fn a_long_name_is_whole_where_it_is_decided_and_short_in_a_list() {
     let Action::Aws(operation) = Action::of(&kept) else {
         panic!("a call to AWS")
     };
-    let name = operation.name().replace('&', "&amp;");
-    let whole = format!("<bdi>{name}</bdi>");
+    let sent = operation.name().replace('&', "&amp;");
+    let name = &sent;
+    // Not in warden's letters.
+    let whole = format!("<code><bdi>{name}</bdi></code>");
     let approval = page(&unknown()).into_string();
     // It pushes neither the warning nor the place off the screen.
-    let role = "role <bdi>warden-build</bdi>";
+    let role = "· role warden-build ·";
     assert!(approval.find(role).unwrap() < approval.find(&whole).unwrap());
-    let length = operation.name().len() + kept.method.len() + 1 + kept.path.len();
+    // The name is a part of the line, so it is not counted twice.
+    let length = kept.method.len() + 1 + kept.path.len();
     let query = "?a-setting-that-decides=1&another=2".len();
     let said = format!("This call has {} characters.", length + query);
     let at = approval
@@ -365,9 +548,15 @@ fn a_long_name_is_whole_where_it_is_decided_and_short_in_a_list() {
         assert!(page.find("danger-note").unwrap() < line, "{page}");
         assert!(page.find(role).unwrap() < line, "{page}");
     }
+    let start = operation.shortened_name().expect("a long name");
     for (name, page) in lists(&kept) {
-        assert!(page.contains("The details have all of it."), "{name}");
-        assert!(page.contains("Whole operation"), "{name}: {page}");
+        let short = format!("Call <code><bdi>{start}</bdi>…</code>");
+        assert!(page.contains(&short), "{name}: {page}");
+        let note = "This name and this path are shortened. The details have all of them.";
+        assert!(page.contains(note), "{name}: {page}");
+        let (before, after) = page.split_once("Whole operation").expect("the whole name");
+        assert!(!before.contains(&sent), "{name}: {page}");
+        assert!(after.contains(&sent), "{name}: {page}");
     }
     let line = summary(&kept);
     assert!(line.len() < 450, "{line}");
@@ -376,26 +565,90 @@ fn a_long_name_is_whole_where_it_is_decided_and_short_in_a_list() {
 #[test]
 fn what_a_call_sends_is_escaped() {
     let hostile = r#"{"projectName":"<script>alert(1)</script>"}"#;
-    let page = page(&start_build().body(hostile)).into_string();
-    assert!(!page.contains("<script>alert"), "{page}");
+    let html = page(&start_build().body(hostile)).into_string();
+    assert!(!html.contains("<script>alert"), "{html}");
     // In the page and in its details.
-    assert_eq!(page.matches("&lt;script&gt;alert(1)").count(), 2, "{page}");
+    assert_eq!(html.matches("&lt;script&gt;alert(1)").count(), 2, "{html}");
+    let hidden = "Action=StopInstances&InstanceId.1=a%E2%80%AE%0Ab";
+    let html = page(&stop().body(hidden)).into_string();
+    assert!(!html.contains('\u{202e}'), "{html}");
+    assert!(html.contains(r"InstanceId.1 = a\u{202e}\u{a}b"), "{html}");
+}
+
+/// The bar of a reason marks what the session wrote. A rule is decided on the same.
+#[test]
+fn the_body_is_readable_and_marked_as_the_words_of_the_agent() {
+    let marked = |heading: &str, value: &str| {
+        format!(
+            r#"<div class="field reason"><span>{heading} (from the agent)</span><code class="request-bytes"><bdo class="said" dir="ltr">{value}</bdo></code></div>"#
+        )
+    };
+    let json = r#"{"projectName":"nightly","buildspecOverride":"version: 0.2"}"#;
+    let template = "Action = CreateStack\nStackName = nightly\nTemplateBody = {\"Resources\":{}}";
+    let quoted = |text: &str| text.replace('"', "&quot;");
+    for (call, part) in [
+        (start_build(), marked("Body", &quoted(json))),
+        (create_stack(), marked("Body", &quoted(template))),
+        (
+            invoke(),
+            marked(
+                "Headers",
+                "content-encoding: gzip\nx-amz-invocation-type: Event",
+            ),
+        ),
+        (
+            invoke(),
+            "<span>A body of 10 bytes that warden does not show as text.</span>".to_owned(),
+        ),
+    ] {
+        let [review, ..] = rules(&call);
+        for page in [page(&call), review] {
+            let page = page.into_string();
+            assert_eq!(page.matches(&part).count(), 1, "{part}: {page}");
+            assert!(!page.contains("bytes are shown here"), "{page}");
+        }
+    }
 }
 
 #[test]
-fn a_long_body_is_shortened_and_the_details_have_all_of_it() {
-    let sent = |filler: usize| {
-        page(&stop().body(&format!(
-            "Action=StopInstances&InstanceId.1={}",
-            "x".repeat(filler)
-        )))
-        .into_string()
+fn a_cut_body_says_how_much_is_shown_where_it_ends() {
+    let call = put_policy(2000);
+    let html = page(&call).into_string();
+    let (before, after) = html
+        .split_once("<strong>Only the first 1000 of ")
+        .expect("where it is cut");
+    let total = call.shown(&asked(&call).operation.unwrap().permission.action);
+    let (_, body) = total.details.rsplit_once("Body: ").unwrap();
+    let said = format!(
+        "{} bytes are shown here. Technical details has all of it.</strong>",
+        body.len()
+    );
+    assert!(after.starts_with(&said), "{html}");
+    assert!(
+        before.ends_with("</div><div class=\"field tight\">"),
+        "{html}"
+    );
+    assert!(html.contains("characters of this call and not all of it. Scroll to read them."));
+    // It is never said to be all.
+    assert!(!html.contains("Scroll to read all"), "{html}");
+    assert_eq!(html.matches(&"logs-".repeat(400)).count(), 1, "{html}");
+}
+
+/// The line about the length is for a call that a phone does not show whole.
+#[test]
+fn only_a_long_call_says_how_long_it_is() {
+    let build = |filler: usize| {
+        let body = format!(r#"{{"projectName":"{}"}}"#, "x".repeat(filler));
+        page(&start_build().body(&body)).into_string()
     };
-    let shortened = "This body is shortened. Technical details have all of it.";
-    assert!(!sent(100).contains(shortened));
-    let page = sent(2000);
-    assert!(page.contains(shortened), "{page}");
-    assert_eq!(page.matches(&"x".repeat(2000)).count(), 1, "{page}");
+    assert!(!build(142).contains("Scroll to read"));
+    let long = build(143);
+    let said = "This call has 167 characters. Scroll to read all of it.";
+    assert!(long.contains(said), "{long}");
+    // It is long by its path, and its body is not there to read.
+    let binary = page(&invoke()).into_string();
+    let said = "This page shows 97 characters of this call and not all of it.";
+    assert!(binary.contains(said), "{binary}");
 }
 
 #[test]
@@ -407,8 +660,29 @@ fn the_notification_names_the_operation_and_its_place() {
     assert_eq!(
         rung.title,
         "warden: build-agent wants AWS call on build to call ec2:StopInstances as role \
-         warden-build of account 123456789012 in eu-west-1: POST /"
+         warden-build of account 123456789012 in region eu-west-1: POST /"
     );
+    // A phone cuts the end off, so the agent's name for a call comes after the place.
+    for (call, said) in [
+        (
+            lambda("PUT", "/2015-03-31/unlisted?acl"),
+            "AWS call on build to send, with the whole role warden-build of account 123456789012 \
+             in region eu-west-1, a call that warden does not know: lambda PUT \
+             /2015-03-31/unlisted?acl: PUT /2015-03-31/unlisted",
+        ),
+        (
+            create_stack(),
+            "AWS call on build to call cloudformation:CreateStack with the whole role warden-build \
+             of account 123456789012 in region eu-west-1: POST /",
+        ),
+        (
+            assume_role(),
+            "AWS call on build to call sts:AssumeRoleWithWebIdentity, which AWS takes without a \
+             credential, as role warden-build of account 123456789012 in region eu-west-1: POST /",
+        ),
+    ] {
+        assert_eq!(summary(&stored(&call)), said);
+    }
 }
 
 /// What the new rule is told as, on a phone.
@@ -464,6 +738,11 @@ fn an_approver_device_shows_every_warning_and_quotes_an_unknown_name() {
     ] {
         assert!(unknown.contains(line), "{line}: {unknown}");
     }
+    // The worst comes first, also for a call that AWS takes without a signature.
+    let unsigned = display(&asked(&assume_role())).unwrap().text;
+    let (_, first) = unsigned.split_once("warning: ").unwrap();
+    assert!(first.starts_with("AWS takes this call without a credential. Neither the role"));
+    assert!(!unsigned.contains("allows only"), "{unsigned}");
 }
 
 /// Such a call is not taken for one that only reads or that has a narrow credential.
@@ -473,7 +752,12 @@ fn a_stored_call_to_aws_that_cannot_be_read_has_the_strongest_warning() {
         json!(null),
         json!({"aws": {"service": "ec2", "operation": "DescribeInstances"}}),
         json!({"aws": {"service": "ec2", "operation": "DescribeInstances",
-            "limit": {"actions": ["ec2:DescribeInstances"]}, "more": 1}}),
+            "limit": {"actions": ["ec2:DescribeInstances"]}, "groups": ["read"], "more": 1}}),
+        // Written before the kinds of warning were a part of it.
+        json!({"aws": {"service": "ec2", "operation": "DescribeInstances",
+            "limit": {"actions": ["ec2:DescribeInstances"]}}}),
+        // That of another provider, which only reads.
+        json!({"nomad": "list_jobs"}),
     ] {
         let mut kept = stored(&read());
         assert!(matches!(kept.provider, Provider::Aws { .. }));
@@ -482,6 +766,31 @@ fn a_stored_call_to_aws_that_cannot_be_read_has_the_strongest_warning() {
             let said = "AWS limits this call only by the role warden-build";
             assert!(page.contains(said), "{name}: {page}");
             assert!(!page.contains("allows only"), "{name}: {page}");
+            assert!(!page.contains("Read-only"), "{name}: {page}");
         }
     }
+}
+
+/// A part that is missing is said to be, where an empty one could be overlooked.
+#[test]
+fn a_damaged_rule_for_aws_names_what_warden_does_not_know() {
+    let asked = asked(&stop());
+    let mut scope = asked.operation.as_ref().unwrap().rule_scope().unwrap();
+    scope.place.role = None;
+    scope.place.region = None;
+    for page in pages_of_rule(&asked, scope.clone()) {
+        let page = text(&page.into_string());
+        for said in [
+            "AWS account 123456789012 · unknown role · unknown region",
+            "make any ec2:StopInstances call in an unknown region, on anything the unknown role \
+             can reach",
+        ] {
+            assert!(page.contains(said), "{page}");
+        }
+    }
+    let (mut rule, _) = page_fixture();
+    rule.scope.target = RuleTarget::Operation(Box::new(scope));
+    let told = rule_in_words(&rule.scope);
+    let said = "in an unknown region, on anything the unknown role can reach";
+    assert!(told.contains(said), "{told}");
 }

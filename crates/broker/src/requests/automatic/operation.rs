@@ -409,6 +409,44 @@ mod tests {
         scope.slot().unwrap()
     }
 
+    /// A stored rule of any other provider is still found under these after an upgrade.
+    #[test]
+    fn the_slot_of_a_stored_rule_does_not_change() {
+        for (place, permission, expected) in [
+            (
+                json!({"namespace": "default", "region": "global"}),
+                json!({"action": {"nomad": "deploy_job"}, "resource": "web"}),
+                "c469b562aed8446955a6899d4059d0962a67065e44b4edabcc0224bd1c6e2c4e",
+            ),
+            (
+                json!({}),
+                json!({"action": {"nomad": "list_jobs"}}),
+                "b6e6ed920454c6ba7ad4e878ccbff697c5d600f996a36e8b4a60f3b17abdef5d",
+            ),
+            (
+                json!({"tailnet": "example.ts.net"}),
+                json!({"action": {"tailscale": "list_devices"}}),
+                "df5c03fa13891087ed91ccdfdb8f0206358d728731a599ceb10cf76fdbcfd124",
+            ),
+            (
+                json!({}),
+                json!({"action": {"cloudflare": {
+                    "method": "GET", "path": "/zones", "account": "a", "group": "g",
+                }}}),
+                "bb5e61564bae56d0d547bbe01fe5e1330371526026c7bacc7b2651e37ec58ff6",
+            ),
+        ] {
+            let scope = json!({
+                "target": "cluster", "project": "1".repeat(32),
+                "repository": "example/service", "place": place, "permission": permission,
+                "logs": false, "destination": "0".repeat(64),
+                "origin": "https://cluster.example:4646", "policy_revision": 1,
+            });
+            let scope: OperationScope = serde_json::from_value(scope).unwrap();
+            assert_eq!(scope.slot().unwrap(), format!("operation:{expected}"));
+        }
+    }
+
     #[test]
     fn a_rule_is_found_by_everything_that_a_call_has_to_match() {
         let permission =
@@ -509,6 +547,32 @@ mod tests {
                 assert_eq!(rule.slot().unwrap() == wanted.slot().unwrap(), is_same);
                 assert_eq!(rule.covers(wanted.clone()), is_same);
             }
+        }
+    }
+
+    /// So the owner is asked again when warden learns that a call does more, or less, than the page
+    /// of the rule said. Another reason in the same group changes nothing.
+    #[test]
+    fn a_rule_for_aws_covers_no_call_with_other_kinds_of_warning() {
+        let saved = of_aws(&ec2("Action=CreateKeyPair"), &target_with(""));
+        let with = |groups: Value| {
+            let mut scope = serde_json::to_value(&saved).unwrap();
+            scope["permission"]["action"]["aws"]["groups"] = groups;
+            serde_json::from_value::<OperationScope>(scope).unwrap()
+        };
+        let change = json!({"change": {"deletes": false}});
+        assert_eq!(with(json!(["secret", change])), saved);
+        for groups in [
+            json!(["permissions", "secret", change]),
+            json!([change]),
+            json!(["secret"]),
+            json!(["secret", {"change": {"deletes": true}}]),
+            json!(["unsigned", "secret", change]),
+        ] {
+            let other = with(groups.clone());
+            assert_ne!(other.slot().unwrap(), saved.slot().unwrap(), "{groups}");
+            assert!(!saved.covers(other.clone()), "{groups}");
+            assert!(!other.covers(saved.clone()), "{groups}");
         }
     }
 

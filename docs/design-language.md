@@ -181,7 +181,11 @@ WCAG AA contrast in both modes.
   A call to AWS can have several warnings, the worst first. The red ones are lines of one note, a change that is
   not red has the orange badge, and a read has a plain line and never the Read-only badge. The target
   starts with the operation, or ends with it when warden does not know it, as the agent then wrote the name. Most of these calls are
-  a `POST /`, so the body is on the page under the call, up to 1,000 characters of it, and the decision always
+  a `POST /`, so the body is on the page under the call, and above it any header that tools do not send with every
+  call. Both have the bar of a reason and a heading that ends "(from the agent)". A form is one `name = value` line
+  per field, and any other text is as it was sent. A page shows 1,000 bytes of each, and where it cuts one it says in
+  bold how many of how many. The line "This call has N characters" is only for a call that a phone does not show
+  whole. A name that warden does not know is code, as the agent wrote it, also in a rule. The decision always
   follows everything else (`.unpinned`). Lists shorten a long name as they do a path.
 - **A launcher's call**: a call that a trusted app asks for, with the layout of a launcher operation. Every value
   that the launcher wrote has the bar of a reason (`.reason`) and a heading that ends "(from the launcher)", so that

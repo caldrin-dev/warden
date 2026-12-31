@@ -54,14 +54,14 @@ fn more(lines: &mut Lines, (action, place): (&Action, &Place), resource: Option<
 
 /// The namespace and the region that a call names, unless it is not held to them at all, or its
 /// tailnet.
-fn place(provider: &Provider, reach: Reach) -> String {
+fn place(provider: &Provider, action: &Action) -> String {
+    if let Action::Aws(call) = action {
+        return call.placed(&action.place(provider));
+    }
+    let reach = action.reach();
     let (namespace, region) = match provider {
         Provider::Nomad { namespace, region } => (namespace.as_str(), region),
-        Provider::Aws {
-            account,
-            role,
-            region,
-        } => return format!("AWS account {account} · role {role} · region {region}"),
+        Provider::Aws { account, .. } => return format!("AWS account {account}"),
         Provider::Tailscale { tailnet } => return format!("tailnet {tailnet}"),
         Provider::Cloudflare { account } => return format!("Cloudflare account {account}"),
     };
@@ -81,7 +81,7 @@ pub(super) fn call(lines: &mut Lines, call: &OperationAccess, review: &Review) {
     let action = &review.permission.action;
     let reach = action.reach();
     let log = review.deployment_log();
-    let shown = place(&call.provider, reach);
+    let shown = place(&call.provider, action);
     let access = format!("{} · {shown} · repo {}", call.kind(), call.repository);
     lines.say("access", access);
     let job = review.job.as_deref();
@@ -175,12 +175,14 @@ pub(crate) fn rule_in_words(scope: &RuleScope) -> String {
             let named = permission.resource.clone().or(call);
             let named = named.or_else(|| unknown_operation(&permission.action));
             let can = allows(agent, operation, NAMED_AT_THE_END);
-            let place = &operation.place;
-            let account = place
-                .account
-                .as_ref()
-                .map(|id| format!(" in AWS account {id}"));
-            let account = account.unwrap_or_default();
+            let account = match &permission.action {
+                // The account does not limit it either.
+                Action::Aws(call) if call.is_unsigned() => ",".to_owned(),
+                Action::Aws(_) => format!(" in {}", operation.place.account()),
+                Action::Nomad(_) | Action::Tailscale(_) | Action::Cloudflare { .. } => {
+                    String::new()
+                }
+            };
             (format!("{can}{account} on {}", operation.target), named)
         }
         RuleTarget::Call(call) => (rule_lets(agent, call), None),
@@ -239,11 +241,8 @@ fn allows(agent: &AgentName, scope: &OperationScope, named: &str) -> String {
         } else {
             named.to_owned()
         };
-        let [region, role] = [&scope.place.region, &scope.place.role]
-            .map(|part| part.as_deref().unwrap_or_default());
-        return format!(
-            "{agent} can {before} {name} {after} in {region}, on anything the role {role} can reach"
-        );
+        let reaches = call.rule_reaches(&scope.place);
+        return format!("{agent} can {before} {name} {after}{reaches}");
     }
     let namespace = match scope.place.namespace.as_deref() {
         Some("*") => "every namespace".to_owned(),
@@ -331,11 +330,14 @@ pub(super) fn ahead(
     let scope = &terms.scope;
     let action = &scope.permission.action;
     let mut access = wanted.kind();
+    let mut region = scope.place.region.as_deref();
+    if let Action::Aws(call) = action {
+        access = format!("{access} · {}", call.placed(&scope.place));
+        region = None;
+    }
     for (what, name) in [
-        ("AWS account", scope.place.account.as_deref()),
-        ("role", scope.place.role.as_deref()),
         ("namespace", unknown_namespace(scope)),
-        ("region", scope.place.region.as_deref()),
+        ("region", region),
         ("tailnet", scope.place.tailnet.as_deref()),
         ("repo", Some(scope.repository.as_str())),
     ] {

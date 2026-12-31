@@ -22,6 +22,7 @@ fn permission(service: &str, iam: &str, operation: &str) -> Permission {
             service: service.to_owned(),
             operation: operation.to_owned(),
             limit: Limit::Actions(vec![format!("{iam}:{operation}")]),
+            groups: vec![Group::Read],
         }),
         resource: None,
     }

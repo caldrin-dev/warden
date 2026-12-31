@@ -200,7 +200,8 @@ the owner.
   job and a body that names another object than the path. The page warns in red that the call
   is unknown to warden.
 - **A call to AWS** is matched by the account, the role, the region, the service and the operation, and by what limits
-  its credential: the exact list of allowed actions, or the reason that it has the whole role. [What you are told of
+  its credential: the exact list of allowed actions, or the reason that it has the whole role. It is also matched by
+  the kinds of warning that it had when you saved the rule. [What you are told of
   a call](aws.md#what-you-are-told-of-a-call) has the rest. `warden launch` cannot call AWS yet.
 - **When the target's address, credentials or TLS settings, or the launcher policy, change,** the
   rule stops and shows **Needs review**, and the call asks the owner. It then counts as a request.

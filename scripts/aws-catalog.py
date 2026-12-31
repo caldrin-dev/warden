@@ -52,7 +52,9 @@ The markers of an operation are in order, with a space between them. "form" is o
 with routes if one of its services has the query protocol, so that a form can name the
 operation too. "sensitive" is on a line if botocore marks anything in the answer of one of
 its services as sensitive, however deep. That is what AWS says of its own fields: an answer
-without the marker can still hold a secret.
+without the marker can still hold a secret. "unsigned" is on a line if botocore says that
+the operation needs no signature, so that AWS takes it from anyone. The script fails when
+only some of the services with the operation say so.
 
 A service that botocore signs with signature version 2 is left out: warden cannot sign
 for it.
@@ -72,7 +74,7 @@ BOTOCORE = "1.45.8"
 BOTOCORE_DIGEST = "af24fc2f48b7219ebf327d277c0f1be9bced28151f8a3635e98a5c3c8f4f48b6"
 REFERENCE_DATE = "2026-12-30"
 REFERENCE_DIGEST = "258e975e57851ed31b374df32d6c26c0db86e407acbcd5a72d27cf72c55da03b"
-OUTPUT_DIGEST = "5f56a0499fe8c42cce1d3f6bfdfe68c2145f1e8720aaf039acba6771f7c2907c"
+OUTPUT_DIGEST = "d3f745bc46ea6229fb65a6c60e54e9850c3b81d39a559855d550098bc99fd7d3"
 OUTPUT = Path(__file__).resolve().parents[1] / "crates/proto/src/aws/catalog.tsv"
 
 ROOT = f"botocore-{BOTOCORE}"
@@ -178,6 +180,11 @@ def signature(metadata):
     return "sigv4" if is_signed and metadata.get("signatureVersion") != "bearer" else "bearer"
 
 
+def is_unsigned(details):
+    """Whether AWS takes an operation without a signature. botocore says it in either way."""
+    return details.get("authtype") == "none" or details.get("auth") == ["smithy.api#noAuth"]
+
+
 def has_sensitive_output(model, details):
     """Whether botocore marks any shape or member of an operation's answer as sensitive."""
     shapes, seen = model["shapes"], set()
@@ -226,7 +233,9 @@ def operation_lines(prefix, operation, sources):
     """The lines of one operation: one for each set of actions that its services need."""
     sets = collections.defaultdict(lambda: (set(), set(), set()))
     taken = {}
-    for service, spoken, routes, targets, needed, is_sensitive in sources:
+    if len({"unsigned" in said for *_, said in sources}) > 1:
+        raise ValueError(f"only some services of {prefix} need a signature for {operation}")
+    for service, spoken, routes, targets, needed, said in sources:
         for key in wire_keys(spoken, routes, targets):
             other, theirs = taken.setdefault(key, (service, needed))
             if theirs != needed:
@@ -237,7 +246,7 @@ def operation_lines(prefix, operation, sources):
         sets[needed][0].update(routes)
         sets[needed][1].update(targets)
         sets[needed][2].update({"form"} if spoken & {"query", "ec2"} else ())
-        sets[needed][2].update({"sensitive"} if is_sensitive else ())
+        sets[needed][2].update(said)
     lines = []
     for needed, (routes, targets, markers) in sets.items():
         for action, _ in needed:
@@ -286,9 +295,10 @@ def service_lines(prefix, models, endpoints, reference):
             target = {metadata["targetPrefix"]} if "json" in spoken else set()
             service, needed = reference.get((name, operation), (None, set()))
             iam.add(service)
-            is_sensitive = has_sensitive_output(model, details)
+            marks = {"sensitive": has_sensitive_output(model, details)}
+            marks["unsigned"] = is_unsigned(details)
             sources[operation].append(
-                (name, spoken, routes, target, frozenset(needed), is_sensitive)
+                (name, spoken, routes, target, frozenset(needed), {m for m in marks if marks[m]})
             )
     signing = only("signing name", prefix, signing)
     iam -= {None}
@@ -331,7 +341,8 @@ def generate(botocore, reference):
         for line in service_lines(prefix, group, endpoints, reference)
     ]
     # A line of an operation starts with an empty field, then its name.
-    operations, prefix, bare, sensitive = collections.Counter(), None, 0, set()
+    operations, prefix, bare = collections.Counter(), None, 0
+    marked = collections.defaultdict(set)
     for line in lines:
         fields = line.split("\t")
         if fields[0]:
@@ -339,15 +350,17 @@ def generate(botocore, reference):
         else:
             operations[prefix, fields[1]] += 1
             bare += fields[3] == "-"
-            if "sensitive" in " ".join(fields[5:]).split():
-                sensitive.add((prefix, fields[1]))
+            for marker in " ".join(fields[5:]).split():
+                marked[marker].add((prefix, fields[1]))
     split = sum(count > 1 for count in operations.values())
     lacking = sorted({name for name, _ in reference} - models.keys())
     print(
         f"{len(prefixes)} endpoint prefixes of {len(models) - len(unsigned)} botocore services, "
         f"{len(operations)} operations, {bare} lines without actions\n"
         f"{split} operations have a line for each set of actions\n"
-        f"{len(sensitive)} operations have an answer with something sensitive\n"
+        f"{len(marked['sensitive'])} operations have an answer with something sensitive\n"
+        f"{len(marked['unsigned'])} operations need no signature, "
+        f"of {', '.join(sorted({name for name, _ in marked['unsigned']})) or 'none'}\n"
         f"skipped {counted(lacking)} of the reference that botocore lacks: "
         f"{', '.join(lacking) or 'none'}\n"
         f"skipped {counted(unsigned)} that {'signs' if len(unsigned) == 1 else 'sign'} "

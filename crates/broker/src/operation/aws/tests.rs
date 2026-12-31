@@ -7,7 +7,10 @@ use warden_broker_proto::operation::{Provider, Request, Transport};
 use zeroize::Zeroizing;
 
 use super::danger::Group;
-use super::{Classification, Narrowing, Whole, classify, policy, routes, wire};
+use super::{
+    Classification, Narrowing, SCOPE_REGION, SCOPE_SERVICE, Whole, classify, policy, routes, wire,
+};
+use crate::api::launch::Shown;
 use crate::issuer::Issuer;
 use crate::operation::permission::{Action, Permission};
 use crate::policy::AwsTarget;
@@ -17,6 +20,7 @@ mod approval;
 mod curated;
 mod misread;
 mod narrowing;
+mod sent;
 mod whole_catalog;
 mod words;
 
@@ -118,27 +122,19 @@ impl Call {
         self
     }
 
-    /// Its path without the query, and its line and all else that it sends as the owner is shown
-    /// them.
-    pub(crate) fn shown(&self) -> [String; 3] {
-        let escaped = |bytes: &[u8]| bytes.escape_ascii().to_string();
-        let sent = self
-            .headers
-            .iter()
-            .filter(|(name, _)| !name.as_str().starts_with("x-warden-"));
-        let headers: Vec<_> = sent
-            .map(|(name, value)| format!("{name}: {}\n", escaped(value.as_bytes())))
-            .collect();
-        let headers = headers.concat();
-        [
-            self.uri.path().to_owned(),
-            format!("{} {}", self.method, self.uri),
-            format!("{headers}Body: {}", escaped(&self.body)),
-        ]
+    /// What the owner is shown of it as a call of `action`. The two headers of the launcher are not
+    /// sent, so they are no part of it.
+    pub(crate) fn shown(&self, action: &Action) -> Shown {
+        let sent = self.clone().without(SCOPE_REGION).without(SCOPE_SERVICE);
+        sent.read(|request| Shown::of(request, action))
     }
 
-    pub(crate) fn body(mut self, body: &str) -> Self {
-        body.as_bytes().clone_into(&mut self.body);
+    pub(crate) fn body(self, body: &str) -> Self {
+        self.bytes(body.as_bytes())
+    }
+
+    pub(crate) fn bytes(mut self, body: &[u8]) -> Self {
+        body.clone_into(&mut self.body);
         self
     }
 
@@ -535,6 +531,7 @@ fn route(name: &'static str, template: &'static str) -> (&'static Operation, &'s
         target_prefixes: &[],
         form: false,
         sensitive_output: false,
+        unsigned: false,
     };
     (Box::leak(Box::new(operation)), template)
 }

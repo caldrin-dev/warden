@@ -195,6 +195,7 @@ pub struct Operation {
     pub target_prefixes: &'static [&'static str],  // set only where the name has several entries
     pub form: bool,                    // has routes, and a query API of the prefix has it too
     pub sensitive_output: bool,        // botocore marks something in its answer as sensitive
+    pub unsigned: bool,                // botocore says that it needs no signature
 }
 pub struct Action { pub name: &'static str, pub write: bool, pub list: bool, pub permissions: bool, pub tagging: bool }
 pub fn service(prefix: &str) -> Option<&'static Service>;

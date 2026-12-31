@@ -4,7 +4,7 @@ use maud::{Html, html};
 use warden_broker_proto::AgentName;
 
 use super::format::utc_parts;
-use super::operation_details::whole_warning;
+use super::operation_details::{operation_name, whole_warning};
 use super::words::OTHER_TAILNET;
 use crate::operation::permission::{Action, Reach};
 use crate::requests::automatic::{OperationScope, Rule};
@@ -41,10 +41,8 @@ pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
         return html! {
             @if long { (warning) (place(scope)) }
             h2 {
-                bdi { (agent) } " can " (before) " " bdi { (call.name()) } " " (after) " in "
-                bdi { (scope.place.region.as_deref().unwrap_or_default()) }
-                ", on anything the role "
-                bdi { (scope.place.role.as_deref().unwrap_or_default()) } " can reach"
+                bdi { (agent) } " can " (before) " " (operation_name(action, &call.name(), false))
+                " " (after) (call.rule_reaches(&scope.place))
             }
             @if !long { (place(scope)) (warning) }
             p.detail { (call.covers()) }
@@ -95,9 +93,8 @@ fn place(scope: &OperationScope) -> Html {
     html! {
         p.detail {
             "On " bdi { (scope.target) }
-            @if let Some(account) = &place.account { " · AWS account " bdi { (account) } }
-            @if let Some(role) = &place.role { " · role " bdi { (role) } }
-            @if let Some(region) = &place.region { " · region " bdi { (region) } }
+            @if let Action::Aws(call) = &scope.permission.action { " · " (call.placed(place)) }
+            @else if let Some(region) = &place.region { " · region " bdi { (region) } }
             @if let Some(tailnet) = &place.tailnet { " · tailnet " bdi { (tailnet) } }
             " · repo " bdi { (scope.repository) }
         }

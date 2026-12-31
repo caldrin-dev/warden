@@ -124,18 +124,31 @@ pub struct Place {
 }
 
 impl Place {
-    /// The name of the role that limits the calls. Only a damaged place of calls to AWS has none.
-    fn role_name(&self) -> &str {
-        self.role.as_deref().unwrap_or("of the target")
+    /// The role that limits the calls, as `role` and its name. Only a damaged place of calls to AWS
+    /// has none.
+    pub(crate) fn role(&self) -> String {
+        let role = self.role.as_deref();
+        role.map_or_else(|| "unknown role".to_owned(), |name| format!("role {name}"))
+    }
+
+    /// The account of [`Self::role`], in the same way.
+    pub(crate) fn account(&self) -> String {
+        let account = self.account.as_deref();
+        account.map_or_else(
+            || "unknown AWS account".to_owned(),
+            |id| format!("AWS account {id}"),
+        )
     }
 }
 
 impl Action {
-    /// The action that was stored with a request. One that this version cannot read is
-    /// unknown to it, and never taken for one that only reads.
+    /// The action that was stored with a request. One that this version cannot read, or that is of
+    /// another provider than the call, is unknown to it, and never taken for one that only reads.
     #[must_use]
     pub fn of(call: &OperationAccess) -> Self {
-        Self::deserialize(&call.action).unwrap_or_else(|_| {
+        let stored = Self::deserialize(&call.action).ok();
+        let stored = stored.filter(|action| action.is_of(&call.provider));
+        stored.unwrap_or_else(|| {
             let (method, path) = (call.method.clone(), call.path.clone());
             match call.provider {
                 Provider::Aws { .. } => Self::Aws(aws::Call::unreadable(&method, &path)),
@@ -151,6 +164,16 @@ impl Action {
                 }
             }
         })
+    }
+
+    const fn is_of(&self, provider: &Provider) -> bool {
+        matches!(
+            (self, provider),
+            (Self::Aws(_), Provider::Aws { .. })
+                | (Self::Cloudflare { .. }, Provider::Cloudflare { .. })
+                | (Self::Nomad(_), Provider::Nomad { .. })
+                | (Self::Tailscale(_), Provider::Tailscale { .. })
+        )
     }
 
     /// What is stored of it with a request, for [`Self::of`].
@@ -250,7 +273,7 @@ impl Action {
     #[must_use]
     pub fn warnings(&self, place: &Place) -> Vec<Warning> {
         let danger = match self {
-            Self::Aws(call) => return call.warnings(place.role_name()),
+            Self::Aws(call) => return call.warnings(place),
             Self::Nomad(action) => action.danger(),
             Self::Cloudflare { .. } => Some(
                 "The client receives the response, including any secrets. A rule permits every accepted query, header and body for this method, path and permission. Token changes can grant lasting access. Worker uploads can publish code.",
@@ -279,7 +302,7 @@ impl Action {
     pub fn more(&self, place: &Place, resource: Option<&str>) -> Option<String> {
         match self {
             Self::Nomad(_) => None,
-            Self::Aws(call) => call.allows(place.role_name()),
+            Self::Aws(call) => call.allows(place),
             Self::Tailscale(action) => action.more(resource),
             Self::Cloudflare { account, group, .. } => Some(format!(
                 "Cloudflare account {account} with permission {group}."
@@ -413,13 +436,23 @@ pub fn summary(call: &OperationAccess) -> String {
         },
     ) = (&action, &call.provider)
     {
+        let place = operation.region(Some(region));
+        let with = if operation.has_whole_role() {
+            "with the whole"
+        } else {
+            "as"
+        };
+        let place = format!("{with} role {role} of account {account} in {place}");
         let shortened = operation.shortened_name().map(|start| format!("{start}…"));
-        return format!(
-            "{} to call {} as role {role} of account {account} in {region}: {}",
-            call.kind(),
-            shortened.unwrap_or_else(|| operation.name()),
-            call.line()
-        );
+        let name = shortened.unwrap_or_else(|| operation.name());
+        let does = if !operation.is_known() {
+            format!("send, {place}, a call that warden does not know: {name}")
+        } else if operation.is_unsigned() {
+            format!("call {name}, which AWS takes without a credential, {place}")
+        } else {
+            format!("call {name} {place}")
+        };
+        return format!("{} to {does}: {}", call.kind(), call.line());
     }
     let (does, job) = action.does(call.job.as_deref());
     let job = job.map_or_else(String::new, |job| format!(" {job}"));

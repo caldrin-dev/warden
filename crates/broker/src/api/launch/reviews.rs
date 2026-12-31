@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     AppState,
-    operation::permission::Permission,
+    operation::{aws::Sent, permission::Permission},
     requests::{RequestError, automatic::OperationScope},
 };
 
@@ -104,6 +104,8 @@ pub(crate) struct Review {
     pub(crate) disclosure: String,
     pub(crate) line: String,
     pub(crate) details: Zeroizing<String>,
+    /// What the page of a call to AWS shows of `details` in a readable form.
+    pub(crate) sent: Option<Sent>,
 }
 
 /// Shows nothing of the call: it can hold secrets.
@@ -163,6 +165,7 @@ impl Review {
             disclosure: texts.disclosure.to_owned(),
             line: texts.line.to_owned(),
             details: Zeroizing::new(texts.details.to_owned()),
+            sent: None,
         }
     }
 }
