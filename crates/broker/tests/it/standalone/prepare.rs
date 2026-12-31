@@ -82,6 +82,7 @@ async fn the_service_role_can_do_its_work_and_no_more() {
         format!("UPDATE {state}.audit_entries SET seq = seq"),
         format!("DELETE FROM {state}.approver_devices"),
         format!("UPDATE {state}.broker_identity SET audience = audience"),
+        format!("UPDATE {state}.request_limits SET max_new = max_new"),
         format!("CREATE TABLE {state}.mine (x INTEGER)"),
         "CREATE TABLE public.mine (x INTEGER)".to_owned(),
         "UPDATE warden_standalone.deployments SET made_at = 0".to_owned(),
