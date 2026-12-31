@@ -37,7 +37,7 @@ async fn pinned(fields: &[Value]) -> (MockServer, OnePasswordConnect) {
 #[tokio::test]
 async fn discovery_uses_only_public_cloudflare_bindings_without_reading_the_issuer() {
     let (server, mut client) = pinned(&[]).await;
-    assert!(client.list_cloudflare().unwrap().is_empty());
+    assert_eq!(client.list_cloudflare().unwrap(), []);
     let entry = Entry {
         vault: "vault1".into(),
         name: "cloud".into(),
