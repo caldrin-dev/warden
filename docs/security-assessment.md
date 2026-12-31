@@ -11,8 +11,10 @@ start and by `stage-catalog --replace`, with the item and the field where warden
 service; that nothing AWS said except its status, and no pass or credential, reaches a log, an error or an answer; and that
 no setting sends the login anywhere but to AWS. New points: **the issuer's key, and whoever can change its published
 files, now also open the role of every AWS target**; a role whose trust policy lacks the subject condition is open to the
-passes of every target; and AWS has no call that ends a session early. One long-lived secret less to steal. This was tested
-against a fake that behaves as AWS's documentation says, not yet against AWS. No rating changes.
+passes of every target; and AWS has no call that ends a session early. One long-lived secret less to steal. The broker's
+code was tested against a fake. What the fake assumes of AWS (the claims of the pass, the trust policy, the session
+policy and each refusal) was tested against AWS on 2026-12-31 with a script that sends the same request and a throwaway
+key. The broker's own code has not yet logged in at AWS. No rating changes.
 
 **2026-12-31, a launch of an agent can have a credential.** From launch protocol 3 on, an agent authenticates only the
 registration of its launch, and [the credential](agent-protocol.md#the-credential-of-an-agents-launch) that this gives makes the
