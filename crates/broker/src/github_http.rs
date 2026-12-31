@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::header::{ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use http::{HeaderMap, HeaderValue, Method};
-use reqwest::{Certificate, Client, RequestBuilder, Response, redirect};
+use reqwest::{Certificate, Client, ClientBuilder, RequestBuilder, Response, redirect};
 use secrecy::SecretString;
 use serde_json::json;
 use url::Url;
@@ -71,6 +71,14 @@ pub(crate) enum Failure {
 
 /// A client that trusts the system roots, or only the CAs in `ca_pem`.
 pub(crate) fn client(ca_pem: Option<&[u8]>) -> Result<Client, Failure> {
+    builder(ca_pem)?.build().map_err(|e| {
+        tracing::error!(error = %e.without_url(), "building an HTTP client failed");
+        Failure::Unreachable
+    })
+}
+
+/// What [`client`] builds.
+pub(crate) fn builder(ca_pem: Option<&[u8]>) -> Result<ClientBuilder, Failure> {
     let mut builder = Client::builder()
         .https_only(true)
         .redirect(redirect::Policy::none())
@@ -88,10 +96,7 @@ pub(crate) fn client(ca_pem: Option<&[u8]>) -> Result<Client, Failure> {
         // Only these roots, as in `proxy::client::client_for`.
         builder = builder.tls_certs_only(roots);
     }
-    builder.build().map_err(|e| {
-        tracing::error!(error = %e.without_url(), "building an HTTP client failed");
-        Failure::Unreachable
-    })
+    Ok(builder)
 }
 
 /// The App JWT: `RS256`, issued a minute ago, valid for nine minutes, for the

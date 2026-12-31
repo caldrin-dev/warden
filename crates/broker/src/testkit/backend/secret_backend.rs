@@ -7,10 +7,10 @@ use warden_broker_proto::{SecretName, TargetName};
 
 use super::{CaState, FakeBackend};
 use crate::policy::{
-    ApiSecretPolicy, CaKey, CommitSigner, CommitSigningKey, CommitSigningPolicy, GithubAppKey,
-    GithubPermissionPolicy, PolicyError, RelayCredential, ReleaseAppKey, ReleaseSigningKey,
-    SecretBackend, SecretValue, SshMode, SshTarget, TailscaleTarget, check_distinct,
-    not_a_relay_target,
+    ApiSecretPolicy, AwsTarget, CaKey, CommitSigner, CommitSigningKey, CommitSigningPolicy,
+    GithubAppKey, GithubPermissionPolicy, PolicyError, RelayCredential, ReleaseAppKey,
+    ReleaseSigningKey, SecretBackend, SecretValue, SshMode, SshTarget, TailscaleTarget,
+    check_distinct, not_a_relay_target,
 };
 
 #[async_trait]
@@ -26,6 +26,21 @@ impl SecretBackend for FakeBackend {
             .cloned()
             .ok_or_else(|| PolicyError::NotFound(name.to_string()))
     }
+    async fn aws_target(&self, name: &TargetName) -> Result<AwsTarget, PolicyError> {
+        let targets = self.aws.lock().unwrap();
+        let found = targets.get(name.as_str()).cloned();
+        found.ok_or_else(|| PolicyError::NotFound(name.to_string()))
+    }
+
+    async fn list_aws(&self) -> Result<Vec<(TargetName, AwsTarget)>, PolicyError> {
+        if let Some(fault) = self.aws_fault.lock().unwrap().clone() {
+            return Err(fault);
+        }
+        let targets = self.aws.lock().unwrap();
+        let named = |(name, target): (&String, &AwsTarget)| (name.parse().unwrap(), target.clone());
+        Ok(targets.iter().map(named).collect())
+    }
+
     async fn issuer(&self) -> Result<crate::issuer::Issuer, PolicyError> {
         if self.has_issuer.load(std::sync::atomic::Ordering::SeqCst) {
             Ok(crate::testkit::tailscale::issuer())

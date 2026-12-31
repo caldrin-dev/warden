@@ -12,7 +12,7 @@ use warden_broker_proto::doctor::{Check, Report};
 
 use super::{
     Asked, AuditLogProbe, AuditTable, Environment, GithubAccess, ListenerProbe, PasskeyProbe,
-    audit_log, audit_table, examine, github, invalid_config_report, issuer, tailscale,
+    audit_log, audit_table, aws, examine, github, invalid_config_report, issuer, tailscale,
     unusable_client_report,
 };
 use crate::approval::passkeys;
@@ -126,9 +126,16 @@ impl Environment for Live {
         }
     }
 
+    async fn aws(&self) -> Vec<Check> {
+        match self {
+            Self::OnePassword(connect) => aws::ask(connect, &SystemClock).await,
+            Self::Local(_) => Vec::new(),
+        }
+    }
+
     async fn items(&self) -> ItemsProbe {
         match self {
-            Self::OnePassword(connect) => connect.probe_items().await,
+            Self::OnePassword(connect) => connect.probe_vault_items().await,
             Self::Local(_) => ItemsProbe {
                 unread: vec![NOT_CONFIGURED.to_owned()],
                 ..ItemsProbe::default()
@@ -273,6 +280,7 @@ mod tests {
 
     use secrecy::SecretString;
     use url::Url;
+    use warden_broker_proto::doctor::Status;
 
     use super::{Environment, ListenerProbe, Live, PasskeyProbe};
     use crate::store;
@@ -286,6 +294,17 @@ mod tests {
             )
             .unwrap(),
         )
+    }
+
+    #[tokio::test]
+    async fn an_aws_key_left_in_the_vault_fails_the_items_check() {
+        let (_server, connect) = crate::policy::OnePasswordConnect::with_a_leftover_aws_key().await;
+        let found = Live::OnePassword(connect).items().await;
+        let check = crate::doctor::connect_items::check(Some(found));
+        assert_eq!(check.status, Status::Fail, "{check:?}");
+        let said = "the item \"old-key\" holds an AWS access key that warden no longer uses: \
+                    delete the item and its IAM user";
+        assert!(check.detail.contains(said), "{check:?}");
     }
 
     #[tokio::test]

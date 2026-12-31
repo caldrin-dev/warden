@@ -1,0 +1,108 @@
+# AWS
+
+warden logs in to an AWS role without an AWS secret. It signs a pass, a token that lives for
+60 seconds, with [its own issuer](1password-items.md#issuer), and exchanges it at AWS's Security
+Token Service (STS) for a credential that lasts 15 minutes. The credential is limited to what the
+role and a session policy for the operation both allow. It stays in the broker's memory and is
+dropped after the operation.
+
+Only [native controllers](native-controller.md#aws) can use AWS so far. `warden launch` cannot.
+
+You set up two things in the AWS account, once: an identity provider, and a role for each target.
+The examples use the issuer `https://issuer.example.org`, the account `123456789012`, the target
+`build` and the role `warden-build`. Replace each with your own.
+
+## Before you start
+
+You need [warden's issuer](1password-items.md#issuer), with its two files published. AWS reads them
+from the internet, over HTTPS, with a certificate that browsers trust and on the standard port, so an
+issuer whose URL names a port does not work here. Doctor's check `issuer.files` must pass.
+
+## 1. The identity provider
+
+In IAM, add an identity provider of the type **OpenID Connect**:
+
+| Setting | Value |
+| --- | --- |
+| Provider URL | The issuer's URL, exactly as the `issuer` field has it: `https://issuer.example.org` |
+| Audience | `sts.amazonaws.com` |
+
+An account needs one, whatever the number of roles.
+
+## 2. The role
+
+Create a role with this trust policy. The identity provider is named by the issuer's URL without
+`https://`, also in the two conditions. If the URL has a path, keep it.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Federated": "arn:aws:iam::123456789012:oidc-provider/issuer.example.org"
+      },
+      "Action": ["sts:AssumeRoleWithWebIdentity", "sts:SetSourceIdentity"],
+      "Condition": {
+        "StringEquals": {
+          "issuer.example.org:aud": "sts.amazonaws.com",
+          "issuer.example.org:sub": "warden:aws:build"
+        }
+      }
+    }
+  ]
+}
+```
+
+- **Keep both conditions, and `StringEquals`.** The subject is `warden:aws:` and the target's name. Without
+  that condition, the passes for every other target of warden open this role too.
+- `sts:SetSourceIdentity` lets warden record in CloudTrail for whom it logged in.
+
+Then give the role its permissions. **They are the ceiling**: the most that anything can do through this
+target, and what whoever [poses as warden](threat-model.md) could do. Use one role for each
+task, and grant it no more than the task needs.
+
+## 3. The target
+
+Create an item tagged `warden:aws-target`, titled `build`. It holds no secret.
+
+| Field | Value |
+| --- | --- |
+| `role_arn` | `arn:aws:iam::123456789012:role/warden-build` |
+| `regions` | `eu-west-1` |
+| `max_window` | `1h` |
+
+[AWS target](1password-items.md#aws-target) lists every field, with those that a native controller needs.
+Then add it to the [catalog](postgres.md#catalog) with `warden-server stage-catalog --from FILE --replace
+OLD_DIGEST`, while the broker is stopped. `--extend` does not add an AWS target.
+
+## 4. Check it
+
+Run `warden-server doctor`. For each target, its check `aws.login` logs in to the role with a session that
+can only ask whose it is, asks that, and reports the account and the role. If AWS refuses the login, compare in
+this order:
+
+1. **The public files:** `issuer.files` passes.
+2. **The identity provider:** its URL is the issuer's, without a slash at the end, and its audience is
+   `sts.amazonaws.com`.
+3. **The trust policy:** the provider's ARN, and a subject that ends with the item's title.
+4. **The clock of the broker's host:** a pass says when it was signed and lives for 60 seconds, so AWS refuses it if
+   the clock is wrong.
+
+For any other failure, the check says which step it was and the status that AWS gave: no answer from the STS host, an answer
+to the login without a usable credential, or a refusal to say whose session it is. If the targets cannot be read, it
+names the item to correct, which can be another one with a key: the issuer's key is compared with those.
+
+## What CloudTrail shows
+
+| | A native controller's operation | Doctor |
+| --- | --- | --- |
+| Source identity | The verified session's UUID | `warden-doctor` |
+| Role session name | The fingerprint of the request | `warden-doctor` |
+
+## Ending access
+
+Revoking an operation in warden stops one that was not sent. **No call to AWS ends a session that exists**:
+it ends 15 minutes after its login. To cut a role off at once, take the statement out of its trust policy, which stops new
+logins, and use **Revoke active sessions** on the role in IAM.

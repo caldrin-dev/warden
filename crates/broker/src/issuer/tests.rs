@@ -84,6 +84,42 @@ fn a_pass_verifies_against_the_published_key() {
     );
 }
 
+#[test]
+fn a_pass_carries_the_aws_claims() {
+    let roles = "https://aws.amazon.com/roles";
+    let more = json!({roles: ["arn:aws:iam::123456789012:role/warden-build"]});
+    let pass = issuer()
+        .pass_with(
+            "warden:aws:build",
+            "sts.amazonaws.com",
+            NOW,
+            more.as_object().unwrap(),
+        )
+        .unwrap();
+    let mut claims = json_of(pass.split('.').nth(1).unwrap());
+    assert!(claims["jti"].take().is_string());
+    assert_eq!(
+        claims,
+        json!({"iss": URL, "sub": "warden:aws:build", "aud": "sts.amazonaws.com",
+               "iat": NOW, "nbf": NOW, "exp": NOW + 60, "jti": null,
+               roles: ["arn:aws:iam::123456789012:role/warden-build"]})
+    );
+}
+
+#[test]
+fn a_reserved_claim_is_refused() {
+    for name in ["iss", "sub", "aud", "iat", "nbf", "exp", "jti"] {
+        let more = json!({name: "other"});
+        let error = issuer()
+            .pass_with("subject", "audience", NOW, more.as_object().unwrap())
+            .unwrap_err();
+        assert!(
+            matches!(&error, PolicyError::Invalid { field, .. } if field == name),
+            "{error:?}"
+        );
+    }
+}
+
 /// The example of RFC 7638, section 3.1.
 #[test]
 fn the_key_id_is_the_rfc7638_thumbprint() {

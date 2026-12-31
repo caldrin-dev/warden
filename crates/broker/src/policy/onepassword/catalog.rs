@@ -94,7 +94,7 @@ fn public_fields(tag: &str) -> Result<&'static [&'static str]> {
         tailscale::TAG => tailscale::POLICY_FIELDS,
         super::cloudflare::TAG => &["account", "zones", "permissions"],
         super::aws::KEY => &["region"],
-        super::aws::TARGET => super::aws::ROLE_FIELDS,
+        super::aws::TARGET => super::aws::POLICY_FIELDS,
         GITHUB_APP_TAG => &[
             "owner",
             "app_id",
@@ -254,6 +254,11 @@ struct View<'a> {
 }
 
 impl Catalog {
+    /// Whether the item `id` is an entry of `kind`.
+    pub(super) fn has_kind(&self, id: &str, kind: &str) -> bool {
+        self.0.get(id).is_some_and(|entry| entry.kind == kind)
+    }
+
     pub(super) fn cloudflare_offers(
         &self,
     ) -> Result<Vec<warden_broker_proto::offers::CloudflareOffer>, PolicyError> {
@@ -451,10 +456,7 @@ impl OnePasswordConnect {
     /// The revision must identify a complete and usable catalog.
     pub async fn configured(settings: &crate::config::ConnectSettings) -> Result<Self> {
         let client = Self::for_diagnostics(settings).await?;
-        client
-            .validate_catalog()
-            .await
-            .map_err(|_| anyhow!("catalog credentials unavailable"))?;
+        client.check_usable().await?;
         Ok(client)
     }
 
@@ -518,6 +520,15 @@ impl OnePasswordConnect {
         Ok((Catalog(entries), versions))
     }
 
+    /// [`Self::validate_catalog`], in words for the operator.
+    async fn check_usable(&self) -> Result<()> {
+        self.validate_catalog()
+            .await
+            .map_err(|e| anyhow!("the catalog cannot be used: {e}"))
+    }
+
+    /// Whether every entry can be used. An error says which item and field cannot, and holds no
+    /// credential.
     async fn validate_catalog(&self) -> Result<()> {
         use crate::policy::CommitSigningProbe;
         let probe = self.probe_items().await;
@@ -525,20 +536,20 @@ impl OnePasswordConnect {
         let wrong = [probe.problems, probe.unread].concat();
         ensure!(wrong.is_empty(), "{}", wrong.join("; "));
         let summaries: Vec<ItemSummary> = self.summaries().await?;
-        ensure!(
-            matches!(
-                self.probe_ca().await,
-                super::CaProbe::Loaded { .. } | super::CaProbe::NotNeeded
-            ),
-            "invalid SSH CA"
-        );
-        ensure!(
-            matches!(
-                self.probe_commit_signing().await,
-                CommitSigningProbe::Loaded { .. } | CommitSigningProbe::NotConfigured
-            ),
-            "invalid signing key"
-        );
+        // A reason names the item and the field where it has them, and never a value.
+        match self.probe_ca().await {
+            super::CaProbe::Loaded { .. } | super::CaProbe::NotNeeded => {}
+            super::CaProbe::Missing { .. } => anyhow::bail!("invalid SSH CA: no item holds it"),
+            super::CaProbe::Invalid(reason) | super::CaProbe::Unknown(reason) => {
+                anyhow::bail!("invalid SSH CA: {reason}")
+            }
+        }
+        match self.probe_commit_signing().await {
+            CommitSigningProbe::Loaded { .. } | CommitSigningProbe::NotConfigured => {}
+            CommitSigningProbe::Invalid(reason) | CommitSigningProbe::Unknown(reason) => {
+                anyhow::bail!("invalid signing key: {reason}")
+            }
+        }
         if !super::with_tag(&summaries, GITHUB_APP_TAG)?.is_empty() {
             self.github_apps().await?;
         }

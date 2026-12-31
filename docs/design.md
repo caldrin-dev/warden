@@ -901,7 +901,8 @@ approves its digest outside the database. Startup checks the deployment, its
 audience and the revision, then validates the catalog with Connect. An edit requires
 a stopped broker and a fresh startup. Agents and approvers cannot edit policy.
 
-Only the migration tool discovers legacy items. Serving resolves credential
+Only the migration tool discovers legacy items. Doctor also lists the vault's titles and
+tags, to report an AWS access key that is no longer used. Serving resolves credential
 slots by exact vault, item and field identifiers, checks type and state, and
 reads the bound values at use. Replacing an item requires a new binding.
 The file backend keeps its sealed local policy.
