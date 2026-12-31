@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A pending launcher call no longer offers to save a duplicate rule. If another
+  request saved the rule while the page was open, **Always approve…** returns to
+  the call so you can approve it once or deny it.
+
 ## [0.47.0] - 2026-12-31
 
 **Stop the broker and back up PostgreSQL before upgrading.** Apply [migration 0029](https://github.com/caldrin-dev/warden/blob/v0.47.0/docs/upgrading.md#upgrading-from-0460)

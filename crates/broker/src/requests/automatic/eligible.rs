@@ -34,6 +34,8 @@ pub(crate) enum Eligibility {
     NotShown,
     /// Approving it saves its rule already.
     SavesItsRule,
+    /// A call cannot create a second rule or replace one that does not need review.
+    SavedOperation,
 }
 
 impl Eligibility {
@@ -50,6 +52,10 @@ impl Eligibility {
             Self::PasskeyOnly => Some(PASSKEY_ONLY.to_owned()),
             Self::NotShown => Some(NO_RULE_UNSHOWN.to_owned()),
             Self::SavesItsRule => Some(SAVES_ITS_RULE.to_owned()),
+            Self::SavedOperation => Some(
+                "You already have a rule for these calls in Access. Decide this request separately."
+                    .to_owned(),
+            ),
         }
     }
 
@@ -58,6 +64,7 @@ impl Eligibility {
         match self {
             Self::SavesItsRule => Some(SAVES_ITS_RULE_IN_SET.to_owned()),
             Self::Offered
+            | Self::SavedOperation
             | Self::Partial
             | Self::NoPasskey
             | Self::PasskeyOnly
@@ -102,6 +109,17 @@ impl Requests {
         let has_passkey = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM passkeys)")
             .fetch_one(&self.pool)
             .await?;
-        Ok(Eligibility::of(view, has_passkey))
+        let eligibility = Eligibility::of(view, has_passkey);
+        // A rule may have been saved on another request while this one waited.
+        // Paused and expired rules also keep their slot. Only a rule in review
+        // can be replaced here, as checked again when preparing and saving it.
+        if eligibility == Eligibility::Offered
+            && let Some(scope) = view.operation.as_ref().and_then(|call| call.rule_scope())
+            && let Some(rule) = self.rule_for_slot_of(&view.agent, &scope).await?
+            && !rule.needs_review()
+        {
+            return Ok(Eligibility::SavedOperation);
+        }
+        Ok(eligibility)
     }
 }
