@@ -415,6 +415,35 @@ fn a_tailscale_provider_round_trips() {
 }
 
 #[test]
+fn an_aws_provider_has_an_account_a_role_name_and_a_region() {
+    let stored = |account: &str, role: &str, region: &str| {
+        format!(r#"{{"aws":{{"account":"{account}","role":"{role}","region":"{region}"}}}}"#)
+    };
+    let good = stored("123456789012", "warden-build", "eu-west-1");
+    let provider: Provider = serde_json::from_str(&good).unwrap();
+    assert_eq!(serde_json::to_string(&provider).unwrap(), good);
+    assert_eq!(provider.name(), "AWS");
+    // The stored form is what the helper puts in the place of the provider.
+    assert_eq!(on_tailnet(&good).unwrap().scope().provider, Some(provider));
+    for (account, role, region) in [
+        ("12345678901", "warden-build", "eu-west-1"),
+        ("12345678901x", "warden-build", "eu-west-1"),
+        ("123456789012", "", "eu-west-1"),
+        ("123456789012", "ops/warden-build", "eu-west-1"),
+        ("123456789012", "warden build", "eu-west-1"),
+        ("123456789012", "warden-build", ""),
+        ("123456789012", "warden-build", "eu-west-1.example"),
+        ("123456789012", "warden-build", "EU-WEST-1"),
+    ] {
+        let bad = stored(account, role, region);
+        assert!(
+            on_tailnet(&bad).is_err(),
+            "role {role:?}, region {region:?}"
+        );
+    }
+}
+
+#[test]
 fn a_tailnet_with_a_slash_is_refused() {
     let longest = "a".repeat(253);
     for (tailnet, accepted) in [

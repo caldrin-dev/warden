@@ -259,6 +259,35 @@ impl Catalog {
         self.0.get(id).is_some_and(|entry| entry.kind == kind)
     }
 
+    pub(super) fn cloudflare_binding(
+        &self,
+        name: &super::TargetName,
+    ) -> Result<crate::policy::cloudflare::Binding, PolicyError> {
+        let mut matches = self
+            .0
+            .iter()
+            .filter(|(_, e)| e.kind == super::cloudflare::TAG && e.name == name.as_str());
+        let (id, entry) = matches
+            .next()
+            .ok_or_else(|| PolicyError::NotFound(name.to_string()))?;
+        let field = |key: &str| entry.policy.get(key).map_or("", String::as_str);
+        let account = field("account");
+        if matches.next().is_some() || !self.unique_cloudflare(account) {
+            return Err(super::invalid(
+                &entry.name,
+                "account",
+                "ambiguous Cloudflare catalog binding",
+            ));
+        }
+        crate::policy::cloudflare::Binding::new(
+            &entry.name,
+            id,
+            account,
+            field("zones"),
+            field("permissions"),
+        )
+    }
+
     pub(super) fn cloudflare_offers(
         &self,
     ) -> Result<Vec<warden_broker_proto::offers::CloudflareOffer>, PolicyError> {

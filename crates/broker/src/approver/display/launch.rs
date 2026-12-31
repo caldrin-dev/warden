@@ -42,6 +42,11 @@ fn more(lines: &mut Lines, action: &Action, resource: Option<&str>) {
 fn place(provider: &Provider, reach: Reach) -> String {
     let (namespace, region) = match provider {
         Provider::Nomad { namespace, region } => (namespace.as_str(), region),
+        Provider::Aws {
+            account,
+            role,
+            region,
+        } => return format!("AWS account {account} · role {role} · region {region}"),
         Provider::Tailscale { tailnet } => return format!("tailnet {tailnet}"),
         Provider::Cloudflare { account } => return format!("Cloudflare account {account}"),
     };

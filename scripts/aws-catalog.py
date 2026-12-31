@@ -27,8 +27,14 @@ tab, for each of its operations. Fields are separated by tabs, "-" is an empty f
 and the values of a list are in order:
 
     prefix, signing name, IAM service, protocols, X-Amz-Target prefixes,
-        name in the rpc-v2-cbor path, global host
-    <tab>operation, routes ("GET /path", separated by "|"), actions[, X-Amz-Target prefixes]
+        name in the rpc-v2-cbor path, host that is signed for us-east-1, properties
+    <tab>operation, routes ("GET /path", separated by "|"), actions
+        [, X-Amz-Target prefixes[, markers]]
+
+A service has the property "global" if botocore has an aws-global endpoint for it and none
+of a region in the partition aws, so that its host is the one for all regions. The host of
+any other, such as s3.amazonaws.com or global.health.amazonaws.com, is of us-east-1.
+It has "bearer" if it takes a token instead of a signature: warden cannot call it.
 
 An action is followed by "=" and its properties, if it has any: w writes, l lists,
 p manages permissions, t only tags.
@@ -37,9 +43,16 @@ Services of botocore with the same endpoint prefix cannot be told apart by their
 so they are one service here. Actions stay those of each botocore service: an operation
 that several of them have is one line, with every route of all of them, when they need
 the same actions. Otherwise it has one line for each set of actions, with only the
-routes of the services that need that set, and their X-Amz-Target prefixes in a last
-field. A request must show which line it means: the script fails when two of the sets
-share a route, a target prefix, or a protocol that names the operation in another way.
+routes of the services that need that set, and their X-Amz-Target prefixes in a field
+after the actions. A request must show which line it means: the script fails when two of
+the sets share a route, a target prefix, or a protocol that names the operation in another
+way.
+
+The markers of an operation are in order, with a space between them. "form" is on a line
+with routes if one of its services has the query protocol, so that a form can name the
+operation too. "sensitive" is on a line if botocore marks anything in the answer of one of
+its services as sensitive, however deep. That is what AWS says of its own fields: an answer
+without the marker can still hold a secret.
 
 A service that botocore signs with signature version 2 is left out: warden cannot sign
 for it.
@@ -59,7 +72,7 @@ BOTOCORE = "1.45.8"
 BOTOCORE_DIGEST = "af24fc2f48b7219ebf327d277c0f1be9bced28151f8a3635e98a5c3c8f4f48b6"
 REFERENCE_DATE = "2026-12-30"
 REFERENCE_DIGEST = "258e975e57851ed31b374df32d6c26c0db86e407acbcd5a72d27cf72c55da03b"
-OUTPUT_DIGEST = "e425b4391dfbf770ca029945f9ede766f1eac4aeae9ea4c95ce0d45b016fc88f"
+OUTPUT_DIGEST = "5f56a0499fe8c42cce1d3f6bfdfe68c2145f1e8720aaf039acba6771f7c2907c"
 OUTPUT = Path(__file__).resolve().parents[1] / "crates/proto/src/aws/catalog.tsv"
 
 ROOT = f"botocore-{BOTOCORE}"
@@ -72,6 +85,8 @@ PROTOCOLS = {
     "smithy-rpc-v2-cbor": "cbor",
 }
 FLAGS = {"IsWrite": "w", "IsList": "l", "IsPermissionManagement": "p", "IsTaggingOnly": "t"}
+# An endpoint of a region. The names of others, such as aws-global-fips, have no number.
+REGION = re.compile(r"(fips-)?[a-z]+(-[a-z]+)+-\d+")
 HOST = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*")
 NAME = re.compile(r"[A-Za-z0-9_.-]+")
 ROUTE = re.compile(r"(GET|PUT|POST|PATCH|DELETE|HEAD) /[A-Za-z0-9{}/+._:@$?&=-]*")
@@ -142,17 +157,43 @@ def read_reference(data):
 
 
 def global_host(prefix, endpoints):
-    """The host of a service that is signed for us-east-1 whatever the tool's region."""
+    """The host of a service that is signed for us-east-1 whatever the tool's region, and
+    whether the service has no endpoint of a region."""
     known = endpoints.get(prefix, {}).get("endpoints", {})
     endpoint = known.get("aws-global", {})
     host = endpoint.get("hostname", "")
     if endpoint.get("credentialScope", {}).get("region") == "us-east-1" and host.endswith(
         ".amazonaws.com"
     ):
-        return host
+        return host, not any(REGION.fullmatch(name) for name in known)
     # A regional service whose name in us-east-1 leaves the region out.
     host = known.get("us-east-1", {}).get("hostname")
-    return host if host == f"{prefix}.amazonaws.com" else None
+    return host if host == f"{prefix}.amazonaws.com" else None, False
+
+
+def signature(metadata):
+    """How the calls of a service are signed: with SigV4 if any form of it is accepted."""
+    ways = metadata.get("auth") or ["aws.auth#sigv4"]
+    is_signed = any(way.startswith("aws.auth#sigv4") for way in ways)
+    return "sigv4" if is_signed and metadata.get("signatureVersion") != "bearer" else "bearer"
+
+
+def has_sensitive_output(model, details):
+    """Whether botocore marks any shape or member of an operation's answer as sensitive."""
+    shapes, seen = model["shapes"], set()
+    references = [details["output"]] if "output" in details else []
+    while references:
+        reference = references.pop()
+        name = reference["shape"]
+        shape = shapes[name]
+        if reference.get("sensitive") or shape.get("sensitive"):
+            return True
+        # A shape can hold itself.
+        if name not in seen:
+            seen.add(name)
+            references += shape.get("members", {}).values()
+            references += (shape[part] for part in ("member", "key", "value") if part in shape)
+    return False
 
 
 def only(what, prefix, values):
@@ -183,9 +224,9 @@ def wire_keys(spoken, routes, targets):
 
 def operation_lines(prefix, operation, sources):
     """The lines of one operation: one for each set of actions that its services need."""
-    sets = collections.defaultdict(lambda: (set(), set()))
+    sets = collections.defaultdict(lambda: (set(), set(), set()))
     taken = {}
-    for service, spoken, routes, targets, needed in sources:
+    for service, spoken, routes, targets, needed, is_sensitive in sources:
         for key in wire_keys(spoken, routes, targets):
             other, theirs = taken.setdefault(key, (service, needed))
             if theirs != needed:
@@ -195,8 +236,10 @@ def operation_lines(prefix, operation, sources):
                 )
         sets[needed][0].update(routes)
         sets[needed][1].update(targets)
+        sets[needed][2].update({"form"} if spoken & {"query", "ec2"} else ())
+        sets[needed][2].update({"sensitive"} if is_sensitive else ())
     lines = []
-    for needed, (routes, targets) in sets.items():
+    for needed, (routes, targets, markers) in sets.items():
         for action, _ in needed:
             field(ACTION, [action])
         actions = (f"{name}={flags}" if flags else name for name, flags in sorted(needed))
@@ -209,12 +252,22 @@ def operation_lines(prefix, operation, sources):
         # Where the service's own prefixes would mean more than this line.
         if len(sets) > 1 and targets:
             fields.append(field(NAME, targets))
+        # Without routes, it goes without saying that a form can name it.
+        if not routes:
+            markers.discard("form")
+        if markers:
+            fields += ["-"] * (5 - len(fields)) + [field(NAME, markers)]
         lines.append("\t".join(fields))
     return sorted(lines)
 
 
 def service_lines(prefix, models, endpoints, reference):
     signing, iam, protocols, targets, cbor = set(), set(), set(), set(), set()
+    signatures = {signature(model["metadata"]) for model in models.values()}
+    host, is_global = global_host(prefix, endpoints)
+    properties = {"global"} if is_global else set()
+    if only("signature", prefix, signatures) == "bearer":
+        properties.add("bearer")
     sources = collections.defaultdict(list)
     for name, model in models.items():
         metadata = model["metadata"]
@@ -233,7 +286,10 @@ def service_lines(prefix, models, endpoints, reference):
             target = {metadata["targetPrefix"]} if "json" in spoken else set()
             service, needed = reference.get((name, operation), (None, set()))
             iam.add(service)
-            sources[operation].append((name, spoken, routes, target, frozenset(needed)))
+            is_sensitive = has_sensitive_output(model, details)
+            sources[operation].append(
+                (name, spoken, routes, target, frozenset(needed), is_sensitive)
+            )
     signing = only("signing name", prefix, signing)
     iam -= {None}
     # The reference has some services twice, by the product's name and by IAM's.
@@ -246,7 +302,8 @@ def service_lines(prefix, models, endpoints, reference):
             field(HOST, protocols),
             field(NAME, targets),
             field(NAME, [only("rpc-v2-cbor name", prefix, cbor)]),
-            field(HOST, [global_host(prefix, endpoints)]),
+            field(HOST, [host]),
+            field(HOST, properties),
         )
     )
     for operation in sorted(sources):
@@ -274,7 +331,7 @@ def generate(botocore, reference):
         for line in service_lines(prefix, group, endpoints, reference)
     ]
     # A line of an operation starts with an empty field, then its name.
-    operations, prefix, bare = collections.Counter(), None, 0
+    operations, prefix, bare, sensitive = collections.Counter(), None, 0, set()
     for line in lines:
         fields = line.split("\t")
         if fields[0]:
@@ -282,12 +339,15 @@ def generate(botocore, reference):
         else:
             operations[prefix, fields[1]] += 1
             bare += fields[3] == "-"
+            if "sensitive" in " ".join(fields[5:]).split():
+                sensitive.add((prefix, fields[1]))
     split = sum(count > 1 for count in operations.values())
     lacking = sorted({name for name, _ in reference} - models.keys())
     print(
         f"{len(prefixes)} endpoint prefixes of {len(models) - len(unsigned)} botocore services, "
         f"{len(operations)} operations, {bare} lines without actions\n"
         f"{split} operations have a line for each set of actions\n"
+        f"{len(sensitive)} operations have an answer with something sensitive\n"
         f"skipped {counted(lacking)} of the reference that botocore lacks: "
         f"{', '.join(lacking) or 'none'}\n"
         f"skipped {counted(unsigned)} that {'signs' if len(unsigned) == 1 else 'sign'} "

@@ -10,6 +10,8 @@ All notable changes to this project are recorded here. The format follows
 
 - History filtered by repository finds its requests through the index on the
   repository name, instead of reading the names of all requests.
+- Cloudflare calls covered by a saved rule or temporary approval now use the
+  rule's daily allowance even when the agent's new request window is full.
 
 ## [0.46.0] - 2026-12-31
 

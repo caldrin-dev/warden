@@ -19,15 +19,20 @@ aws = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(aws)
 
 
-def model(prefix, spoken, operations, **metadata):
-    """A botocore service model. An operation is a name, or a name and its route."""
+def model(prefix, spoken, operations, shapes=None, **metadata):
+    """A botocore service model. An operation is a name, or a name and its route. The shape
+    `Answer` is the answer of each operation, and `Question` its input, where there is one."""
+    shapes = shapes or {}
+    parts = {"output": "Answer", "input": "Question"}
+    said = {part: {"shape": name} for part, name in parts.items() if name in shapes}
     routes = {}
     for operation in operations:
         name, method, uri = operation if isinstance(operation, tuple) else (operation, "POST", "/")
-        routes[name] = {"name": name, "http": {"method": method, "requestUri": uri}}
+        routes[name] = {"name": name, "http": {"method": method, "requestUri": uri}, **said}
     return {
         "metadata": {"endpointPrefix": prefix, "protocol": spoken[0], **metadata},
         "operations": routes,
+        "shapes": shapes,
     }
 
 
@@ -80,14 +85,28 @@ MODELS = {
         "es", ["rest-json"], [("AssociatePackage", "POST", "/2021-01-01/packages/{PackageID}")]
     ),
     # Two generations of one service answer at the same prefix.
-    "ses/2010-12-01": model("email", ["query"], ["SendEmail"], signingName="ses"),
+    # Only the first operation needs different actions, so the second one has one line.
+    "ses/2010-12-01": model(
+        "email", ["query"], ["SendEmail", "ListConfigurationSets"], signingName="ses"
+    ),
     "sesv2/2019-09-27": model(
         "email",
         ["rest-json"],
-        [("SendEmail", "POST", "/v2/email/outbound-emails")],
+        [
+            ("SendEmail", "POST", "/v2/email/outbound-emails"),
+            ("ListConfigurationSets", "POST", "/v2/email/list-configuration-sets"),
+        ],
         signingName="ses",
     ),
     "proton/2020-07-20": model("proton", ["json"], ["GetRole"], targetPrefix="AwsProton20200720"),
+    # It takes a token instead of a signature.
+    "codecatalyst/2022-09-28": model(
+        "codecatalyst",
+        ["rest-json"],
+        [("VerifySession", "GET", "/session")],
+        signatureVersion="bearer",
+    ),
+    "sts/2011-06-15": model("sts", ["query"], ["GetCallerIdentity"]),
 }
 ENDPOINTS = {
     "partitions": [
@@ -103,6 +122,17 @@ ENDPOINTS = {
                         }
                     }
                 },
+                # These have regions too, so the host without one is of us-east-1.
+                "sts": {
+                    "endpoints": {
+                        "aws-global": {
+                            "hostname": "sts.amazonaws.com",
+                            "credentialScope": {"region": "us-east-1"},
+                        },
+                        "us-east-1": {},
+                    }
+                },
+                "s3": {"endpoints": {"us-east-1": {"hostname": "s3.amazonaws.com"}}},
                 # Signed for another region, so it is not a global host.
                 "proton": {
                     "endpoints": {
@@ -182,25 +212,30 @@ REFERENCE = {
     "kiro": reference("kiro", "kiro-admin", [], {"Ask": None}),
 }
 EXPECTED = """\
-dynamodb	dynamodb	dynamodb	json	DynamoDB_20120810	-	-
+codecatalyst	codecatalyst	codecatalyst	rest-json	-	-	-	bearer
+	VerifySession	GET /session	-
+dynamodb	dynamodb	dynamodb	json	DynamoDB_20120810	-	-	-
 	GetItem	-	dynamodb:GetItem
-ec2	ec2	ec2	ec2	-	-	-
+ec2	ec2	ec2	ec2	-	-	-	-
 	DescribeInstances	-	ec2:DescribeInstances=l
 	RunInstances	-	ec2:CreateTags=wt ec2:RunInstances=w iam:PassRole=w
-email	ses	ses	query rest-json	-	-	-
+email	ses	ses	query rest-json	-	-	-	-
+	ListConfigurationSets	POST /v2/email/list-configuration-sets	-	-	form
 	SendEmail	-	ses:SendEmail=w
 	SendEmail	POST /v2/email/outbound-emails	ses:SendEmail=w ses:SendRawEmail=w
-es	es	es	rest-json	-	-	-
+es	es	es	rest-json	-	-	-	-
 	AssociatePackage	POST /2015-01-01/packages/{PackageID}	es:AssociatePackage=w iam:PassRole=w
 	AssociatePackage	POST /2021-01-01/packages/{PackageID}	es:AssociatePackage=w
-iam	iam	iam	query	-	-	iam.amazonaws.com
+iam	iam	iam	query	-	-	iam.amazonaws.com	global
 	PutRolePolicy	-	iam:PutRolePolicy=wp
-monitoring	monitoring	cloudwatch	cbor json query	GraniteServiceVersion20100801	GraniteServiceVersion20100801	-
+monitoring	monitoring	cloudwatch	cbor json query	GraniteServiceVersion20100801	GraniteServiceVersion20100801	-	-
 	PutMetricData	-	-
-proton	proton	proton	json	AwsProton20200720	-	-
+proton	proton	proton	json	AwsProton20200720	-	-	-
 	GetRole	-	-
-s3	s3	s3	rest-xml	-	-	-
+s3	s3	s3	rest-xml	-	-	s3.amazonaws.com	-
 	GetObject	GET /{Bucket}/{Key+}	s3:GetObject
+sts	sts	sts	query	-	-	sts.amazonaws.com	-
+	GetCallerIdentity	-	-
 """
 
 
@@ -239,7 +274,7 @@ class Catalog(unittest.TestCase):
     def test_writes_the_exact_file(self):
         text, errors = self.generate()
         self.assertEqual(text, EXPECTED)
-        self.assertIn("9 operations, 2 lines without actions", errors)
+        self.assertIn("12 operations, 5 lines without actions", errors)
         self.assertIn("2 operations have a line for each set of actions", errors)
         self.assertIn("1 service that signs with signature version 2: importexport", errors)
         self.assertIn("1 service of the reference that botocore lacks: kiro-admin", errors)
@@ -294,7 +329,7 @@ class Catalog(unittest.TestCase):
         )
         self.assertEqual(
             self.generate_pair(first, second),
-            "x\tx\tx\tjson\tX_1 X_2\t-\t-\n\tGet\t-\tx:Get\tX_1\n\tGet\t-\tx:List\tX_2\n",
+            "x\tx\tx\tjson\tX_1 X_2\t-\t-\t-\n\tGet\t-\tx:Get\tX_1\n\tGet\t-\tx:List\tX_2\n",
         )
 
     def test_refuses_actions_that_differ_where_a_request_cannot_tell(self):
@@ -317,6 +352,109 @@ class Catalog(unittest.TestCase):
             with self.subTest((first, second)):
                 with self.assertRaisesRegex(ValueError, "a and b .* x Get"):
                     self.generate_pair(first, second)
+
+    def test_marks_an_operation_whose_answer_has_something_sensitive(self):
+        def holds(**members):
+            return {"type": "structure", "members": members}
+
+        plain, secret = {"type": "string"}, {"type": "string", "sensitive": True}
+        for name, shapes, marked in [
+            ("nothing", {"Answer": holds(A={"shape": "S"}), "S": plain}, False),
+            ("no answer", {}, False),
+            ("the input", {"Question": holds(A={"shape": "S"}), "S": secret}, False),
+            ("not in the answer", {"Answer": holds(), "S": secret}, False),
+            ("the answer", {"Answer": {**holds(), "sensitive": True}}, True),
+            ("a shape", {"Answer": holds(A={"shape": "S"}), "S": secret}, True),
+            (
+                "a member",
+                {"Answer": holds(A={"shape": "S", "sensitive": True}), "S": plain},
+                True,
+            ),
+            (
+                "an item of a list",
+                {
+                    "Answer": holds(A={"shape": "L"}),
+                    "L": {"type": "list", "member": {"shape": "S"}},
+                    "S": secret,
+                },
+                True,
+            ),
+            *(
+                (
+                    f"the {part} of a map",
+                    {
+                        "Answer": holds(A={"shape": "M"}),
+                        "M": {"type": "map", "key": {"shape": "P"}, "value": {"shape": "P"}}
+                        | {part: {"shape": "S"}},
+                        "P": plain,
+                        "S": secret,
+                    },
+                    True,
+                )
+                for part in ["key", "value"]
+            ),
+            ("a loop", {"Answer": holds(A={"shape": "Answer"})}, False),
+            (
+                "beside a loop",
+                {"Answer": holds(A={"shape": "S"}, B={"shape": "Answer"}), "S": secret},
+                True,
+            ),
+        ]:
+            with self.subTest(name):
+                service = model("x", ["query"], ["Get"], shapes)
+                text, errors = self.generate({"x/2020-01-01": service}, {})
+                line = "\tGet\t-\t-\t-\tsensitive" if marked else "\tGet\t-\t-"
+                self.assertEqual(text.splitlines()[1], line)
+                self.assertIn(f"{int(marked)} operations have an answer", errors)
+
+    def test_an_operation_can_have_both_markers(self):
+        secret = {"Answer": {"type": "structure", "members": {}, "sensitive": True}}
+        text, _ = self.generate(
+            {
+                "a/2020-01-01": model("x", ["query"], ["Get"]),
+                "b/2020-01-01": model("x", ["rest-json"], [("Get", "GET", "/a")], secret),
+            },
+            {},
+        )
+        self.assertEqual(text.splitlines()[1], "\tGet\tGET /a\t-\t-\tform sensitive")
+
+    def test_a_service_without_a_form_of_sigv4_takes_a_token(self):
+        for flag, metadata in [
+            ("bearer", {"signatureVersion": "v4", "auth": ["smithy.api#httpBearerAuth"]}),
+            ("-", {"auth": ["aws.auth#sigv4", "smithy.api#httpBearerAuth"]}),
+            ("-", {"auth": ["aws.auth#sigv4a"]}),
+        ]:
+            with self.subTest(metadata):
+                service = model("x", ["query"], ["Get"], **metadata)
+                text, _ = self.generate({"x/2020-01-01": service}, {})
+                self.assertEqual(text.splitlines()[0].split("\t")[-1], flag)
+
+    def test_a_service_with_an_endpoint_of_any_region_is_not_global(self):
+        everywhere = {
+            "hostname": "x.amazonaws.com",
+            "credentialScope": {"region": "us-east-1"},
+        }
+        for others, is_global in [
+            ([], True),
+            # Names of botocore that are no regions.
+            (["aws-global-fips", "fips-aws-global", "x", "x-fips"], True),
+            (["us-east-1"], False),
+            (["us-east-2"], False),
+            (["fips-us-east-2"], False),
+            (["ap-southeast-2"], False),
+        ]:
+            with self.subTest(others):
+                known = {"aws-global": everywhere, **{name: {} for name in others}}
+                found = aws.global_host("x", {"x": {"endpoints": known}})
+                self.assertEqual(found, ("x.amazonaws.com", is_global))
+
+    def test_refuses_services_of_one_prefix_that_are_not_signed_alike(self):
+        models = {
+            "a/2020-01-01": model("x", ["query"], ["Get"]),
+            "b/2020-01-01": model("x", ["query"], ["Get"], signatureVersion="bearer"),
+        }
+        with self.assertRaisesRegex(ValueError, "x has more than one signature"):
+            self.generate(models, {})
 
     def test_refuses_an_unknown_protocol(self):
         with self.assertRaisesRegex(KeyError, "morse"):

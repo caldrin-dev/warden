@@ -41,6 +41,12 @@ curl = "/usr/bin/curl"
 
 ## Calls and rules
 
+The broker identifies the account and permission from the pinned catalog before
+reading the issuer. A matching rule or temporary approval pays for the call
+from its daily allowance, even when the agent has no room for a new request.
+An unmatched call needs room in the agent's request window. The broker checks
+the live account and policy against the catalog again before sending.
+
 Use `warden list` for catalog target names and account IDs. `warden prime --brief` shows
 target names. These identify enrollment, independent of issuer health or current grants.
 

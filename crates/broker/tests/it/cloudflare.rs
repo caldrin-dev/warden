@@ -122,6 +122,67 @@ async fn a_host_is_refused(broker: &TestBroker, key: &PrivateKey, generation: &I
     assert_eq!(stored().await, before);
 }
 
+/// warden-qr43: Wrangler must be able to finish approved calls even when
+/// the approval itself took the last place in the request window.
+#[tokio::test]
+async fn approved_cloudflare_calls_use_the_rule_budget_when_the_request_window_is_full() {
+    let broker = TestBroker::with_request_limits(warden_broker::requests::RequestLimits {
+        max_pending: 1,
+        max_new: 1,
+        window_secs: 600,
+    })
+    .await;
+    let api = HttpsUpstream::start().await;
+    broker
+        .backend
+        .set_cloudflare("cloud", &api, ACCOUNT, ZONE, ISSUER);
+    let key = broker
+        .add_signing_agent("launcher", Algorithm::Ed25519)
+        .await;
+    let (project, generation) = (Id::random(), Id::random());
+    sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+        SELECT name,key_fingerprint,$1,'example/service','cloud','https://api.cloudflare.com' FROM agents WHERE name='launcher'")
+        .bind(project.as_str()).execute(broker.operator()).await.unwrap();
+    let post = async |path: &str, body: Value| {
+        broker
+            .api_signed(&key, "launcher", "POST", path, body.to_string().as_bytes())
+            .await
+    };
+    let path = format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/example/deployments");
+    let ahead = json!({"goal":"inspect deployments","window":"15m","access":{
+        "kind":"permission","target":"cloud","project":project,"repository":"example/service",
+        "provider":{"cloudflare":{"account":ACCOUNT}},
+        "action":{"cloudflare":{"account":ACCOUNT,"method":"GET","path":path,"group":"Workers Scripts Read"}}}});
+    let asked = post("/v1/requests", ahead).await;
+    assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+    let token = CapturingNotifier::token(&broker.capture.next().await);
+    assert_eq!(
+        broker.approve(&token, Window::M15).await.status,
+        StatusCode::OK
+    );
+    let registered = post(
+        "/v1/launch/register",
+        json!({"protocol":2,"session":Id::random(),
+        "generation":generation,"project":project,"repository":"example/service",
+        "target":"cloud","goal":"inspect deployments"}),
+    )
+    .await;
+    assert_eq!(registered.json()["cloudflare_account"], ACCOUNT);
+    let call = |path: String| {
+        json!({"generation":generation,"request":{"transport":"http",
+        "method":"GET","path_and_query":path,"headers":[["accept","Ki8q"]],"body_b64":""}})
+    };
+    let approved = post("/v1/launch/create", call(path)).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    assert_eq!(approved.json()["status"], "approved");
+    let other = format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/other/deployments");
+    assert_eq!(
+        post("/v1/launch/create", call(other)).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert!(api.received().is_empty());
+}
+
 #[tokio::test]
 async fn only_the_approved_zone_gets_a_dns_read_token_and_it_is_deleted() {
     let broker = TestBroker::new().await;

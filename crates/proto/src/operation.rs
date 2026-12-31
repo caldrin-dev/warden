@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    AgentName, DelegateName, Id, ParseError, TargetName, is_lower_hex,
+    AgentName, DelegateName, Id, ParseError, TargetName,
+    aws::RoleArn,
+    is_lower_hex,
     release::RepoName,
     signing::{Audience, MAX_TARGET_LEN},
 };
@@ -63,9 +65,23 @@ pub enum Principal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Provider {
-    Cloudflare { account: String },
-    Nomad { namespace: String, region: String },
-    Tailscale { tailnet: String },
+    /// The account and the name of the role that a call is made with, and the region it is signed
+    /// for.
+    Aws {
+        account: String,
+        role: String,
+        region: String,
+    },
+    Cloudflare {
+        account: String,
+    },
+    Nomad {
+        namespace: String,
+        region: String,
+    },
+    Tailscale {
+        tailnet: String,
+    },
 }
 
 impl Provider {
@@ -73,6 +89,7 @@ impl Provider {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
+            Self::Aws { .. } => "AWS",
             Self::Nomad { .. } => "Nomad",
             Self::Cloudflare { .. } => "Cloudflare",
             Self::Tailscale { .. } => "Tailscale",
@@ -84,6 +101,11 @@ impl Provider {
         let (namespace, region) = match self {
             Self::Nomad { namespace, region } => (namespace, region),
             Self::Tailscale { tailnet } => return check_tailnet(tailnet),
+            Self::Aws {
+                account,
+                role,
+                region,
+            } => return check_role(account, role, region),
             Self::Cloudflare { account } => {
                 return is_lower_hex(account, 32)
                     .then_some(())
@@ -106,6 +128,26 @@ impl Provider {
             ));
         }
         Ok(())
+    }
+}
+
+/// Checks that `role` is a name, without a path, that a role of the AWS account `account` could
+/// have, and that `region` could be a region.
+fn check_role(account: &str, role: &str, region: &str) -> Result<(), ParseError> {
+    format!("arn:aws:iam::{account}:role/{role}").parse::<RoleArn>()?;
+    if role.contains('/') {
+        return Err(invalid("the role must be a name without a path"));
+    }
+    if (1..=32).contains(&region.len())
+        && region
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        Ok(())
+    } else {
+        Err(invalid(
+            "the region must be 1 to 32 lower-case letters, digits or dashes",
+        ))
     }
 }
 

@@ -19,7 +19,7 @@
 - A pass for AWS: `aud` `sts.amazonaws.com`, `sub` `warden:aws:<target name>`, session duration 900, source identity and session name `warden-<request id>` for a launch call.
 - A session policy is `Allow` of the call's actions on `*` plus `Deny` of `NotAction`, at most 1,800 characters in canonical form (`PolicyDocument`). It is never shortened by dropping the `Deny`: a policy that does not fit makes the call a whole-role call.
 - A whole-role call is sent with no session policy and says so in red on its page and in its rule.
-- Commercial partition only. A host is `<prefix>.<region>.amazonaws.com` with a region of the target, or a global host of the catalog. Anything else is refused before the owner is asked.
+- Commercial partition only. A host is `<prefix>.<region>.amazonaws.com` with a region of the target, or the host of a global service of the catalog. The host without a region of any other service, such as `s3.amazonaws.com`, needs `us-east-1` among the target's regions. Anything else is refused before the owner is asked.
 - Never edit a released migration. The next PostgreSQL migration is `0027`: take the next free number if `main` moved, and register it everywhere the Tailscale plan's Global Constraints list (`store.rs`, `doctor/audit_log.rs`, `scripts/migrate_postgres.py`, `scripts/test_stage_catalog.py`, `tests/it/missing_migrations.rs`, `tests/it/database_unavailable.rs`, `docs/postgres.md`, `docs/upgrading.md`).
 - Tests fake STS and the services at the HTTP level, never call AWS and never wait on time (`testkit::clock::ManualClock`).
 - No file passes about 800 lines. New integration tests are modules declared in `crates/broker/tests/it/main.rs` or `crates/cli/tests/it/main.rs`.
@@ -185,12 +185,16 @@ pub struct Service {
     pub target_prefixes: &'static [&'static str],   // for Json
     pub cbor_name: Option<&'static str>,
     pub global_host: Option<&'static str>,     // "iam.amazonaws.com"; signed for us-east-1
+    pub global: bool,                  // no endpoint of any region; false for health, s3, sdb and sts
+    pub bearer: bool,                  // takes a token, not a signature: refused
 }
 pub struct Operation {
     pub name: &'static str,
     pub routes: &'static [(&'static str, &'static str)],  // method and template, for REST
     pub actions: &'static [Action],    // empty: the Service Reference gives none
     pub target_prefixes: &'static [&'static str],  // set only where the name has several entries
+    pub form: bool,                    // has routes, and a query API of the prefix has it too
+    pub sensitive_output: bool,        // botocore marks something in its answer as sensitive
 }
 pub struct Action { pub name: &'static str, pub write: bool, pub list: bool, pub permissions: bool, pub tagging: bool }
 pub fn service(prefix: &str) -> Option<&'static Service>;
@@ -228,7 +232,8 @@ Provider::Aws { account: String, role: String, region: String }   // name() == "
 
 // crates/broker/src/operation/permission.rs
 Action::Aws { service: String, operation: String }
-// For an operation that the catalog lacks: operation is the wire name, or "METHOD /exact/path".
+// For an operation that the catalog lacks: operation is the wire name, or "METHOD /exact/path?a&b" with the
+// sorted names of the query's fields.
 
 // crates/broker/src/operation/aws.rs
 pub(crate) enum Narrowing { Actions(Vec<&'static str>), WholeRole(Whole) }
@@ -258,10 +263,11 @@ pub(crate) fn policy(narrowing: &Narrowing) -> Option<PolicyDocument>;
 
 - [ ] Write: `a_known_operation_is_narrowed_to_its_actions`; `the_policy_allows_and_denies` (canonical text equals `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:DescribeInstances"],"Resource":"*"},{"Effect":"Deny","NotAction":["ec2:DescribeInstances"],"Resource":"*"}]}` in `PolicyDocument`'s canonical order); `no_actions_is_whole_role`; `a_policy_over_1800_is_whole_role_too_large` (a synthetic operation with enough actions); `an_operation_the_target_lists_is_whole_role_listed`.
 - [ ] Write danger tests: `get_secret_value_returns_a_secret`; `send_command_runs_code`; `put_role_policy_is_permissions`; `terminate_instances_is_a_deleting_change`; `describe_instances_is_read_only`; `an_operation_in_two_groups_has_both`; `every_line_of_the_curated_list_names_a_catalog_operation` (a stale line fails the build).
-- [ ] Implement `danger.rs`: groups in the spec's order; "deletes" is an operation name starting with `Delete`, `Terminate`, `Remove`, `Deregister` or `Purge`. The curated file has `service:Operation<TAB>group<TAB>reason`. Run: pass. Commit.
+- [ ] Implement `danger.rs`: groups in the spec's order; "deletes" is an operation name starting with `Delete`, `Terminate`, `Remove`, `Deregister` or `Purge`, or with the word `Delete` after `Start…` or `And`. An operation that the catalog marks with `sensitive_output` returns a secret, whatever the curated file says. The curated file has `service:Operation<TAB>group<TAB>reason`. Run: pass. Commit.
 
 ### Task 3: Words, pages, rules
 
+- A read is never worded as harmless: it returns data from the account to the session. Neither AWS's `sensitive` marks nor the curated list is complete. Test the words of a call that is only in the group `read`.
 - [ ] Write page tests in `aws_page.rs` after `tailscale_page.rs`: the page names account, role, region, service and operation, lists the allowed actions, shows the request's fields; a whole-role call shows `AWS limits this call only by the role warden-build` in the strongest warning; a rule page says `any ec2:StopInstances call in eu-west-1, on anything the role warden-build can reach`.
 - [ ] Write rule tests in `requests/automatic/`: a rule for `ec2:DescribeInstances` in `eu-west-1` does not match `eu-central-1`, another role or `ec2:DescribeImages`; a rule for an unknown operation matches only that wire name.
 - [ ] Implement the words and pages. Add fixtures to `scripts/screenshot_pages.py` and attach the screenshots. Add the fuzz target (`classify` on arbitrary host, method, path, headers and body never panics) and its seeds. `scripts/gate.sh`. Commit, push, pull request.

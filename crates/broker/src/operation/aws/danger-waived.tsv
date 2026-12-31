@@ -1,0 +1,136 @@
+amplifybackend:DeleteToken	It deletes a token and returns none.
+amplifygen3:RevokeApiKey	It ends a key and returns none.
+api.iotmanagedintegrations:CreateCredentialLocker	It returns the name of a locker, not what is in it.
+api.iotmanagedintegrations:DeleteCredentialLocker	It deletes a locker and returns nothing of it.
+api.iotmanagedintegrations:GetCredentialLocker	It returns the name of a locker, not what is in it.
+api.iotmanagedintegrations:ListCredentialLockers	It returns the names of lockers, not what is in them.
+api.pricing:GetPriceListFileUrl	The link is to a public price list.
+apigateway:DeleteApiKey	It deletes a key and returns none.
+apigateway:ImportApiKeys	It returns the identifiers of keys that the caller sent.
+appsync:DeleteApiKey	It deletes a key and returns none.
+bedrock-agentcore-control:CreateApiKeyCredentialProvider	It returns where the key is stored, not the key.
+bedrock-agentcore-control:CreateOauth2CredentialProvider	It returns where the client secret is stored, not the secret.
+bedrock-agentcore-control:CreatePaymentCredentialProvider	It returns where the credentials are stored, not the credentials.
+bedrock-agentcore-control:DeleteApiKeyCredentialProvider	It deletes a provider and returns nothing of it.
+bedrock-agentcore-control:DeleteOauth2CredentialProvider	It deletes a provider and returns nothing of it.
+bedrock-agentcore-control:DeletePaymentCredentialProvider	It deletes a provider and returns nothing of it.
+bedrock-agentcore-control:GetApiKeyCredentialProvider	It returns where the key is stored, not the key.
+bedrock-agentcore-control:GetOauth2CredentialProvider	It returns where the client secret is stored, not the secret.
+bedrock-agentcore-control:GetPaymentCredentialProvider	It returns where the credentials are stored, not the credentials.
+bedrock-agentcore-control:GetTokenVault	It returns how the vault is encrypted, not what is in it.
+bedrock-agentcore-control:ListApiKeyCredentialProviders	It returns the names of providers.
+bedrock-agentcore-control:ListOauth2CredentialProviders	It returns the names of providers.
+bedrock-agentcore-control:ListPaymentCredentialProviders	It returns the names of providers.
+bedrock-agentcore-control:ResetTokenVaultKeyMaterial	It changes how the vault is encrypted and returns no key.
+bedrock-agentcore-control:RotatePaymentConnectorCredentials	It changes stored credentials and does not return them.
+bedrock-agentcore-control:SetTokenVaultCMK	It changes how the vault is encrypted and returns no key.
+bedrock-agentcore-control:UpdateApiKeyCredentialProvider	It returns where the key is stored, not the key.
+bedrock-agentcore-control:UpdateOauth2CredentialProvider	It returns where the client secret is stored, not the secret.
+bedrock-agentcore-control:UpdatePaymentCredentialProvider	It returns where the credentials are stored, not the credentials.
+bedrock-agentcore:CompleteResourceTokenAuth	It ends a login and returns nothing.
+bedrock-runtime:CountTokens	The tokens are pieces of text for a model.
+codebuild:DeleteSourceCredentials	It deletes credentials and returns none.
+codebuild:ImportSourceCredentials	It stores credentials that the caller sent and returns only their name.
+codebuild:ListSourceCredentials	It returns the names of credentials, not the credentials.
+codecatalyst:DeleteAccessToken	It deletes a token and returns none.
+codecatalyst:ListAccessTokens	It returns the names of tokens, not the tokens.
+codedeploy:DeleteGitHubAccountToken	It deletes a token and returns none.
+codedeploy:ListGitHubAccountTokenNames	It returns the names of tokens, not the tokens.
+cognito-idp:AdminDeleteSoftwareToken	It deletes a second login factor and returns none.
+cognito-idp:AdminResetUserPassword	It sends the user a code and returns none.
+cognito-idp:ChangePassword	The caller sends the old and the new password.
+cognito-idp:ConfirmForgotPassword	The caller sends the new password and a code of the user.
+cognito-idp:DeleteUserPoolClientSecret	It deletes a secret and returns none.
+cognito-idp:DeleteWebAuthnCredential	It deletes a passkey and returns none.
+cognito-idp:ForgotPassword	It sends the user a code and returns none.
+cognito-idp:ListWebAuthnCredentials	It returns the names of passkeys, not their private keys.
+cognito-idp:RevokeToken	It ends a token and returns none.
+credentialbroker-control:CreateCredentialProviderPool	A pool only groups providers.
+credentialbroker-control:DeleteCredentialProvider	It deletes a provider and returns nothing of it.
+credentialbroker-control:DeleteCredentialProviderPool	A pool only groups providers.
+credentialbroker-control:GetCredentialProviderPool	A pool only groups providers.
+credentialbroker-control:ListCredentialProviderPools	A pool only groups providers.
+credentialbroker-control:ListCredentialProviders	It returns the names of providers.
+credentialbroker-control:UpdateCredentialProviderPool	A pool only groups providers.
+ec2:CreateIpamExternalResourceVerificationToken	The token is meant to be published in DNS.
+ec2:DeleteIpamExternalResourceVerificationToken	It deletes a token and returns no usable one.
+ec2:DeleteKeyPair	It deletes a public key and returns no private one.
+ec2:DescribeIpamExternalResourceVerificationTokens	The tokens are meant to be published in DNS.
+ec2:DescribeKeyPairs	It returns public keys only.
+gameliftstreams:RevokeStreamUrl	It ends a link and returns none.
+grafana:DeleteWorkspaceApiKey	It deletes a key and returns none.
+grafana:DeleteWorkspaceServiceAccountToken	It deletes a token and returns none.
+grafana:ListWorkspaceServiceAccountTokens	It returns the names of tokens, not the tokens.
+iam:ChangePassword	The caller sends the old and the new password.
+iam:DeleteAccessKey	It deletes a key and returns none.
+iam:DeleteAccountPasswordPolicy	It deletes the rules for passwords, not a password.
+iam:DeleteServiceSpecificCredential	It deletes a credential and returns none.
+iam:DisableOrganizationsRootCredentialsManagement	It changes a setting and returns no credential.
+iam:EnableOrganizationsRootCredentialsManagement	It changes a setting and returns no credential.
+iam:GenerateCredentialReport	It starts a report and returns only its state.
+iam:GetAccessKeyLastUsed	It returns when a key was used, not the key.
+iam:GetAccountPasswordPolicy	It returns the rules for passwords, not a password.
+iam:GetCredentialReport	It returns the age and use of credentials, not the credentials.
+iam:ListAccessKeys	It returns the identifiers of keys, not their secrets.
+iam:ListServiceSpecificCredentials	It returns user names, not passwords.
+iam:SendDelegationToken	It sends a token to the party that asked for it and does not return it.
+iam:SetSecurityTokenServicePreferences	It changes a setting and returns no token.
+iam:UpdateAccessKey	It turns a key on or off and does not return it.
+iam:UpdateAccountPasswordPolicy	It changes the rules for passwords, not a password.
+iam:UpdateServiceSpecificCredential	It turns a credential on or off and does not return it.
+ivs:DeletePlaybackKeyPair	It deletes a public key.
+ivs:DeleteStreamKey	It deletes a key and returns none.
+ivs:GetPlaybackKeyPair	It returns the name and fingerprint of a public key.
+ivs:ListPlaybackKeyPairs	It returns the names of public keys.
+ivs:ListStreamKeys	It returns the names of keys, not the keys.
+ivsrealtime:RevokeConnectionToken	It ends a token and returns none.
+kafka:BatchDisassociateScramSecret	It returns the names of secrets, not the secrets.
+kafka:ListScramSecrets	It returns the names of secrets, not the secrets.
+kms:GenerateDataKeyPairWithoutPlaintext	It returns the private key only in encrypted form.
+license-manager:DeleteToken	It deletes a token and returns none.
+license-manager:ListTokens	It returns the names of tokens, not the tokens.
+lightsail:DeleteBucketAccessKey	It deletes a key and returns none.
+lightsail:DeleteKeyPair	It deletes a public key and returns no private one.
+lightsail:GetBucketAccessKeys	It returns the identifiers of keys, not their secrets.
+lightsail:GetKeyPair	It returns the name and fingerprint of a public key.
+lightsail:GetKeyPairs	It returns the names and fingerprints of public keys.
+logs:PutBearerTokenAuthentication	It turns a way to log in on or off and returns no token.
+managedblockchain-query:BatchGetTokenBalance	The tokens are assets on a blockchain.
+managedblockchain-query:GetTokenBalance	The tokens are assets on a blockchain.
+managedblockchain-query:ListTokenBalances	The tokens are assets on a blockchain.
+quicksight:DeleteAccessControlApplicationSecret	It deletes a secret and returns none.
+quicksight:UpdateApplicationWithTokenExchangeGrant	It changes a setting of an application and returns no token.
+route53globalresolver:DeleteAccessToken	It deletes a token and returns none.
+secretsmanager:CancelRotateSecret	It returns the name of a secret, not its value.
+secretsmanager:CreateSecret	It returns the name of a secret, not its value.
+secretsmanager:DeleteSecret	It returns the name of a secret, not its value.
+secretsmanager:DescribeSecret	It returns the name and settings of a secret, not its value.
+secretsmanager:ListSecretVersionIds	It returns the names of versions, not their values.
+secretsmanager:ListSecrets	It returns the names and settings of secrets, not their values.
+secretsmanager:PutSecretValue	The caller sends the value, and the answer has only its name.
+secretsmanager:ReplicateSecretToRegions	It returns the name of a secret, not its value.
+secretsmanager:RestoreSecret	It returns the name of a secret, not its value.
+secretsmanager:UpdateSecret	The caller sends the value, and the answer has only its name.
+secretsmanager:UpdateSecretVersionStage	It returns the name of a secret, not its value.
+signin:IntrospectOAuth2TokenWithIAM	It returns facts about a token that the caller sent.
+signin:RevokeOAuth2TokenWithIAM	It ends a token and returns none.
+sqs:GetQueueUrl	The link is the address of a queue, which gives no access.
+sso:CreateTrustedTokenIssuer	It returns the name of an issuer, not a token.
+sso:DeleteTrustedTokenIssuer	It deletes an issuer and returns no token.
+sso:DescribeTrustedTokenIssuer	It returns the settings of an issuer, not a token.
+sso:ListTrustedTokenIssuers	It returns the names of issuers, not tokens.
+sso:UpdateTrustedTokenIssuer	It changes the settings of an issuer and returns no token.
+storagegateway:DeleteChapCredentials	It deletes a password and returns none.
+sts:GetAccessKeyInfo	It returns the account that a key is of, not its secret.
+verifiedpermissions:BatchIsAuthorizedWithToken	It returns decisions about a token that the caller sent.
+verifiedpermissions:IsAuthorizedWithToken	It returns a decision about a token that the caller sent.
+voice-chime:DeleteVoiceConnectorTerminationCredentials	It deletes passwords and returns none.
+voice-chime:ListVoiceConnectorTerminationCredentials	It returns user names, not passwords.
+waf-regional:GetChangeToken	The token only orders changes and gives no access.
+waf-regional:GetChangeTokenStatus	The token only orders changes and gives no access.
+waf:GetChangeToken	The token only orders changes and gives no access.
+waf:GetChangeTokenStatus	The token only orders changes and gives no access.
+wafv2:DeleteAPIKey	It deletes a key and returns none.
+workmail:DeletePersonalAccessToken	It deletes a token and returns none.
+workmail:GetPersonalAccessTokenMetadata	It returns the name and dates of a token, not the token.
+workmail:ListPersonalAccessTokens	It returns the names of tokens, not the tokens.

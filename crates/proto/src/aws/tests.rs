@@ -85,6 +85,48 @@ fn iam_is_global() {
 }
 
 #[test]
+fn a_service_with_regions_is_not_global_whatever_its_host() {
+    let is_global = |host: &str| service_of_host(host).unwrap().global;
+    for host in [
+        "iam.amazonaws.com",
+        "route53.amazonaws.com",
+        "cloudfront.amazonaws.com",
+        "organizations.us-east-1.amazonaws.com",
+    ] {
+        assert!(is_global(host), "{host}");
+    }
+    for host in [
+        "s3.amazonaws.com",
+        "sdb.amazonaws.com",
+        "sts.amazonaws.com",
+        // Its other endpoint is of us-east-2.
+        "global.health.amazonaws.com",
+    ] {
+        assert!(!is_global(host), "{host}");
+    }
+}
+
+#[test]
+fn a_service_that_takes_a_token_says_so() {
+    assert!(service("codecatalyst").unwrap().bearer);
+    // It takes signatures too.
+    assert!(!service("bedrock").unwrap().bearer);
+}
+
+#[test]
+fn an_operation_of_a_query_and_a_rest_api_says_so() {
+    assert!(only("email", "SendEmail").is_in_form());
+    assert!(only("email", "VerifyEmailIdentity").is_in_form());
+    assert!(!only("email", "CreateEmailIdentity").is_in_form());
+}
+
+#[test]
+fn an_operation_with_something_sensitive_in_its_answer_says_so() {
+    assert!(only("secretsmanager", "GetSecretValue").sensitive_output);
+    assert!(!only("ec2", "DescribeRegions").sensitive_output);
+}
+
+#[test]
 fn dynamodb_has_its_target_prefix() {
     let dynamodb = service("dynamodb").unwrap();
     assert_eq!(dynamodb.protocols, [Protocol::Json]);
@@ -202,7 +244,7 @@ fn the_file_is_sorted() {
 }
 
 /// A service line, and lines for its operations.
-const SERVICE: &str = "x\tx\tx\tjson rest-json\tX_1 X_2\t-\t-\n";
+const SERVICE: &str = "x\tx\tx\tjson rest-json\tX_1 X_2\t-\t-\t-\n";
 
 fn refused(text: String) {
     assert!(super::catalog::parse(text.leak()).is_none());
@@ -219,6 +261,10 @@ fn a_file_as_the_generator_writes_it_parses() {
         "\tGet\tGET /x|POST /x\tx:Get=wlpt x:List\n",
         "\tGet\t-\tx:Get\n\tGet\tGET /x\tx:List\n\tPut\t-\t-\n",
         "\tGet\t-\tx:Get\tX_1\n\tGet\t-\tx:List\tX_2\n",
+        "\tGet\tGET /x\tx:Get\t-\tform\n",
+        "\tGet\tGET /x\tx:Get\t-\tform sensitive\n",
+        "\tGet\t-\tx:Get\t-\tsensitive\n",
+        "\tGet\t-\tx:Get\tX_1\tsensitive\n\tGet\t-\tx:List\tX_2\n",
     ] {
         assert_eq!(read(good), Some(1), "{good:?}");
     }
@@ -231,14 +277,28 @@ fn a_line_that_does_not_parse_leaves_no_catalog() {
         "\tGet\tGET /x\tx:Get\tX_1\tX_2\n",
         "\tGet\tGET\tx:Get\n",
         "\tGet\t-\tx:Get=z\n",
+        "\tGet\tGET /x\tx:Get\t-\tforms\n",
+        "\tGet\t-\tx:Get\t-\tform\n",
+        "\tGet\t-\tx:Get\t-\tform sensitive\n",
+        "\tGet\tGET /x\tx:Get\t-\tsensitive form\n",
+        "\tGet\tGET /x\tx:Get\t-\tsensitive sensitive\n",
+        "\tGet\tGET /x\tx:Get\t-\tsensitive \n",
+        "\tGet\tGET /x\tx:Get\t-\tsecret\n",
+        "\tGet\tGET /x\tx:Get\t-\t-\n",
+        "\tGet\tGET /x\tx:Get\t-\t\n",
+        "\tGet\tGET /x\tx:Get\tsensitive\n",
+        "\tGet\tGET /x\tx:Get\t-\tform\tsensitive\n",
     ] {
         assert!(read(bad).is_none(), "{bad:?}");
     }
     for bad in [
         "\tGet\tGET /x\tx:Get\n",
-        "x\tx\tx\tmorse\t-\t-\t-\n",
-        "x\tx\tx\tquery\t-\t-\n",
-        "x\tx\tx\tquery\t-\t-\t-\t-\n",
+        "x\tx\tx\tmorse\t-\t-\t-\t-\n",
+        "x\tx\tx\tquery\t-\t-\t-\n",
+        "x\tx\tx\tquery\t-\t-\t-\t-\t-\n",
+        "x\tx\tx\tquery\t-\t-\tx\tlocal\n",
+        // For all regions, but without a host.
+        "x\tx\tx\tquery\t-\t-\t-\tglobal\n",
     ] {
         refused(bad.to_owned());
     }
@@ -246,7 +306,7 @@ fn a_line_that_does_not_parse_leaves_no_catalog() {
 
 #[test]
 fn services_must_be_strictly_ascending() {
-    let line = |prefix: &str| format!("{prefix}\tx\tx\tquery\t-\t-\t-\n");
+    let line = |prefix: &str| format!("{prefix}\tx\tx\tquery\t-\t-\t-\t-\n");
     refused(line("x") + &line("x"));
     refused(line("y") + &line("x"));
 }
@@ -265,6 +325,8 @@ fn a_name_has_two_lines_only_when_a_request_can_tell_them_apart() {
         "\tGet\t-\tx:Get\n\tGet\t-\tx:List\n",
         "\tGet\tGET /x\tx:Get\n\tGet\tGET /x\tx:List\n",
         "\tGet\t-\tx:Get\tX_1\n\tGet\t-\tx:List\tX_1\n",
+        // A form shows neither.
+        "\tGet\t-\tx:Get\n\tGet\tGET /x\tx:List\t-\tform\n",
         // Target prefixes where there is nothing to tell apart.
         "\tGet\t-\tx:Get\tX_1\n",
         // A target prefix that the service does not have.
@@ -276,7 +338,7 @@ fn a_name_has_two_lines_only_when_a_request_can_tell_them_apart() {
 
 #[test]
 fn an_empty_field_is_refused() {
-    let service = ["x", "x", "x", "cbor", "-", "x", "x"];
+    let service = ["x", "x", "x", "cbor", "-", "x", "x", "global"];
     let with = |index: usize, text: &'static str| {
         let fields = service.iter().enumerate();
         let fields: Vec<_> = fields
@@ -333,6 +395,6 @@ fn lists_are_in_order_without_repeats() {
     ] {
         assert!(read(bad).is_none(), "{bad:?}");
     }
-    refused("x\tx\tx\tquery json\tX\t-\t-\n".to_owned());
-    refused("x\tx\tx\tjson\tX_2 X_1\t-\t-\n".to_owned());
+    refused("x\tx\tx\tquery json\tX\t-\t-\t-\n".to_owned());
+    refused("x\tx\tx\tjson\tX_2 X_1\t-\t-\t-\n".to_owned());
 }

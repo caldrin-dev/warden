@@ -57,8 +57,8 @@ async fn prepare(
     let (state, scope) = (guard.state(), guard.scope());
     let (name, provider) = scope.on_target()?;
     let target = state.backend.cloudflare(name).await.ok()?;
-    let policy = classify(request, &target).ok()?;
-    if scope.destination.as_str() != target.destination
+    let policy = classify(request, &target.binding).ok()?;
+    if scope.destination.as_str() != target.binding.destination
         || *provider != policy.provider
         || scope.authority != policy.authority
         || scope.output != policy.output
@@ -70,7 +70,7 @@ async fn prepare(
         return None;
     }
     let url = if request.path_and_query.path().starts_with("/r2-s3/") {
-        super::r2::destination(request, &target.account)?
+        super::r2::destination(request, &target.binding.account)?
     } else {
         address(&target.origin, request.path_and_query.as_str()).ok()?
     };
@@ -120,7 +120,7 @@ async fn control<T: serde::de::DeserializeOwned>(
             "client",
             "v4",
             "accounts",
-            target.account.as_str(),
+            target.binding.account.as_str(),
             "tokens",
         ]);
         if !suffix.is_empty() {
@@ -195,7 +195,7 @@ async fn issue(
     let resources = &policy.resources;
     let body = json!({"name":label,"expires_on":expires,"policies":[{"effect":"allow","resources":resources,"permission_groups":[{"id":group.id}]}]});
     sqlx::query("INSERT INTO cloudflare_tokens (operation,target,account,expires_at,retry_at) VALUES($1,$2,$3,$4,$5)")
-        .bind(operation).bind(name.as_str()).bind(&target.account).bind(end).bind(retry)
+        .bind(operation).bind(name.as_str()).bind(&target.binding.account).bind(end).bind(retry)
         .execute(&state.pool).await.ok()?;
     guard.check_live().await.ok()?;
     let child: Child = control(target, Method::POST, "", Some(body)).await?;
@@ -253,9 +253,9 @@ async fn dispatch(
         return Sent::Never(None);
     };
     if !state.backend.cloudflare(name).await.is_ok_and(|current| {
-        current.destination == target.destination
+        current.binding.destination == target.binding.destination
             && current.issuer == target.issuer
-            && classify(request, &current).is_ok()
+            && classify(request, &current.binding).is_ok()
     }) {
         return Sent::Never(None);
     }

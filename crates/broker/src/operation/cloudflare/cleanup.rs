@@ -25,7 +25,7 @@ pub(crate) async fn sweep(
     for (op, name, account, id) in rows {
         let Ok(name) = name.parse() else { continue };
         if let Ok(target) = backend.cloudflare(&name).await
-            && target.account == account
+            && target.binding.account == account
             && remove(&target, &id).await
         {
             forget(pool, &op).await;

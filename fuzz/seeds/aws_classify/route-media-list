@@ -1,0 +1,6 @@
+POST email.eu-west-1.amazonaws.com /v2/email/outbound-emails
+x-warden-aws-service: ses
+x-warden-aws-region: eu-west-1
+content-type: application/json, application/x-www-form-urlencoded
+
+Action=SendRawEmail&RawMessage.Data=x

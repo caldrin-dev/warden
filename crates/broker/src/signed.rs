@@ -635,7 +635,35 @@ pub mod fuzzing {
         Some((found.authority.to_string(), scopes))
     }
 
-    use axum::http::HeaderMap;
+    /// The digest of what the AWS adapter says of the call `bytes`, and the session policy that
+    /// it gives the call, or `None` for the whole role. The first line has the method, the host
+    /// and the path, each line up to an empty one is a header, and the rest is the body. `None`
+    /// if that is no request or the adapter refuses it.
+    #[must_use]
+    pub fn aws_classify(bytes: &[u8]) -> Option<(String, Option<String>)> {
+        let end = bytes.windows(2).position(|pair| pair == b"\n\n")?;
+        let (head, body) = bytes.split_at_checked(end)?;
+        let mut lines = std::str::from_utf8(head).ok()?.split('\n');
+        let mut first = lines.next()?.splitn(3, ' ');
+        let (method, host, target) = (first.next()?, first.next()?, first.next()?);
+        let headers = lines
+            .map(|line| {
+                let (name, value) = line.split_once(": ")?;
+                Some((name.parse().ok()?, value.parse().ok()?))
+            })
+            .collect::<Option<Vec<(HeaderName, HeaderValue)>>>()?;
+        let headers: Vec<_> = headers.iter().map(|(name, value)| (name, value)).collect();
+        aws::fuzz_classify(Request {
+            transport: Transport::Http,
+            method: &method.parse().ok()?,
+            host: Some(host),
+            path_and_query: &target.parse().ok()?,
+            headers: &headers,
+            body: body.get(2..)?,
+        })
+    }
+
+    use axum::http::{HeaderMap, HeaderName, HeaderValue};
     use ssh_key::PublicKey;
     use warden_broker_proto::AgentName;
     use warden_broker_proto::approver::DeviceKey;
@@ -644,6 +672,7 @@ pub mod fuzzing {
 
     use super::{NAMESPACE, SignatureHeaders, check_signature, decode_signature};
     use crate::approver::device_key::{CheckedDeviceKey, signature_in};
+    use crate::operation::aws;
     use crate::operation::tailscale::{self, Needs};
     use crate::release_signing::check_manifest;
 

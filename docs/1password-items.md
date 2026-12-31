@@ -181,7 +181,7 @@ you take it out of the catalog, `connect.items` in `warden-server doctor` fails 
 | Field | Meaning |
 | --- | --- |
 | `role_arn` | Exact commercial IAM role ARN including its path. |
-| `regions` | Required. The commercial regions that calls may go to, 1 to 16, with one space between them, such as `eu-west-1 us-east-1`. A native controller calls the first. |
+| `regions` | Required. The commercial regions that calls may go to, 1 to 16, with one space between them, such as `eu-west-1 us-east-1`. A native controller calls the first. A global service, such as IAM, needs no region here. The host without a region of any other service, such as `s3.amazonaws.com`, is in `us-east-1`. |
 | `whole_role` | Optional. The operations that are to be sent without a session policy, limited by the role alone, 1 to 64, one on each line or with spaces between them, such as `cloudformation:CreateStack`. Two that differ only by case are the same, and refused. A change of the list ends the approvals for the target. Nothing uses it yet: a native controller's operation always has a session policy. |
 | `max_window` | One of `15m`, `30m`, `1h`, `4h`, `1d`, `7d`, `30d`. |
 | `policy` | Optional IAM session policy. Leave absent to select the role without a preset restriction. A blank policy is invalid. |

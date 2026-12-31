@@ -1,0 +1,4 @@
+DELETE apigateway.eu-west-1.amazonaws.com /v2/apis/a1%2Fcors
+x-warden-aws-service: apigateway
+x-warden-aws-region: eu-west-1
+
