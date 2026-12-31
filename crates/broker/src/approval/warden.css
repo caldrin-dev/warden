@@ -416,6 +416,15 @@ main.split>.col:last-child{position:sticky;bottom:0;margin:auto -20px -28px;
 .split:has(.caller-left) .actions{gap:6px;padding-block:5px calc(6px + env(safe-area-inset-bottom))}
 }
 @media (max-width:359px){.split .caller-left{font-size:13px;line-height:1.25}}
+/* What both roles allow an app, as a second paragraph of the note. On a short screen all of it is
+   smaller and closer together, so that Approve is in view as the page opens, as it is for one role. */
+.sensitive-note:has(p+p) p{margin:4px 0 0}
+@media (max-height:700px){
+.split:has(.sensitive-note p+p){padding-top:2px}
+.split:has(.sensitive-note p+p)>.col{gap:5px}
+.split .sensitive-note:has(p+p){padding-block:6px;font-size:13px;line-height:1.3}
+.split .sensitive-note:has(p+p) p{margin-top:2px}
+}
 /* That warden does not sign for the committer of a commit: a warning of its own among the parts of
    the page, and small, so that the message is in view under it. */
 .warning.not-signer{margin:0;width:auto;max-width:none;padding:6px 10px;font-size:14px;line-height:1.3}

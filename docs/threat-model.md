@@ -400,8 +400,8 @@ list. That enrols nothing, and leaves out whatever the list cannot say exactly, 
 
 | Role | What the owner trusts it with | What it cannot do |
 |---|---|---|
-| `launcher` | Saying which session and project a call comes from | Approve, or make a rule. The owner can save [one for its calls](launchers.md#always-approving-a-kind-of-call) |
-| `approval_screen` | Reading every waiting request with its commands and data, denying, and carrying the answers of [approver devices](approver-devices.md) | Approve |
+| `launcher` | Saying which session and project a call comes from. If the app is also an approval screen, telling the owner of its launches' calls [in warden's place](approver-devices.md#who-notifies-the-owner) | Approve, or make a rule. The owner can save [one for its calls](launchers.md#always-approving-a-kind-of-call) |
+| `approval_screen` | Reading every waiting request with its commands and data, denying, and carrying the answers of [approver devices](approver-devices.md). If the app is also a launcher, telling the owner of its launches' calls [in warden's place](approver-devices.md#who-notifies-the-owner) | Approve |
 
 An agent asks for it, so an agent can propose any app and any name. The name proves nothing: compare the
 fingerprint on the page with the one that the app shows. Whoever has the app's key is the app.
@@ -747,10 +747,22 @@ could show one thing and have the passkey sign another, and needs no signature t
         does `warden-server approver-device remove`.
 - **An approval screen reads what the owner's page alone got until now.** An app with the role
   `approval_screen` can read [the text of any waiting request](approver-devices.md#getting-a-statement) whose
-  ID it knows, whichever agent made it: the goal, the session, the link, and all that a call through
-  `warden launch` sends, its query, headers and body included. Such a body can hold a secret that somebody
+  ID it knows, whichever agent made it, and [is
+  sent](approver-devices.md#the-stream-of-asks) those of its own launches as they come. The text has the goal, the session, the
+  link, and all that a call through `warden launch` sends, its query, headers and body included. Such a body can hold a secret that somebody
   put there. Whoever has the app's key, or can read its memory, its logs or its screen, can read the same.
   Trust an app as an approval screen only if it may see all of that, and keep secrets out of requests.
+    - An approval screen [takes the notification](approver-devices.md#who-notifies-the-owner) of a call of its own
+        app's launches by acknowledging it. One that acknowledges and shows nothing can so hide a call until it
+        expires. Warden cannot check that anything was shown. The app gains no access by that: the call stays
+        unapproved, is on **Pending** all the same, and in **History** once it is over. The audit log gets
+        `ask_acknowledged` for it right after, but not in the same transaction. A crash or a database failure at that
+        moment can leave it out, and so can more than 1000 entries that wait for a log which cannot be written, of
+        which the log then has only the number. The database keeps when the ask was acknowledged in each case. The page
+        that gives an app its second role, whichever that is, says that it can do this. An app that had both roles
+        before the upgrade from 0.44.0 can do it without a new approval, and no page told the owner: see [Upgrading from
+        0.44.0](upgrading.md#upgrading-from-0440). Without the
+        role, warden notifies the owner also of the calls that the app had acknowledged and that still wait.
     - The app is not trusted with what it passes on. The receipt key signs the SHA-256 of the text with the
         request, its destination, what may be chosen and when it expires, so an approver device detects a text
         that the app changed or swapped. The app can still withhold a request, or show the owner something
@@ -788,6 +800,14 @@ could show one thing and have the passkey sign another, and needs no signature t
   receipt key signs.
     - **A stolen key of an approval screen** reads the requests whose ID the thief knows, denies them, and can hold a
         signature that it carries for up to 30 seconds. It never approves.
+    - **If that app is also a launcher, the thief can keep its launches' calls from the owner.** The thief is sent what
+        they ask for, can take both places for [a stream](approver-devices.md#the-stream-of-asks), so that the app
+        itself gets none, and can acknowledge each call, so that warden does not notify the owner of it. The thief can
+        also acknowledge how a call ended, which the app is then not told. That gives no access: a call that nobody
+        answers expires. It is on **Pending** meanwhile and in **History** after, and the audit log has
+        `ask_acknowledged`. An app that is refused a stream with `busy` while it has none open should say so to the
+        owner. Removing the role `approval_screen` ends it, and warden then notifies the owner of the calls that still
+        wait.
     - When an approver device saves a rule, the owner is notified. History names the approver device and its app for
         each approval, and the app for each denial that an app sent.
 - The approval page and the CLI both show a short fingerprint of the request

@@ -2,6 +2,7 @@
 //! can use up the place of the other.
 
 use std::fmt;
+use std::sync::{Mutex, PoisonError};
 
 use tokio::sync::OwnedSemaphorePermit;
 use warden_broker_proto::Id;
@@ -9,6 +10,7 @@ use warden_broker_proto::launch::call::{Call, CallAccess};
 use warden_broker_proto::operation::{Operation, Principal};
 
 use super::Room;
+use crate::notify::Doorbell;
 
 /// Calls of one app that can be held at once.
 pub(crate) const APP_COUNT: usize = 128;
@@ -49,6 +51,9 @@ pub struct AppCall {
     address: Option<String>,
     /// For whom warden signs commits, if it is a signature on one and warden knows that.
     signer: Option<String>,
+    /// What rings the owner for it, if no approval screen shows it. `None` once the broker rang, which
+    /// it can also have done when it stored the request.
+    bell: Mutex<Option<Doorbell>>,
     _capacity: AppCapacity,
 }
 
@@ -92,8 +97,20 @@ impl AppCall {
             call,
             address,
             signer,
+            bell: Mutex::new(None),
             _capacity: capacity,
         }
+    }
+
+    /// Keep `bell` to ring later.
+    pub(crate) fn ring_later(&self, bell: Doorbell) {
+        *self.bell.lock().unwrap_or_else(PoisonError::into_inner) = Some(bell);
+    }
+
+    /// What [`AppCall::ring_later`] kept. Only the first who asks gets it, so that it rings once.
+    pub(crate) fn take_bell(&self) -> Option<Doorbell> {
+        let mut bell = self.bell.lock().unwrap_or_else(PoisonError::into_inner);
+        bell.take()
     }
 
     /// Whether `access` is what the request of exactly this call stores, so that what the owner is

@@ -465,6 +465,8 @@ impl Requests {
             if let Some(left) = mark_left(&mut tx, id, now).await? {
                 let entries = commit_ending(&log, tx, vec![left], now).await?;
                 self.settle_entries(&entries).await;
+                // It is another ask now, and the broker still holds the call.
+                self.bus.publish(id);
             } else {
                 let events = stop_unheard_approval(&mut tx, id, now).await?;
                 if !events.is_empty() {

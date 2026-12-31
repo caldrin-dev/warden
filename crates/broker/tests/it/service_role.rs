@@ -39,7 +39,7 @@ const UPGRADE_OF_0_39: &str = "GRANT SELECT, INSERT, UPDATE ON warden.trusted_ap
     warden.trusted_app_roles, warden.tailscale_children, warden.approver_devices TO run_warden;";
 
 /// The migrations from 0.38.0 on, in the order of the upgrade steps.
-const MIGRATIONS: [(&str, &str); 14] = [
+const MIGRATIONS: [(&str, &str); 15] = [
     (
         "0012_operation_not_sent.sql",
         include_str!("../../postgres/0012_operation_not_sent.sql"),
@@ -95,6 +95,10 @@ const MIGRATIONS: [(&str, &str); 14] = [
     (
         "0025_left_calls.sql",
         include_str!("../../postgres/0025_left_calls.sql"),
+    ),
+    (
+        "0026_launch_asks.sql",
+        include_str!("../../postgres/0026_launch_asks.sql"),
     ),
 ];
 

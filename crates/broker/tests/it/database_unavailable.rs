@@ -294,7 +294,7 @@ async fn a_connection_made_after_the_start_finds_no_table_of_another_deployment(
 
 /// What leaves a database as if a migration was not applied, its file and what the server says of
 /// how to apply it.
-const LACKING: [(&str, &str, &str); 16] = [
+const LACKING: [(&str, &str, &str); 17] = [
     (
         "ALTER TABLE $SCHEMA.unwritten_audit DROP COLUMN counted",
         "0009_audit_cutover.sql",
@@ -388,6 +388,12 @@ const LACKING: [(&str, &str, &str); 16] = [
         "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
              UPDATE $SCHEMA.broker_identity SET version=15",
         "0025_left_calls.sql",
+        "\"Upgrading from 0.44.0\" in docs/upgrading.md",
+    ),
+    (
+        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=16",
+        "0026_launch_asks.sql",
         "\"Upgrading from 0.44.0\" in docs/upgrading.md",
     ),
 ];

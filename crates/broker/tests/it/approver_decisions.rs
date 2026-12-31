@@ -123,13 +123,24 @@ pub(crate) async fn begin_for(
     (request, window, scope): (&Id, &str, &str),
 ) -> Begun {
     let answer = shown(&show(broker, app, request).await);
-    let display = display_line(&answer);
+    begin_shown(broker, app, phone, &answer, (request, window, scope)).await
+}
+
+/// As [`begin_for`], for a request that `phone` has shown from `answer`.
+pub(crate) async fn begin_shown(
+    broker: &TestBroker,
+    app: &TrustedAppKey,
+    phone: &Phone,
+    answer: &Value,
+    (request, window, scope): (&Id, &str, &str),
+) -> Begun {
+    let display = display_line(answer);
     let asked = json!({
         "device": phone.id, "request": request, "window": window, "scope": scope,
         "display": display,
     });
     let given = begun(&challenge(broker, app, &asked).await);
-    let of_statement = |name| line(text(&answer, "statement"), name).to_owned();
+    let of_statement = |name| line(text(answer, "statement"), name).to_owned();
     Begun {
         id: text(&given, "id").to_owned(),
         lines: vec![

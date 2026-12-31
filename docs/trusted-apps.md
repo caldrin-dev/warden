@@ -9,6 +9,10 @@ It can also [read a waiting request](approver-devices.md#getting-a-statement) wh
 everything that a call of `warden launch` or of a launcher sends that a device can show, [deny
 it](approver-devices.md#denying), and carry [the signed decision](approver-devices.md#sending-a-decision) of an
 approver device that it enrolled. It cannot approve anything itself.
+An app with both roles is also [sent each call of its own launches](approver-devices.md#the-stream-of-asks) that waits for you.
+It can then tell you of the call in warden's place: **warden does not notify you of a call that the app says it
+has**, and cannot check that the app shows it to you. The call is on Pending all the same. See [who notifies
+you](approver-devices.md#who-notifies-the-owner).
 The role `launcher` lets an app register, renew and close launches of the projects that you
 [enrolled for it](#what-a-launcher-may-ask-for), and ask you for [calls](launchers.md#asking-for-a-call) of GitHub
 and of the services that warden has a credential for, commands on the SSH targets that it can log in to, and signatures on commits, within that list. You can [approve or deny](launchers.md#deciding-a-call) such a call, and warden then [sends an approved
@@ -19,11 +23,14 @@ apps](#seeing-and-removing-apps) on a page of their own.
 
 | Role | What it is for | What it never allows |
 |---|---|---|
-| `launcher` | It says which session and project a call comes from, and warden believes it. | Approving, or making a rule |
-| `approval_screen` | It can read every waiting request, with its commands and data, deny requests, and carry the answers of your [approver devices](approver-devices.md). | Approving |
+| `launcher` | It says which session and project a call comes from, and warden believes it. If it is also an approval screen, it can stop warden notifying you of its own launches' calls. | Approving, or making a rule |
+| `approval_screen` | It can read every waiting request, with its commands and data, deny requests, and carry the answers of your [approver devices](approver-devices.md). If it is also a launcher, it can stop warden notifying you of its own launches' calls, to tell you of them [in warden's place](approver-devices.md#who-notifies-the-owner). | Approving |
 
-One request is for one role. For a second role, or a later end, the agent asks again. Approving a role that
-the app has replaces its end.
+One request is for one role. For a second role, or a later end, the agent asks again. If the app has the other role as
+you open the page, the page also names that role and says what both allow together: "It is already a launcher. With both
+roles it can stop warden notifying you of its own requests, even ones it never shows you." (Or "an approval screen".) If it
+gets the other role after that, the page approves nothing until you reload it. Approving a role that the app has replaces
+its end.
 
 ## The key
 

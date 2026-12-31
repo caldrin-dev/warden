@@ -38,7 +38,9 @@ pub use database::{
     role_without_grants, service_role, with_database,
 };
 pub use hung::HungCommits;
-pub use launcher::{HandedOver, TestCall, TestLaunch, TestLauncher, github_payload};
+pub use launcher::{
+    AskEvent, HandedOver, TestAsks, TestCall, TestLaunch, TestLauncher, github_payload,
+};
 
 /// What tells a server built with this feature to call [`settle_sooner`].
 const SETTLE_SOONER: &str = "TESTKIT_SETTLE_SOONER";

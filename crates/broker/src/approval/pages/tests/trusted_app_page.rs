@@ -34,6 +34,7 @@ fn destination(role: AppRole, existing: Option<(Id, Option<i64>)>) -> Destinatio
         role,
         key_fingerprint: KEY.to_owned(),
         existing,
+        other_role_until: None,
     }))
 }
 
@@ -43,6 +44,16 @@ fn view(role: AppRole, existing: Option<(Id, Option<i64>)>) -> PendingView {
         request(role),
         destination(role, existing),
     )
+}
+
+/// A request for `role` by an app that has the other one until `other`, and had `role` as `until` says.
+fn with_other(role: AppRole, until: Option<i64>, other: i64) -> PendingView {
+    let mut view = view(role, Some((id(9), until)));
+    let Destination::TrustedApp(terms) = &mut view.destination else {
+        panic!("not a trusted app");
+    };
+    terms.other_role_until = Some(other);
+    view
 }
 
 /// The longest name of an app, with places to break its line and without one.
@@ -120,8 +131,25 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
     let new = || view(AppRole::ApprovalScreen, None);
     let launcher = view(AppRole::Launcher, Some((id(9), Some(NOW + 86_400))));
     let ended = view(AppRole::ApprovalScreen, Some((id(9), Some(NOW - 86_400))));
+    let both = |role| with_other(role, None, NOW + 86_400);
     let pending = |entry| super::super::pending(&[entry], &hosts, NOW);
     vec![
+        (
+            "approve-app-both",
+            approve(&both(AppRole::ApprovalScreen), &hosts, NOW),
+        ),
+        (
+            "approve-app-both-launcher",
+            approve(&both(AppRole::Launcher), &hosts, NOW),
+        ),
+        (
+            "pending-app-both",
+            pending(waiting(18, both(AppRole::ApprovalScreen))),
+        ),
+        (
+            "pending-app-both-launcher",
+            pending(waiting(19, both(AppRole::Launcher))),
+        ),
         ("approve-app-screen", approve(&new(), &hosts, NOW)),
         ("approve-app-launcher", approve(&launcher, &hosts, NOW)),
         ("approve-app-ended", approve(&ended, &hosts, NOW)),
@@ -203,6 +231,48 @@ fn trusted_app_page_is_red_and_says_what_the_role_allows() {
     }
 }
 
+/// The owner is told whichever role came first, also when one is only renewed, and never of a role that
+/// the app does not have.
+#[test]
+fn an_app_that_gets_both_roles_can_keep_requests_from_the_owner() {
+    const BOTH: &str = "With both roles it can stop warden notifying you of its own requests, \
+                        even ones it never shows you.</p>";
+    let hosts = LinkHosts::default();
+    // Whether `view`, which asks for a role beside `held`, says both, naming `held` as the one it has.
+    let says = |view: PendingView, held: &str, now| {
+        let said = format!("<p>It is already {held}. {BOTH}");
+        let page = approve(&view, &hosts, now).into_string();
+        let list = super::super::pending(&[waiting(12, view)], &hosts, now).into_string();
+        for shown in [&page, &list] {
+            let (before, _) = shown.split_once("Show waiting requests").unwrap();
+            assert_eq!(before.matches(&said).count(), shown.matches(BOTH).count());
+        }
+        let (on_page, in_list) = (page.contains(&said), list.contains(&said));
+        assert_eq!(on_page, in_list, "{page} {list}");
+        on_page
+    };
+    for (role, held) in [
+        (AppRole::ApprovalScreen, "a launcher"),
+        (AppRole::Launcher, "an approval screen"),
+    ] {
+        for until in [None, Some(NOW - 60), Some(NOW + 60)] {
+            assert!(
+                says(with_other(role, until, NOW + 1), held, NOW),
+                "{role:?}"
+            );
+            assert!(!says(with_other(role, until, NOW), held, NOW), "{role:?}");
+            assert!(
+                !says(view(role, Some((id(9), until))), held, NOW),
+                "{role:?}"
+            );
+            // By such a clock nobody can tell whether the other role is over.
+            let unknown = with_other(role, until, NOW);
+            assert!(says(unknown, held, crate::requests::FAR_FUTURE), "{role:?}");
+        }
+        assert!(!says(view(role, None), held, NOW), "{role:?}");
+    }
+}
+
 /// The note stays on the page once the request is denied or over, so its heading says what was
 /// asked and not what will happen.
 #[test]
@@ -260,6 +330,8 @@ fn each_part_of_the_terms_changes_the_digest() {
     };
     digests.push(changed(|terms| terms.app = "other-app".parse().unwrap()));
     digests.push(changed(|terms| terms.key_fingerprint.push('A')));
+    digests.push(changed(|terms| terms.other_role_until = Some(NOW)));
+    digests.push(changed(|terms| terms.other_role_until = Some(NOW + 1)));
     let distinct: std::collections::HashSet<_> = digests.iter().collect();
     assert_eq!(distinct.len(), digests.len());
 }

@@ -37,6 +37,11 @@ impl Requests {
         self.ceilings.clone()
     }
 
+    /// The places of the streams of asks, by which the broker also knows who reads its asks.
+    pub(crate) fn ask_streams(&self) -> &crate::load::AskStreams {
+        &self.ask_streams
+    }
+
     /// What makes and deletes the Tailscale identities of the broker's calls.
     pub(crate) fn children(&self) -> Children {
         Children {
@@ -204,12 +209,12 @@ impl Requests {
 }
 
 /// Expire due pending requests, end launches that were not renewed, cancel requests nobody
-/// waits for any more, forget expired nonces, record held-back limit refusals, end the GitHub
-/// grants nobody uses, send the owner's notices that are due, read what warden may do in each
-/// tailnet and delete the identities that calls left there (at the start and every ten
-/// minutes), and check the audit log every
-/// `every` until `shutdown` changes (or its sender is dropped). Failures are logged and never
-/// end the loop.
+/// waits for any more, ring for the asks of trusted apps that no approval screen shows, forget
+/// expired nonces, record held-back limit refusals, end the GitHub grants nobody uses, send the
+/// owner's notices that are due, read what warden may do in each tailnet and delete the
+/// identities that calls left there (at the start and every ten minutes), and check the audit
+/// log every `every` until `shutdown` changes (or its sender is dropped). Failures are logged
+/// and never end the loop.
 pub async fn sweep_loop(
     requests: Requests,
     every: Duration,
@@ -280,6 +285,11 @@ pub(super) async fn sweep_with_clock(
                     Ok(0) => {}
                     Ok(n) => tracing::info!(cancelled = n, "cancelled requests nobody waits for"),
                     Err(e) => tracing::error!(error = %e, "cancelling requests nobody waits for failed"),
+                }
+                sweep.moved();
+                // After the steps that end requests, so that none of those rings.
+                if let Err(e) = requests.ring_unacknowledged().await {
+                    tracing::error!(error = %e, "ringing for unacknowledged asks failed");
                 }
                 sweep.moved();
                 if let Err(e) = requests.sweep_nonces().await {
