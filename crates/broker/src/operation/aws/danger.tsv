@@ -109,17 +109,21 @@ apigateway:CreateApiKey	secret	It returns an API key.
 apigateway:CreateIntegration	code	It sets what a call to an API runs.
 apigateway:CreateStage	secret	Its answer includes the variables of a stage, which can hold secrets.
 apigateway:CreateUsagePlanKey	secret	It can return an API key.
+apigateway:ExportApi	secret	It returns the definition of an API, which can hold secrets.
 apigateway:GetApiKey	secret	It returns an API key.
 apigateway:GetApiKeys	secret	It returns an API key.
 apigateway:GetExport	secret	It returns the definition of an API, which can hold secrets.
 apigateway:GetIntegration	secret	Its answer includes values that an API sends on, which can hold secrets.
+apigateway:GetIntegrations	secret	Its answer includes values that an API sends on, which can hold secrets.
 apigateway:GetMethod	secret	Its answer includes values that an API sends on, which can hold secrets.
+apigateway:GetResource	secret	Its answer can include values that an API sends on, which can hold secrets.
 apigateway:GetResources	secret	Its answer can include values that an API sends on, which can hold secrets.
 apigateway:GetStage	secret	Its answer includes the variables of a stage, which can hold secrets.
 apigateway:GetStages	secret	Its answer includes the variables of a stage, which can hold secrets.
 apigateway:GetUsagePlanKey	secret	It can return an API key.
 apigateway:GetUsagePlanKeys	secret	It can return an API key.
 apigateway:PutIntegration	code	It sets what a call to an API runs.
+apigateway:PutIntegration	secret	Its answer includes values that an API sends on, which can hold secrets.
 apigateway:TestInvokeAuthorizer	code	It can run the function that decides on calls to an API.
 apigateway:TestInvokeMethod	code	It runs whatever is behind a method of an API.
 apigateway:UpdateApiKey	secret	It can return an API key.
