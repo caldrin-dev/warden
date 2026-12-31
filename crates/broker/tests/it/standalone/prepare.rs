@@ -23,7 +23,9 @@ async fn denied(conn: &mut PgConnection, sql: String) {
         .execute(conn)
         .await
         .expect_err(&sql);
-    let code = error.as_database_error().and_then(|error| error.code());
+    let code = error
+        .as_database_error()
+        .and_then(sqlx::error::DatabaseError::code);
     assert_eq!(code.as_deref(), Some("42501"), "{sql}: {error}");
 }
 
@@ -228,7 +230,7 @@ async fn a_database_that_is_not_this_modes_is_refused() {
             "somebody's" => {
                 database
                     .change("CREATE TABLE public.theirs (x INTEGER)")
-                    .await
+                    .await;
             }
             _ => {
                 let (code, said) = run_prepare(&database, &role.to_string());
