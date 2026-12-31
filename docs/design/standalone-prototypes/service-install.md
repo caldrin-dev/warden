@@ -4,58 +4,63 @@ The question: can a root installer place a launch daemon's programs outside the 
 under a macOS user of its own with a second user for the database, and replace it in place
 at an update?
 
-**Partly proven. A second round of tests is running.** Installing, an ordinary update and
-uninstalling worked. **That the service is isolated from other users of the same Mac is not
-proven**, and neither is every interrupted update, nor going back to an old release.
+**Yes, with one weakness left.** With System Integrity Protection on, another user of the Mac,
+an administrator without `sudo` included, could not read the service's data, change its
+programs, debug it, stop it or restart it. Updates ended on the old or the new version at every
+point where they were killed. **What is left: any local user can make the service's next start
+hang**, and the prototype recovers from that during an update only.
 
-Run on 2026-12-31 in a macOS 27.3 virtual machine on Apple silicon. The names are the
-prototype's (`WardenProto`, `dev.wardenproto.*`). The product will use its own. Limits:
+Run on 2026-12-31 in a macOS 27.3 virtual machine on Apple silicon, in two rounds. The first ran
+with System Integrity Protection off and left gaps. The second changed the prototype and ran with
+it on. Results are from the second round unless they say otherwise. The names are the prototype's
+(`WardenProto`, `dev.wardenproto.*`). The product will use its own. Limits:
 
-- **System Integrity Protection, Gatekeeper and FileVault were off** in the image, and `sudo`
-  asked for no password. Nothing was run with them on, so nothing here says what they change.
 - The database was a stand-in: a small program under the second user, with a socket and a
   marker file. PostgreSQL was tested [apart](postgres.md).
 - The packages and programs were signed ad hoc. Nothing was signed with a Developer ID or
   notarized.
-- Packages were installed with `installer` from a shell. No prompt, notice or settings screen
-  was seen.
 
-## What was seen to work
+## Isolation from the Mac's other users
 
-All of it with the protections above off.
+Tried as an administrator without `sudo` and as an ordinary user, with Developer Mode on.
 
 | Check | Result |
 |---|---|
-| An administrator without `sudo`, and an ordinary user, read the service's or the database's data | Refused |
-| The same two write, rename or replace a program, a plist or the `current` link | Refused |
-| The same two debug a daemon or read its memory (`task_for_pid`, `lldb`, `vmmap`, `sample`, `heap`, `leaks`, `gcore`) | Refused, with Developer Mode on. Root can, as expected |
-| The same two connect to the database's socket | Refused by the permissions of the directory and the file |
-| Connect to the control socket | The installing administrator and members of the control group can. An ordinary user cannot |
-| Reboot with nobody logged in, twice | Both daemons came back. The service's answer was checked the first time only |
-| 2.0.0 installed over a running 1.0.0, with the same plists | New version running, the secret and the database's marker unchanged |
-| 2.1.0, with changed plists, over 2.0.0, not interrupted | The new environment was live |
-| 1.0.0 over 2.1.0 | Refused by `preinstall`. 2.1.0 kept running |
-| Installer killed after the files were copied | The old version kept running |
-| Installer killed after the hand-off to `activate` | The new version ran |
-| Uninstall | No program, plist, process, user, group, socket or package receipt left. For the one trace, see [Uninstalling](#uninstalling) |
+| Read the service's or the database's data and logs | Refused |
+| Write, rename or replace a program, a plist, a script or the `current` link | Refused |
+| Debug a daemon or read its memory (`task_for_pid`, `lldb`, `vmmap`, `sample`, `heap`, `leaks`, `gcore`) | Refused. Most of these tools worked on a process of the tester's own, so the refusal is between users |
+| Stop, restart, disable or reconfigure a daemon with `launchctl` | Refused. In the first round, with System Integrity Protection off, any local user could restart them |
+| Connect to the database's socket | Refused by the permissions of the directory and the file |
+| Connect to the control socket | The installing administrator can. An ordinary user cannot |
+| Use an empty password on the daemons' accounts | Refused. See [Users and groups](#users-and-groups) |
 
-## What failed or is not proven
+**The weakness: a hung start.** Any local user can arrange, without `sudo`, for a daemon's next
+start to come up suspended. launchd then lists it as running and it answers nothing. That user
+cannot force the restart, so it waits for a crash or an update. A reboot clears it, and so does
+root. The way to do it is left out of this page on purpose.
 
-- **Any local user could restart the daemons,** an ordinary user without `sudo` included, and
-  could disrupt the service. The refusals above are about reading and changing it, not about
-  keeping it running.
-- **A role account accepted an empty password** until the installer removed its blank hash, and
-  an ordinary user could use that to change the account. See [Users and
-  groups](#users-and-groups).
-- **An update killed while it changes the plists was not tested.** As built, a kill between
-  unloading a daemon and loading it again could leave it unloaded until a reboot, or until
-  `activate` runs again.
-- **Going back to the old release was not run.** The code exists. A broken 3.0.0 was built for
-  the test and never installed.
-- **The package's own check for an older version does not work.** It is JavaScript in the
-  package's distribution file, and it let the older package through. Only `preinstall` refused.
-- **The database daemon's check of its peer was not tested.** Only the permissions in front of
-  it were.
+The prototype's `activate` daemon looks for suspended daemons while it switches versions, and
+resumes them. An update succeeded while an ordinary user tried this more than 1,300 times. **After a
+crash outside an update nothing looks**, so the service would stay hung. The product needs something
+that runs as root, watches for this all the time and resumes the service.
+
+## Installing and updating: what was checked
+
+| Check | Result |
+|---|---|
+| Reboot with nobody logged in (first round) | Both daemons came back, and the service answered |
+| An ordinary update, and one with changed plists | New version running, the secret and the database's marker unchanged |
+| An older package over a newer version | Refused, from a shell and in the Installer app, with a message that names both versions |
+| Installer killed before it hands over | The install fails, and the old version keeps running |
+| Installer killed after it hands over | The new version runs, although the installer reported a failure |
+| `activate` killed at 5 points of an update with changed plists | It ran again and finished. New version, data intact |
+| A new version that exits at once | After about 20 s the old version was put back, and the installer said so |
+| `activate` killed at 2 points while it puts the old version back | It ran again and finished. Old version running |
+| Reboot, or power cut, at 4 points of a switch | The switch, or the way back, finished at boot. Data intact |
+| Uninstall (first round) | No program, plist, process, user, group, socket or package receipt left. For the one trace, see [Uninstalling](#uninstalling) |
+
+During a switch the service is briefly stopped. Each kill was logged by the point it hit, so these
+tests are known to have hit it.
 
 ## The layout
 
@@ -63,7 +68,7 @@ All of it with the protections above off.
 /Library/WardenProto/                      root:wheel 0755
   current -> releases/<ver>-<epoch>        symbolic link, swapped by rename(2)
   releases/<ver>-<epoch>/bin/{protod,protodb,protoctl}   root:wheel 0755
-  releases/<ver>-<epoch>/{*.plist,VERSION,SHA256SUMS,activate,uninstall,lib.sh}
+  releases/<ver>-<epoch>/{*.plist,version.plist,VERSION,SHA256SUMS,activate,uninstall,lib.sh}
   libexec/{activate,uninstall,lib.sh}      root:wheel, copied from the live release
   data/service/                            _wardenproto:_wardenproto 0700 (the secret)
   data/db/                                 _wardenprotodb:_wardenprotodb 0700
@@ -74,41 +79,39 @@ All of it with the protections above off.
   pending, result                          root: the state of a switch
 ```
 
-`/Library` belongs to `root:wheel`, an administrator cannot write there without
-authenticating, and it survives macOS updates. An administrator's session can change the app's
-own folder, which rules that out. `/Library/Application Support` (`root:admin`, not writable by
-the group) and `/usr/local` (`root:wheel`) were not writable by an administrator in the virtual
-machine either, so the prototype gives no reason of that kind against them. Homebrew can change
-who owns `/usr/local`, which was not looked at here.
+`/Library` belongs to `root:wheel` and survives macOS updates. An administrator without `sudo`
+could not write in the prototype's tree. That comes from root owning every file and directory in
+it: the first round saw the same with System Integrity Protection off. `/Library/Application
+Support` and `/usr/local` belonged to root in the virtual machine too, so the choice between them
+and a directory of its own is one of tidiness. **`/Applications` is different: the administrator
+could write there without `sudo`**, which rules out the app's own folder.
 
 One directory per release and a `current` link make the switch atomic and keep the previous
 release to go back to.
 
 ## Users and groups
 
-Each daemon's user is a role account:
+Each daemon's user is an account that has never had a password. The order matters:
 
 ```sh
-sysadminctl -addUser <name> -UID <id> -GID <id> -roleAccount -home /var/empty -shell /usr/bin/false
+dscl . -create /Users/<name> Password "*"
+dscl . -create /Users/<name> RealName "<name>"
 dscl . -create /Users/<name> IsHidden 1
+dscl . -create /Users/<name> UserShell /usr/bin/false
+dscl . -create /Users/<name> NFSHomeDirectory /var/empty
+dscl . -create /Users/<name> PrimaryGroupID <id>
+dscl . -create /Users/<name> UniqueID <id>
 ```
 
-- **The name starts with `_` and the ID is from 450 to 499.** `sysadminctl` refuses anything
-  else, and exits 0 when it refuses. Check afterwards that the account exists. The prototype
-  took the highest free ID, the same for the user and its group.
-- **The account is created with a blank password hash, which is a real hole.**
-  `dscl . -authonly <name> ""` accepts it, and an ordinary user could change the account with
-  it. `su` and `ssh` were seen to refuse it. The test of `login` was inconclusive. The installer
-  has to remove the hash before anything else can use the account:
-
-  ```sh
-  dscl . -delete /Users/<name> AuthenticationAuthority
-  dscl . -delete /Users/<name> dsAttrTypeNative:ShadowHashData
-  dscl . -create /Users/<name> Password "*"
-  ```
-
-  The account then answers `eDSAuthMethodNotSupported`, as `_www` does, and `dscl` refuses the
-  empty password. Changing the account that way was not tried again afterwards.
+- **`Password "*"` comes first and `UniqueID` last.** The name does not resolve until the last line,
+  so the account never exists with a usable password. The result looks like macOS's own `_www`.
+- **Do not use `sysadminctl -roleAccount`.** It stores a hash of the empty password. An ordinary user
+  could then change the account with an empty password, though `su` and `ssh` still refused it. The
+  first round used it and removed the hash afterwards, which leaves a moment where it works.
+- **The name starts with `_` and the ID is from 450 to 499**, the range macOS keeps for such
+  accounts. The prototype took the highest free ID, the same for the user and its group.
+- With this recipe an empty password was refused by `dscl`, `su`, `login`, `ssh`, `passwd`, `chsh`
+  and `sudo`.
 - **The control group** is made with `dseditgroup -o create`. The built-in `admin` group is
   nested in it (`dseditgroup -o edit -a admin -t group _wardenprotoctl`), and the installing
   user is added. Every administrator can therefore reach the control socket. The service
@@ -144,13 +147,17 @@ into the plist at install time with `plutil -replace`.
 The database binds its own socket instead, as only the service's user may reach it and
 administrators may not.
 
-## Installing and updating
+## How a switch works
 
 A third launch daemon, `activate`, runs as root and does the switch. The installer prepares
-the files and hands over to it, so the switch goes on if the installer dies.
+the files and hands over to it, so the switch goes on if the installer dies. Its plist has
+`RunAtLoad`, and a `KeepAlive` with a `PathState` on the `pending` file: **launchd runs it again for
+as long as a switch is unfinished.**
 
-1. `preinstall` refuses a package older than the installed version, and clears an old
-   `staging/`.
+1. The package's `installation-check` and then `preinstall` refuse a package older than the
+   installed version. The check is JavaScript, which can read a property list
+   (`system.files.plistAtPath`) and not a text file, so each release carries a `version.plist`.
+   `preinstall` also waits for a switch in progress.
 2. The package's files land in `/Library/WardenProto/staging/<ver>/`.
 3. `postinstall` checks `SHA256SUMS`, creates users, groups and directories where they are
    missing, moves the files to `releases/<ver>-<epoch>`, and copies the scripts to `libexec`.
@@ -160,32 +167,28 @@ the files and hands over to it, so the switch goes on if the installer dies.
    database, then the service, it writes the plist and restarts the daemon: `launchctl
    kickstart -k` if the plist is unchanged, otherwise `bootout`, `enable` and `bootstrap`. It
    then asks the service, through the control socket, for its version and whether it reaches
-   the database. If that fails, it points `current` back at the old release, restarts it and
-   writes `failed`.
+   the database.
+5. If the service answers, `activate` writes `ok`, removes `pending` and deletes older releases. If
+   not, it points `current` back at the old release, restarts it, and writes `failed` with the
+   release that now runs. It deletes the bad release only once `pending` is gone, so that `pending`
+   never names a release that is missing.
 
 **The installer can report a failure for a switch that then succeeds,** because `activate`
 goes on without it. `result` says what happened. The installer's own exit does not.
 
-Two points need work in the real installer:
+## What the user sees
 
-- **Nothing runs `activate` again after it is killed.** Its plist has only `RunAtLoad`, so
-  launchd runs it at the next boot and not before. `pending` still names the switch, so another
-  run should finish it. That was not tested.
-- **Going back to the old release** is written and was never run.
-
-## What the user should see
-
-None of this was seen. The first point comes from Apple's documentation. The others are
-expectations.
-
-- **Background items.** The daemon appears in **System Settings > General > Login Items &
-  Extensions**, under the app's name when `AssociatedBundleIdentifiers` is set. **The user can
-  turn it off there, which stops the daemon.** A stopped service cannot report this itself, so
-  something else has to notice. macOS may also show a notice once.
-- **The administrator's password, once per install or update,** as the package installs for the
-  whole Mac and runs scripts as root.
-- **Gatekeeper** should block a double-clicked package without a Developer ID, and should not
-  block one that is signed with a Developer ID Installer certificate and notarized.
+- **The administrator's password, once per install or update.** Seen: "Installer is trying to
+  install new software. Enter your password to continue".
+- **An older package** is refused with "A newer version is installed", and only a **Close** button.
+- **Background items.** From Apple's documentation: the daemon appears in **System Settings >
+  General > Login Items & Extensions**, under the app's name when `AssociatedBundleIdentifiers` is
+  set, and **the user can turn it off there, which stops it.** A stopped service cannot report this
+  itself, so something else has to notice. A notice about background activity was on screen during
+  the test, but it named the maker of the virtual machine's image and was there before the install
+  finished. It is no evidence of what the product's notice will say.
+- **Gatekeeper was not tested.** The package was opened from a local path. By Apple's documentation, a
+  downloaded package needs a Developer ID and notarization to open without a block.
 
 ## Registering the daemon from the app instead
 
@@ -196,13 +199,11 @@ Apple's `SMAppService` was compared by reading, not run.
 - An administrator approves the daemon in System Settings, and it does not start before that.
   An update would then need no password.
 - **The daemon's program is in the app's folder, which an administrator's session can change.**
-  An agent that runs as the owner is the case this has to stop. No protection of the app's
-  folder that would stop it was found, which is an inference and not a test.
-- Developers report unreliable updates of such daemons. This comes from summaries of forum
-  threads, not from Apple's documentation.
+  An agent that runs as the owner is the case this has to stop. Nothing was found that protects the
+  app's folder beyond the signature check at launch.
 
-The root installer and `/Library` stay the better choice on that reasoning. Their cost is the
-administrator's password at each update.
+The root installer and `/Library` stay the better choice. Their cost is the administrator's
+password at each update.
 
 ## Uninstalling
 
@@ -212,9 +213,10 @@ state, no `launchctl` command removes it, and it has no effect.
 
 ## Not tested
 
-- Everything under [What failed or is not proven](#what-failed-or-is-not-proven).
-- System Integrity Protection, Gatekeeper and FileVault on.
-- Developer ID signatures and notarization.
-- Double-clicking the package, and every prompt and notice on screen.
+- The service hung by a local user and then restarted outside an update.
+- The database daemon's own check of its peer: the permissions in front of it refused first.
+- Developer ID signatures, notarization and Gatekeeper. The entry in Login Items, and turning the
+  daemon off there.
 - PostgreSQL in place of the stand-in, and a switch that also migrates a database.
+- A new version that starts and then misbehaves. Only one that exits at once was tried.
 - Intel Macs, and macOS versions other than 27.3.

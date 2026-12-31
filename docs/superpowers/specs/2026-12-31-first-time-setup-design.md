@@ -1,8 +1,7 @@
 # First-time setup: a standalone warden on the owner's Mac
 
 Bead: `warden-t6ea`. Status: approved by the owner on 2026-12-31. Revised the same day, after
-the prototypes, with what they [proved](#what-the-prototypes-proved). A second round of the
-service prototype is running.
+the prototypes, with what they [proved](#what-the-prototypes-proved).
 
 This is the design of the whole. Each part in [Parts and order](#parts-and-order) gets its
 own design and plan before it is built.
@@ -149,10 +148,10 @@ Steps 4, 6 and 7 can be skipped and done later from the app.
 - **Registering the daemon from the app stays rejected.** Apple's way to do it
   (`SMAppService`) would ask for one approval and no password at each update. It keeps the
   daemon's program inside the app, which an agent running as an administrator could replace.
-- **The two users are role accounts.** macOS accepts an ID from 450 to 499 only, and its tool
-  reports success when it refuses, so the installer checks that the account exists. macOS
-  creates such an account with a blank password hash. In the prototype an ordinary user could
-  change the account through it, so the installer removes it at once.
+- **The two users are role accounts**, with an ID from 450 to 499, the range macOS keeps for
+  them. The installer creates them field by field, with no password from the first moment.
+  macOS's own command for role accounts (`sysadminctl`) is not used: it gives them an empty
+  password, through which an ordinary user could change the account.
 - **PostgreSQL runs under the second user**, so the service cannot create or start it. The
   root installer creates the cluster, as that user. A launch daemon of its own runs it. The
   service connects with a role that cannot change the schema or rewrite the audit log, as the
@@ -165,10 +164,13 @@ Steps 4, 6 and 7 can be skipped and done later from the app.
 - **An independent launch daemon switches versions.** The installer prepares the new release
   next to the old one and hands over, so that a switch survives an installer that dies. The
   daemon restarts the service, checks it, and goes back to the old release if it does not
-  answer. launchd must run that daemon again if it is killed halfway: the prototype's was not,
-  and could have left the service stopped until a reboot. The installer reports the daemon's result, never its own exit: the switch can
+  answer. launchd runs that daemon again for as long as a switch is unfinished, also after a
+  reboot. The installer reports the daemon's result, never its own exit: the switch can
   succeed after the installer has given up. How to go back once the database is migrated is
   for the design of the part.
+- **Something that runs as root resumes a service that hangs at its start.** Any local user can
+  make the next start hang, without `sudo`. The prototype recovers from it during an update
+  only. The product watches for it all the time.
 - **The user can turn the service off** in System Settings, under background items. A stopped
   service cannot say so. The Mac app notices and says how to turn it on again.
 - The Mac app, the service and the `warden` command line are signed with a Developer ID and
@@ -365,13 +367,12 @@ waiting.
 The [threat model](../../threat-model.md) gains a section for this mode, and the app's
 introduction says the same in plain words.
 
-- **Meant to hold, and not proven yet:** an agent running as the owner cannot read the
-  service's files or memory, cannot approve anything, and cannot change the service without a
-  phone or the administrator's password. The prototype saw the files, the memory and the
-  programs refused to other users, with System Integrity Protection off. The second round
-  tests this again.
-- **May not hold: keeping the service running.** In the prototype any local user could restart
-  the daemons and disrupt the service.
+- **Holds:** an agent running as the owner cannot read the service's files or memory, cannot
+  approve anything, and cannot change the service without a phone or the administrator's
+  password. The prototype confirmed the files, the memory and the programs.
+- **Does not fully hold: keeping the service running.** An agent running as the owner can make
+  the service's next start hang. It cannot force that start, and gains no access by it: warden
+  stops answering until something resumes it.
 - **Does not hold against root.** Most Mac owners are administrators. An agent that obtains
   the owner's password, or an approval of a system prompt, can read the 1Password token.
 - **Does not cover the owner's own credentials.** The agent runs as the owner and reaches
@@ -395,13 +396,12 @@ install needs the phone, and the recovery alert needs the relay.
 Four things had no confirmed recipe. Each got a throwaway prototype on 2026-12-31. None used a
 Developer ID or notarization, so both are untested everywhere.
 
-- **The service on macOS: partly proven, second round running**
-  ([findings](../../design/standalone-prototypes/service-install.md)). Seen to work in a virtual
-  machine with System Integrity Protection off: the install, the two users, a reboot, an
-  update, refusal of an older version, two interrupted installs and uninstall. Not proven: the
-  isolation from other users of the Mac, an update killed while it changes the daemons'
-  settings, and going back to the old release. Untested: the real PostgreSQL in that layout,
-  where a small stand-in ran, and what the user sees on screen.
+- **The service on macOS: proven in a virtual machine, with one weakness**
+  ([findings](../../design/standalone-prototypes/service-install.md)). With System Integrity
+  Protection on, other users of the Mac were kept out, and an update that was killed, cut off
+  by a reboot or broken always ended on a version that runs. The weakness: any local user can
+  make the next start hang. Untested: the real PostgreSQL in that layout, where a small
+  stand-in ran, and recovering from a hung start outside an update.
 - **Tailscale inside the service: proven on one Mac**
   ([findings](../../design/standalone-prototypes/tailnet.md)). A Rust program joined by key and
   by login link, and another device of the tailnet reached it: the same Mac, through its own
@@ -420,9 +420,8 @@ Developer ID or notarization, so both are untested everywhere.
 
 ## Open risks
 
-- **Isolation on the same Mac.** The layout rests on macOS keeping the owner's user out of the
-  service. Until the second round of the service prototype confirms it, the parts that depend
-  on it treat it as an assumption.
+- **A service that hangs at its start.** Any local user can cause it. Nothing yet shows that
+  the product recovers from it at any time, and not only during an update.
 - **1Password's terms.** They forbid using its developer tools for a product that competes with
   1Password, and 1Password lists a credential broker of its own. Whether warden falls under that
   is for 1Password to say. Bead `warden-t6ea.18` tracks getting its answer before the Mac app
@@ -432,8 +431,7 @@ Developer ID or notarization, so both are untested everywhere.
 
 ## Parts and order
 
-1. The four prototypes. **Done** on 2026-12-31, but for the second round of the service
-   prototype.
+1. The four prototypes. **Done** on 2026-12-31.
 2. Standalone mode: start with nothing, own database, setup states, control channel, and
    `warden-server` built, tested and released for macOS.
 3. The owner is a phone: pairing, the check code, later phones by approval, the recovery
