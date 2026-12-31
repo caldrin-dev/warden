@@ -45,6 +45,8 @@ steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgradi
   when your rule allows them already, also while another request for that repository waits. If nothing else had to be
   looked up, asking no longer uses up
   [the agent's limits](https://github.com/caldrin-dev/warden/blob/main/docs/configuration.md#request-limits).
+  Because the broker now compares your rule with the release policy first, such a call gets a `429` at the agent's
+  limits and a `503` if the secret backend cannot be read, where it was answered `waiting` before.
 - An open approval page for the next releases of a repository no longer shows the number that was asked for beside
   "Approved" when you approved another number elsewhere.
 

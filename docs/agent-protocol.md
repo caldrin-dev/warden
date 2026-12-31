@@ -1553,11 +1553,12 @@ requests were made, `200` if none was, with a result for each need in order:
   requested all the same.
 
 The broker answers from its database for what a live grant or a rule allows and for what is requested already, an
-API need only in the same words. If that answers all needs, the call takes no place in the agent's limits. A `release_permission` that
-a rule allows by what is stored of it is the exception, also while a request for the same repository waits: the broker
-first compares the rule with the release policy, in the secret backend. That needs a free place, so at the limits all of
+API need only in the same words. If that answers all needs, the call takes no place in the agent's limits. A
+`release_permission` that a rule allows by what is stored of it is the exception, also while a request for the same
+repository waits: the broker first compares the rule with the release policy, in the secret backend. That needs a free place, so at the limits all of
 the call gets a `429`, and a `503` if the backend cannot be read. After a `503` the place stays taken. Otherwise it is
-given back at once, whether the answer is `allowed` or `waiting`, unless another need had to be looked up in the policy.
+given back at once, whether the answer is `allowed` or `waiting` for a request that waited already, unless another need
+had to be looked up in the policy.
 Then it counts, even if that need turns out to wait already.
 
 `set` is absent if no request was made for the owner. `POST
