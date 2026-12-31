@@ -117,7 +117,7 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
                 // version 4, 0012 version 5, 0014 version 6, 0015 version 7, 0016 version 8, 0017
                 // version 9, 0018 version 10, 0019 version 11, 0020 version 12, 0021 version 13,
                 // 0022 version 14, 0023 version 15, 0025 version 16, 0026 version 17, 0027
-                // version 18 and 0028 version 19. Some commands run before them:
+                // version 18, 0028 version 19 and 0029 version 20. Some commands run before them:
                 // `missing_migration` stops the others.
                 let ours = exists && sqlx::query_scalar(
                     "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version BETWEEN 1 AND $2 AND deployment=$1)")
@@ -416,6 +416,14 @@ pub enum MissingMigration {
         self.upgrade_section()
     )]
     AgentLaunchCredentials,
+    /// The owner cannot set the request limits in the database.
+    #[error(
+        "the database lacks migration 0029. With warden stopped, apply \
+         crates/broker/postgres/0029_request_limits.sql as the owner of the schema: see \"{}\" \
+         in docs/upgrading.md",
+        self.upgrade_section()
+    )]
+    RequestLimits,
 }
 
 impl MissingMigration {
@@ -438,6 +446,7 @@ impl MissingMigration {
             Self::LauncherRules | Self::CloudflareTokens => "Upgrading from 0.41.0",
             Self::LeftCalls | Self::LaunchAsks => "Upgrading from 0.44.0",
             Self::DedupeKeyIndex | Self::AgentLaunchCredentials => "Upgrading from 0.45.0",
+            Self::RequestLimits => "Upgrading from 0.46.0",
         }
     }
 }
@@ -487,6 +496,7 @@ pub(crate) async fn missing_migration(
             Some(16) => Some(MissingMigration::LaunchAsks),
             Some(17) => Some(MissingMigration::DedupeKeyIndex),
             Some(18) => Some(MissingMigration::AgentLaunchCredentials),
+            Some(19) => Some(MissingMigration::RequestLimits),
             Some(STATE_VERSION..) => None,
         }
     })
@@ -518,10 +528,22 @@ pub async fn open_standby(deployment: &Deployment) -> Result<PgPool> {
 }
 
 async fn migrated(pool: PgPool) -> Result<PgPool> {
-    match missing_migration(&pool).await? {
-        None => Ok(pool),
-        Some(missing) => Err(missing.into()),
+    if let Some(missing) = missing_migration(&pool).await? {
+        return Err(missing.into());
     }
+    check_request_limits(&pool).await?;
+    Ok(pool)
+}
+
+/// Check the service role can read exactly one row. The table constrains the fields.
+pub(crate) async fn check_request_limits(pool: &PgPool) -> Result<()> {
+    let valid: bool =
+        sqlx::query_scalar("SELECT count(*) = 1 AND bool_and(singleton) FROM request_limits")
+            .fetch_one(pool)
+            .await
+            .context("reading request_limits as the broker")?;
+    ensure!(valid, "request_limits must contain exactly one row");
+    Ok(())
 }
 
 /// [`open_existing`], for the commands that only list or remove approver devices. They need their
@@ -592,7 +614,8 @@ pub async fn open_audit_log(deployment: &Deployment, read_only: bool) -> Result<
             | MissingMigration::LeftCalls
             | MissingMigration::LaunchAsks
             | MissingMigration::DedupeKeyIndex
-            | MissingMigration::AgentLaunchCredentials,
+            | MissingMigration::AgentLaunchCredentials
+            | MissingMigration::RequestLimits,
         ) => Ok(pool),
     }
 }

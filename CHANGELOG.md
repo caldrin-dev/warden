@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- PostgreSQL now stores separate limits for new requests and automatic GitHub token checks.
+  [Stop the broker and back up the database](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0460)
+  before applying migration 0029 and granting the service role read access. State version 20
+  requires restoring the backup to return to 0.46.0.
+
 ### Fixed
 
 - Cloudflare R2 S3 clients under `warden launch` receive object length on HEAD

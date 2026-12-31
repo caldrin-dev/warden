@@ -154,11 +154,11 @@ class Migration(unittest.TestCase):
                 "SELECT version,deployment,audience,catalog FROM warden.broker_identity"
             ).fetchall(),
             # The version of a database with every migration.
-            [(19, deployment, "a" * 32, "local")],
+            [(20, deployment, "a" * 32, "local")],
         )
         for version, refused in (
             (11, psycopg.errors.CheckViolation),
-            (19, psycopg.errors.UniqueViolation),
+            (20, psycopg.errors.UniqueViolation),
         ):
             with self.assertRaises(refused), self.pg.transaction():
                 self.pg.execute(
