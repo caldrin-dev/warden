@@ -1,5 +1,12 @@
 # Threat model
 
+Cloudflare uploads over 5 MiB disclose size and digests for approval. A digest
+does not identify what code does. Trust the source or compare a known digest.
+The launcher stores ciphertext in an anonymous file with a fresh local key
+and authenticates the position of every block. The broker verifies the approved
+block digests before forwarding. An upstream can observe an approved prefix
+even if a later block fails or the connection breaks.
+
 Selecting a Wrangler project shares every visible file in that directory with the tool.
 Keep secrets outside it. Warden skips hidden entries and rejects links, bounds the copy,
 and grants write access only to the private staging directory. Build outputs there are discarded.

@@ -21,15 +21,20 @@ use zeroize::Zeroizing;
 
 const TTL: i64 = 180;
 
-pub(crate) async fn execute(guard: Guard<'_>, request: Request<'_>) -> Sent<Reply> {
-    let Some((target, classified, call)) = prepare(&guard, request).await else {
+pub(crate) async fn execute(
+    guard: Guard<'_>,
+    request: Request<'_>,
+    payload: Option<reqwest::Body>,
+) -> Sent<Reply> {
+    let streaming = payload.is_some();
+    let Some((target, classified, call)) = prepare(&guard, request, payload).await else {
         return Sent::Never(None);
     };
     let state = guard.state();
     let Some((name, _)) = guard.scope().on_target() else {
         return Sent::Never(None);
     };
-    let Some(child) = issue(&guard, &target, &classified, name).await else {
+    let Some(child) = issue(&guard, &target, &classified, name, streaming).await else {
         return Sent::Never(None);
     };
     // The account verification endpoint can return active while data services
@@ -47,6 +52,7 @@ pub(crate) async fn execute(guard: Guard<'_>, request: Request<'_>) -> Sent<Repl
 async fn prepare(
     guard: &Guard<'_>,
     request: Request<'_>,
+    payload: Option<reqwest::Body>,
 ) -> Option<(Target, Classified, reqwest::Request)> {
     let (state, scope) = (guard.state(), guard.scope());
     let (name, provider) = scope.on_target()?;
@@ -70,9 +76,17 @@ async fn prepare(
     };
     let mut call = target.client.request(request.method.clone(), url);
     for &(name, value) in request.headers {
-        call = call.header(name, value);
+        if name.as_str() != warden_broker_proto::cloudflare::upload::MARKER {
+            call = call.header(name, value);
+        }
     }
-    let call = call.body(request.body.to_vec()).build().ok()?;
+    let call = match (super::manifest(request).ok()?, payload) {
+        (Some(info), Some(body)) => call.header("content-length", info.size).body(body),
+        (None, None) => call.body(request.body.to_vec()),
+        _ => return None,
+    }
+    .build()
+    .ok()?;
     guard.check_live().await.ok()?;
     Some((target, policy, call))
 }
@@ -162,6 +176,7 @@ async fn issue(
     target: &Target,
     policy: &Classified,
     name: &TargetName,
+    streaming: bool,
 ) -> Option<Child> {
     let groups: Vec<Group> = control(target, Method::GET, "/permission_groups", None).await?;
     let mut matches = groups.iter().filter(|group| group.name == policy.group);
@@ -173,12 +188,14 @@ async fn issue(
     let operation = guard.scope().operation.as_str();
     let now = state.clock.usable_now()?;
     let end = now.checked_add(TTL)?;
+    // Leave time to revoke after streaming without racing the recovery sweep.
+    let retry = if streaming { end - 15 } else { now + 60 };
     let label = format!("warden-{operation}");
     let expires = jiff::Timestamp::from_second(end).ok()?.to_string();
     let resources = &policy.resources;
     let body = json!({"name":label,"expires_on":expires,"policies":[{"effect":"allow","resources":resources,"permission_groups":[{"id":group.id}]}]});
     sqlx::query("INSERT INTO cloudflare_tokens (operation,target,account,expires_at,retry_at) VALUES($1,$2,$3,$4,$5)")
-        .bind(operation).bind(name.as_str()).bind(&target.account).bind(end).bind(now+60)
+        .bind(operation).bind(name.as_str()).bind(&target.account).bind(end).bind(retry)
         .execute(&state.pool).await.ok()?;
     guard.check_live().await.ok()?;
     let child: Child = control(target, Method::POST, "", Some(body)).await?;
@@ -243,7 +260,12 @@ async fn dispatch(
         return Sent::Never(None);
     }
     if request.path_and_query.path().starts_with("/r2-s3/") {
-        let Some(signed) = super::r2::sign(call, &child.id, &child.value, state.clock.now()) else {
+        let hash = super::manifest(request)
+            .ok()
+            .flatten()
+            .map(|m| hex::encode(m.hash));
+        let Some(signed) = super::r2::sign(call, &child.id, &child.value, state.clock.now(), hash)
+        else {
             return Sent::Never(None);
         };
         call = signed;
@@ -263,7 +285,22 @@ async fn dispatch(
     if left == 0 {
         return Sent::Unknown;
     }
-    *call.timeout_mut() = Some(Duration::from_secs(left.min(45)));
+    let budget = if matches!(super::manifest(request), Ok(Some(_))) {
+        let Ok(expiry) = child.expires_on.parse::<jiff::Timestamp>() else {
+            return Sent::Never(None);
+        };
+        let remaining = expiry
+            .as_second()
+            .saturating_sub(state.clock.now())
+            .saturating_sub(30);
+        u64::try_from(remaining).unwrap_or_default()
+    } else {
+        45
+    };
+    if budget == 0 {
+        return Sent::Never(None);
+    }
+    *call.timeout_mut() = Some(Duration::from_secs(left.min(budget)));
     let Ok(response) = target.client.execute(call).await else {
         return Sent::Unknown;
     };

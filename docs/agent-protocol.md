@@ -951,6 +951,17 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   Each accepts a 7 MiB JSON envelope with up to 5 MiB of decoded body. Two concurrent
   uploads share the broker, with HTTP 429 when both slots are busy.
   Reviews preserve larger binary bodies as labelled base64.
+- For Cloudflare POST, PUT or PATCH above 5 MiB through 5 GiB, a protocol 3
+  agent proposes the request via ordinary create with the reserved header
+  `warden-cloudflare-upload: sha256-v1`. Its body is the unsigned 64-bit
+  big-endian length, the raw SHA-256 of the whole payload, then one raw SHA-256
+  per successive 1 MiB block including the final partial block. The broker
+  strips the marker before dispatch. After approval, use the launch credential
+  on `POST /v1/launch/cloudflare/stream`. Supply an exact Content-Length and
+  application/octet-stream. Send a four-byte unsigned big-endian length,
+  that many bytes of ordinary use JSON (at most 1 MiB, same manifest),
+  then the original payload. The stream shares the two upload slots.
+  The broker verifies each block before sending and the total before the last block.
 - `POST /v1/launch/create` takes `generation` and `request`. The request
   includes `transport` (`http`), `method`, exact `path_and_query`, `headers`
   (at most 100 pairs of lowercase name and base64 value, stably sorted by

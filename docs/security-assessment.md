@@ -16,6 +16,15 @@ code was tested against a fake. What the fake assumes of AWS (the claims of the 
 policy and each refusal) was tested against AWS on 2026-12-31 with a script that sends the same request and a throwaway
 key. The broker's own code has not yet logged in at AWS. No rating changes.
 
+**2026-12-31, Cloudflare streaming.** A live agent launch credential is required.
+Only a bounded manifest enters approval. It binds the length, whole digest and
+ordered block digests to the destination and operation. The broker consumes the
+approval before sending any data and withholds an invalid block. This protects
+integrity, but the owner cannot inspect the contents in the approval page.
+Each concurrent upload can use up to 5 GiB plus authentication tags on the
+launcher's disk. Two broker slots bound concurrent transfers. A timeout can
+leave the outcome unknown. Cleanup still has a durable intent and token expiry.
+
 **2026-12-31, a launch of an agent can have a credential.** From launch protocol 3 on, an agent authenticates only the
 registration of its launch, and [the credential](agent-protocol.md#the-credential-of-an-agents-launch) that this gives makes the
 other calls. It can be replayed while the launch lives, which a signature cannot, and it makes the calls of one launch, where

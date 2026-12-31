@@ -270,9 +270,12 @@ Behaviour to know:
 
 - **Blocking requests.** On a reverse proxy in front of the API, allow
   305 seconds for the upstream response on `POST /v1/launch/use`,
-  `POST /v1/launch/cloudflare/use` and `POST /v1/launch/use/{operation}` only.
+  `POST /v1/launch/cloudflare/use`, `POST /v1/launch/cloudflare/stream`
+  and `POST /v1/launch/use/{operation}` only.
   Allow 7 MiB request envelopes on `POST /v1/launch/cloudflare/create` and
   `POST /v1/launch/cloudflare/use` for Cloudflare uploads.
+  On the stream route alone allow 5,369,757,700 bytes (5 GiB plus 1 MiB
+  and four framing bytes). Disable request buffering on that route.
   This covers the five-minute operation limit and leaves room for the
   [launcher deadline](agent-protocol.md#launcher-operations). Preserve
   the normal authentication checks and disable automatic retries: an

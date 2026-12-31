@@ -82,7 +82,26 @@ fn choose(route: Route, target: &Target) -> Option<String> {
     choices.contains(&preferred).then(|| preferred.into())
 }
 
+pub(crate) fn manifest(
+    request: Request<'_>,
+) -> Result<Option<cloudflare::upload::Manifest>, &'static str> {
+    use cloudflare::upload::{MARKER, Manifest, VERSION};
+    let mut markers = request.headers.iter().filter(|(k, _)| k.as_str() == MARKER);
+    let Some((_, version)) = markers.next() else {
+        return Ok(None);
+    };
+    let error = "invalid Cloudflare upload manifest";
+    if version.as_bytes() != VERSION
+        || markers.next().is_some()
+        || !matches!(request.method.as_str(), "PUT" | "POST" | "PATCH")
+    {
+        return Err(error);
+    }
+    Manifest::parse(request.body).map(Some).ok_or(error)
+}
+
 pub(crate) fn classify(request: Request<'_>, target: &Target) -> Result<Classified, &'static str> {
+    manifest(request)?;
     let path = request.path_and_query.path();
     let method = request.method.as_str();
     let invalid = "Cloudflare cannot be given this request";
@@ -92,7 +111,8 @@ pub(crate) fn classify(request: Request<'_>, target: &Target) -> Result<Classifi
         || request.headers.iter().any(|(h, _)| {
             !matches!(
                 h.as_str(),
-                "accept"
+                cloudflare::upload::MARKER
+                    | "accept"
                     | "accept-language"
                     | "sec-fetch-mode"
                     | "x-cf-cli-mode"

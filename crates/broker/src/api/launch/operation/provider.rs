@@ -305,12 +305,16 @@ pub(super) async fn destination(
 }
 
 /// Send the approved `request`.
-pub(super) async fn send(guard: Guard<'_>, request: Request<'_>) -> Sent<Reply> {
+pub(super) async fn send(
+    guard: Guard<'_>,
+    request: Request<'_>,
+    payload: Option<reqwest::Body>,
+) -> Sent<Reply> {
     match guard.scope().on_target() {
         Some((_, Provider::Nomad { .. })) => nomad::execute(guard, request).await,
         Some((_, Provider::Tailscale { .. })) => tailscale::execute(guard, request).await,
         Some((_, Provider::Cloudflare { .. })) => {
-            crate::operation::cloudflare::execute(guard, request).await
+            crate::operation::cloudflare::execute(guard, request, payload).await
         }
         None => Sent::Never(None),
     }

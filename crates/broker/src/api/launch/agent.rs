@@ -51,6 +51,8 @@ pub(super) struct LiveLaunch(HeldLaunch);
 /// What a route needs of a launch before it takes its credential.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Needs {
+    /// Authenticate as live but let the streaming route read its own bounded body.
+    Upload,
     /// That it is live. Its handler gets a [`LiveLaunch`], and any other a [`HeldLaunch`].
     Live,
     /// That its agent is enrolled as it was at the registration.
@@ -66,6 +68,13 @@ pub(super) struct ByCredential {
 }
 
 impl ByCredential {
+    pub(super) const fn upload(route: SignedRoute) -> Self {
+        Self {
+            route,
+            needs: Needs::Upload,
+        }
+    }
+
     /// For a route that `route` verifies the signed requests of, and that gives something.
     pub(super) const fn live(route: SignedRoute) -> Self {
         let needs = Needs::Live;
@@ -111,6 +120,9 @@ pub(super) async fn by_credential(
 ) -> Response {
     // A request with a signature is of who signed it, or of nobody.
     if !super::shows_launch(&req) || has_signing_headers(req.headers()) {
+        if by.needs == Needs::Upload {
+            return auth::unauthorized().into_response();
+        }
         return next.run(req).await;
     }
     match held(&by, req).await {
@@ -128,6 +140,7 @@ async fn held(by: &ByCredential, req: Request) -> Result<Request, Response> {
     };
     let found = match shown {
         Some(Shown::Agents(found)) => found,
+        _ if by.needs == Needs::Upload => return Err(auth::unauthorized().into_response()),
         Some(Shown::Apps) => return Ok(req),
         // The handlers for apps say first that the clock is unusable.
         None if state.clock.usable_now().is_none() => return Ok(req),
@@ -143,14 +156,18 @@ async fn held(by: &ByCredential, req: Request) -> Result<Request, Response> {
         return Err(denied().into_response());
     }
     let checked = match by.needs {
-        Needs::Live => check(state, &found).await,
+        Needs::Live | Needs::Upload => check(state, &found).await,
         Needs::Known => check_agent(state, &found.launch).await,
         Needs::Nothing => Ok(()),
     };
     checked.map_err(Failure::into_response)?;
     // Only now, so that nobody without a launch has a body read.
-    let mut req = by.route.read_for(&found.launch.agent, req).await?;
-    if by.needs == Needs::Live {
+    let mut req = if by.needs == Needs::Upload {
+        req
+    } else {
+        by.route.read_for(&found.launch.agent, req).await?
+    };
+    if matches!(by.needs, Needs::Live | Needs::Upload) {
         req.extensions_mut().insert(LiveLaunch(found.launch));
     } else {
         req.extensions_mut().insert(found.launch);
