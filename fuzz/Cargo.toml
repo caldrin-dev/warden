@@ -52,6 +52,13 @@ test = false
 doc = false
 
 [[bin]]
+name = "aws_classify"
+path = "fuzz_targets/aws_classify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tailscale_classify"
 path = "fuzz_targets/tailscale_classify.rs"
 test = false

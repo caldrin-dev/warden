@@ -1,0 +1,6 @@
+POST sts.amazonaws.com /
+x-warden-aws-service: sts
+x-warden-aws-region: us-east-1
+content-type: application/x-www-form-urlencoded; charset=utf-8
+
+Action=GetCallerIdentity&Version=2011-06-15

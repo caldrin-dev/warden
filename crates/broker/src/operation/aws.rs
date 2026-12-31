@@ -1,0 +1,470 @@
+//! What a call to AWS is, as the owner decides on it: which service, region and operation it
+//! names, which IAM actions its credential is narrowed to, and how dangerous it is. All of it comes
+//! from an untrusted request, so what cannot be told for sure is refused.
+
+use serde::Serialize;
+use warden_broker_proto::aws::catalog::{self, Service};
+use warden_broker_proto::aws::{DOMAIN, RoleArn};
+use warden_broker_proto::aws_policy::PolicyDocument;
+use warden_broker_proto::operation::{Digest, Provider, Request, Transport};
+use warden_broker_proto::{TargetName, is_hidden_char};
+
+use super::permission::{Action, Permission};
+use super::{address, digest};
+use crate::policy::AwsTarget;
+use crate::upstream::aws::only;
+
+mod danger;
+mod routes;
+#[cfg(test)]
+mod tests;
+mod wire;
+pub use danger::{Group, Warning};
+
+/// The header in which the launcher says the region that the tool signed for. Like
+/// [`SCOPE_SERVICE`], it is only for [`classify`] and must never be forwarded.
+pub const SCOPE_REGION: &str = "x-warden-aws-region";
+/// The header in which the launcher says the service that the tool signed for.
+pub const SCOPE_SERVICE: &str = "x-warden-aws-service";
+
+/// The region that the calls to a global host are signed for.
+const GLOBAL_REGION: &str = "us-east-1";
+/// Longest value that is read of a header that says what the call is, in bytes.
+const MAX_HEADER: usize = 256;
+
+/// What the session gets back.
+const DISCLOSURE: &str =
+    "The command receives the response, which may include private data or a new credential.";
+
+/// What limits the credential of a call besides its role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Narrowing {
+    /// It can do only the actions that AWS says the operation may need.
+    Actions(Narrowed),
+    /// Nothing does.
+    WholeRole(Whole),
+}
+
+/// The actions of one operation and the session policy that allows them and nothing else. There
+/// is none without the other, so a policy that cannot be made never becomes a missing one.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Narrowed {
+    actions: Vec<&'static str>,
+    policy: PolicyDocument,
+}
+
+impl Narrowed {
+    /// `None` if the actions do not fit in a policy.
+    ///
+    /// # Errors
+    /// If they make no policy for any other reason.
+    fn new(actions: Vec<&'static str>) -> Result<Option<Self>, String> {
+        if let Ok(policy) = only(&actions, "*") {
+            return Ok(Some(Self { actions, policy }));
+        }
+        // If each of them makes a policy, only the length of one for all can be wrong.
+        if actions.iter().all(|action| only(&[action], "*").is_ok()) {
+            return Ok(None);
+        }
+        Err("warden cannot make a session policy of the actions of this operation".to_owned())
+    }
+
+    /// The names of the actions, such as `ec2:DescribeInstances`, in order.
+    #[must_use]
+    pub fn actions(&self) -> &[&'static str] {
+        &self.actions
+    }
+}
+
+impl std::fmt::Debug for Narrowed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Narrowed").field(&self.actions).finish()
+    }
+}
+
+/// Why a call is sent with the whole role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Whole {
+    /// The catalog does not have the operation.
+    Unknown,
+    /// AWS does not say which actions it needs.
+    NoActions,
+    /// Its session policy would be longer than one can be.
+    TooLarge,
+    /// The target lists it in `whole_role`.
+    Listed,
+}
+
+impl Whole {
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::Unknown => "warden does not know this operation",
+            Self::NoActions => "AWS does not say which actions this operation needs",
+            Self::TooLarge => "the actions of this operation do not fit in a session policy",
+            Self::Listed => "the target lists this operation in whole_role",
+        }
+    }
+}
+
+/// What the owner reviews alongside the exact request, and what its credential is made from.
+pub struct Classification {
+    pub provider: Provider,
+    /// The type of permission it needs, which a rule can cover.
+    pub permission: Permission,
+    /// Commits to all of this, so also to the narrowing: an approval of a narrowed call is never
+    /// one for the whole role.
+    pub authority: Digest,
+    pub output: Digest,
+    /// What limits the credential, in words.
+    pub effects: String,
+    /// What the session gets back.
+    pub disclosure: &'static str,
+    pub service: &'static Service,
+    /// The region that the call is signed for.
+    pub region: String,
+    pub narrowing: Narrowing,
+    /// How dangerous it is, the worst first. Never empty.
+    pub danger: Vec<Warning>,
+}
+
+/// All that an approval of a call is bound to, besides its bytes.
+#[derive(Clone, Copy, Serialize)]
+struct Approved<'a> {
+    provider: &'a Provider,
+    /// The whole ARN: the provider has only the name.
+    role: &'a str,
+    signed_for: &'a str,
+    permission: &'a Permission,
+    /// Why the call has the whole role, if it does.
+    whole: Option<Whole>,
+    actions: &'a [&'static str],
+    effects: &'a str,
+    danger: &'a [Warning],
+    /// Of the API, if the call says one.
+    version: Option<&'a str>,
+}
+
+impl Approved<'_> {
+    fn authority(&self) -> Option<Digest> {
+        let does = serde_json::to_string(self).ok()?;
+        digest(&format!("aws-v1/{does}")).ok()
+    }
+}
+
+/// What [`classify`] reads of a target.
+#[derive(Clone, Copy)]
+struct Limits<'a> {
+    name: &'a TargetName,
+    role: &'a RoleArn,
+    regions: &'a [String],
+    whole_role: &'a [String],
+}
+
+/// Determine what `request` does at `target`.
+///
+/// # Errors
+/// The words for a call that warden does not send, said to the agent.
+pub fn classify(request: Request<'_>, target: &AwsTarget) -> Result<Classification, String> {
+    let limits = Limits {
+        name: &target.name,
+        role: &target.role,
+        regions: &target.regions,
+        whole_role: &target.whole_role,
+    };
+    within(request, limits)
+}
+
+/// The session policy of `narrowing`, or `None` for the whole role.
+#[must_use]
+pub const fn policy(narrowing: &Narrowing) -> Option<&PolicyDocument> {
+    match narrowing {
+        Narrowing::Actions(narrowed) => Some(&narrowed.policy),
+        Narrowing::WholeRole(_) => None,
+    }
+}
+
+fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, String> {
+    let invalid = || "warden cannot send this request to AWS".to_owned();
+    let host = request
+        .host
+        .ok_or("a call to AWS must name the host that it goes to")?;
+    request.validate().map_err(|_| invalid())?;
+    if request.transport != Transport::Http {
+        return Err("warden sends no WebSocket to AWS".to_owned());
+    }
+    address(&format!("https://{host}"), request.path_and_query.as_str())
+        .map_err(|e| e.to_string())?;
+    let (service, region) = place(host, target)?;
+    if service.bearer {
+        return Err(format!(
+            "warden cannot sign calls to {}: the service takes a bearer token",
+            service.prefix
+        ));
+    }
+    check_headers(request)?;
+    check_scope(request, host, service, region)?;
+    let found = wire::find(service, request)?;
+
+    let narrowing = match found.entry {
+        None => Narrowing::WholeRole(Whole::Unknown),
+        Some(_) if is_listed(target.whole_role, service, &found.operation) => {
+            Narrowing::WholeRole(Whole::Listed)
+        }
+        Some(entry) => narrowed(entry.actions)?,
+    };
+    let whole = matches!(narrowing, Narrowing::WholeRole(_));
+    let danger = danger::of(service.prefix, &found.operation, whole);
+    let provider = Provider::Aws {
+        account: target.role.account().to_owned(),
+        role: target.role.name().to_owned(),
+        region: region.to_owned(),
+    };
+    let permission = Permission {
+        action: Action::Aws {
+            service: service.prefix.to_owned(),
+            operation: found.operation,
+        },
+        resource: None,
+    };
+    let effects = effects(&narrowing, target.role);
+    let (whole, actions) = match &narrowing {
+        Narrowing::Actions(narrowed) => (None, narrowed.actions()),
+        Narrowing::WholeRole(why) => (Some(*why), [].as_slice()),
+    };
+    let approved = Approved {
+        provider: &provider,
+        role: target.role.as_str(),
+        signed_for: service.signing_name,
+        permission: &permission,
+        whole,
+        actions,
+        effects: &effects,
+        danger: &danger,
+        version: found.version.as_deref(),
+    };
+    Ok(Classification {
+        authority: approved.authority().ok_or_else(invalid)?,
+        output: digest(&format!("aws-response-v1/{DISCLOSURE}")).map_err(|_| invalid())?,
+        provider,
+        permission,
+        effects,
+        disclosure: DISCLOSURE,
+        service,
+        region: region.to_owned(),
+        narrowing,
+        danger,
+    })
+}
+
+/// The service that `host` is of, and the region that a call there is signed for.
+fn place<'a>(host: &'a str, target: Limits<'_>) -> Result<(&'static Service, &'a str), String> {
+    let allowed = |region: &str| {
+        if target.regions.iter().any(|allowed| allowed == region) {
+            return Ok(());
+        }
+        Err(format!(
+            "the target {} may not call {region}: its regions are {}",
+            target.name,
+            target.regions.join(", ")
+        ))
+    };
+    // Some of these look like a host of a region too.
+    if let Some(service) = catalog::service_of_host(host) {
+        // The others have regions, and this is their host in one of them.
+        if !service.global {
+            allowed(GLOBAL_REGION)?;
+        }
+        return Ok((service, GLOBAL_REGION));
+    }
+    let unknown = || format!("warden does not know the AWS service at {host}");
+    let name = host
+        .strip_suffix(DOMAIN)
+        .and_then(|name| name.strip_suffix('.'))
+        .ok_or_else(unknown)?;
+    let mut labels = name.split('.');
+    if labels
+        .clone()
+        .any(|label| label == "dualstack" || label.split('-').any(|word| word == "fips"))
+    {
+        return Err(format!(
+            "warden does not call dual-stack or FIPS hosts such as {host}: use the usual host of \
+             the service"
+        ));
+    }
+    if labels.nth(1).is_some_and(|label| label == "s3") || labels.any(|label| label == "s3") {
+        return Err(format!(
+            "warden does not call {host}, which has the bucket in its name: use the path form, \
+             with the bucket in the path"
+        ));
+    }
+    let (prefix, region) = name.rsplit_once('.').ok_or_else(unknown)?;
+    let service = catalog::service(prefix).ok_or_else(unknown)?;
+    allowed(region)?;
+    Ok((service, region))
+}
+
+/// The one value of the header `name`, if the request has it.
+///
+/// # Errors
+/// If there are several, or it is long or not printable ASCII.
+fn header<'a>(request: Request<'a>, name: &str) -> Result<Option<&'a str>, String> {
+    let mut values = request.headers.iter().filter(|(n, _)| n.as_str() == name);
+    let Some((_, value)) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(format!("the request has more than one {name} header"));
+    }
+    value
+        .to_str()
+        .ok()
+        .filter(|value| value.len() <= MAX_HEADER)
+        .map(Some)
+        .ok_or_else(|| format!("the {name} header is too long or not printable"))
+}
+
+/// Refuse what would change how AWS reads the call, or who AWS takes the caller for.
+fn check_headers(request: Request<'_>) -> Result<(), String> {
+    for (name, _) in request.headers {
+        let name = name.as_str();
+        if matches!(
+            name,
+            "x-amz-security-token"
+                | "x-amz-date"
+                | "x-amz-content-sha256"
+                | "x-http-method"
+                | "x-http-method-override"
+                | "x-method-override"
+                | "x-amz-s3session-token"
+        ) || (name.starts_with("x-warden-") && !matches!(name, SCOPE_REGION | SCOPE_SERVICE))
+        {
+            return Err(format!("warden does not send the header {name} to AWS"));
+        }
+    }
+    // Warden looks for its credential in the answer, so it must be able to read that.
+    if header(request, "accept-encoding")?.is_some_and(|value| value != "identity") {
+        return Err(
+            "warden asks AWS for no compressed answer: accept-encoding must be identity".to_owned(),
+        );
+    }
+    let query = request.path_and_query.query().unwrap_or_default();
+    if url::form_urlencoded::parse(query.as_bytes()).any(|(name, _)| is_of_signature(&name)) {
+        return Err(signs_itself());
+    }
+    Ok(())
+}
+
+/// Whether `name` is a field of a query or a form that AWS could read as part of a signature,
+/// of version 4 or 2.
+fn is_of_signature(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "x-amz-algorithm"
+            | "x-amz-credential"
+            | "x-amz-date"
+            | "x-amz-expires"
+            | "x-amz-signedheaders"
+            | "x-amz-signature"
+            | "x-amz-security-token"
+            | "x-amz-s3session-token"
+            | "awsaccesskeyid"
+            | "signature"
+            | "signatureversion"
+            | "signaturemethod"
+    )
+}
+
+fn signs_itself() -> String {
+    "warden signs the call itself: leave out the fields of a signature, such as X-Amz-Signature or \
+     AWSAccessKeyId"
+        .to_owned()
+}
+
+/// Refuse a call that the tool signed for another region or service than its host is for.
+fn check_scope(
+    request: Request<'_>,
+    host: &str,
+    service: &Service,
+    region: &str,
+) -> Result<(), String> {
+    let (Some(said_region), Some(said_service)) = (
+        header(request, SCOPE_REGION)?,
+        header(request, SCOPE_SERVICE)?,
+    ) else {
+        return Err("the call does not say which region and service the tool signed it for".into());
+    };
+    if said_region == region && said_service == service.signing_name {
+        return Ok(());
+    }
+    Err(format!(
+        "the tool signed this call for {} in {}, but {host} is {} in {region}",
+        shown(said_service),
+        shown(said_region),
+        service.signing_name
+    ))
+}
+
+/// `text` of the tool, if it is no longer than a name and has nothing that misleads a reader.
+fn shown(text: &str) -> &str {
+    let misleads = |c: char| c.is_whitespace() || c.is_control() || is_hidden_char(c);
+    if (1..=64).contains(&text.len()) && !text.chars().any(misleads) {
+        text
+    } else {
+        "something else"
+    }
+}
+
+/// Whether `listed`, which has `service:Operation` in each entry, has this one.
+///
+/// An entry names a service by its endpoint prefix. It can name it as IAM does if no service has
+/// that name as its prefix, or if the prefix has a dot, which no entry can have: `cloudwatch` for
+/// `monitoring`, and `ecr` for `api.ecr`.
+fn is_listed(listed: &[String], service: &Service, operation: &str) -> bool {
+    listed.iter().any(|entry| {
+        entry.split_once(':').is_some_and(|(name, listed)| {
+            let by_iam = || service.prefix.contains('.') || catalog::service(name).is_none();
+            listed == operation && (name == service.prefix || (name == service.iam && by_iam()))
+        })
+    })
+}
+
+/// The narrowing to `actions`, which a known operation needs.
+///
+/// # Errors
+/// If one of them is no action. The call is not sent with the whole role then.
+fn narrowed(actions: &[catalog::Action]) -> Result<Narrowing, String> {
+    if actions.is_empty() {
+        return Ok(Narrowing::WholeRole(Whole::NoActions));
+    }
+    let narrowed = Narrowed::new(actions.iter().map(|action| action.name).collect())?;
+    Ok(narrowed.map_or(Narrowing::WholeRole(Whole::TooLarge), Narrowing::Actions))
+}
+
+fn effects(narrowing: &Narrowing, role: &RoleArn) -> String {
+    let role = role.name();
+    match narrowing {
+        Narrowing::Actions(narrowed) => format!(
+            "The credential of this call allows only {}, on anything the role {role} can reach.",
+            narrowed.actions.join(", ")
+        ),
+        Narrowing::WholeRole(why) => format!(
+            "AWS limits this call only by the role {role}: {}.",
+            why.reason()
+        ),
+    }
+}
+
+/// What the fuzz target checks of a call: its authority, and its session policy if it has one.
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_classify(request: Request<'_>) -> Option<(String, Option<String>)> {
+    let limits = Limits {
+        name: &"build".parse().ok()?,
+        role: &"arn:aws:iam::123456789012:role/warden-build".parse().ok()?,
+        regions: &["eu-west-1".to_owned()],
+        whole_role: &["cloudformation:CreateStack".to_owned()],
+    };
+    let found = within(request, limits).ok()?;
+    let policy = policy(&found.narrowing).map(|policy| policy.canonical().to_owned());
+    Some((found.authority.to_string(), policy))
+}

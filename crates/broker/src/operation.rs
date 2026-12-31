@@ -24,6 +24,7 @@ use warden_broker_proto::{
 };
 
 mod app_call;
+pub mod aws;
 mod budget;
 mod by_rule;
 pub(crate) mod cloudflare;

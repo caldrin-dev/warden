@@ -1,0 +1,4 @@
+PUT s3.eu-west-1.amazonaws.com /bucket/?acl&%61=1
+x-warden-aws-service: s3
+x-warden-aws-region: eu-west-1
+

@@ -117,6 +117,7 @@ pub(super) async fn fill_in(
 /// The name that the actions of `provider` are under, which is also that of its command.
 const fn kind(provider: &Provider) -> &'static str {
     match provider {
+        Provider::Aws { .. } => "aws",
         Provider::Nomad { .. } => "nomad",
         Provider::Tailscale { .. } => "tailscale",
         Provider::Cloudflare { .. } => "cloudflare",
@@ -128,6 +129,11 @@ pub(super) fn describe(wanted: &OperationPermission) -> String {
     let kind = kind(&wanted.provider);
     let place = match &wanted.provider {
         Provider::Nomad { namespace, region } => format!("namespace {namespace}, region {region}"),
+        Provider::Aws {
+            account,
+            role,
+            region,
+        } => format!("AWS account {account}, role {role}, region {region}"),
         Provider::Tailscale { tailnet } => format!("tailnet {tailnet}"),
         Provider::Cloudflare { account } => format!("Cloudflare account {account}"),
     };
@@ -195,6 +201,8 @@ pub(crate) fn command(wanted: &OperationPermission) -> String {
             let (namespace, region) = (word(namespace), word(region));
             Some(format!(" --namespace {namespace} --region {region}{logs}"))
         }
+        // No command asks for one of AWS.
+        Provider::Aws { .. } => None,
         Provider::Tailscale { .. } | Provider::Cloudflare { .. } => {
             (!wanted.logs).then(String::new)
         }

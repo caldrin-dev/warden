@@ -1,0 +1,6 @@
+POST ec2.eu-west-1.amazonaws.com /
+x-warden-aws-service: ec2
+x-warden-aws-region: eu-west-1
+content-type: application/x-www-form-urlencoded; charset=utf-8
+
+Action=DescribeInstances&Version=2016-11-15
