@@ -20,6 +20,8 @@ const WRONG_SCHEMA: &str = "names a schema that does not belong to its id. Copy 
 pub struct Deployment {
     schema: String,
     id: Id,
+    /// Whether it was found in a database of the standalone mode.
+    standalone: bool,
 }
 
 impl Deployment {
@@ -29,7 +31,22 @@ impl Deployment {
         Self {
             schema: format!("warden_{id}"),
             id,
+            standalone: false,
         }
+    }
+
+    /// The one of `id` in a database of the standalone mode.
+    pub(super) fn standalone(id: Id) -> Self {
+        Self {
+            schema: format!("warden_{id}"),
+            id,
+            standalone: true,
+        }
+    }
+
+    /// Whether it is of a database of the standalone mode.
+    pub(crate) const fn is_standalone(&self) -> bool {
+        self.standalone
     }
 
     /// Parse the value of `WARDEN_DEPLOYMENT`.
@@ -46,6 +63,7 @@ impl Deployment {
         Ok(Self {
             schema: schema.to_owned(),
             id,
+            standalone: false,
         })
     }
 
@@ -85,7 +103,15 @@ pub enum WrongDatabase {
          Correct them, or WARDEN_DEPLOYMENT"
     )]
     Another(Deployment),
+    /// It was prepared for the standalone mode, which the hosted service never works on.
+    #[error("{STANDALONE_DATABASE}")]
+    Standalone(Deployment),
 }
+
+/// Why the hosted service and its commands refuse a database of the standalone mode.
+pub(crate) const STANDALONE_DATABASE: &str = "the database that PGHOST and PGDATABASE name is a \
+    database of warden's standalone mode: set WARDEN_MODE=standalone, or correct PGHOST and \
+    PGDATABASE";
 
 #[cfg(test)]
 mod tests {

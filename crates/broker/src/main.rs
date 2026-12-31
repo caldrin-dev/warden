@@ -28,6 +28,8 @@ use warden_broker_proto::{AgentName, AppName, AppRole, Id};
 // Under `main/`, so that the binary's modules are not mistaken for some of the library's.
 #[path = "main/catalog.rs"]
 mod catalog;
+#[path = "main/standalone.rs"]
+mod standalone;
 #[path = "main/startup.rs"]
 mod startup;
 
@@ -48,6 +50,9 @@ enum Command {
     InitDatabase,
     /// Validate shared Connect items and stage a PostgreSQL policy catalog.
     StageCatalog(catalog::StageCatalog),
+    /// The commands of the standalone mode.
+    #[command(subcommand, hide = true)]
+    Standalone(standalone::StandaloneCommand),
     /// Run the agent API and approval UI.
     Serve {
         /// Wait for the scheduler to promote this allocation. See docs/deployment.md.
@@ -297,6 +302,7 @@ async fn run(command: Command) -> Result<u8> {
     match command {
         Command::InitDatabase => server_cli::init_database().await?,
         Command::StageCatalog(args) => return catalog::run(args).await,
+        Command::Standalone(command) => standalone::run(command).await?,
         Command::Agent(command) => agent(command).await?,
         Command::Delegate(command) => {
             let deployment = deployment()?;

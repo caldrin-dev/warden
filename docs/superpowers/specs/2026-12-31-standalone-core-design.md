@@ -372,11 +372,16 @@ is on the old version or the new one.
      migration does today. If its schema is newer than the program, refuse.
    - Anything else: refuse, and change nothing. That is a deployment of today, somebody's tables, or a
      damaged layout.
-5. Take every right on the three schemas from the service role, with their tables, sequences and
-   functions, then grant the documented ones. This replaces the grants by hand. The tables that an
-   earlier `audit accept` kept get no grant: they are part of the log.
-6. Take the rights of `PUBLIC` on the database and on the schema `public`, and give the service role
-   `CONNECT` on the database, which it would otherwise lose with them.
+5. Take every right on the three schemas from the service role and from `PUBLIC`, with their tables,
+   sequences and functions, then grant the documented ones to the role. This replaces the grants by
+   hand. The tables that an earlier `audit accept` kept get no grant: they are part of the log.
+6. Take the rights of `PUBLIC` and of the service role on the database and on the schema `public`, and
+   give the role `CONNECT` on the database, which it would otherwise lose with them. Then look at what
+   is left. If `PUBLIC` still has a right on any of these, another role than the one that runs the
+   command granted the service role one, or the role owns one, refuse and change nothing: a `REVOKE`
+   leaves what another role granted, the object's owner too. Last, ask the server what the role can
+   do on the audit log and on the tables that an earlier `audit accept` kept, whatever gave it the
+   right: if it can `UPDATE`, `DELETE`, `TRUNCATE` or add a trigger, refuse and change nothing.
 7. Print what was done: made, brought from one version to another, or nothing to do.
 
 `--administrator` says who may start over and link a first phone: see
