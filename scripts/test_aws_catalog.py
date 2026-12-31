@@ -65,7 +65,20 @@ MODELS = {
         protocols=["smithy-rpc-v2-cbor", "json", "query"],
         targetPrefix="GraniteServiceVersion20100801",
     ),
-    "s3/2006-03-01": model("s3", ["rest-xml"], [("GetObject", "GET", "/{Bucket}/{Key+}")]),
+    "s3/2006-03-01": model(
+        "s3", ["rest-xml"], [("GetObject", "GET", "/{Bucket}/{Key+}")], signatureVersion="s3"
+    ),
+    # Signed with a version that warden cannot sign, so it is left out.
+    "importexport/2010-06-01": model(
+        "importexport", ["query"], ["GetStatus"], signatureVersion="v2"
+    ),
+    # Two generations that need different actions for one name, each at its route.
+    "es/2015-01-01": model(
+        "es", ["rest-json"], [("AssociatePackage", "POST", "/2015-01-01/packages/{PackageID}")]
+    ),
+    "opensearch/2021-01-01": model(
+        "es", ["rest-json"], [("AssociatePackage", "POST", "/2021-01-01/packages/{PackageID}")]
+    ),
     # Two generations of one service answer at the same prefix.
     "ses/2010-12-01": model("email", ["query"], ["SendEmail"], signingName="ses"),
     "sesv2/2019-09-27": model(
@@ -150,6 +163,22 @@ REFERENCE = {
             },
         ],
     },
+    "es": {
+        "Name": "es",
+        "Actions": [action("AssociatePackage", "IsWrite")],
+        "Operations": [
+            {
+                "Name": "AssociatePackage",
+                "SDK": [{"Name": "es"}],
+                "AuthorizedActions": [needs("es", "AssociatePackage"), needs("iam", "PassRole")],
+            },
+            {
+                "Name": "AssociatePackage",
+                "SDK": [{"Name": "opensearch"}],
+                "AuthorizedActions": [needs("es", "AssociatePackage")],
+            },
+        ],
+    },
     "kiro": reference("kiro", "kiro-admin", [], {"Ask": None}),
 }
 EXPECTED = """\
@@ -159,7 +188,11 @@ ec2	ec2	ec2	ec2	-	-	-
 	DescribeInstances	-	ec2:DescribeInstances=l
 	RunInstances	-	ec2:CreateTags=wt ec2:RunInstances=w iam:PassRole=w
 email	ses	ses	query rest-json	-	-	-
+	SendEmail	-	ses:SendEmail=w
 	SendEmail	POST /v2/email/outbound-emails	ses:SendEmail=w ses:SendRawEmail=w
+es	es	es	rest-json	-	-	-
+	AssociatePackage	POST /2015-01-01/packages/{PackageID}	es:AssociatePackage=w iam:PassRole=w
+	AssociatePackage	POST /2021-01-01/packages/{PackageID}	es:AssociatePackage=w
 iam	iam	iam	query	-	-	iam.amazonaws.com
 	PutRolePolicy	-	iam:PutRolePolicy=wp
 monitoring	monitoring	cloudwatch	cbor json query	GraniteServiceVersion20100801	GraniteServiceVersion20100801	-
@@ -206,7 +239,9 @@ class Catalog(unittest.TestCase):
     def test_writes_the_exact_file(self):
         text, errors = self.generate()
         self.assertEqual(text, EXPECTED)
-        self.assertIn("8 operations, 2 without actions", errors)
+        self.assertIn("9 operations, 2 lines without actions", errors)
+        self.assertIn("2 operations have a line for each set of actions", errors)
+        self.assertIn("1 service that signs with signature version 2: importexport", errors)
         self.assertIn("1 service of the reference that botocore lacks: kiro-admin", errors)
 
     def test_the_packed_reference_depends_only_on_the_files(self):
@@ -241,6 +276,47 @@ class Catalog(unittest.TestCase):
                 self.generate(
                     {"x/2020-01-01": model("x", ["rest-json"], [("Get", "GET", uri)])}, {}
                 )
+
+    def generate_pair(self, first, second):
+        """Two services at one prefix whose `Get` needs different actions."""
+        operations = [
+            {"Name": "Get", "SDK": [{"Name": name}], "AuthorizedActions": [needs("x", needed)]}
+            for name, needed in [("a", "Get"), ("b", "List")]
+        ]
+        references = {
+            "x": {"Name": "x", "Actions": [action("Get"), action("List")], "Operations": operations}
+        }
+        return self.generate({"a/2020-01-01": first, "b/2020-01-01": second}, references)[0]
+
+    def test_tells_json_generations_apart_by_their_target(self):
+        first, second = (
+            model("x", ["json"], ["Get"], targetPrefix=target) for target in ["X_1", "X_2"]
+        )
+        self.assertEqual(
+            self.generate_pair(first, second),
+            "x\tx\tx\tjson\tX_1 X_2\t-\t-\n\tGet\t-\tx:Get\tX_1\n\tGet\t-\tx:List\tX_2\n",
+        )
+
+    def test_refuses_actions_that_differ_where_a_request_cannot_tell(self):
+        def rest(uri, spoken="rest-json"):
+            return model("x", [spoken], [("Get", "GET", uri)])
+
+        def json_(target):
+            return model("x", ["json"], ["Get"], targetPrefix=target)
+
+        def named(spoken):
+            return model("x", [spoken], ["Get"], targetPrefix="X")
+
+        for first, second in [
+            (rest("/a/{Id}"), rest("/a/{Name}", "rest-xml")),
+            (json_("X_1"), json_("X_1")),
+            (named("query"), named("query")),
+            (named("query"), named("ec2")),
+            (named("query"), named("smithy-rpc-v2-cbor")),
+        ]:
+            with self.subTest((first, second)):
+                with self.assertRaisesRegex(ValueError, "a and b .* x Get"):
+                    self.generate_pair(first, second)
 
     def test_refuses_an_unknown_protocol(self):
         with self.assertRaisesRegex(KeyError, "morse"):

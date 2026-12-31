@@ -23,16 +23,26 @@ digest it prints: a test compares the file in the repository with it. Review the
 including removed operations and changed actions.
 
 The file has one line for each endpoint prefix, followed by one line, starting with a
-tab, for each of its operations. Fields are separated by tabs, "-" is an empty field:
+tab, for each of its operations. Fields are separated by tabs, "-" is an empty field,
+and the values of a list are in order:
 
     prefix, signing name, IAM service, protocols, X-Amz-Target prefixes,
         name in the rpc-v2-cbor path, global host
-    <tab>operation, routes ("GET /path", separated by "|"), actions
+    <tab>operation, routes ("GET /path", separated by "|"), actions[, X-Amz-Target prefixes]
 
 An action is followed by "=" and its properties, if it has any: w writes, l lists,
-p manages permissions, t only tags. Services of botocore with the same endpoint prefix
-cannot be told apart by their host, so they are one service here: an operation that
-two of them have keeps every route and every action of both.
+p manages permissions, t only tags.
+
+Services of botocore with the same endpoint prefix cannot be told apart by their host,
+so they are one service here. Actions stay those of each botocore service: an operation
+that several of them have is one line, with every route of all of them, when they need
+the same actions. Otherwise it has one line for each set of actions, with only the
+routes of the services that need that set, and their X-Amz-Target prefixes in a last
+field. A request must show which line it means: the script fails when two of the sets
+share a route, a target prefix, or a protocol that names the operation in another way.
+
+A service that botocore signs with signature version 2 is left out: warden cannot sign
+for it.
 """
 
 import collections
@@ -49,7 +59,7 @@ BOTOCORE = "1.45.8"
 BOTOCORE_DIGEST = "af24fc2f48b7219ebf327d277c0f1be9bced28151f8a3635e98a5c3c8f4f48b6"
 REFERENCE_DATE = "2026-12-30"
 REFERENCE_DIGEST = "258e975e57851ed31b374df32d6c26c0db86e407acbcd5a72d27cf72c55da03b"
-OUTPUT_DIGEST = "14b9589ad48cc2dcf72e164adf9daff58ae36aafe2a9b1948bbb89c35abb4118"
+OUTPUT_DIGEST = "e425b4391dfbf770ca029945f9ede766f1eac4aeae9ea4c95ce0d45b016fc88f"
 OUTPUT = Path(__file__).resolve().parents[1] / "crates/proto/src/aws/catalog.tsv"
 
 ROOT = f"botocore-{BOTOCORE}"
@@ -160,9 +170,52 @@ def field(pattern, values, separator=" "):
     return separator.join(values) or "-"
 
 
+def wire_keys(spoken, routes, targets):
+    """What a request can show of the services that it may be for."""
+    for route in routes:
+        # The names of the parameters are not in a request.
+        yield re.sub(r"\{[^}+]*(\+?)\}", r"{\1}", route)
+    for target in targets:
+        yield f"X-Amz-Target {target}"
+    if spoken & {"query", "ec2", "cbor"}:
+        yield "the operation name, in query or rpc-v2-cbor"
+
+
+def operation_lines(prefix, operation, sources):
+    """The lines of one operation: one for each set of actions that its services need."""
+    sets = collections.defaultdict(lambda: (set(), set()))
+    taken = {}
+    for service, spoken, routes, targets, needed in sources:
+        for key in wire_keys(spoken, routes, targets):
+            other, theirs = taken.setdefault(key, (service, needed))
+            if theirs != needed:
+                raise ValueError(
+                    f"{other} and {service} need different actions for {prefix} {operation}, "
+                    f"and a request cannot tell them apart: {key}"
+                )
+        sets[needed][0].update(routes)
+        sets[needed][1].update(targets)
+    lines = []
+    for needed, (routes, targets) in sets.items():
+        for action, _ in needed:
+            field(ACTION, [action])
+        actions = (f"{name}={flags}" if flags else name for name, flags in sorted(needed))
+        fields = [
+            "",
+            field(NAME, [operation]),
+            field(ROUTE, routes, "|"),
+            " ".join(actions) or "-",
+        ]
+        # Where the service's own prefixes would mean more than this line.
+        if len(sets) > 1 and targets:
+            fields.append(field(NAME, targets))
+        lines.append("\t".join(fields))
+    return sorted(lines)
+
+
 def service_lines(prefix, models, endpoints, reference):
     signing, iam, protocols, targets, cbor = set(), set(), set(), set(), set()
-    routes, actions = collections.defaultdict(set), collections.defaultdict(set)
+    sources = collections.defaultdict(list)
     for name, model in models.items():
         metadata = model["metadata"]
         signing.add(metadata.get("signingName", prefix))
@@ -174,12 +227,13 @@ def service_lines(prefix, models, endpoints, reference):
             cbor.add(metadata["targetPrefix"])
         for operation, details in model["operations"].items():
             http = details["http"]
-            known = routes[operation]
+            routes = set()
             if spoken & {"rest-json", "rest-xml"}:
-                known.add(f"{http['method']} {http['requestUri']}")
+                routes.add(f"{http['method']} {http['requestUri']}")
+            target = {metadata["targetPrefix"]} if "json" in spoken else set()
             service, needed = reference.get((name, operation), (None, set()))
             iam.add(service)
-            actions[operation] |= needed
+            sources[operation].append((name, spoken, routes, target, frozenset(needed)))
     signing = only("signing name", prefix, signing)
     iam -= {None}
     # The reference has some services twice, by the product's name and by IAM's.
@@ -195,41 +249,49 @@ def service_lines(prefix, models, endpoints, reference):
             field(HOST, [global_host(prefix, endpoints)]),
         )
     )
-    for operation in sorted(routes):
-        for action, _ in actions[operation]:
-            field(ACTION, [action])
-        needed = (
-            f"{name}={flags}" if flags else name for name, flags in sorted(actions[operation])
-        )
-        yield "\t".join(
-            (
-                "",
-                field(NAME, [operation]),
-                field(ROUTE, routes[operation], "|"),
-                " ".join(needed) or "-",
-            )
-        )
+    for operation in sorted(sources):
+        yield from operation_lines(prefix, operation, sources[operation])
+
+
+def counted(services):
+    return f"{len(services)} service{'s'[: len(services) != 1]}"
 
 
 def generate(botocore, reference):
     models, endpoints = read_botocore(botocore)
     reference = read_reference(reference)
+    unsigned = sorted(
+        name for name, model in models.items() if model["metadata"].get("signatureVersion") == "v2"
+    )
     prefixes = collections.defaultdict(dict)
     for name, model in sorted(models.items()):
+        if name in unsigned:
+            continue
         prefixes[model["metadata"]["endpointPrefix"]][name] = model
     lines = [
         line
         for prefix, group in sorted(prefixes.items())
         for line in service_lines(prefix, group, endpoints, reference)
     ]
-    operations = [line for line in lines if line.startswith("\t")]
-    bare = sum(line.endswith("\t-") for line in operations)
+    # A line of an operation starts with an empty field, then its name.
+    operations, prefix, bare = collections.Counter(), None, 0
+    for line in lines:
+        fields = line.split("\t")
+        if fields[0]:
+            prefix = fields[0]
+        else:
+            operations[prefix, fields[1]] += 1
+            bare += fields[3] == "-"
+    split = sum(count > 1 for count in operations.values())
     lacking = sorted({name for name, _ in reference} - models.keys())
     print(
-        f"{len(prefixes)} endpoint prefixes of {len(models)} botocore services, "
-        f"{len(operations)} operations, {bare} without actions\n"
-        f"skipped {len(lacking)} service{'s'[: len(lacking) != 1]} of the reference that "
-        f"botocore lacks: {', '.join(lacking) or 'none'}",
+        f"{len(prefixes)} endpoint prefixes of {len(models) - len(unsigned)} botocore services, "
+        f"{len(operations)} operations, {bare} lines without actions\n"
+        f"{split} operations have a line for each set of actions\n"
+        f"skipped {counted(lacking)} of the reference that botocore lacks: "
+        f"{', '.join(lacking) or 'none'}\n"
+        f"skipped {counted(unsigned)} that {'signs' if len(unsigned) == 1 else 'sign'} "
+        f"with signature version 2: {', '.join(unsigned) or 'none'}",
         file=sys.stderr,
     )
     return "\n".join(lines) + "\n"

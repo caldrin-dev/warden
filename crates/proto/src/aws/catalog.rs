@@ -48,17 +48,22 @@ pub struct Service {
     operations: &'static [Operation],
 }
 
-/// An operation, by its name on the wire.
+/// An operation, by its name on the wire. APIs that share a host and need different
+/// actions for one name each have their own entry.
 #[derive(Clone, Copy, Debug)]
 pub struct Operation {
     /// Its exact name.
     pub name: &'static str,
     /// Method and path template, for the REST protocols. APIs that share a host can
-    /// each have a route for one name.
+    /// each have a route for one entry.
     pub routes: &'static [(&'static str, &'static str)],
     /// The IAM actions it may need, including those it needs only for some
     /// requests. Empty when AWS does not say.
     pub actions: &'static [Action],
+    /// The `X-Amz-Target` prefixes that mean this entry, when its name has several.
+    /// Empty when the name has one entry, which all of
+    /// [`Service::target_prefixes`] mean, and when no target means this one.
+    pub target_prefixes: &'static [&'static str],
 }
 
 /// An IAM action and what AWS says about it.
@@ -93,14 +98,17 @@ pub fn service_of_host(host: &str) -> Option<&'static Service> {
     SERVICES.iter().find(|s| s.global_host == Some(host))
 }
 
-/// The operation of `service` with this exact name.
+/// Every entry of `service` with this exact name: one, unless its APIs need
+/// different actions for it.
 #[must_use]
-pub fn operation(service: &Service, name: &str) -> Option<&'static Operation> {
-    let index = service.operations.binary_search_by(|o| o.name.cmp(name));
-    service.operations.get(index.ok()?)
+pub fn operations(service: &Service, name: &str) -> &'static [Operation] {
+    let all = service.operations;
+    let start = all.partition_point(|o| o.name < name);
+    let end = all.partition_point(|o| o.name <= name);
+    all.get(start..end).unwrap_or_default()
 }
 
-/// The operations of `service` that a method and a path tell apart.
+/// The entries of `service` that a method and a path tell apart.
 pub fn routes(service: &Service) -> impl Iterator<Item = &'static Operation> + use<> {
     service.operations.iter().filter(|o| !o.routes.is_empty())
 }
@@ -111,26 +119,47 @@ pub(super) fn parse(text: &'static str) -> Option<Vec<Service>> {
     for line in text.lines() {
         let fields: Vec<_> = line.split('\t').collect();
         match *fields.as_slice() {
-            ["", name, routes, actions] => services.last_mut()?.1.push(Operation {
-                name,
-                routes: list(routes, '|', |route| route.split_once(' '))?,
-                actions: list(actions, ' ', action)?,
-            }),
+            ["", name, routes, actions] => {
+                let operation = operation(name, routes, actions, &[])?;
+                services.last_mut()?.1.push(operation);
+            }
+            ["", name, routes, actions, targets] => {
+                // Written only where there are some.
+                let targets = list(targets, ' ', token)?;
+                let operation = operation(name, routes, actions, targets)?;
+                if targets.is_empty() {
+                    return None;
+                }
+                services.last_mut()?.1.push(operation);
+            }
             [prefix, signing_name, iam, protocols, targets, cbor, host] => services.push((
                 Service {
-                    prefix,
-                    signing_name,
-                    iam,
-                    protocols: list(protocols, ' ', protocol)?,
-                    target_prefixes: list(targets, ' ', Some)?,
-                    cbor_name: optional(cbor),
-                    global_host: optional(host),
+                    prefix: token(prefix)?,
+                    signing_name: token(signing_name)?,
+                    iam: token(iam)?,
+                    protocols: list(protocols, ' ', token)
+                        .filter(|names| ascending(names, |name| name))?
+                        .iter()
+                        .map(|name| protocol(name))
+                        .collect::<Option<Vec<_>>>()?
+                        .leak(),
+                    target_prefixes: list(targets, ' ', token)
+                        .filter(|targets| ascending(targets, |target| target))?,
+                    cbor_name: optional(written(cbor)?),
+                    global_host: optional(written(host)?),
                     operations: &[],
                 },
                 Vec::new(),
             )),
             _ => return None,
         }
+    }
+    let sorted = services.is_sorted_by(|a, b| a.0.prefix < b.0.prefix);
+    let told_apart = services
+        .iter()
+        .all(|(service, operations)| told_apart(service, operations));
+    if !sorted || !told_apart {
+        return None;
     }
     let services = services.into_iter().map(|(service, operations)| Service {
         operations: operations.leak(),
@@ -139,6 +168,69 @@ pub(super) fn parse(text: &'static str) -> Option<Vec<Service>> {
     Some(services.collect())
 }
 
+/// Whether the entries are in order, and a request shows which of one name it means.
+fn told_apart(service: &Service, operations: &[Operation]) -> bool {
+    let known = |o: &Operation| {
+        o.target_prefixes
+            .iter()
+            .all(|target| service.target_prefixes.contains(target))
+    };
+    operations.is_sorted_by(|a, b| a.name <= b.name)
+        && operations.iter().all(known)
+        && operations
+            .chunk_by(|a, b| a.name == b.name)
+            .all(|entries| match entries {
+                [one] => one.target_prefixes.is_empty(),
+                _ => entries
+                    .iter()
+                    .enumerate()
+                    .all(|(index, a)| entries.iter().skip(index + 1).all(|b| distinct(a, b))),
+            })
+}
+
+/// Whether two entries of one name differ in actions and in what a request shows.
+fn distinct(a: &Operation, b: &Operation) -> bool {
+    // A query call shows neither a route nor a target, so one entry can be for it.
+    let bare = |o: &Operation| o.routes.is_empty() && o.target_prefixes.is_empty();
+    let route = a.routes.iter().any(|route| b.routes.contains(route));
+    let target = a
+        .target_prefixes
+        .iter()
+        .any(|target| b.target_prefixes.contains(target));
+    let same = a.actions == b.actions;
+    !(same || route || target || bare(a) && bare(b))
+}
+
+fn operation(
+    name: &'static str,
+    routes: &'static str,
+    actions: &'static str,
+    target_prefixes: &'static [&'static str],
+) -> Option<Operation> {
+    Some(Operation {
+        name: token(name)?,
+        routes: list(routes, '|', route).filter(|routes| ascending(routes, |route| route))?,
+        actions: list(actions, ' ', action)
+            .filter(|actions| ascending(actions, |action| &action.name))?,
+        target_prefixes,
+    })
+}
+
+fn ascending<'a, T, K: Ord + ?Sized + 'a>(items: &'a [T], key: impl Fn(&'a T) -> &'a K) -> bool {
+    items.is_sorted_by(|a, b| key(a) < key(b))
+}
+
+/// A field as it is written: never empty, without spaces.
+fn written(text: &'static str) -> Option<&'static str> {
+    (!text.is_empty() && !text.contains(char::is_whitespace)).then_some(text)
+}
+
+/// A field or item that cannot be left out.
+fn token(text: &'static str) -> Option<&'static str> {
+    written(text).filter(|text| *text != "-")
+}
+
+/// A field that is "-" when there is nothing to say.
 fn optional(field: &'static str) -> Option<&'static str> {
     (field != "-").then_some(field)
 }
@@ -149,11 +241,18 @@ fn list<T>(
     separator: char,
     item: impl Fn(&'static str) -> Option<T>,
 ) -> Option<&'static [T]> {
-    let Some(field) = optional(field) else {
+    if field == "-" {
         return Some(&[]);
-    };
+    }
     let items: Vec<T> = field.split(separator).map(item).collect::<Option<_>>()?;
     Some(items.leak())
+}
+
+fn route(text: &'static str) -> Option<(&'static str, &'static str)> {
+    let (method, path) = text.split_once(' ')?;
+    let upper = !method.is_empty() && method.bytes().all(|b| b.is_ascii_uppercase());
+    let path = token(path).filter(|path| path.starts_with('/'))?;
+    upper.then_some((method, path))
 }
 
 fn protocol(name: &str) -> Option<Protocol> {
@@ -169,10 +268,18 @@ fn protocol(name: &str) -> Option<Protocol> {
 }
 
 fn action(text: &'static str) -> Option<Action> {
-    let (name, flags) = text.split_once('=').unwrap_or((text, ""));
+    let (name, flags) = match text.split_once('=') {
+        Some((name, flags)) => (name, token(flags)?),
+        None => (text, ""),
+    };
+    let (service, verb) = name.split_once(':')?;
+    token(service)?;
+    token(verb).filter(|verb| !verb.contains(':'))?;
+    // Each at most once, in the order of the generator.
+    let mut order = "wlpt".chars();
     flags
         .chars()
-        .all(|flag| "wlpt".contains(flag))
+        .all(|flag| order.any(|next| next == flag))
         .then(|| Action {
             name,
             write: flags.contains('w'),

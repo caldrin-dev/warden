@@ -9295,7 +9295,8 @@ es	es	es	rest-json	-	-	-
 	AddDirectQueryDataSource	POST /2021-01-01/opensearch/directQueryDataSource	es:AddDirectQueryDataSource=w es:AddTags=wt iam:PassRole=w
 	AddReplicationPeer	POST /2021-01-01/opensearch/domain/{DomainName}/replication/addPeer	es:AddReplicationPeer=w
 	AddTags	POST /2015-01-01/tags|POST /2021-01-01/tags	es:AddTags=wt
-	AssociatePackage	POST /2015-01-01/packages/associate/{PackageID}/{DomainName}|POST /2021-01-01/packages/associate/{PackageID}/{DomainName}	es:AssociatePackage=w iam:PassRole=w
+	AssociatePackage	POST /2015-01-01/packages/associate/{PackageID}/{DomainName}	es:AssociatePackage=w iam:PassRole=w
+	AssociatePackage	POST /2021-01-01/packages/associate/{PackageID}/{DomainName}	es:AssociatePackage=w
 	AssociatePackages	POST /2021-01-01/packages/associateMultiple	es:AssociatePackages=w
 	AttachDataSource	POST /2021-01-01/opensearch/application/{id}/attachDataSource	es:AttachDataSource=w
 	AuthorizeVpcEndpointAccess	POST /2015-01-01/es/domain/{DomainName}/authorizeVpcEndpointAccess|POST /2021-01-01/opensearch/domain/{DomainName}/authorizeVpcEndpointAccess	es:AuthorizeVpcEndpointAccess=w
@@ -11204,13 +11205,6 @@ imagebuilder	imagebuilder	imagebuilder	rest-json	-	-	-
 	UpdateImagePipeline	PUT /UpdateImagePipeline	iam:PassRole=w imagebuilder:GetContainerRecipe imagebuilder:GetDistributionConfiguration imagebuilder:GetImageRecipe imagebuilder:GetInfrastructureConfiguration imagebuilder:GetWorkflow imagebuilder:TagResource=wt imagebuilder:UpdateImagePipeline=w
 	UpdateInfrastructureConfiguration	PUT /UpdateInfrastructureConfiguration	iam:GetInstanceProfile iam:PassRole=w imagebuilder:UpdateInfrastructureConfiguration=w
 	UpdateLifecyclePolicy	PUT /UpdateLifecyclePolicy	iam:PassRole=w imagebuilder:UpdateLifecyclePolicy=w
-importexport	importexport	importexport	query	-	-	importexport.amazonaws.com
-	CancelJob	-	-
-	CreateJob	-	-
-	GetShippingLabel	-	-
-	GetStatus	-	-
-	ListJobs	-	-
-	UpdateJob	-	-
 inferencerouter-runtime.sagemaker	sagemaker	sagemaker	rest-json	-	-	-
 	InvokeInferenceRouter	POST /inference-routers/{InferenceRouterName}/invocations	-
 	InvokeInferenceRouterAsync	POST /inference-routers/{InferenceRouterName}/async-invocations	-
@@ -18184,19 +18178,9 @@ scn	scn	scn	rest-json	-	-	-
 	UpdateDataLakeDataset	PATCH /api/datalake/instance/{instanceId}/namespaces/{namespace}/datasets/{name}	scn:UpdateDataLakeDataset=w
 	UpdateDataLakeNamespace	PATCH /api/datalake/instance/{instanceId}/namespaces/{name}	scn:UpdateDataLakeNamespace=w
 	UpdateInstance	PATCH /api/instance/{instanceId}	scn:UpdateInstance=w
-sdb	sdb	sdb	query rest-json	-	-	sdb.amazonaws.com
-	BatchDeleteAttributes	-	-
-	BatchPutAttributes	-	-
-	CreateDomain	-	-
-	DeleteAttributes	-	-
-	DeleteDomain	-	-
-	DomainMetadata	-	-
-	GetAttributes	-	-
+sdb	sdb	sdb	rest-json	-	-	sdb.amazonaws.com
 	GetExport	POST /v2/GetExport	sdb:GetExport
-	ListDomains	-	-
 	ListExports	POST /v2/ListExports	sdb:ListExports=l
-	PutAttributes	-	-
-	Select	-	-
 	StartDomainExport	POST /v2/StartDomainExport	sdb:StartDomainExport=w
 secretsmanager	secretsmanager	secretsmanager	json	secretsmanager	-	-
 	AssociateCrossAccountReplica	-	iam:PassRole=w secretsmanager:AssociateCrossAccountReplica=w secretsmanager:GetSecretValue
