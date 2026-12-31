@@ -47,15 +47,16 @@ pub async fn report(asked: Asked) -> Report {
         Ok(config) => match Live::new(&config).await {
             Ok(env) => {
                 let mut result = examine(&config, &env, asked).await;
-                if let Err(e) = check_deployment(&config).await {
-                    result.checks.push(Check::fail(
+                result.checks.push(match check_deployment(&config).await {
+                    Ok(limits) => Check::pass("request_limits", limits),
+                    Err(e) => Check::fail(
                         "deployment",
                         format!("The deployment's database, limits, audience or catalog is refused: {e:#}"),
                         "Check WARDEN_DEPLOYMENT, the PG* variables, the database role and the \
                          approved revision. For a pool timeout, check the PostgreSQL role, \
                          database and server connection limits.",
-                    ));
-                }
+                    ),
+                });
                 result
             }
             Err(e) => unusable_client_report(&e),
@@ -63,11 +64,11 @@ pub async fn report(asked: Asked) -> Report {
     }
 }
 
-async fn check_deployment(config: &Config) -> anyhow::Result<()> {
+async fn check_deployment(config: &Config) -> anyhow::Result<String> {
     let pool = store::open_read_only(&config.deployment).await?;
     store::audience(&pool).await?;
     store::check_request_limits(&pool).await?;
-    config.requests.check(&pool).await?;
+    let limits = config.requests.check(&pool).await?;
     let catalog = config
         .backend
         .catalog()
@@ -75,7 +76,7 @@ async fn check_deployment(config: &Config) -> anyhow::Result<()> {
     // Before the first start none is pinned.
     store::is_catalog_pinned(&pool, catalog).await?;
     pool.close().await;
-    Ok(())
+    Ok(limits)
 }
 
 /// What [`examine`] would be told about a backend that is not the configured

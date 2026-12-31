@@ -306,14 +306,20 @@ pub async fn open_database_or_tell(
     let title = "warden: not started, database unavailable";
     let mut not_started = NotStarted::new(teller, title, DATABASE_UNAVAILABLE);
     loop {
-        let opened = store::open_serving(&config.deployment).await;
+        let opened: Result<PgPool> = async {
+            let pool = store::open_serving(&config.deployment).await?;
+            if let Err(error) = config.requests.check(&pool).await {
+                return Err(match error {
+                    crate::requests::RequestError::Db(e) => e.into(),
+                    other => other.into(),
+                });
+            }
+            Ok(pool)
+        }
+        .await;
         let e = match opened {
             Err(e) if store::may_open_later(&e) => e,
-            done => {
-                let pool = done?;
-                config.requests.check(&pool).await?;
-                return Ok(pool);
-            }
+            done => return done,
         };
         tracing::error!(
             error = %format_args!("{e:#}"),

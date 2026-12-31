@@ -21,14 +21,27 @@ pub(in crate::requests) struct Policy {
 }
 
 impl RequestOverrides {
-    /// Verify the effective policy before serving and in doctor.
+    /// Verify the effective policy and name any fields the database cannot change.
     ///
     /// # Errors
     /// Missing policy, storage failure or inconsistent overrides.
-    pub async fn check(self, pool: &sqlx::PgPool) -> Result<(), RequestError> {
+    pub async fn check(self, pool: &sqlx::PgPool) -> Result<String, RequestError> {
         let mut conn = pool.acquire().await?;
-        self.read(&mut conn).await?;
-        Ok(())
+        let Policy { requests, mints } = self.read(&mut conn).await?;
+        let source = |setting: Option<u32>, name: &'static str| {
+            if setting.is_some() { name } else { "database" }
+        };
+        let count = source(self.max_new, "WARDEN_REQUEST_MAX_NEW_PER_AGENT");
+        let window = source(self.window_secs, "WARDEN_REQUEST_LIMIT_WINDOW_SECS");
+        let pending = source(self.max_pending, "WARDEN_REQUEST_MAX_PENDING_PER_AGENT");
+        Ok(format!(
+            "{} pending ({pending}), {} new ({count}) per {}s ({window}), automatic GitHub checks {} ({count}) per {}s ({window})",
+            requests.max_pending,
+            requests.max_new,
+            requests.window_secs,
+            mints.max_new,
+            mints.window_secs
+        ))
     }
 
     pub(in crate::requests) async fn read(

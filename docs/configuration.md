@@ -166,7 +166,8 @@ Explicit `WARDEN_REQUEST_MAX_PENDING_PER_AGENT`, `WARDEN_REQUEST_MAX_NEW_PER_AGE
 and `WARDEN_REQUEST_LIMIT_WINDOW_SECS` settings override the corresponding
 database fields. The last two apply to both counters. Copy any overrides to
 the row before removing them from the environment. Inconsistent effective
-limits block requests.
+limits block requests. The `request_limits` check in `warden-server doctor` lists the
+effective values and the source of each one.
 
 A request that is approved automatically or gets an active grant back counts as a new
 request like any other. GitHub token calls are counted apart, as described below, and so are

@@ -25,7 +25,9 @@ All notable changes to this project are recorded here. The format follows
   without restarting the broker. Each agent can now make 60 new requests
   per minute by default, up from 10 in ten minutes. Five can wait at once.
   Automatic GitHub token checks retain their own 10 per ten minutes.
-  Explicit environment settings still take precedence.
+  Explicit environment settings still take precedence. If you set only the
+  count or only the window, the other field takes its new default. Check the
+  effective values with `warden-server doctor`.
 
 ## [0.46.0] - 2026-12-31
 

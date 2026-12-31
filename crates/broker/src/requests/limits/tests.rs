@@ -216,7 +216,9 @@ async fn partial_override_cannot_conflict_with_an_edited_limit() {
         max_pending: Some(8),
         ..Default::default()
     };
-    overrides.check(&state.pool).await.unwrap();
+    let effective = overrides.check(&state.pool).await.unwrap();
+    assert!(effective.contains("WARDEN_REQUEST_MAX_PENDING_PER_AGENT"));
+    assert!(!effective.contains("WARDEN_REQUEST_MAX_NEW_PER_AGENT"));
     sqlx::query("UPDATE request_limits SET max_new=6")
         .execute(&state.pool)
         .await
