@@ -8,7 +8,7 @@ at an update?
 an administrator without `sudo` included, could not read the service's data, change its
 programs, debug it, stop it or restart it. Updates ended on the old or the new version at every
 point where they were killed. **What is left: any local user can make the service's next start
-hang**, and the prototype recovers from that during an update only.
+come up suspended**, and the prototype recovers from that during an update only.
 
 Run on 2026-12-31 in a macOS 27.3 virtual machine on Apple silicon, in two rounds. The first ran
 with System Integrity Protection off and left gaps. The second changed the prototype and ran with
@@ -34,15 +34,17 @@ Tried as an administrator without `sudo` and as an ordinary user, with Developer
 | Connect to the control socket | The installing administrator can. An ordinary user cannot |
 | Use an empty password on the daemons' accounts | Refused. See [Users and groups](#users-and-groups) |
 
-**The weakness: a hung start.** Any local user can arrange, without `sudo`, for a daemon's next
+**The weakness: a suspended start, which is a denial of service.** Any local user can arrange, without `sudo`, for a daemon's next
 start to come up suspended. launchd then lists it as running and it answers nothing. That user
 cannot force the restart, so it waits for a crash or an update. A reboot clears it, and so does
 root. The way to do it is left out of this page on purpose.
 
 The prototype's `activate` daemon looks for suspended daemons while it switches versions, and
 resumes them. An update succeeded while an ordinary user tried this more than 1,300 times. **After a
-crash outside an update nothing looks**, so the service would stay hung. The product needs something
-that runs as root, watches for this all the time and resumes the service.
+crash outside an update nothing looks**, so the service would stay suspended. The
+[design](../../superpowers/specs/2026-12-31-first-time-setup-design.md#the-service-on-macos) answers
+with a supervisor owned by root, which watches for this all the time and resumes the service, and
+with an alert to the phone. Neither was built.
 
 ## Installing and updating: what was checked
 
@@ -213,7 +215,7 @@ state, no `launchctl` command removes it, and it has no effect.
 
 ## Not tested
 
-- The service hung by a local user and then restarted outside an update.
+- A suspended start outside an update, and the supervisor and alert that answer it.
 - The database daemon's own check of its peer: the permissions in front of it refused first.
 - Developer ID signatures, notarization and Gatekeeper. The entry in Login Items, and turning the
   daemon off there.
