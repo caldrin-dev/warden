@@ -211,7 +211,13 @@ async fn a_role_that_is_too_powerful_or_missing_is_refused() {
 async fn a_database_of_another_encoding_or_collation_is_refused() {
     for (made, reason) in [
         ("ENCODING 'SQL_ASCII' LOCALE 'C'", "UTF-8"),
-        ("ENCODING 'UTF8' LOCALE 'POSIX'", "collation"),
+        // Not `POSIX`: that is the C collation, and PostgreSQL on Linux records it as `C`.
+        ("ENCODING 'UTF8' LOCALE 'C.UTF-8'", "collation"),
+        // ICU sorts here, whatever the locale of the C library says.
+        (
+            "ENCODING 'UTF8' LOCALE_PROVIDER icu ICU_LOCALE 'en' LOCALE 'C'",
+            "collation",
+        ),
     ] {
         let database = OwnDatabase::made_with(made).await;
         let role = database.service_role().await;
