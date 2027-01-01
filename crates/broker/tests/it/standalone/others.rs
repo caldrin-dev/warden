@@ -111,6 +111,13 @@ async fn a_transaction_that_the_role_left_open_stops_an_update() {
 /// The role can connect until its rights are gone. So the update looks again after that.
 #[tokio::test]
 async fn a_session_that_comes_before_the_rights_are_gone_stops_the_update() {
+    for stays in [true, false] {
+        comes_before_the_rights_are_gone(stays).await;
+    }
+}
+
+/// The session is there when the update looks again, or what it made is.
+async fn comes_before_the_rights_are_gone(stays: bool) {
     let (database, role, deployment) = prepared().await;
     let schema = deployment.schema();
     let from = version(&database, &deployment).await;
@@ -125,7 +132,7 @@ async fn a_session_that_comes_before_the_rights_are_gone_stops_the_update() {
     )
     .await;
 
-    let at_once = fixture::wait_for_no_session();
+    let at_once = stays.then(fixture::wait_for_no_session);
     let come = async {
         within_hang("the command waits", async {
             loop {
@@ -146,21 +153,32 @@ async fn a_session_that_comes_before_the_rights_are_gone_stops_the_update() {
         let mut conn = log_in(&database, &role).await;
         let function = trap(&format!("{schema}.pg_sleep"), "integer", "void");
         run(&mut conn, format!("BEGIN; {function}")).await;
+        let conn = if stays {
+            Some(conn)
+        } else {
+            run(&mut conn, "COMMIT").await;
+            conn.close().await.unwrap();
+            None
+        };
         run(&mut holder, "ROLLBACK").await;
         conn
     };
-    let (done, mut conn) = tokio::join!(fixture::prepare_with_next(&role, NEXT), come);
+    let (done, conn) = tokio::join!(fixture::prepare_with_next(&role, NEXT), come);
     drop(at_once);
     let said = format!("{:#}", done.unwrap_err());
-    assert!(
-        said.contains(&format!("a session of the role {role}")),
-        "{said}"
-    );
+    let what = if stays {
+        format!("a session of the role {role}")
+    } else {
+        format!("the function {schema}.pg_sleep(")
+    };
+    assert!(said.contains(&what), "{said}");
     assert!(said.contains("is kept out"), "{said}");
     assert_eq!(version(&database, &deployment).await, from);
 
-    run(&mut conn, "COMMIT").await;
-    conn.close().await.unwrap();
+    if let Some(mut conn) = conn {
+        run(&mut conn, "COMMIT").await;
+        conn.close().await.unwrap();
+    }
     let error = fixture::prepare_with_next(&role, NEXT).await.unwrap_err();
     assert!(format!("{error:#}").contains("pg_sleep("), "{error:#}");
 }
