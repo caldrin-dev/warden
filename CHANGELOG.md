@@ -30,6 +30,8 @@ Upgrade the broker first, then the CLI for R2 response metadata.
 
 ### Fixed
 
+- History filtered by repository finds its requests through the index on the
+  repository name, instead of reading the names of all requests.
 - Cloudflare R2 S3 clients under `warden launch` receive object length on HEAD
   and byte range information on partial GET responses. The new response fields
   are part of the approval, so existing read rules may need review.

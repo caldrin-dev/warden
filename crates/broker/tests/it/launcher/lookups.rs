@@ -1,11 +1,8 @@
 //! What the answer to a registration says of what the project may reach.
 
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use warden_broker::policy::{RelayCredential, SshTarget};
-use warden_broker::testkit::{
-    FakeBackend, TestBroker, TestLauncher, TestResponse, hold_write_lock,
-};
+use warden_broker::testkit::{FakeBackend, TestBroker, TestLauncher, TestResponse};
 use warden_broker_proto::Id;
 use zeroize::Zeroizing;
 
@@ -14,6 +11,7 @@ use super::launches::{
     LEASE, OTHER_PROJECT, PROJECT, REGISTER, commits_in, nothing_is_registered, refused, stored,
     until_waiting,
 };
+use super::lock_when_idle;
 use crate::common::logs::Logs;
 
 mod bounds;
@@ -263,7 +261,6 @@ async fn an_enrolment_that_changes_during_the_lookups_registers_nothing() {
     }
     let first = json!([service(PROJECT, "monitor", "GET")]);
     let launcher = TestLauncher::new(&broker, "desk-app", &first).await;
-    let pool: &PgPool = &broker.state().pool;
     let body = launcher.registration(&Id::random());
     for (next, status, code) in [
         (
@@ -278,7 +275,7 @@ async fn an_enrolment_that_changes_during_the_lookups_registers_nothing() {
         ),
     ] {
         launcher.enrol(&first).await;
-        let mut lock = hold_write_lock(pool).await;
+        let mut lock = lock_when_idle(&broker).await;
         let is_first = tokio::sync::Notify::new();
         // The lock goes to those who wait in the order in which they came, and the registration
         // looks everything up before it waits.

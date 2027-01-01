@@ -1,7 +1,7 @@
 //! Trusted apps with the role `launcher`.
 
 use axum::http::StatusCode;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use tokio::sync::Notify;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{TestBroker, TrustedAppKey, hold_write_lock};
@@ -68,7 +68,7 @@ async fn overtaken<T>(
     call: impl Future<Output = T>,
     change: impl AsyncFnOnce(&mut PgConnection),
 ) -> T {
-    let mut lock = hold_write_lock(broker.operator()).await;
+    let mut lock = lock_when_idle(broker).await;
     let passing = async {
         until_waiting(&mut lock, 1).await;
         change(&mut lock).await;
@@ -76,6 +76,14 @@ async fn overtaken<T>(
     };
     let (done, ()) = tokio::join!(call, passing);
     done
+}
+
+/// Take the write lock once the broker has nothing under way in the background. Who waits for the
+/// lock after this is a call of the test: the entry for a ring is written after the answer, and
+/// would wait in line as one of them.
+async fn lock_when_idle(broker: &TestBroker) -> Transaction<'static, Postgres> {
+    rules::rung_in_the_end(broker).await;
+    hold_write_lock(broker.operator()).await
 }
 
 /// Return once `count` calls wait for the write lock, which the transaction of `lock` has.
@@ -103,7 +111,7 @@ async fn in_line<A, B>(
     first: impl Future<Output = A>,
     second: impl Future<Output = B>,
 ) -> (A, B) {
-    let mut lock = hold_write_lock(broker.operator()).await;
+    let mut lock = lock_when_idle(broker).await;
     let first_waits = Notify::new();
     let after_it = async {
         first_waits.notified().await;

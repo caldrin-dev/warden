@@ -6,14 +6,14 @@ use std::process::Command;
 use serde_json::json;
 use warden_broker::store;
 use warden_broker::testkit::wait::within_hang;
-use warden_broker::testkit::{TestBroker, TestLaunch, TestLauncher, hold_write_lock};
+use warden_broker::testkit::{TestBroker, TestLaunch, TestLauncher};
 use warden_broker_proto::Id;
 
 use super::{
     LEASE, PROJECT, REGISTER, close, closed, commits_in, nothing_is_registered, plainly_refused,
     refused, renew, renewed_until, until_waiting,
 };
-use crate::launcher::StatusCode;
+use crate::launcher::{StatusCode, lock_when_idle};
 
 /// Where the owner removes the app `name`, or its role `launcher` only.
 async fn page(broker: &TestBroker, name: &str, only_role: bool) -> String {
@@ -87,7 +87,7 @@ async fn a_removal_during_the_lookups_registers_nothing() {
         let body = launcher.registration(&Id::random());
         let path = page(&broker, "desk-app", only_role).await;
         let read = broker.backend.hold_next_commit_signing_read();
-        let mut lock = hold_write_lock(&broker.state().pool).await;
+        let mut lock = lock_when_idle(&broker).await;
         // The lock goes to those who wait in the order in which they came.
         let (answer, removed, ()) = tokio::join!(
             launcher.post(REGISTER, &body),
