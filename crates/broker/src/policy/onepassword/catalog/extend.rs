@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use anyhow::{Result, anyhow, ensure};
 use serde::Deserialize;
 use sqlx::PgPool;
+use warden_broker_proto::aws::RoleArn;
 
+use super::super::aws;
 use super::edit::{Refused, locked, read, record};
 use super::{
     Catalog, Entry, GITHUB_APP_TAG, OnePasswordConnect, RELEASE_APP_TAG, check_id, issuer, nomad,
@@ -72,7 +74,12 @@ fn additions(old: &Catalog, next: &Catalog) -> Result<BTreeMap<String, Entry>, R
     Ok(added)
 }
 
-/// Only a management target, an issuer or a tailnet, each with its own fields.
+/// The fields of an AWS target that only a native controller reads. What one may do is set apart
+/// from the catalog, and can name a target that is not there yet. It can use none without
+/// `service`, and that needs `custom`.
+const NATIVE_FIELDS: &[&str] = &["service", "custom", "policy", "return_body"];
+
+/// Only the kinds that docs/threat-model.md has an argument for, each with its own fields.
 fn check_kind(id: &str, entry: &Entry) -> Result<(), Refused> {
     let me = shown(id, entry);
     let (needed, optional): (&[&str], &[&str]) = match entry.kind.as_str() {
@@ -91,10 +98,24 @@ fn check_kind(id: &str, entry: &Entry) -> Result<(), Refused> {
         issuer::TAG => (issuer::POLICY_FIELDS, &[]),
         super::super::cloudflare::TAG => (&["account"], &["zones", "permissions"]),
         tailscale::TAG => (&["tailnet", "parent"], &["description"]),
+        aws::TARGET => {
+            let is_native = |field: &&&str| entry.policy.contains_key(**field);
+            if let Some(field) = NATIVE_FIELDS.iter().find(is_native) {
+                return refuse(format!(
+                    "{me} has the field `{field}`, which is for native controllers. --extend adds \
+                     only AWS targets that none of them can use: for this one, use --replace"
+                ));
+            }
+            (
+                &["role_arn", "regions", "max_window"],
+                &["whole_role", "sensitive", "list", "description"],
+            )
+        }
         _ => {
             return refuse(format!(
-                "--extend does not add {me}. It adds Nomad management targets, one issuer and \
-                 Tailscale or Cloudflare targets. For any other entry, use --replace"
+                "--extend does not add {me}. It adds Nomad management targets, one issuer, \
+                 Tailscale or Cloudflare targets, and AWS targets that no native controller can \
+                 use. For any other entry, use --replace"
             ));
         }
     };
@@ -148,14 +169,16 @@ fn check_fresh(id: &str, entry: &Entry, next: &Catalog) -> Result<(), Refused> {
     Ok(())
 }
 
-/// One issuer at most, and never one that brings a tailnet of the pinned catalog to life.
+/// One issuer at most, which every target that needs one has, and never one that brings a target
+/// of the pinned catalog to life.
 fn check_issuer(
     old: &Catalog,
     next: &Catalog,
     added: &BTreeMap<String, Entry>,
 ) -> Result<(), Refused> {
     let adds = |kind: &str| added.values().filter(|entry| entry.kind == kind).count();
-    let (issuers, tailnets) = (adds(issuer::TAG), adds(tailscale::TAG));
+    let issuers = adds(issuer::TAG);
+    let users = adds(tailscale::TAG) + adds(aws::TARGET);
     if issuers > 0 && has(old, issuer::TAG) {
         return refuse("the catalog has an issuer already, and only one may be in it");
     }
@@ -164,28 +187,29 @@ fn check_issuer(
             "the document adds {issuers} issuers, and only one may be in the catalog"
         ));
     }
-    if issuers > 0 && has(old, super::super::aws::TARGET) {
+    let is_stranded = |kind: &str| has(old, kind) && !has(old, issuer::TAG);
+    if is_stranded(aws::TARGET) && issuers + users > 0 {
         return refuse(
             "the catalog has an AWS target and no issuer. With an issuer, what a native controller \
-             may do with that target would start to work. Use --replace with a document that has \
-             an issuer",
+             may do with that target would start to work. So --extend adds neither an issuer nor \
+             a target that needs one to this catalog. Use --replace with a document that has an \
+             issuer",
         );
     }
-    let is_stranded = has(old, tailscale::TAG) && !has(old, issuer::TAG);
-    if is_stranded && issuers + tailnets > 0 {
+    if is_stranded(tailscale::TAG) && issuers + users > 0 {
         return refuse(
             "the catalog has a Tailscale target and no issuer. A call to that target that needs a \
              token from warden could not be sent until now, and with an issuer the rules and \
              requests that exist for it would start to work. So --extend adds neither an issuer \
-             nor another Tailscale target to this catalog. Use --replace with a document that has \
+             nor a target that needs one to this catalog. Use --replace with a document that has \
              an issuer. It first needs every grant, pending request, enabled rule, open request \
              of a native controller and device's read access to be ended, for all targets",
         );
     }
-    if tailnets > 0 && !has(next, issuer::TAG) {
+    if users > 0 && !has(next, issuer::TAG) {
         return refuse(
-            "a Tailscale target needs an issuer, and the catalog has none. Add the issuer first, \
-             or in the same document",
+            "a Tailscale or AWS target needs an issuer, and the catalog has none. Add the issuer \
+             first, or in the same document",
         );
     }
     Ok(())
@@ -201,10 +225,45 @@ pub(super) fn policy_line(label: &str, value: &str) -> Result<String, String> {
     Ok(format!("ca_pem, SHA-256 of each certificate: {found}"))
 }
 
+/// What the AWS target `entry` brings, or what keeps it from being told.
+fn aws_brings(entry: &Entry) -> Result<String, String> {
+    let field = |label: &str| entry.policy.get(label).map_or("", String::as_str);
+    let role: RoleArn = field("role_arn")
+        .parse()
+        .map_err(|_| "`role_arn` names no role that warden can log in to".to_owned())?;
+    let listed: Vec<_> = field("whole_role").split_ascii_whitespace().collect();
+    let whole = if listed.is_empty() {
+        String::new()
+    } else {
+        let listed = listed.join(", ");
+        format!(
+            "WARNING: `whole_role` has these sent with the whole role: {}. ",
+            listed.escape_debug()
+        )
+    };
+    Ok(format!(
+        "Calls to AWS can then be approved, as the role {} in the account {}. What that role may do \
+         is the most that they can do. They go to the regions {} and to AWS's global services. \
+         {whole}A call that warden cannot limit to its own actions has the whole role too, and its \
+         approval says so. No native controller can use this target, and `max_window` limits \
+         nothing else. Every enrolled agent sees the target's name, account, role and regions, \
+         unless `list` hides them.",
+        role.name(),
+        role.account(),
+        field("regions").escape_debug(),
+    ))
+}
+
 /// Everything that the catalog records of the entry `id`, and what it brings, for the operator
 /// to review. `signer` is the ID of the issuer's key.
 fn described(id: &str, entry: &Entry, signer: Option<&str>) -> Result<String, Refused> {
+    let unusable = |why: String| Refused(format!("{}: {why}", shown(id, entry)));
+    let role;
     let (what, brings) = match entry.kind.as_str() {
+        aws::TARGET => {
+            role = aws_brings(entry).map_err(unusable)?;
+            ("the AWS target", role.as_str())
+        }
         issuer::TAG => (
             "warden's own issuer",
             "WARNING: its key signs as warden. Whoever can change the key, or the files published \
@@ -229,9 +288,7 @@ fn described(id: &str, entry: &Entry, signer: Option<&str>) -> Result<String, Re
         format!("1Password item: {id}, in vault {}", entry.vault),
     ];
     for (label, value) in &entry.policy {
-        let line = policy_line(label, value)
-            .map_err(|why| Refused(format!("{}: {why}", shown(id, entry))))?;
-        lines.push(line);
+        lines.push(policy_line(label, value).map_err(unusable)?);
     }
     for (slot, (field, _)) in &entry.slots {
         lines.push(format!("{slot}: the value of field {field}"));
@@ -276,7 +333,7 @@ impl OnePasswordConnect {
         Ok(versions)
     }
 
-    /// Add Nomad management targets, the issuer and Tailscale targets while the broker is
+    /// Add entries of the kinds that cannot change what was approved while the broker is
     /// stopped. Gives how many entries there are then, their digest and what is added, in words.
     ///
     /// # Errors
@@ -401,6 +458,16 @@ mod tests {
         entry(tailscale::TAG, name, &policy, &[])
     }
 
+    /// An AWS target with what it needs and `more`.
+    fn role(name: &str, more: &[(&str, &str)]) -> Entry {
+        let needed = [
+            ("role_arn", "arn:aws:iam::123456789012:role/warden-build"),
+            ("regions", "eu-west-1 us-east-1"),
+            ("max_window", "1h"),
+        ];
+        entry(aws::TARGET, name, &[&needed, more].concat(), &[])
+    }
+
     fn manager(mode: &str) -> Entry {
         let policy = [
             ("origin", "https://cluster.example:4646"),
@@ -515,12 +582,18 @@ mod tests {
             assert_refused(&stranded, &added, "would start to work");
             assert_refused(&stranded, &added, "Use --replace with a document");
         }
-        let role = entry(super::super::super::aws::TARGET, "build", &[], &[]);
-        let with_role = [("i1", api()), ("i6", role)];
+        let with_role = [("i1", api()), ("i6", role("build", &[]))];
+        for added in [
+            vec![("i2", issuer_item("jwt2"))],
+            vec![("i7", role("deploy", &[]))],
+            vec![("i2", issuer_item("jwt2")), ("i7", role("deploy", &[]))],
+        ] {
+            assert_refused(&with_role, &added, "has an AWS target and no issuer");
+        }
         assert_refused(
-            &with_role,
-            &[("i2", issuer_item("jwt2"))],
-            "has an AWS target and no issuer",
+            &stranded,
+            &[("i2", issuer_item("jwt2")), ("i6", role("build", &[]))],
+            "has a Tailscale target and no issuer",
         );
         let cluster = extend(&stranded, &[("i3", manager("management"))]);
         assert_eq!(cluster, Ok(vec!["i3".to_owned()]));
@@ -572,6 +645,92 @@ mod tests {
         let mut more = manager("management");
         more.policy.insert("job".to_owned(), "web".to_owned());
         assert_refused(&old, &[("i9", more)], "has the field `job`");
+    }
+
+    #[test]
+    fn an_aws_target_is_added_only_if_no_native_controller_can_use_it() {
+        let old = [("i1", api()), ("i2", issuer_item("jwt2"))];
+        let optional = [
+            ("whole_role", "sts:GetCallerIdentity"),
+            ("sensitive", "yes"),
+            ("list", "hidden"),
+            ("description", "the builds"),
+        ];
+        let id = || Ok(vec!["i6".to_owned()]);
+        assert!(extend(&old, &[("i6", role("build", &[]))]) == id());
+        assert!(extend(&old, &[("i6", role("build", &optional))]) == id());
+        let both = [("i2", issuer_item("jwt2")), ("i6", role("build", &[]))];
+        let ids = vec!["i2".to_owned(), "i6".to_owned()];
+        assert!(extend(&old[..1], &both) == Ok(ids));
+
+        let with = |field| role("build", &[field]);
+        let without = |field: &str| {
+            let mut role = role("build", &[]);
+            role.policy.remove(field);
+            role
+        };
+        let secret = Entry {
+            slots: api().slots,
+            ..role("build", &[])
+        };
+        for (added, why) in [
+            (with(("service", "ec2")), "`service`, which is for native"),
+            // Refused whatever it says.
+            (with(("custom", "no")), "`custom`, which is for native"),
+            (with(("policy", "{}")), "`policy`, which is for native"),
+            (with(("return_body", "no")), "`return_body`, which is for"),
+            (with(("origin", "x")), "`origin`, which it cannot have"),
+            (without("role_arn"), "lacks the field `role_arn`"),
+            (without("regions"), "lacks the field `regions`"),
+            (without("max_window"), "lacks the field `max_window`"),
+            (role("Home-API", &[]), "has the name of \"home-api\""),
+            (secret, "a credential field ID of \"home-api\""),
+        ] {
+            let refused = extend(&old, &[("i6", added)]).unwrap_err();
+            assert!(refused.contains(why), "not refused with: {why}");
+        }
+        let refused = extend(&old[..1], &[("i6", role("build", &[]))]).unwrap_err();
+        assert!(refused.contains("needs an issuer"), "without an issuer");
+
+        let mut changed = api();
+        changed.name = "other".to_owned();
+        let next = catalog(&[
+            ("i1", changed),
+            ("i2", issuer_item("jwt2")),
+            ("i6", role("build", &[])),
+        ]);
+        let refused = additions(&catalog(&old), &next).map(drop).unwrap_err();
+        assert!(
+            refused.to_string().contains("changes the entry"),
+            "a changed entry"
+        );
+    }
+
+    #[test]
+    fn the_preview_of_an_aws_target_says_what_its_calls_can_do() {
+        let whole = "sts:GetCallerIdentity\ncloudformation:CreateStack";
+        let said = described("i6", &role("build", &[("whole_role", whole)]), None).unwrap();
+        for (index, part) in [
+            "adds the AWS target \"build\"\n  1Password item: i6, in vault vault1\n",
+            "\n  role_arn: arn:aws:iam::123456789012:role/warden-build\n",
+            "\n  regions: eu-west-1 us-east-1\n",
+            "\n  max_window: 1h\n",
+            "as the role warden-build in the account 123456789012.",
+            "whole role: sts:GetCallerIdentity, cloudformation:CreateStack.",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(said.contains(part), "part {index}");
+        }
+        let said = described("i6", &role("build", &[]), None).unwrap();
+        assert!(!said.contains("WARNING"), "no operation is listed");
+        let mut unusable = role("build", &[]);
+        unusable
+            .policy
+            .insert("role_arn".to_owned(), "x".to_owned());
+        let refused = described("i6", &unusable, None).unwrap_err();
+        assert!(refused.to_string().contains("`role_arn`"), "no role");
     }
 
     /// The operator approves what they read: all that the entry records has to be there.

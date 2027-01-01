@@ -175,6 +175,24 @@ async fn a_launch_elsewhere_by_the_same_name_says_nothing_of_the_target_at_aws()
     assert_eq!(calls.request_ids().await.len(), 0);
 }
 
+/// `stage-catalog --extend` adds a target while every approval stays in force: none can be there
+/// for one that the catalog lacks, although a launcher can be enrolled for it.
+#[tokio::test]
+async fn nothing_is_approved_or_asked_for_a_target_that_is_not_there_yet() {
+    let calls = Box::pin(Calls::new(&[])).await;
+    calls.broker.backend.set_aws("build", None);
+    let access = describe(&calls);
+    let (answer, _) = check(&calls, &access).await;
+    assert!(matches!(answer, Answer::Impossible { .. }));
+    assert!(!ask(&calls, &access).await.status.is_success());
+    assert!(!calls.create(&instances()).await.status.is_success());
+    assert_eq!(calls.request_ids().await.len(), 0);
+
+    calls.change(&[]);
+    assert_eq!(check(&calls, &access).await.0, Answer::NeedsApproval);
+    assert_eq!(comes_to(&calls, &instances()).await, "pending");
+}
+
 /// The same read as [`instances`], in the other region.
 fn elsewhere() -> Value {
     let to = ("POST", "ec2.eu-central-1.amazonaws.com", "/");

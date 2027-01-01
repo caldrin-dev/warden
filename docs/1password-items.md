@@ -200,6 +200,9 @@ and ambiguous input. Use strings for fractional condition values. The
 input limit is 10,240 bytes and the compact form must fit 1,800 characters.
 Validation does not establish what the role or a resource policy permits.
 
+`stage-catalog --extend` [adds a target to a pinned catalog](postgres.md#adding-to-a-pinned-catalog) if it has none of
+`service`, `custom`, `policy` and `return_body`, which are for native controllers. With any of them, use `--replace`.
+
 To enable [native AWS calls](native-controller.md#aws), configure
 a service and an explicit controller ceiling. Without a service the role
 cannot be used by a native controller. The regional endpoint is
@@ -321,8 +324,8 @@ change the item, and before you restart.
 To add the item to a catalog that is pinned already, export the catalog, add the item's entry and run
 `warden-server stage-catalog --from FILE --extend OLD_DIGEST` while the broker is stopped: see [Adding to a
 pinned catalog](postgres.md#adding-to-a-pinned-catalog). Your grants, rules and pending requests stay. Add
-the issuer before any Tailscale target, or with the first one: `--extend` refuses it after that. It also refuses
-an issuer for a catalog that has an [AWS target](#aws-target), and adds no AWS target: use `--replace` for those.
+the issuer before any Tailscale or [AWS target](#aws-target), or with the first one: `--extend` refuses it after that, and
+you need `--replace`.
 
 Services verify a pass with two public files under the issuer's URL. `warden-server
 issuer files` writes them from this item, and you publish them: see [Publish the issuer's

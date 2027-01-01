@@ -44,6 +44,14 @@ pub(crate) async fn regional(
     (server, connect.with_aws(aws))
 }
 
+/// [`regional`], with a target that has no field for native controllers.
+pub(crate) async fn plain(aws: &FakeAws) -> (wiremock::MockServer, OnePasswordConnect) {
+    let mut role = target();
+    role["fields"].as_array_mut().unwrap().remove(2);
+    let (server, connect) = with_items(&[&issuer(), &role]).await;
+    (server, connect.with_aws(aws))
+}
+
 /// Change the only region of the target of [`regional`] to `region`.
 pub(crate) async fn move_to(server: &wiremock::MockServer, region: &str) {
     let mut role = native(true);
