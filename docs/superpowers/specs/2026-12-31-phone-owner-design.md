@@ -639,7 +639,9 @@ recovery waits no key can be registered: the owner answers the recovery first.
 7. **A linked phone approves, with Face ID:** the new phone is linked at once, and the other phones stay.
 8. **A linked phone refuses, with Face ID:** the recovery ends, and **the recovery key ends with it**. Somebody
    used it whom the owner did not want. The phone says to make a new one. Like a removal, a refusal does not depend on
-   the audit log, and is answered as done [only with the mark](#what-phones-can-call).
+   the audit log, and is answered as done [only with the mark](#what-phones-can-call). But while the log takes no
+   entry, the refusal's entry waits and the mark has not moved past it: a database put back from before could undo
+   the refusal. The same holds for a removal.
 9. **Nobody answers for [24 hours](#the-24-hours):** in one transaction every earlier phone is removed and the new one
    is linked. The recovery key stays registered. The rules and the access stay, and the new phone shows them for review.
 
@@ -680,8 +682,8 @@ itself: **it connects to its own phone listener as a phone that comes anew, and 
 While a recovery waits, the loop that moves the mark takes a turn every 5 seconds. In each turn:
 
 1. It lists the addresses of the phone listener that are on a network: `listening`, and on an interface of this
-   computer that is up and running and is neither loopback nor point-to-point. A tunnel, such as the Mac's own
-   Tailscale, is point-to-point: it keeps its address with no network behind it. Such an address counts only once the
+   computer that is up and running and is neither loopback nor point-to-point. A tunnel that carries IP, such as the
+   Mac's own Tailscale, is point-to-point: it keeps its address with no network behind it. Such an address counts only once the
    part [Reaching the service](#interfaces-for-the-other-parts) reports that its way is up, and until then never.
 2. It connects to these addresses, each time with a new connection, over TLS with the pinned key, and asks for the
    state of the waiting recovery by its ID, as the new phone does. It takes a newcomer's place like anybody, and has no
@@ -689,7 +691,8 @@ While a recovery waits, the loop that moves the mark takes a turn every 5 second
    step that the port is the service's, that it can accept and has places and open files left, and that the database
    answers.
 3. **No connection to the phone listener was turned away since the last turn for want of a place**, be it one of the 48
-   or one of its source's 8. The service's own question comes from one source and cannot see that another is full.
+   or one of its source's 8, **and neither the 48 nor the 8 of any source are all taken now.** The service's own
+   question comes from one source and cannot see that another is full.
 4. The computer's clock can be used. If it is merely wrong, a phone
    [signs with the service's time](#what-phones-can-call) and can refuse all the same.
 
@@ -699,7 +702,7 @@ of day moved by as much as the clock of the process, within 30 seconds.** What i
 only shows that the computer slept or that somebody set the clock, and costs that one stretch. So nothing counts for
 the first turn after a start, a wake or a pause, and a recovery never takes effect in such a turn: it does so only in
 one that counted. The count is written at least once for each minute counted, so a crash can lose a minute and never
-add one. It belongs to one recovery: another begins at nothing.
+add one. It belongs to one recovery: another begins at nothing, and while none waits nothing of it is kept.
 
 | What happens | The count |
 |---|---|
@@ -720,8 +723,9 @@ whether it counts now, and if not, why: `starting`, `no_phone_address`, `places_
 
 **What the service cannot measure** is whether a given phone can come to that address. Its own question never leaves
 the computer. So it does not notice a firewall on the Mac that turns other devices away, a Wi-Fi network that keeps its
-devices apart, or an address on a network that exists only inside the Mac, as virtual machines have: such an address
-must not be given to the phone listener.
+devices apart, an address on a network that exists only inside the Mac, as virtual machines have, or one on a tunnel
+that works as a local network (layer 2, such as a tap or ZeroTier's interface), which is not point-to-point: such an
+address must not be given to the phone listener.
 
 #### Not offered without an alert
 
@@ -968,7 +972,8 @@ To be proven on a real iPhone, each before the app's part relies on it:
 - that a signature of the secure chip fits `warden-request-v1`.
 
 **The push relay.** It alerts every linked phone of a recovery, and replaces the refusal under
-[Not offered without an alert](#not-offered-without-an-alert).
+[Not offered without an alert](#not-offered-without-an-alert). To be proven on a real Mac before it lifts that refusal:
+that an interface which lost its network loses its address, also a fixed address with the cable out.
 
 **Reaching the service.** It brings TCP to the phone listener without ending TLS, and adds or removes addresses.
 A phone gets the present addresses in each answer of `now`. It may try any address, as the key decides. It must pass on
@@ -1085,7 +1090,7 @@ Mine, open to override:
 Assumptions, not tried: that the system's prompt can show the typed code, that the iPhone app can save into 1Password and
 read from it, that the secure chip's signature fits the signed-call form without a change, that the clock of the process
 stands still while a Mac sleeps (if it did not, the limit of 30 seconds between two turns would still keep the time from
-counting), that a tunnel's interface is always marked point-to-point (seen on one Mac while it was online), and that Tailscale and the home network carry a long wait of 30 seconds.
+counting), that the interface of a tunnel that carries IP is always marked point-to-point (seen on one Mac while it was online), that a Mac takes the address away from an interface that lost its network (macOS keeps it "up and running"; seen for an address by DHCP, not tried for a fixed one, and "on no network the count stands still" relies on it), and that Tailscale and the home network carry a long wait of 30 seconds.
 
 ## Left to the builder
 

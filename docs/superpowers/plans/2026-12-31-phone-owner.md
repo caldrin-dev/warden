@@ -285,7 +285,9 @@ impl TlsListener {
     /// `room` has a permit for each connection that all listeners of this kind may hold together.
     pub(crate) fn new(tcp: TcpListener, tls: Arc<rustls::ServerConfig>, room: Arc<Semaphore>) -> Self;
 }
-/// `Io` is private to `tls.rs`: the TLS stream and its permit of `room`, which dropping it gives back.
+/// The TLS stream and its permit of `room`, which dropping it gives back. `pub(crate)`, as `Accept::Io` of a
+/// `pub(crate)` type must be; its fields are private to `tls.rs`.
+pub(crate) struct Held { /* the stream, the permit */ }
 impl Accept for TlsListener { type Io = Held; type Peer = SocketAddr; /* … */ }
 
 // standalone/open_files.rs
@@ -345,7 +347,7 @@ pub fn pinned_client(key_sha256: [u8; 32]) -> Result<reqwest::Client, String>;
     // the test the file `mark` moves, which takes an open file.
 }
 #[test] fn too_few_open_files_stop_the_start() {
-    // The binary with a hard limit of 512 (`ulimit -Hn 512`): exit 1, stderr names 512 and 1024, and there
+    // The binary with a hard limit of 512 (`ulimit -Sn 256; ulimit -Hn 512`): exit 1, stderr names 512 and 1024, and there
     // is no control socket.
 }
 #[test] fn the_addresses_are_checked() {
@@ -1198,7 +1200,7 @@ impl SoftPhone { /// Sign this phone's link with `key`, as the iPhone app does, 
 
 **`POST /v1/begin/recovery`** takes the ticket and the limit of Task 6's begin, and needs in this order: `Caller::Root`; `check_recovery_offered`; the ticket; the administrator's word for `BeginRecovery`; a recovery key in use, or `no_recovery_key`; none that waits, or `recovery_waits`; a phone listener that listens; an entry `PhoneLinkBegun` that the log took. It begins a link of `Purpose::Recovery`, whose ID is the ticket's. It does not look at whether a phone is linked.
 
-**`POST /v1/phone/links/{id}/recover`** is for a link of that purpose whose keys were revealed. The service builds the text from its own values, its own listener and receipt key among them, and takes only `ends_at` and the signature. `ends_at` is over by at most 30 s, or `stale`, and at most 630 s ahead. The key in use verifies it. A phone's key that is or was linked is `key_known`. Then one transaction with `begin_recorded` and `commit_recorded`: the key is still in use, none waits, `wait`. Then the link is consumed, and the notifier rings. A signature that does not verify leaves the link as it is.
+**`POST /v1/phone/links/{id}/recover`** is for a link of that purpose whose keys were revealed. The service builds the text from its own values, its own listener and receipt key among them, and takes only `ends_at` and the signature. `ends_at` is over by at most 30 s and at most 630 s ahead, or else `stale`, with `now`, in both directions. The key in use verifies it. A phone's key that is or was linked is `key_known`. Then one transaction with `begin_recorded` and `commit_recorded`: the key is still in use, none waits, `wait`. Then the link is consumed, and the notifier rings. A signature that does not verify leaves the link as it is.
 
 **`POST /v1/phone/links/{id}/withdraw`:** the signature of the new phone's approval key over `withdraw`, 30 s either way, or `stale`. It ends the recovery without depending on the log, and answers after `mark::advance`: an error is 503 `not_yet_certain`.
 
@@ -1223,6 +1225,8 @@ impl SoftPhone { /// Sign this phone's link with `key`, as the iPhone app does, 
 #[tokio::test] async fn only_the_key_recovers() {
     // Another key; a text for another phone, another link, another listener key, another receipt key; over
     // its end; an end 11 minutes ahead: 403. The key replaced in between: 403. Nothing waits.
+    // The phone's clock an hour ahead, and in a second run an hour behind: `recover` is 403 stale with
+    // `now`; signed again with that time, it waits.
 }
 #[tokio::test] async fn a_second_recovery_is_refused() { /* begin: 409 recovery_waits, and no phone is rung again */ }
 #[tokio::test] async fn no_recovery_without_a_key() { /* 409 no_recovery_key */ }
@@ -1243,14 +1247,14 @@ impl SoftPhone { /// Sign this phone's link with `key`, as the iPhone app does, 
 
 ### Task 15: A recovery is decided, or takes effect
 
-**Files:** Create `standalone/recovery/{count,evidence}.rs`, `standalone/pinned.rs`. Modify `testkit/pinned.rs` (it calls `standalone/pinned.rs`), `crates/broker/Cargo.toml` (`nix.workspace = true` with the feature `net`, for `getifaddrs`; it brings `memoffset` into `Cargo.lock`), `fuzz/Cargo.lock`, `standalone.rs`, `standalone/recovery.rs`, `standalone/recovery/store.rs`, `standalone/{start,control,places}.rs`, `proto/src/phone/change.rs`, `standalone/changes.rs`, `standalone/changes/{kinds,decide}.rs`, `standalone/phones/{api,lists,now,store}.rs`, `requests/approver_device.rs`, `audit/event/phones.rs`, `testkit.rs`, `main/startup.rs`. Test: `tests/it/standalone/recovery.rs`, beside `count.rs`, `evidence.rs`, `places.rs` and `recovery.rs`.
+**Files:** Create `standalone/recovery/{count,evidence}.rs`, `standalone/pinned.rs`. Modify `testkit/pinned.rs` (it calls `standalone/pinned.rs`), `crates/broker/Cargo.toml` (`nix.workspace = true` with the feature `net`, for `getifaddrs`; it brings `memoffset` into `Cargo.lock`), `fuzz/Cargo.lock`, `standalone.rs`, `standalone/recovery.rs`, `standalone/recovery/store.rs`, `standalone/{start,control,places,serving}.rs`, `proto/src/phone/change.rs`, `standalone/changes.rs`, `standalone/changes/{kinds,decide}.rs`, `standalone/phones/{api,lists,now,store}.rs`, `requests/approver_device.rs`, `audit/event/phones.rs`, `testkit.rs`, `main/startup.rs`. Test: `tests/it/standalone/recovery.rs`, beside `count.rs`, `evidence.rs`, `places.rs` and `recovery.rs`.
 
 **Interfaces, produced:**
 
 ```rust
 // standalone/places.rs
 impl Places { /// Whether a connection was turned away since this was last asked, for want of one of the 48 or
-    /// of one of its source's 8.
+    /// of one of its source's 8; and `true` too while the 48, or the 8 of any source, are all taken when asked.
     pub(crate) fn turned_away(&self) -> bool; }
 
 // standalone/recovery/evidence.rs
@@ -1294,7 +1298,7 @@ pub(crate) async fn turn(serving: &Serving, count: &mut Count, at: Instant, reac
 
 `ChangeKind::Recovery`, `Voucher::Recovery(Id)` and `RemovedBy::Recovery(Id)` come with this task, their first use.
 
-**The turn** is taken by the loop of `start.rs` at each round, every 5 s, before `mark::advance`. A round in which the database does not answer calls `forget`. Nothing else ever adds to `counted_secs`. Only while a recovery waits does the loop gather the evidence: it calls `interfaces`, `on_a_network` and `answers`, then `turned_away`, which so covers the question too, then `reach`. `at` and `now` are read after that. `answers` uses nothing of the service but its address and key: no shortcut past `TlsListener`, `Places` or the router.
+**The turn** is taken by the loop of `start.rs` at each round, every 5 s, before `mark::advance`. A round in which the database does not answer calls `forget`, and so does a round in which no recovery waits: nothing of a count outlives its recovery. Nothing else ever adds to `counted_secs`. Only while a recovery waits does the loop gather the evidence: it calls `interfaces`, `on_a_network` and `answers`, then `turned_away`, which so covers the question too, then `reach`. `at` and `now` are read after that. `answers` uses nothing of the service but its address and key: no shortcut past `TlsListener`, `Places` or the router.
 
 `turn` of `Count` gives the time since the last turn only if `reach` was `Ok` at both, at most `LONGEST_GAP` lies between them, and `now` moved as `at` did, within `LONGEST_GAP`. A stretch that is refused for its length or for the time of day, and the first turn of a process, give `Starting`. Whole seconds are stored once 60 have come together, or once they fill the count: a crash loses time and never adds any.
 
@@ -1302,7 +1306,7 @@ pub(crate) async fn turn(serving: &Serving, count: &mut Count, at: Instant, reac
 
 **Deciding.** A recovery is shown as a change that is made from its row, so it outlives a restart. Its text names the label, both keys' words and what approving and refusing do, and never the time left. Its statement ends 600 s after it was made. Approving gives access: the phone is added, the others stay, the recovery ends as `Approved`. Refusing ends the recovery and the key, both as `Refused`; it runs inside `end_access` and does not depend on the log. **A refusal is answered like a removal**: after `mark::advance`, and an error is 503 `not_yet_certain`. Until it is `Ok`, both `GET`s of the change say `not_yet_certain` in place of `refused`, as Task 14's state of the link does. `cancel` is `not_cancellable`. The subject has four values: the recovery's ID, and then the two hashes and the label as for `add_phone` (Task 12).
 
-**What the owner sees.** `recovering`, `now`, `waiting` and the status have `remaining_secs`, `counting`, and `paused` if it is not counting, by the spec. The tag of `now` covers the recovery's ID alone.
+**What the owner sees.** `recovering`, `now`, `waiting` and the status have `remaining_secs`, `counting`, and `paused` if it is not counting, by the spec. `Serving` gains `counting: watch::Sender<Result<(), Paused>>`, which holds the last turn's result and starts as `Err(Starting)`: `recovery::turn` sends what `Count::turn` gave, and each round that calls `forget` sends `Err(Starting)`. All four read it: `Ok` is `counting: true`, and `Err` is `counting: false` with its `paused`. The tag of `now` covers the recovery's ID alone.
 
 **In the real binary of a test,** `TESTKIT_LOOPBACK_REACHES` makes `on_a_network` take loopback for a network. The service asks itself all the same.
 
@@ -1331,8 +1335,9 @@ pub(crate) async fn turn(serving: &Serving, count: &mut Count, at: Instant, reac
     // also beside a dead address. Time paused with tokio for the silent ones.
 }
 #[test] fn a_source_that_is_full_counts_as_full() {
-    // Beside places.rs. Eight of one source, then a ninth: turned_away is true once, then false. The same for
-    // the 49th of many sources. Connections that got a place: false.
+    // Beside places.rs. Eight of one source held, no ninth: turned_away is true each time it is asked. A
+    // ninth, then one of the eight closed: true once, then false. The same for 48 of many sources and a 49th.
+    // Places that fill neither: false.
 }
 #[tokio::test] async fn nothing_takes_effect_early() {
     // counted_secs 86399 and a turn that adds nothing: None. One that adds 1 s: InEffect. 86400 stored and
@@ -1429,7 +1434,7 @@ pub(crate) async fn turn(serving: &Serving, count: &mut Count, at: Instant, reac
 
 - **The Mac app:** the helper's rules of the spec, above all that it serves only the genuine app and that the second prompt repeats the typed code. **First, on a real Mac:** that the prompt shows the code, with a password and with Touch ID, when a launch daemon asks. If it does not, the choice goes back to the owner. The helper also signs `begin_recovery`. The app never holds a recovery key.
 - **The iPhone app:** `docs/phone-protocol.md`. It makes, saves, reads back and wipes the recovery key, and names the code that the Mac's prompt must show. **First, on a real phone:** that it can save into 1Password and read back, and that a signature of the secure chip fits `warden-request-v1`. If saving cannot be done, the spec's fallback goes to the owner.
-- **The push relay:** a `Notifier` beside `Wake`, that reaches every phone for a recovery, not the first that answers. It replaces `check_recovery_offered` with a check that such a channel is set up, and takes the owner's answer on whether the 24 hours also wait for the relay.
+- **The push relay:** a `Notifier` beside `Wake`, that reaches every phone for a recovery, not the first that answers. It replaces `check_recovery_offered` with a check that such a channel is set up, and takes the owner's answer on whether the 24 hours also wait for the relay. **First, on a real Mac, before it lifts that refusal:** that an interface which lost its network loses its address, also a fixed address with the cable out. macOS keeps such an interface "up and running", so "on no network the count stands still" rests on that.
 - **Reaching the service:** adding and removing addresses while it runs. Here they come from settings. It gives `Places` the real source of a connection, or places of its own, and tells `on_a_network` when a tunnel's way is up, by evidence and not by its address: until then a tunnel's address never counts for a recovery.
 - **Agents, secrets, tailnet:** new variants of `ChangeKind` and `Asked`, each with its text, subject and tests like those of Task 11.
 
