@@ -60,12 +60,17 @@ fn run_prepare(database: &OwnDatabase, role: &str) -> (Option<i32>, String) {
 fn socket_directory(mode: u32) -> (TempDir, String) {
     let dir = TempDir::new().unwrap();
     let path = dir.path().canonicalize().unwrap();
+    put_the_server_in(&path, mode);
+    let path = path.into_os_string().into_string().unwrap();
+    (dir, path)
+}
+
+/// Let the test's server answer in the directory `path` too, which then gets `mode`.
+fn put_the_server_in(path: &Path, mode: u32) {
     let name = ".s.PGSQL.5432";
     let server = Path::new(&std::env::var_os("PGHOST").unwrap()).join(name);
     symlink(server, path.join(name)).unwrap();
-    fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
-    let path = path.into_os_string().into_string().unwrap();
-    (dir, path)
+    fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
 }
 
 /// Every schema, relation, right and row of the database of `pool`, to see that nothing changed.

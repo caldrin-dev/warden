@@ -103,7 +103,8 @@ struct Run {
 }
 
 /// Refuse, before anything connects, a directory of the database's socket in which somebody else
-/// can have put it. This command runs as the user of the database, so the directory is its own.
+/// can have put it. The commands of the owner run as the user of the database, so the directory is
+/// their own.
 fn check_directory() -> Result<()> {
     let path = std::env::var_os("PGHOST").context("missing PostgreSQL host or socket")?;
     let user = rustix::process::geteuid().as_raw();
@@ -122,7 +123,6 @@ async fn prepare_noting(
     to: i64,
     run: &mut Run,
 ) -> Result<Prepared> {
-    check_directory()?;
     let mut conn = connect_as_the_only_run().await?;
     let mut tx = begin(&mut conn).await?;
     check_server(&mut tx).await?;
@@ -213,9 +213,15 @@ async fn check_choice(
     Ok(stored)
 }
 
-/// Connect as the owner of the database, for a run that no other one runs beside.
+/// Connect as the owner of the database, through a directory that only its user can write to.
+pub(super) async fn connect_as_the_owner() -> Result<PgConnection> {
+    check_directory()?;
+    Ok(connection_options().await?.connect().await?)
+}
+
+/// [`connect_as_the_owner`], for a run that no other one runs beside.
 pub(super) async fn connect_as_the_only_run() -> Result<PgConnection> {
-    let mut conn = connection_options().await?.connect().await?;
+    let mut conn = connect_as_the_owner().await?;
     be_the_only_run(&mut conn).await?;
     Ok(conn)
 }

@@ -57,7 +57,7 @@ const OTHER_SETTINGS: [&str; 15] = [
 ];
 
 /// The settings of the standalone mode.
-const STANDALONE_SETTINGS: [&str; 3] = [MODE, CONTROL_SOCKET, DATABASE_UID];
+pub(super) const STANDALONE_SETTINGS: [&str; 3] = [MODE, CONTROL_SOCKET, DATABASE_UID];
 
 /// The variables of the `warden` CLI and of the shell client in
 /// `docs/agent-protocol.md`: a machine that runs both sides can have them.

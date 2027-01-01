@@ -1,6 +1,7 @@
 //! Tests of where the control socket is made, and of who is at its other end.
 
 use std::cell::Cell;
+use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::io;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
@@ -9,9 +10,12 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 use tokio::io::AsyncReadExt as _;
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::{UnixListener, UnixSocket, UnixStream};
 
-use super::{Caller, ControlListener, Peer, SocketError, accept_known, user_of};
+use super::{
+    Caller, ControlListener, Peer, SocketError, accept_known, lock_the_path,
+    open_control_directory, user_of,
+};
 use crate::serve::Accept as _;
 use crate::test_wait::within_hang;
 
@@ -46,6 +50,14 @@ fn only_uid_0_is_root() {
     }
 }
 
+#[test]
+fn the_kept_places_are_for_uid_0_alone() {
+    assert!(ControlListener::is_reserved(&Peer { uid: 0 }));
+    for uid in [1, 501, u32::MAX] {
+        assert!(!ControlListener::is_reserved(&Peer { uid }));
+    }
+}
+
 #[tokio::test]
 async fn the_socket_has_the_directorys_group_and_mode_0660() {
     let (_dir, path) = directory();
@@ -54,12 +66,21 @@ async fn the_socket_has_the_directorys_group_and_mode_0660() {
         .unwrap()
         .into_iter()
         .find(|group| *group != own);
+    let socket = path.join("control.sock");
+    // Where this user is in one group only, the directory has that one.
     if let Some(second) = second {
         std::os::unix::fs::chown(&path, None, Some(second.as_raw())).unwrap();
+        // Linux then gives the socket the service's own group.
+        #[cfg(target_os = "linux")]
+        {
+            chmod(&path, 0o750);
+            let error = refusal(&socket);
+            assert!(matches!(error, SocketError::Group), "{error}");
+            assert!(!socket.exists());
+        }
         // The change can take the set-group-ID bit away.
         chmod(&path, 0o2750);
     }
-    let socket = path.join("control.sock");
     let _listener = ControlListener::bind(&socket).unwrap();
     let made = fs::symlink_metadata(&socket).unwrap();
     assert_eq!(made.gid(), fs::metadata(&path).unwrap().gid());
@@ -67,26 +88,21 @@ async fn the_socket_has_the_directorys_group_and_mode_0660() {
     assert_eq!(made.mode() & 0o7777, 0o660);
 }
 
-/// On Linux a directory without the set-group-ID bit gives the socket the service's own group,
-/// and the callers of the control group could not connect.
-#[cfg(target_os = "linux")]
+/// The callers of the control group could not connect to a socket of another one. This gives the
+/// check another group rather than the directory, which only a user of two groups could do.
 #[tokio::test]
 async fn a_socket_of_another_group_is_refused_and_removed() {
     let (_dir, path) = directory();
-    let own = rustix::process::getegid();
-    let Some(second) = rustix::process::getgroups()
-        .unwrap()
-        .into_iter()
-        .find(|group| *group != own)
-    else {
-        return;
-    };
-    std::os::unix::fs::chown(&path, None, Some(second.as_raw())).unwrap();
-    chmod(&path, 0o750);
-    let error = refusal(&path.join("control.sock"));
+    let socket = path.join("control.sock");
+    let bound = ControlListener::bind(&socket).unwrap();
+    let group = fs::metadata(&path).unwrap().gid();
+    bound.file.let_the_group_in(group).unwrap();
+    let error = bound.file.let_the_group_in(group + 1).unwrap_err();
     assert!(matches!(error, SocketError::Group), "{error}");
     assert!(error.to_string().contains("set-group-ID"), "{error}");
-    assert!(!path.join("control.sock").exists());
+    // What `bind` does with the error.
+    drop(bound);
+    assert!(!socket.exists());
 }
 
 #[tokio::test]
@@ -164,21 +180,129 @@ async fn a_live_socket_is_refused_and_still_answers() {
     drop(other);
 }
 
-/// A service whose queue is full is not one that ended. macOS cannot tell them apart.
+#[tokio::test]
+async fn a_second_service_is_refused_and_the_first_still_answers() {
+    let (_dir, path) = directory();
+    let socket = path.join("control.sock");
+    let mut first = ControlListener::bind(&socket).unwrap();
+    let error = refusal(&socket);
+    assert!(matches!(error, SocketError::Taken), "{error}");
+    let said = error.to_string();
+    assert!(said.contains("another service is using"), "{said}");
+    let _caller = UnixStream::connect(&socket).await.unwrap();
+    within_hang("the caller", first.accept()).await.unwrap();
+
+    // The path is free once the first has ended.
+    drop(first);
+    drop(ControlListener::bind(&socket).unwrap());
+}
+
+/// What a second service finds between the `bind` and the `listen` of the first: a socket that
+/// refuses. So that is not enough to take it for one that was left over.
+#[tokio::test]
+async fn a_socket_that_refuses_is_not_replaced_while_its_service_lives() {
+    let (_dir, path) = directory();
+    let socket = path.join("control.sock");
+    let _first = ControlListener::bind(&socket).unwrap();
+    fs::remove_file(&socket).unwrap();
+    drop(OtherListener::bind(&socket).unwrap());
+    let before = fs::symlink_metadata(&socket).unwrap().ino();
+    let error = refusal(&socket);
+    assert!(matches!(error, SocketError::Taken), "{error}");
+    assert_eq!(fs::symlink_metadata(&socket).unwrap().ino(), before);
+}
+
+/// A listener at `socket` whose queue is full, and the callers in it.
+async fn with_a_full_queue(socket: &Path) -> (UnixListener, Vec<UnixStream>) {
+    let listener = UnixSocket::new_stream().unwrap();
+    listener.bind(socket).unwrap();
+    let listener = listener.listen(1).unwrap();
+    let mut queued = Vec::new();
+    while let Ok(stream) = UnixStream::connect(socket).await {
+        queued.push(stream);
+    }
+    (listener, queued)
+}
+
+/// On macOS a full queue refuses as a service that ended does, but the lock is still held.
+#[tokio::test]
+async fn a_service_with_a_full_queue_keeps_its_socket() {
+    let (_dir, path) = directory();
+    let socket = path.join("control.sock");
+    let (directory, _) = open_control_directory(&path).unwrap();
+    let _lock = lock_the_path(&directory, OsStr::new("control.sock")).unwrap();
+    let _full = with_a_full_queue(&socket).await;
+    let before = fs::symlink_metadata(&socket).unwrap().ino();
+    let error = refusal(&socket);
+    assert!(matches!(error, SocketError::Taken), "{error}");
+    assert_eq!(fs::symlink_metadata(&socket).unwrap().ino(), before);
+}
+
+/// Nor is the socket of a program that takes no lock replaced, where the system tells a full
+/// queue apart.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_socket_with_a_full_queue_is_not_taken_for_one_left_over() {
     let (_dir, path) = directory();
     let socket = path.join("control.sock");
-    let other = tokio::net::UnixSocket::new_stream().unwrap();
-    other.bind(&socket).unwrap();
-    let _other = other.listen(1).unwrap();
-    let mut queued = Vec::new();
-    while let Ok(stream) = UnixStream::connect(&socket).await {
-        queued.push(stream);
-    }
-    refusal(&socket);
+    let _full = with_a_full_queue(&socket).await;
+    let error = refusal(&socket);
+    assert!(matches!(error, SocketError::Unclear(_)), "{error}");
     assert!(socket.exists());
+}
+
+/// The lock file stays, for this user alone, and a start after a crash takes it again.
+#[tokio::test]
+async fn the_lock_file_stays_and_is_used_again() {
+    let (_dir, path) = directory();
+    let (socket, lock) = (path.join("control.sock"), path.join("control.sock.lock"));
+    drop(ControlListener::bind(&socket).unwrap());
+    let made = fs::symlink_metadata(&lock).unwrap();
+    assert!(made.is_file());
+    assert_eq!(made.mode() & 0o7777, 0o600);
+    assert_eq!(made.uid(), this_user());
+    drop(OtherListener::bind(&socket).unwrap());
+    let _next = ControlListener::bind(&socket).unwrap();
+    assert_eq!(fs::symlink_metadata(&lock).unwrap().ino(), made.ino());
+}
+
+#[tokio::test]
+async fn a_lock_file_that_is_not_the_services_own_is_refused() {
+    let (_dir, path) = directory();
+    let (socket, lock) = (path.join("control.sock"), path.join("control.sock.lock"));
+    let refused = |what: &str| {
+        let error = refusal(&socket);
+        assert!(matches!(error, SocketError::Lock(_)), "{what}: {error}");
+        assert!(!socket.exists(), "{what}");
+    };
+
+    let real = path.join("real");
+    fs::write(&real, "").unwrap();
+    chmod(&real, 0o600);
+    symlink(&real, &lock).unwrap();
+    refused("a link");
+    fs::remove_file(&lock).unwrap();
+    // Nor is a file made where a link leads.
+    symlink(path.join("none"), &lock).unwrap();
+    refused("a link to nothing");
+    assert!(!path.join("none").exists());
+    fs::remove_file(&lock).unwrap();
+
+    fs::create_dir(&lock).unwrap();
+    refused("a directory");
+    fs::remove_dir(&lock).unwrap();
+    drop(OtherListener::bind(&lock).unwrap());
+    refused("a socket");
+    fs::remove_file(&lock).unwrap();
+
+    // Whoever can open it can hold the lock.
+    fs::write(&lock, "").unwrap();
+    for open in [0o640, 0o604, 0o660] {
+        chmod(&lock, open);
+        refused("a file that others can open");
+    }
+    chmod(&lock, 0o600);
+    drop(ControlListener::bind(&socket).unwrap());
 }
 
 #[tokio::test]

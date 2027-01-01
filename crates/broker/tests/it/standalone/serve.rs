@@ -17,7 +17,7 @@ use warden_broker::test_wait::{for_listener, within_hang};
 
 use super::start_over::fill;
 use super::update::{prepared, version};
-use super::{run_prepare, snapshot, socket_directory};
+use super::{prepare_args, put_the_server_in, run_prepare, snapshot, socket_directory};
 use crate::common::own_database::OwnDatabase;
 
 fn this_user() -> u32 {
@@ -377,6 +377,46 @@ async fn a_database_directory_that_is_not_safe_is_refused() {
     }
 }
 
+/// A directory that is not there yet may come with the database, so the service waits for it.
+#[tokio::test]
+async fn it_waits_for_a_database_directory_that_is_not_there() {
+    let (database, role, _) = prepared().await;
+    let parent = TempDir::new().unwrap();
+    let parent = parent.path().canonicalize().unwrap();
+    let missing = parent.join("database");
+    let host = ("PGHOST", missing.to_str().unwrap());
+    let mut service = Service::start_with(&database, &role.to_string(), &[host]).await;
+    let line = service.logged("database_unreachable").await;
+    assert!(line.contains("does not exist"), "{line}");
+    assert!(!line.contains(host.1), "{line}");
+    service.until("waiting", Some("database_unreachable")).await;
+    // Put there whole, as the service looks at it at any moment.
+    let made = parent.join("made");
+    std::fs::create_dir(&made).unwrap();
+    put_the_server_in(&made, 0o700);
+    std::fs::rename(&made, &missing).unwrap();
+    service.until("running", None).await;
+}
+
+/// One that the service may not open cannot be found to be safe, and waiting changes nothing.
+#[tokio::test]
+async fn a_database_directory_that_cannot_be_opened_is_refused() {
+    let (database, role, _) = prepared().await;
+    let (_dir, shut) = socket_directory(0o000);
+    let host = ("PGHOST", shut.as_str());
+    let mut service = Service::start_with(&database, &role.to_string(), &[host]).await;
+    let line = service
+        .logged("the directory of the database's socket")
+        .await;
+    // So that it can be deleted, whatever comes next.
+    std::fs::set_permissions(&shut, Permissions::from_mode(0o700)).unwrap();
+    assert!(line.contains("database_refused"), "{line}");
+    assert!(line.contains("permission denied"), "{line}");
+    assert!(!line.contains(&shut), "{line}");
+    service.until("refused", Some("database_refused")).await;
+    assert!(service.is_alive());
+}
+
 async fn output(mut command: Command) -> Output {
     within_hang("the end of the command", command.output())
         .await
@@ -448,4 +488,32 @@ async fn only_the_commands_of_the_mode_run_in_it() {
         let ended = database.run(&[("WARDEN_MODE", "other")], &[command]);
         assert_eq!(ended.status.code(), Some(1), "{command}: {ended:?}");
     }
+}
+
+#[tokio::test]
+async fn the_commands_of_the_mode_work_in_it() {
+    let (database, role, _) = prepared().await;
+    let role = role.to_string();
+    let mode = ("WARDEN_MODE", "standalone");
+    let ended = database.run(&[mode], &prepare_args(&role));
+    assert!(ended.status.success(), "{ended:?}");
+
+    // It did its work: without `--confirm` that is to say what would go.
+    let ended = database.run(
+        &[mode],
+        &["standalone", "start-over", "--service-role", &role],
+    );
+    let said = String::from_utf8(ended.stderr).unwrap();
+    assert!(said.contains("To start over deletes deployment"), "{said}");
+
+    let dir = TempDir::new().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let (draft, sealed) = (dir.join("draft.toml"), dir.join("policy.toml"));
+    let policy = "[api_secrets.svc]\nwebsite = \"https://api.example.com\"\n\
+                  credential_file = \"svc-token\"\nmax_window = \"1h\"\n\n[end_of_policy]\n";
+    std::fs::write(&draft, policy).unwrap();
+    let (draft, target) = (draft.to_str().unwrap(), sealed.to_str().unwrap());
+    let ended = database.run(&[mode], &["seal-policy", "--from", draft, target]);
+    assert!(ended.status.success(), "{ended:?}");
+    assert!(sealed.exists());
 }

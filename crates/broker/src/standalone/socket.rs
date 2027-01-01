@@ -1,14 +1,14 @@
 //! The control socket: a Unix socket that the service makes for the programs of its own host.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 use futures_util::FutureExt as _;
-use rustix::fs::{AtFlags, FileType, Mode, Stat, chmodat, statat, unlinkat};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, chmodat, openat, statat, unlinkat};
 use rustix::io::Errno;
 use serde::Serialize;
 use tokio::net::{UnixListener, UnixStream};
@@ -63,6 +63,11 @@ pub(crate) enum SocketError {
     /// Of the directory, or of one above it.
     #[error("the directory of the control socket cannot be used: {0}")]
     Directory(Refusal),
+    #[error("another service is using this path for its control socket: stop that one first")]
+    Taken,
+    /// Of the lock file.
+    #[error("the lock file next to the control socket cannot be used: {0}")]
+    Lock(Refusal),
     #[error(
         "something answers on the control socket already, so another service runs: stop that one \
          first"
@@ -103,8 +108,10 @@ impl SocketError {
 
 /// The control socket, whose file goes when this does.
 pub(crate) struct ControlListener {
-    listener: UnixListener,
+    /// Before the listener, as fields are dropped in this order: while the socket is open, no
+    /// other file can have its inode, by which the file to remove is known.
     file: SocketFile,
+    listener: UnixListener,
 }
 
 /// The file of a socket that this process made.
@@ -112,8 +119,10 @@ struct SocketFile {
     /// Held open, so that what is looked at and removed is in the directory that was checked.
     directory: File,
     name: OsString,
-    /// What was made there. The socket keeps its inode from being used again.
+    /// What was made there.
     made: Stat,
+    /// The lock of [`lock_the_path`], held until the file is removed.
+    _lock: File,
 }
 
 impl ControlListener {
@@ -122,16 +131,19 @@ impl ControlListener {
     /// can connect.
     ///
     /// # Errors
-    /// The directory is not such a one, another service answers there, or the socket did not
-    /// get the group of the directory. Nothing is left behind, and what was there is as it was.
+    /// The directory is not such a one, another service uses the path, or the socket did not get
+    /// the group of the directory. What was there is as it was, but for a socket that was left
+    /// over, which can be gone. Of this try the lock file stays, and the new socket if it could
+    /// not be looked at or removed: the next start replaces that one.
     pub(crate) fn bind(path: &Path) -> Result<Self, SocketError> {
         check_path(path).map_err(SocketError::Path)?;
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(SocketError::Path("must name a file in a directory"));
         };
-        let directory = open_control_directory(parent)?;
+        let (directory, group) = open_control_directory(parent)?;
         // Without what the text of `path` may have after the name, such as a slash.
         let path = parent.join(name);
+        let lock = lock_the_path(&directory, name)?;
         remove_left_over(&directory, name, &path)?;
         // Until the mode is set, the directory keeps out all but its group.
         let listener = UnixListener::bind(&path).map_err(|error| SocketError::Io {
@@ -141,21 +153,22 @@ impl ControlListener {
         let made = look_at(&directory, name).map_err(SocketError::io("looking at"))?;
         // From here on an error removes the file.
         let bound = Self {
-            listener,
             file: SocketFile {
                 directory,
                 name: name.to_owned(),
                 made,
+                _lock: lock,
             },
+            listener,
         };
-        bound.file.let_the_group_in()?;
+        bound.file.let_the_group_in(group)?;
         Ok(bound)
     }
 }
 
 /// Open the directory of the control socket: this user's, which its group cannot write to and
-/// others cannot enter.
-fn open_control_directory(path: &Path) -> Result<File, SocketError> {
+/// others cannot enter. Returns it and its group.
+fn open_control_directory(path: &Path) -> Result<(File, u32), SocketError> {
     let uid = rustix::process::geteuid().as_raw();
     let directory = open_directory(path, uid).map_err(SocketError::Directory)?;
     let meta = directory
@@ -171,7 +184,44 @@ fn open_control_directory(path: &Path) -> Result<File, SocketError> {
             "its group can write to it, or others can open it: its mode must be 0750, or 2750",
         )));
     }
-    Ok(directory)
+    Ok((directory, meta.gid()))
+}
+
+/// Take the lock that says that the socket `name` in `directory` is this service's: an exclusive
+/// one on the file `name.lock` next to it, until what this returns is dropped. The system ends it
+/// with the process, also after a crash. The file is never deleted, or two services could hold
+/// the lock on two files of that name. The directory is not locked itself, as its group can open
+/// it, and could then keep every service from starting.
+fn lock_the_path(directory: &File, name: &OsStr) -> Result<File, SocketError> {
+    let mut lock_name = name.to_owned();
+    lock_name.push(".lock");
+    let flags =
+        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let io = |error: io::Error| SocketError::Lock(Refusal::Io(error.kind()));
+    let rule = |reason| SocketError::Lock(Refusal::Rule(reason));
+    let lock = openat(directory, &lock_name, flags, Mode::RUSR | Mode::WUSR)
+        .map(File::from)
+        .map_err(|errno| match errno {
+            Errno::LOOP => rule("it is a symbolic link"),
+            other => io(other.into()),
+        })?;
+    let meta = lock.metadata().map_err(io)?;
+    if !meta.is_file() {
+        return Err(rule("it is not a regular file"));
+    }
+    if meta.uid() != rustix::process::geteuid().as_raw() {
+        return Err(rule(
+            "it does not belong to the user that runs this service",
+        ));
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(rule("others can open it: its mode must be 0600"));
+    }
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => Err(SocketError::Taken),
+        Err(TryLockError::Error(error)) => Err(io(error)),
+    }
 }
 
 fn look_at(directory: &File, name: &OsStr) -> Result<Stat, Errno> {
@@ -179,8 +229,8 @@ fn look_at(directory: &File, name: &OsStr) -> Result<Stat, Errno> {
 }
 
 /// Remove the socket of a service that ended without doing so, if there is one at `path`, which
-/// is `name` in `directory`. Only this user can change that directory, so nobody puts another
-/// file there in between.
+/// is `name` in `directory`. The caller holds the lock of the path, so no service that lives made
+/// it. Only this user can change that directory, so nobody puts another file there in between.
 fn remove_left_over(directory: &File, name: &OsStr, path: &Path) -> Result<(), SocketError> {
     let there = match look_at(directory, name) {
         Err(Errno::NOENT) => return Ok(()),
@@ -189,8 +239,9 @@ fn remove_left_over(directory: &File, name: &OsStr, path: &Path) -> Result<(), S
     if FileType::from_raw_mode(there.st_mode) != FileType::Socket {
         return Err(SocketError::NotASocket);
     }
-    // To connect to a Unix socket never waits for the other end: a refusal is there at once.
-    // macOS also refuses where the queue of a service is full, which looks like one that ended.
+    // Another program, which takes no lock, may still listen there. To connect to a Unix socket
+    // never waits for the other end: a refusal is there at once. macOS also refuses where the
+    // queue is full. A service of warden is not replaced for that, as it holds the lock.
     match UnixStream::connect(path).now_or_never() {
         Some(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => {
             unlinkat(directory, name, AtFlags::empty()).map_err(SocketError::io("replacing"))
@@ -201,17 +252,13 @@ fn remove_left_over(directory: &File, name: &OsStr, path: &Path) -> Result<(), S
 }
 
 impl SocketFile {
-    /// Give the file its mode, and check that it has that, its owner and its group.
-    fn let_the_group_in(&self) -> Result<(), SocketError> {
+    /// Give the file its mode, and check that it has that, its owner, and `group`, which is that
+    /// of the directory.
+    fn let_the_group_in(&self, group: u32) -> Result<(), SocketError> {
         let mode = Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::WGRP;
         chmodat(&self.directory, &self.name, mode, AtFlags::empty())
             .map_err(SocketError::io("setting the mode of"))?;
         let now = look_at(&self.directory, &self.name).map_err(SocketError::io("looking at"))?;
-        let group = self
-            .directory
-            .metadata()
-            .map_err(|error| SocketError::Directory(Refusal::Io(error.kind())))?
-            .gid();
         if !self.is_it(&now)
             || FileType::from_raw_mode(now.st_mode) != FileType::Socket
             || Mode::from_raw_mode(now.st_mode) != mode

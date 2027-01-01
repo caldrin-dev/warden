@@ -1,6 +1,7 @@
 //! Tests of the places that a listener keeps for some callers.
 
 use std::io;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -108,6 +109,63 @@ async fn root_takes_a_common_place_while_one_is_free() {
     assert!(first.is_some());
     assert!(served.ask(Who::User).await.is_none());
     assert!(served.ask(Who::Root).await.is_some());
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    /// How often the log says that the places are taken.
+    fn says_full(&self) -> usize {
+        let log = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        log.matches("connection cap reached").count()
+    }
+}
+
+/// Root in one of its own places does not mean that the others are free again.
+#[tokio::test]
+async fn the_log_says_once_that_the_places_are_taken() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .finish();
+    // The test runtime is single-threaded, so the server runs under this subscriber too.
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let served = Served::with(ServeLimits {
+        max_connections: 1,
+        reserved: 1,
+        ..ServeLimits::CONTROL
+    });
+    let first = served.ask(Who::User).await.unwrap();
+    assert!(served.ask(Who::User).await.is_none());
+    assert_eq!(log.says_full(), 1);
+    let _root = served.ask(Who::Root).await.unwrap();
+    assert!(served.ask(Who::User).await.is_none());
+    assert_eq!(log.says_full(), 1);
+
+    drop(first);
+    let _next = within_hang("a free place", async {
+        loop {
+            if let Some(stream) = served.ask(Who::User).await {
+                break stream;
+            }
+        }
+    })
+    .await;
+    assert!(served.ask(Who::User).await.is_none());
+    assert_eq!(log.says_full(), 2);
 }
 
 /// A listener that keeps no place closes whoever comes once it is full.

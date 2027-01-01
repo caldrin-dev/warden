@@ -611,6 +611,7 @@ impl CatalogConfig {
     ///
     /// [`ConfigError`] naming the first missing or invalid variable.
     pub fn from_env() -> Result<Self, ConfigError> {
+        standalone::refuse_unless_text(|var| std::env::var_os(var))?;
         let lookup = |var: &str| std::env::var(var).ok();
         standalone::refuse_unless_hosted(&lookup)?;
         if wants_local_backend(&lookup)? {
@@ -641,6 +642,7 @@ impl Config {
     ///
     /// [`ConfigError`] naming the first missing or invalid variable.
     pub fn from_env() -> Result<Self, ConfigError> {
+        standalone::refuse_unless_text(|var| std::env::var_os(var))?;
         let mut config = Self::from_lookup(|var| std::env::var(var).ok())?;
         let names = std::env::vars_os().map(|(name, _)| name);
         config.warnings.extend(warnings::unknown_settings(names));

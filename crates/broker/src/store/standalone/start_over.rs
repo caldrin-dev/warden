@@ -10,13 +10,13 @@ use std::fmt;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
-use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
+use sqlx::{Connection as _, PgConnection};
 use warden_broker_proto::Id;
 
 use super::next_run::{self, SaysAll, ways_back};
 use super::prepare::{
-    Look, UNCHANGED, begin, check_others, check_server, connect_as_the_only_run, keep_out, others,
-    rights,
+    Look, UNCHANGED, begin, check_others, check_server, connect_as_the_only_run,
+    connect_as_the_owner, keep_out, others, rights,
 };
 use super::{
     AdministratorChanged, Found, RoleName, check_same_administrator, found,
@@ -26,7 +26,7 @@ use crate::audit::{Appended, AuditError, AuditEvent, StartedOver, check_log, mov
 use crate::requests::{Clock, SystemClock, lock_writes};
 use crate::standalone::administrator::{Administrator, Operation, Word};
 use crate::store::migrations::{CATALOG, MIGRATIONS, STATE_VERSION, make_state, use_schema};
-use crate::store::{Deployment, claim_stopped, connection_options, open_existing};
+use crate::store::{Deployment, claim_stopped, open_existing};
 
 /// What a deployment holds that starting over forgets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,8 +63,9 @@ impl fmt::Display for Forgotten {
 /// do that. Changes nothing, and may run beside the service.
 ///
 /// # Errors
-/// This is not run by the owner of the database, the database is not one of this mode and version,
-/// another role owns something of warden's there, or it cannot be read.
+/// Somebody else can have made the database's socket, this is not run by the owner of the
+/// database, the database is not one of this mode and version, another role owns something of
+/// warden's there, or it cannot be read.
 pub async fn what_is_forgotten() -> Result<(Deployment, Forgotten, Administrator)> {
     read_what_is_forgotten()
         .await
@@ -73,7 +74,7 @@ pub async fn what_is_forgotten() -> Result<(Deployment, Forgotten, Administrator
 
 /// The administrator is the last that it reads, so an error comes before that.
 async fn read_what_is_forgotten() -> Result<(Deployment, Forgotten, Administrator)> {
-    let mut conn = connection_options().await?.connect().await?;
+    let mut conn = connect_as_the_owner().await?;
     let mut tx = begin(&mut conn).await?;
     check_server(&mut tx).await?;
     others::check_warden_is_the_owners(&mut tx).await?;
@@ -91,12 +92,13 @@ async fn read_what_is_forgotten() -> Result<(Deployment, Forgotten, Administrato
 /// held.
 ///
 /// # Errors
-/// Nothing was changed: another deployment is in use, `word` does not allow it, the service or
-/// another role uses the database, another role left code there or can add any, `role` could
-/// change the audit log or the stored administrator, or the log does not verify. Or, where the error says so, nothing was
-/// deleted, but `role` has no right left and may not connect until this or `prepare-database`
-/// succeeds. The error proposes neither where the stored administrator changed meanwhile. Or the
-/// last commit was not confirmed, and the error says that it is not known what became of it.
+/// Nothing was changed: somebody else can have made the database's socket, another deployment is
+/// in use, `word` does not allow it, the service or another role uses the database, another role
+/// left code there or can add any, `role` could change the audit log or the stored administrator,
+/// or the log does not verify. Or, where the error says so, nothing was deleted, but `role` has no
+/// right left and may not connect until this or `prepare-database` succeeds. The error
+/// proposes neither where the stored administrator changed meanwhile. Or the last commit was not
+/// confirmed, and the error says that it is not known what became of it.
 pub async fn start_over(
     confirmed: &Id,
     role: &RoleName,

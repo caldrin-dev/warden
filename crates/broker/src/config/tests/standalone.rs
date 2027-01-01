@@ -1,9 +1,11 @@
 //! Tests of `WARDEN_MODE`, and of the settings of each mode.
 
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt as _;
 use std::path::Path;
 
 use super::{SECRET, lookup};
-use crate::config::standalone::mode_if;
+use crate::config::standalone::{mode_if, refuse_unless_text};
 use crate::config::warnings::{server_settings, unknown_settings};
 use crate::config::{Config, ConfigError, Mode, Standalone};
 use crate::standalone::NotOffered;
@@ -153,6 +155,23 @@ fn standalone_settings_without_the_mode_are_refused() {
         assert_eq!(invalid(standalone(&[("WARDEN_MODE", bad)])), "WARDEN_MODE");
     }
     assert!(hosted(&[("WARDEN_MODE", " ")]).is_ok());
+}
+
+#[test]
+fn a_setting_of_the_mode_that_is_not_text_is_refused() {
+    let only = |name: &'static str, value: &'static [u8]| {
+        refuse_unless_text(move |var| (var == name).then(|| OsString::from_vec(value.to_vec())))
+    };
+    for name in [
+        "WARDEN_MODE",
+        "WARDEN_CONTROL_SOCKET",
+        "WARDEN_DATABASE_UID",
+    ] {
+        assert_eq!(invalid(only(name, b"/run/\xff")), name);
+        assert_eq!(only(name, "/run/é".as_bytes()), Ok(()), "{name}");
+    }
+    // How any other setting is read does not change.
+    assert_eq!(only("WARDEN_PUBLIC_URL", b"\xff"), Ok(()));
 }
 
 #[test]

@@ -136,7 +136,8 @@ pub async fn serve<L: Accept>(
     let (stop, stopping) = watch::channel(false);
     let mut connections = JoinSet::new();
     // Whether the cap has been logged as reached since the last connection
-    // accepted below it: once per episode, not once per connection.
+    // accepted below it: once per episode, not once per connection. One in a
+    // reserved place is not below it.
     let mut saturated = false;
     let mut shutdown = std::pin::pin!(shutdown);
     loop {
@@ -150,14 +151,14 @@ pub async fn serve<L: Accept>(
                         continue;
                     }
                 };
-                let common = Arc::clone(&slots).try_acquire_owned();
-                let taken = common.or_else(|full| {
-                    if L::is_reserved(&peer) {
-                        Arc::clone(&reserved).try_acquire_owned()
-                    } else {
-                        Err(full)
+                let taken = match Arc::clone(&slots).try_acquire_owned() {
+                    Ok(slot) => {
+                        saturated = false;
+                        Ok(slot)
                     }
-                });
+                    Err(_) if L::is_reserved(&peer) => Arc::clone(&reserved).try_acquire_owned(),
+                    Err(full) => Err(full),
+                };
                 let Ok(slot) = taken else {
                     if !saturated {
                         tracing::warn!(
@@ -170,7 +171,6 @@ pub async fn serve<L: Accept>(
                     drop(stream);
                     continue;
                 };
-                saturated = false;
                 let connection=Connection { _slot: Arc::new(slot), stopping: stopping.clone() };
                 let known = axum::Extension(peer).layer(router.clone());
                 let service = TowerToHyperService::new(axum::Extension(connection).layer(known));

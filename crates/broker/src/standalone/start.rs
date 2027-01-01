@@ -113,8 +113,10 @@ async fn check_database(uid: u32) -> Result<(), Kept> {
         Ok(Err(refusal)) => {
             return Err(Kept {
                 by: match refusal {
-                    Refusal::Rule(_) => Reason::DatabaseRefused,
-                    Refusal::Missing | Refusal::Io(_) => Reason::DatabaseUnreachable,
+                    // It may come with the database.
+                    Refusal::Missing => Reason::DatabaseUnreachable,
+                    // One that cannot be looked at is not known to be safe.
+                    Refusal::Rule(_) | Refusal::Io(_) => Reason::DatabaseRefused,
                 },
                 why: format!("the directory of the database's socket: {refusal}"),
             });

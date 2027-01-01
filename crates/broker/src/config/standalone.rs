@@ -1,9 +1,10 @@
 //! `WARDEN_MODE`, and the settings of the standalone mode. They are a type of their own: no
 //! code of the hosted service can run with them.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::warnings::{server_settings, unknown_settings};
+use super::warnings::{STANDALONE_SETTINGS, server_settings, unknown_settings};
 use super::{ConfigError, SettingWarning, local_path};
 use crate::standalone::{NotOffered, check_offered, socket};
 
@@ -59,6 +60,22 @@ fn set(lookup: &impl Fn(&str) -> Option<String>, var: &str) -> Option<String> {
     lookup(var).filter(|value| !value.trim().is_empty())
 }
 
+/// Refuse a setting of the mode that is not text, before either service reads its settings through
+/// a lookup that only gives text: it would be read as unset, or as another value. `read` gives a
+/// variable as the system has it.
+pub(super) fn refuse_unless_text(
+    read: impl Fn(&str) -> Option<OsString>,
+) -> Result<(), ConfigError> {
+    let is_text = |var: &str| read(var).is_none_or(|value| value.to_str().is_some());
+    match STANDALONE_SETTINGS.into_iter().find(|var| !is_text(var)) {
+        Some(var) => Err(ConfigError::Invalid {
+            var,
+            reason: "is not valid UTF-8",
+        }),
+        None => Ok(()),
+    }
+}
+
 /// The first step of everything that reads the settings of the hosted service. A setting of the
 /// standalone mode without the mode is refused: someone believes that the mode is on.
 pub(super) fn refuse_unless_hosted(
@@ -100,6 +117,7 @@ impl Standalone {
     /// # Errors
     /// [`ConfigError`] naming the first missing or invalid variable.
     pub fn from_env() -> Result<Self, ConfigError> {
+        refuse_unless_text(|var| std::env::var_os(var))?;
         let mut settings = Self::from_lookup(super::from_environment)?;
         let names = std::env::vars_os().map(|(name, _)| name);
         settings.warnings = unknown_settings(names);
