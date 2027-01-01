@@ -46,7 +46,7 @@ For this plan:
 - Run one test with `bash scripts/postgres-test.sh cargo nextest run -p warden-broker --all-features --locked -E 'test(<name>)'`. Run `scripts/gate.sh` once before each push.
 - A test block whose body is comments lists the assertions that the test must make. Write each as code before implementing.
 - Commit with `git commit -s` under the configured identity, signed.
-- Since Task 6: before a command connects to the database of this mode, it checks the directory of the database's socket with `store::standalone::directory::check`. The commands of Tasks 2 to 5 do it through `connect_as_the_owner` (`store/standalone/prepare.rs`), and the service does it before each look.
+- Since Task 6: before a command connects to the database of this mode, it checks the directory of the database's socket with `store::standalone::directory::check`. The commands of Tasks 2 to 5 do it through `connect_as_the_owner` (`store/standalone/prepare.rs`), and the service does it at the start of each try, in `check_database` (`standalone/start.rs`), before its first look. The later looks and connections of that try do not repeat it.
 
 ## Review Focus
 
@@ -956,6 +956,8 @@ It costs one connection and one query of the catalogs at each start, and no wait
 
 **The new setting.** `WARDEN_STATE_DIR` joins `STANDALONE_SETTINGS` in `config/warnings.rs` (an array of 4 then, through which `refuse_unless_text` covers it) and the list in `refuse_unless_hosted` (`config/standalone.rs`). It is also new in the base environment of `standalone()` in `config/tests/standalone.rs`, in the `Standalone { … }` literal of `standalone/start/tests.rs`, in `command()` of `tests/it/standalone/serve.rs`, and in the two tests of `tests/it/standalone/hosted.rs` that go through each name.
 
+**What Task 7 left in the code** (`standalone/start.rs`). `run(settings, lost, stop)` pins `steps`, which holds what `start(database_uid, lost, &state, &audit) -> Option<Held>` gives, where `type Held = (AuditLog, PgPool, BrokerLease)`. Each try is `go_through_steps(database_uid, lost, audit)`: `check_database`, `claim`, then `open_log`, which sends the log on the `audit` channel once it is open, and checks that it verifies and what the role can do. When `open_log` fails, one error arm of `go_through_steps` clears the channel, closes the pool and drops the lease. So log, pool and lease are gone before `start` sees a `Kept`, and `audit_log_takes_entries` is false after every failed try, also after a `database_refused` that came once the log was open. `changed` compares reason and cause, so a `why` must be the same text for as long as its cause is the same.
+
 **Interfaces, produced:**
 
 ```rust
@@ -988,7 +990,9 @@ StartRefused(StartRefused)                     // { reason: String }, a code of 
 FormerSecretsRemoving(FormerSecretsRemoving)   // { deployment: Id }
 ```
 
-`KeysError` separates `Refused(&'static str)` and `Unknown(Id)` from `Database(…)`, `Audit(…)` and `Files(io::Error)`, which can pass: they are `Waiting(DatabaseUnreachable)`, `Waiting(AuditUnreadable)` and `Waiting(StateUnwritable)`. `Files` is any I/O error in the state directory, as on a full disk, but these are `Refused`: a file or directory that must be there and is missing, may not be read, is a link, or has another owner or mode. Its text never has a path or a file's content. `Unknown` names the ID, for the service's log.
+`KeysError` separates `Refused(&'static str)` and `Unknown(Id)` from `Database(…)`, `Audit(…)` and `Files(io::Error)`, which can pass: they are `Waiting(DatabaseUnreachable)`, `Waiting(AuditUnreadable)` and `Waiting(StateUnwritable)`. `Files` is any I/O error in the state directory, as on a full disk, but these are `Refused`: a file or directory that must be there and is missing, may not be read, is a link, or has another owner or mode. Its text never has a path or a file's content. `Unknown` names the ID, for the service's log: the comment on `Kept`, which allows names for one case only, gets this second one. The `why` of `Database`, and of an `Audit` that holds an `AuditError::Database`, goes through `database_error`, as in `open_log`: the `Display` of either names what the server named.
+
+**`Reason`.** Extend `ALL` and the table in the tests of `state.rs`. Also change the sentence of `AuditUnreadable`: `AuditError::NoFsync` is reported under it, and then the log is not what cannot be read. Say "Warden cannot read its audit log, or its database runs with fsync off. The service's log says which. It keeps trying."
 
 Read both files with `files::open_directory` and `open_regular`, and require this user and exactly `0600`. Do not use `ReceiptKey::load`: it follows links and takes `0640`. `ReceiptKey::new` takes the parsed key.
 
@@ -1048,14 +1052,22 @@ For the tests: `StandIn`, `prepared_with_a_helper` and `stored` in `tests/it/sta
 }
 #[tokio::test] async fn lost_keys_leave_a_service_that_says_so() {
     // The real binary: delete the key directory: refused keys_refused, one start_refused, no new
-    // directory. With a refusal of Task 7 that leaves the log open, the entry is there too.
+    // directory. A refusal of Task 7 that comes once the log is open (DELETE granted to the role on
+    // audit_entries) has its entry too. With INSERT on audit_entries taken from the role there can be
+    // none: still refused database_refused.
 }
 #[test] fn debug_shows_no_key() {}
 #[test] fn the_state_directory_is_a_setting_of_the_mode() { /* missing, relative; without the mode: Invalid */ }
 ```
 
 - [ ] **Step 2: Run** `-E 'test(/standalone::keys/)'`. Expected: does not compile.
-- [ ] **Step 3: Implement.** The order in `open`: check the state directory (this user, `0700`, `files::open_directory`), delete `.new-*`, then for each directory of a deployment with `started_over_at` append its entry and delete it, refuse an unknown one, then the spec's table of four cases. The row and its entry are one transaction (`requests::begin`, `append_in`). Write files with `create_new` and mode `0600`, `sync_all` each, sync the directory, `rename`, sync the parent. File work runs in `spawn_blocking`. In `start.rs`, `NotPrepared` is `DatabaseLost` if `has_any`: `found` and `check_database` do not know the state directory today, so `start` passes it down. A `Refused` step appends `start_refused` if the log is open and takes entries. The service keeps `Keys` until it ends.
+- [ ] **Step 3: Implement.** The order in `open`: check the state directory (this user, `0700`, `files::open_directory`), delete `.new-*`, then for each directory of a deployment with `started_over_at` append its entry and delete it, refuse an unknown one, then the spec's table of four cases. The row and its entry are one transaction (`requests::begin`, `append_in`). Write files with `create_new` and mode `0600`, `sync_all` each, sync the directory, `rename`, sync the parent. File work runs in `spawn_blocking`.
+
+In `start.rs`, `start` and `go_through_steps` also take the state directory. `keys::open` comes after `open_log` has succeeded, so after `check_own_way_to_log`, and its error goes through the same error arm as that of `open_log`. `Held` gains `Keys`, which the service keeps until it ends.
+
+`DatabaseNotPrepared` becomes `DatabaseLost` if `has_any`, and what `has_any` itself fails with is mapped as any `KeysError`. Do this once, in `go_through_steps`, on the `Kept` that comes out of `check_database` or `claim`: a database can be found not prepared by either, as `claim` looks again, and `found` and `check_database` keep their signatures.
+
+**`start_refused`** is appended in that error arm, before the channel is cleared, the pool closed and the lease dropped: afterwards there is no log to append to. Append only where `!kept.by.can_pass()` and the log is open (the channel holds it), within `LOOK_TAKES`, and only log a failure to append. A log that is refused (`audit_refused`) and a role without `INSERT` give no entry, just the service's log. Neither does a refusal of `check_database` or of `claim`, which come before the log is open.
 - [ ] **Step 4: Run, then commit** `Make and keep the keys of the standalone service (<bead>)`.
 
 ---
@@ -1116,7 +1128,9 @@ pub async fn status(socket: &Path, json: bool) -> Result<u8>;
 
 Clippy refuses a struct of more than three `bool`s: `Facts` has `#[expect(clippy::struct_excessive_bools, reason = "…")]`, as its fields are the JSON of the status. `look()` does not read `warden_standalone.layout.administrator`, so a database without that column, or with a damaged value, is found `Current`. The start and `status` need not refuse it (only development databases can be so until Task 11); doctor does (Task 10).
 
-The router now gets what the start sequence fills in: the state and the audit log, as since Task 7, and the pool and the receipt key's fingerprint the same way. `setup` in the status is read at each question, within 2 seconds, and is `null` before `running` and when it cannot be read.
+The router now gets what the start sequence fills in: the state, as now, and what is open. Make the `audit` channel of Task 7 one channel that carries the audit log, whether it took entries when last checked, and for `setup` the pool and the receipt key's fingerprint. The error arm of `go_through_steps` clears all of it together, after it has appended `start_refused` (Task 8). `setup` in the status is read at each question, within 2 seconds, and is `null` before `running` and when it cannot be read.
+
+**The status follows the log while the service runs.** As merged, `audit_log_takes_entries` is `refuse_if_broken` of the open log, which only `AuditLog::check` changes, and nothing here calls that again once the service is `running`. So a log that breaks or cannot be written under a running service would still give true, and `standalone status` would exit 0, which the spec rules out. The loop below therefore calls `AuditLog::check_end` (`audit/check.rs`) after each wait, within `LOOK_TAKES`, before `advance`, and publishes the result on the channel: false for an error or a check that did not end in time, true again once it passes. It logs when the result changes. `check_end` looks at the end of the log, not at the whole chain.
 
 **`standalone status` needs only `WARDEN_CONTROL_SOCKET`.** In `main/standalone.rs`, `run` asks for an absolute `PGHOST` before every subcommand: move that into the two commands of the owner. `check_offered` stays for all three. `status` does not read `Standalone`, which demands every setting: it takes the variable and `socket::check_path`. `run` returns `Result<()>` today, and `main.rs` must get the code to exit with. The client reads the JSON of the answer, not the types of `control.rs`, which only serialize.
 
@@ -1134,7 +1148,7 @@ The router now gets what the start sequence fills in: the state and the audit lo
 4. If the position equals the stored mark, return `Ok`.
 5. In `spawn_blocking`: write `mark.new` (`create_new`, `0600`, after removing one that is left), sync it, rename it over `mark` and sync the directory. Any error of this step is `Files`, which can pass, a refused permission included: only step 2 can give `Refused`.
 
-**In `start.rs`** the running service calls `advance` after each wait of the same `Limit` as between tries. `Database`, `Audit` and `Files` are logged when they begin, and tried again. `Restored` and `Refused` end the service: log an error, append `StartRefused` with the code `database_restored` or `keys_refused`, waiting for that at most 1 second and only logging a failure of it, then `run` returns an error at once, without waiting for calls under way, and the process ends with 1. Do not call `lost`, whose line names the lease. The next start reports `refused`. Until this task, `run` fails only where the socket cannot be bound, and the `steps` arm of its `select!` never ends: that arm now gives an error, which `run` returns without the drain.
+**In `start.rs`** the running service calls `advance` after each wait of the same `Limit` as between tries. This loop takes the place of `std::future::pending` in the `steps` block of `run`, where `start` returned something: `Held` gains the `Deployment`, and the loop uses its log, pool and deployment. Keep `steps` pinned outside the `select!`, so that the lease is still dropped after the server. The `start_refused` below is appended with the log of `Held`. `Database`, `Audit` and `Files` are logged when they begin, and tried again. `Restored` and `Refused` end the service: log an error, append `StartRefused` with the code `database_restored` or `keys_refused`, waiting for that at most 1 second and only logging a failure of it, then `run` returns an error at once, without waiting for calls under way, and the process ends with 1. Do not call `lost`, whose line names the lease. The next start reports `refused`. Until this task, `run` fails only where the socket cannot be bound, and the `steps` arm of its `select!` never ends: that arm now gives an error, which `run` returns without the drain.
 
 - [ ] **Step 1: Write the failing tests** of a restored database (in `restore.rs`; a copy is `CREATE DATABASE … TEMPLATE`)
 
@@ -1193,6 +1207,11 @@ The router now gets what the start sequence fills in: the state and the audit lo
     // By SQL: an agent and a grant change their facts. The facts are read again at each question. With
     // a phone's row, Facts::read(…, true) gives in turn secret_store_linked, first_agent and ready.
 }
+#[tokio::test] async fn the_status_follows_a_log_that_breaks_while_running() {
+    // In status.rs, the real binary, running. testkit's break_audit_log (audit_head moves on, which the
+    // mark does not read): wait until the status has audit_log_takes_entries false, the service still
+    // running, and `standalone status` exits 1. repair_audit_log: wait until true, and exit 0.
+}
 #[tokio::test] async fn health_answers_while_setup_cannot() {
     // Another session holds ACCESS EXCLUSIVE on approver_devices: /healthz answers "ok" at once, and the
     // status has setup null.
@@ -1220,7 +1239,7 @@ If this grows past what one review can hold, split it after the tests in `restor
 
 ### Task 10: The other commands, and doctor
 
-**Files:** Create `doctor/standalone.rs`, `tests/it/standalone/{commands,doctor}.rs`. Modify `main.rs` (`deployment()` and its callers, `main/catalog.rs` among them, and `check_is_of_mode`, the match of Task 6), `doctor/{mod,live}.rs`, `standalone/keys.rs`, `standalone/client.rs`, `standalone/socket.rs`, `store/standalone.rs` (`administrator` becomes `pub(crate)`), `store/standalone/prepare.rs` (the two functions below, the text of `check_choice`), `prepare/{others,rights}.rs` (the wording of errors), `store/standalone/next_run.rs`, `server_cli.rs` (`accept_audit` says whether it accepted a log). The dispatch on the mode is in `doctor/live.rs`: `mod.rs` has no room.
+**Files:** Create `doctor/standalone.rs`, `tests/it/standalone/{commands,doctor}.rs`. Modify `main.rs` (`deployment()` and its callers, `main/catalog.rs` among them, and `check_is_of_mode`, the match of Task 6), `doctor/{mod,live}.rs`, `standalone/keys.rs`, `standalone/client.rs`, `standalone/socket.rs`, `store/standalone.rs` (`administrator` becomes `pub(crate)`), `store/standalone/prepare.rs` (the two functions below, the text of `check_choice`), `prepare/{others,rights}.rs` (the wording of errors), `store/standalone/next_run.rs`, `server_cli.rs` (`accept_audit` says whether it accepted a log, and its advice), `audit/error.rs` and `doctor/audit_log.rs` (the advice of `KnownEntryMissing`), `standalone/{start,state}.rs`. The dispatch on the mode is in `doctor/live.rs`: `mod.rs` has no room.
 
 **Interfaces, produced:**
 
@@ -1283,7 +1302,11 @@ It takes no right and changes nothing. An idle session of the service does not s
 
 `audit accept` makes a table of the log, so in the mode it calls this twice: before, where a refusal changes nothing, and after, if a log was accepted. `accept_audit` also succeeds where there is nothing to accept, so it returns which it was. If the second fails, it exits 1 and says that the new log is there, but that the role may be able to change it, and to run `prepare-database`. Where the count is 0, `audit accept` also says that the service's role is kept out, and to run `prepare-database`. Doctor calls it for `audit.access`, next to `audit_table::probe`, which sees no view that leads to the log: an error is a FAIL, the one about the stored administrator too, whose text names `warden_standalone.layout`.
 
-Where `audit accept`, or a refusal of `check_log_is_kept` that it or doctor shows, says to run `prepare-database`, the words come from `next_run.rs` and ask for `--administrator` and the administrator that the owner chose. The binary and doctor cannot reach that module: re-export what they need from `store::standalone`.
+Where `audit accept`, or a refusal of `check_log_is_kept` that it or doctor shows, says to run `prepare-database`, the words come from `next_run.rs` and ask for `--administrator` and the administrator that the owner chose. Neither `of_service` nor `of_faults` will do: both end with "before you start warden again", which is not what follows doctor or `audit accept`. Give these their own words there. The module is `pub(crate)`, so doctor reaches it and the binary does not: re-export what the binary needs from `store::standalone`.
+
+**The way out of a cut log.** The text of `AuditError::KnownEntryMissing` (`audit/error.rs`) says to import the log with `warden-server audit import`, which this mode refuses, or else to run `warden-server audit accept`, which finds this database only with `WARDEN_MODE=standalone`. `accept_audit` (`server_cli.rs`) names `audit import` too, in words of its own. In the mode, nothing that is shown names `audit import`, and `audit accept` is named with the mode: the log of the service (`open_log`, which gets the text as the string inside `AuditError::Refused`, not as the variant), doctor's `audit.log` (`audit_log::probe` gives that string too), `audit verify`, `audit export` and `audit accept`. The hosted texts stay as they are, byte for byte.
+
+**The lease's sentence.** `audit accept` holds the lock of the service's place while it runs, so the service then reports `another_service`. Change that sentence to be true of it: "Another warden service, or a command, uses the database. This one starts by itself once that has ended."
 
 `administrator` reads with `store::standalone::administrator(conn)`, only after `look_for_a_command` succeeded, which has run `others::check_warden_is_the_owners` where the owner asks. The value's `Display` is the stored text. Its errors (no column: "an earlier build …"; damaged: "does not say who its administrator is …") are a FAIL under `administrator`.
 
@@ -1291,7 +1314,7 @@ The text of `check_choice` names `warden-server audit export` without the mode, 
 
 Doctor finds the deployment with `look_for_a_command` too, before its database checks, and reports a refusal as a FAIL under `database`. It then opens no pool, and `audit.log`, `audit.access`, `audit.size`, `administrator`, `standalone.keys` and the `setup.*` checks are COULD NOT CHECK. It is also a FAIL under `database`, naming `prepare-database`, where the service's role is kept out: as that role, where the connection is refused for lack of `CONNECT`, and as the owner, where `check_log_is_kept` gives 0.
 
-The errors of `check_rights_to_add`, `check_code` and both of `check_what_is_kept` must be true of these commands too: word them so ("as this command grants rights" is not).
+The errors of `check_rights_to_add` and `check_code` must be true of these commands and of doctor too: read them for that, and reword what is not. Both errors of `check_what_is_kept` were reworded in Task 7 and are true of them.
 
 Refused in the mode: the list of the spec's section "Commands in this mode", `launcher from-delegate` and `healthcheck` included. The match over `Command` that decides it has no `_` arm, down to the subcommands, so a new command must choose. In the mode, `audit accept` ends by saying to start the service before accepting again: the mark does not pass two in a row.
 
@@ -1338,7 +1361,9 @@ Doctor's checks, by name: `config`, `settings`, `standalone.state_dir`, `standal
     // is exit 1, names the view, and `snapshot` is the same. Drop it. A role that cannot log in, with DELETE on
     // audit_entries: with the service's role a member of it WITH INHERIT FALSE, SET TRUE, and again only WITH
     // ADMIN OPTION (INHERIT FALSE, SET FALSE), audit accept is exit 1, names both roles, and the log is the
-    // same. The same with the service's role a member of the owner. With it a member of pg_write_server_files,
+    // same. A log with its last entry removed: what audit verify, audit accept, doctor and the service's log
+    // say names no `audit import`, and names `audit accept` with WARDEN_MODE=standalone. The same with the
+    // service's role a member of the owner. With it a member of pg_write_server_files,
     // and again of pg_execute_server_program: exit 1, and the log is the same. Drop the memberships.
     // ALTER DEFAULT PRIVILEGES IN SCHEMA <state> GRANT DELETE ON TABLES TO the role, which the kept table
     // gets: exit 1, says that the new log is there and names audit_entries_archive_<n> and prepare-database. prepare(): UpToDate, and
@@ -1350,8 +1375,9 @@ Doctor's checks, by name: `config`, `settings`, `standalone.state_dir`, `standal
 }
 #[tokio::test] async fn doctor_reports_a_new_warden_without_a_failure() {
     // In doctor/standalone.rs, as `report_for` is private: PostgreSQL and warden run as one user in the
-    // tests, which the real binary rightly fails. A database as in the test of start.rs in Task 7, and
-    // the service by start::run until its status says running. report_for with another user's number as
+    // tests, which the real binary rightly fails. A database as `prepared()` of standalone/start/tests.rs
+    // makes one (private to that module: move it where both reach it), SETTLE_MS lowered, and the service
+    // by start::run(settings, lost, stop) until its status says running. report_for with another user's number as
     // `runner`: exit_code(false) is 0, exit_code(true) is 7. The four setup checks are COULD NOT CHECK,
     // each with what to do. Prepared with root: `administrator` names sudo.
     // With the test's own number: `database.directory` is the one FAIL.
@@ -1377,7 +1403,7 @@ Doctor's checks, by name: `config`, `settings`, `standalone.state_dir`, `standal
 
 **Files:** Create `docs/standalone.md`, `tests/it/standalone/walk.rs`. Modify `standalone.rs` (delete `check_offered`, `offered` and `NotOffered`, and their calls and test), `config.rs` (`ConfigError::NotOffered` and its import), `config/standalone.rs` (`mode_if` becomes part of `mode`), `config/tests/standalone.rs` (delete `a_release_refuses_to_be_asked_for_the_mode`), `main/standalone.rs` (the call of `check_offered`), `main.rs` (unhide the subcommand), `config/warnings.rs` (`pub fn is_setting(name: &str) -> bool`, for the test below, which `unknown_settings` uses too), `docs/{configuration,postgres,deployment,interfaces,threat-model,assurance-case,security-assessment}.md`, `README.md`, `CHANGELOG.md`.
 
-The guide, for a person on Linux: what the mode is and is not yet (no phone can be linked, and nothing listens for agents), a host dedicated to warden and why `--administrator root` is acceptable only there, the two users and the control group, the three directories with their modes and owners, PostgreSQL with peer authentication and `pg_ident.conf`, `prepare-database` (the first run needs `--administrator root`; later runs may omit it, and after a failed run pass it; `start-over` then takes no word; what `root` gives up; a database that an earlier build made must be made again), a systemd unit with the settings, `standalone status`, doctor, that `WARDEN_DATABASE_UID` is never a person's account, an update with the dump before it and **the spec's rule for restoring it**, that an update and a start-over keep the service's role out, refuse after 10 seconds while another role has a session, and after a failure leave the role out until a rerun or `prepare-database` succeeds, that the commands of the database's owner refuse a superuser, and that `agent revoke` can be run as the service's role when they refuse, starting over, that it also drops whatever of the owner's in other schemas depends on the old tables or the catalog, such as a view or a materialized view with its data (a view over the audit log alone stays), a lost database, a database that was restored and what warden does not detect, backups (the state directory first, then the database). Then "The control channel": the JSON of each answer, the error form, the limits, that `/healthz` does not mean ready, and that a reader ignores unknown fields. Examples use generic names and `/var/lib/warden`, `/run/warden`.
+The guide, for a person on Linux: what the mode is and is not yet (no phone can be linked, and nothing listens for agents), a host dedicated to warden and why `--administrator root` is acceptable only there, the two users and the control group, the three directories with their modes and owners, PostgreSQL with peer authentication and `pg_ident.conf`, `prepare-database` (the first run needs `--administrator root`; later runs may omit it, and after a failed run pass it; `start-over` then takes no word; what `root` gives up; a database that an earlier build made must be made again), a systemd unit with the settings, `standalone status`, doctor, that `WARDEN_DATABASE_UID` is never a person's account, an update with the dump before it and **the spec's rule for restoring it**, that an update and a start-over keep the service's role out, refuse after 10 seconds while another role has a session, and after a failure leave the role out until a rerun or `prepare-database` succeeds, that the commands of the database's owner refuse a superuser, and that `agent revoke` can be run as the service's role when they refuse, starting over, that it also drops whatever of the owner's in other schemas depends on the old tables or the catalog, such as a view or a materialized view with its data (a view over the audit log alone stays), a lost database, a database that was restored and what warden does not detect, backups (the state directory first, then the database). It also says this of the service's start. `PGHOST` names one socket directory, and `PGHOSTADDR` and `PGSERVICE` must not be set, not even blank. While a long audit log is verified, the status still says `database_unreachable`, or the reason of the try before. A database that stops answering during the start can end the process with 1, so the systemd unit restarts it (`Restart=on-failure`). A service's role that may not read the audit log shows as `audit_unreadable`, waiting: run `prepare-database`, and the service starts by itself. `audit_unreadable` is also what a database with `fsync` off gives. Then "The control channel": the JSON of each answer, the error form, the limits, that `/healthz` does not mean ready, and that a reader ignores unknown fields. Examples use generic names and `/var/lib/warden`, `/run/warden`.
 
 The guide, and its notes for an installer, also say this. The control directory holds `control.sock.lock` besides the socket: never `chmod -R` that directory, as any bit for group or others on the lock file stops the start, give the lock file to the new user after a change of the service's user, and do not delete it while the service runs. After a directory of the database's socket was refused, correct it and restart the service: `database_refused` is not tried again, and that includes an error that would have passed, as one at boot. `prepare-database` runs as the system user that owns the socket directory, which nobody else may write to. Look in the walk of Step 3 at what the distribution makes: a review recalled Debian's `/var/run/postgresql` as group-writable (mode 2775), which is not checked and would be refused. If it is so, the guide says which directory to use instead.
 
