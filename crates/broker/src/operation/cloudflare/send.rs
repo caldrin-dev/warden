@@ -320,7 +320,7 @@ async fn dispatch(
             .path()
             .starts_with("/r2-s3/")
             .then_some(request.method.as_str()),
-        state.config.proxy.max_response_bytes,
+        state.limits.proxy.max_response_bytes,
         &child.value,
         &target.issuer,
     )

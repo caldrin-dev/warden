@@ -14,7 +14,7 @@ use warden_broker::policy::{
     SecretBackend, SecretValue, SshTarget,
 };
 use warden_broker_proto::release::RepoName;
-use warden_broker_proto::{SecretName, TargetName};
+use warden_broker_proto::{AgentName, SecretName, TargetName};
 use zeroize::Zeroizing;
 
 /// Stands in for Tailscale Serve: a request addressed to one of the demo's own
@@ -48,6 +48,11 @@ impl IdentitySource for LoopbackOwner {
             .iter()
             .any(|known| known == host)
             .then(|| self.owner.clone())
+    }
+
+    /// No Tailscale is in front of the demo, so no request comes from a device.
+    fn device(&self, _: &HeaderMap) -> Option<AgentName> {
+        None
     }
 }
 

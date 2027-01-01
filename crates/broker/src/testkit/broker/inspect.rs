@@ -4,7 +4,7 @@ use serde_json::Value;
 use warden_broker_proto::{AgentName, Id, TargetName, UnixUser};
 
 use super::TestBroker;
-use crate::AppState;
+use crate::approval::ApprovalState;
 use crate::load::ApiLoad;
 use crate::proxy::CallInfo;
 use crate::requests::{Clock, RelayGrantRecord};
@@ -19,7 +19,7 @@ pub struct LiveHold {
 impl TestBroker {
     /// Shared state of the broker.
     #[must_use]
-    pub const fn state(&self) -> &AppState {
+    pub const fn state(&self) -> &ApprovalState {
         &self.state
     }
 

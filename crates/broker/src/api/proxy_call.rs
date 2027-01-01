@@ -287,7 +287,7 @@ async fn call(
     record: &mut CallRecord,
 ) -> Result<ProxyResponse, Failure> {
     let (policy, transport, prepared) = prepare_call(state, agent, grant_id, grant, req).await?;
-    let limits = state.config.proxy;
+    let limits = state.limits.proxy;
     send_call(
         state,
         agent,
@@ -411,7 +411,7 @@ async fn prepare_call(
         .check_methods(grant_id, grant, &policy)
         .await?;
     let policy = policy.narrowed(&scope);
-    let limits = state.config.proxy;
+    let limits = state.limits.proxy;
     let mut prepared = proxy::check(&policy, req, limits.max_request_bytes)
         .map_err(|refusal| Failure::Client(StatusCode::BAD_REQUEST, refusal.to_string()))?;
     if matches!(transport, ApiTransport::NomadHealth(_)) && invalid_get() {
@@ -546,7 +546,7 @@ async fn call_ended(
     grant_id: &Id,
     slot: &CallSlot,
 ) -> CallEnd {
-    let checked = proxy::until_grant_ends(state.config.proxy.grant_checks, || async {
+    let checked = proxy::until_grant_ends(state.limits.proxy.grant_checks, || async {
         match grant_end(state, agent, grant_id).await {
             Ok(None) => GrantState::Usable,
             Ok(Some(end)) => GrantState::Ended(end),

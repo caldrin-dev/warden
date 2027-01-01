@@ -44,7 +44,7 @@ pub(crate) async fn management_login(
         "jti":guard.digest()
     });
     let request =
-        login_request(&target.0, &claims, state.config.proxy.timeout).map_err(|_| None)?;
+        login_request(&target.0, &claims, state.limits.proxy.timeout).map_err(|_| None)?;
     let response = request.send().await.map_err(|_| None)?;
     let status = response.status().as_u16();
     if status != 200 {
@@ -111,7 +111,7 @@ pub(super) async fn exchange(
         "iat":now,"exp":now.saturating_add(60).min(i.expires),"jti":grant.entry.fingerprint,
         "session":i.session,"generation":i.generation,"repository":i.repository,
         "project":i.project,"rights":rights});
-    let request = login_request(target, &claims, grant.state.config.proxy.timeout)?;
+    let request = login_request(target, &claims, grant.state.limits.proxy.timeout)?;
     grant.before_send().await?;
     receive(request, grant.state, rights).await
 }
