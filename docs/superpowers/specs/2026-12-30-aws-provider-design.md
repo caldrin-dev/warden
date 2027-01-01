@@ -398,13 +398,15 @@ The broker names the call from four things:
 
 `Provider` gains `Aws { account, role, region }`, and a permission names the service
 and the operation. A rule matches the target, the region, the service and the
-operation, and says that it covers any resource the role can reach.
+operation, what limits the credential and the kinds of warning that the call had when
+the rule was saved, and says that it covers any resource the role can reach.
 
 **The catalog** is one generated file in `crates/proto/src/aws/`, as Cloudflare's
 `routes.tsv` is: for each service its prefix, signing name, protocols, the host that is
 signed for `us-east-1`, whether it is global and whether it takes a bearer token, and
 for each operation its wire name or method and template, its actions and their
-properties, and whether its answer has anything that botocore marks as sensitive.
+properties, whether its answer has anything that botocore marks as sensitive, and
+whether botocore says that it needs no signature.
 `scripts/` gains the generator, which reads a botocore release and a dated copy of the
 Service Reference, both named by version and SHA-256 in the script. A test
 fails when the file is not what the generator writes from the pinned inputs. It covers
@@ -466,12 +468,14 @@ For each approved call, inside the supervised dispatch that the other providers 
 
 The page names the account, the role, the region, the service and the operation, lists
 the actions that the credential allows, and shows the request's fields, as for
-Cloudflare. The warning comes from the Service Reference's properties, from what
+Cloudflare. A global service has every region: the one that its calls are signed for
+limits nothing. The warning comes from the Service Reference's properties, from what
 botocore's models mark as sensitive, and from one curated list, in this order:
 
 | Group | From | Warning |
 |---|---|---|
-| Sent with the whole role | the three kinds above | Red, the strongest: AWS limits this call only by the role |
+| Taken without a signature | `authtype: none` or `smithy.api#noAuth` in botocore's model, such as `sts:AssumeRoleWithWebIdentity` and most of what an app calls in `cognito-idp` | Red, the strongest, in place of the next one and of the list of allowed actions: neither the role nor warden limits it |
+| Sent with the whole role | the three kinds above | Red: AWS limits this call only by the role |
 | Permissions and credentials | `IsPermissionManagement`, `iam:PassRole`, every operation of `iam`, `sts`, `sso`, `organizations` that writes, and curated: grants of access that AWS marks only as writes, such as `eks:AssociateAccessPolicy` | Red: it can create access that lives outside warden |
 | Returns a secret | AWS's own models first: any field of the answer that they mark as sensitive. Then curated: reading a secret or parameter, decrypting, creating a key pair or access key, registry and repository tokens, `sts:AssumeRole*` | Red: the session receives it |
 | Runs code | curated: `ssm:SendCommand`, Lambda code and invocation, starting instances or tasks, CodeBuild | Red: it can run anything the target machine or function may do |

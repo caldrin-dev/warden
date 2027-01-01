@@ -162,6 +162,12 @@ without asking the owner, whatever their query values, headers and body. Each is
 request of its own that is sent once, [within five minutes](#how-long-a-call-lives) and before the
 rule ends, and Access and History say which rule approved it.
 
+If two calls are waiting when you save a rule on one, the other still needs its own
+decision. Choose **Approve once** or **Deny** for that call. Warden shows where to
+find the saved rule instead of offering to save a duplicate. You can also manage
+paused and expired rules under **Access**. A rule marked **Needs review** can
+still be reviewed and replaced from a matching request.
+
 An agent can also [ask for such a rule before it makes a call](agent-usage.md#calls-of-warden-launch-ahead).
 The page then says what the rule allows, as the review of a rule does, and offers **Approve**, for the
 time that you set, and **Always approve…**, with an end date or none. There is no **Approve once**: no
@@ -199,6 +205,10 @@ the owner.
   method and path only. Examples are an encoded or empty path part, a wildcard namespace for one
   job and a body that names another object than the path. The page warns in red that the call
   is unknown to warden.
+- **A call to AWS** is matched by the account, the role, the region, the service and the operation, and by what limits
+  its credential: the exact list of allowed actions, or the reason that it has the whole role. It is also matched by
+  the kinds of warning that it had when you saved the rule. [What you are told of
+  a call](aws.md#what-you-are-told-of-a-call) has the rest. `warden launch` cannot call AWS yet.
 - **When the target's address, credentials or TLS settings, or the launcher policy, change,** the
   rule stops and shows **Needs review**, and the call asks the owner. It then counts as a request.
 - **These calls do not count against the agent's [request

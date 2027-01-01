@@ -54,6 +54,7 @@ pub mod server_cli;
 pub mod shutdown;
 pub mod signed;
 pub mod ssh_ca;
+pub mod standalone;
 pub mod store;
 pub mod tailscale;
 #[cfg(any(test, feature = "testkit"))]

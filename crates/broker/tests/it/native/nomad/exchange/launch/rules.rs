@@ -523,6 +523,9 @@ async fn an_ended_rule_approves_nothing() {
     assert_eq!(end, TEST_START + 120);
     f.broker.clock.advance(120);
     assert_eq!(asked(&f, "create", &body).await, "pending");
+    let token = CapturingNotifier::token(&f.broker.capture.next().await);
+    let page = f.broker.get(&format!("/approve/{token}")).await.body;
+    assert!(page.contains("id=\"no-rule\""), "{page}");
 }
 
 /// A call that a rule approved lives and ends like one that the owner approved, but the owner

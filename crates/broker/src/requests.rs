@@ -142,7 +142,7 @@ pub use self::github_scope::{GithubPending, ReplacedGrant, Resolution, ScopedRep
 pub use self::github_token::{ActiveGithubToken, GithubLookup, MINTS_PER_HOUR};
 pub(crate) use self::limits::Place;
 use self::limits::Refusals;
-pub use self::limits::{LimitRefusal, RequestLimits};
+pub use self::limits::{LimitRefusal, RequestLimits, RequestOverrides};
 pub use self::link_hash::LinkHash;
 pub use self::link_hosts::LinkHosts;
 pub(crate) use self::linked_rule::LinkedRule;
@@ -383,7 +383,7 @@ pub struct Requests {
     /// Who waits on which request.
     listening: listening::Listening,
     /// How many requests each agent may make.
-    limits: RequestLimits,
+    limits: RequestOverrides,
     /// What has been recorded and told about refusals under `limits`.
     refusals: Arc<Refusals>,
     /// The places that calls of trusted apps hold until they are stored.
@@ -492,7 +492,7 @@ impl Requests {
 
     /// Build the service. Approval links are `<public_url>/approve/<token>`.
     /// Relay targets can be requested only when `relay` (where agents reach
-    /// the relay) is given. Agents are held to the default [`RequestLimits`];
+    /// the relay) is given. Agents are held to the current database limits;
     /// see [`Requests::with_limits`]. Proxied calls are held to the default
     /// [`ProxyLimits`]; see [`Requests::with_call_limits`].
     #[must_use]
@@ -561,7 +561,7 @@ impl Requests {
             file_pass: Arc::default(),
             pending_secs: DEFAULT_PENDING_SECS,
             listening: listening::Listening::default(),
-            limits: RequestLimits::default(),
+            limits: RequestOverrides::default(),
             refusals: Arc::default(),
             call_places: Arc::default(),
             call_refusals: call_limits::refusals(&throttles),

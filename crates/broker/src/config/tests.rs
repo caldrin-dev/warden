@@ -11,7 +11,7 @@ use super::sources::MAX_SECRET_FILE_BYTES;
 use super::warnings::unknown_settings;
 use super::{BackendSettings, Config, ConfigError, ConnectSettings, SettingWarning, UrlTransport};
 use crate::notify::ChannelSettings;
-use crate::requests::{LinkHosts, RequestLimits};
+use crate::requests::{LinkHosts, RequestOverrides};
 
 mod receipt_key;
 
@@ -39,7 +39,7 @@ fn lookup(extra: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
     move |var| vars.iter().find(|(k, _)| k == var).map(|(_, v)| v.clone())
 }
 
-fn request_limits(extra: &[(&str, &str)]) -> Result<RequestLimits, ConfigError> {
+fn request_limits(extra: &[(&str, &str)]) -> Result<RequestOverrides, ConfigError> {
     let mut vars = vec![("WARDEN_OP_CONNECT_TOKEN", SECRET)];
     vars.extend_from_slice(extra);
     Config::from_lookup(lookup(&vars)).map(|config| config.requests)
@@ -198,7 +198,7 @@ fn request_pending_secs_have_a_default_and_a_range() {
 
 #[test]
 fn request_limits_default_and_can_be_set() {
-    assert_eq!(request_limits(&[]).unwrap(), RequestLimits::default());
+    assert_eq!(request_limits(&[]).unwrap(), RequestOverrides::default());
     assert_eq!(
         request_limits(&[
             ("WARDEN_REQUEST_MAX_PENDING_PER_AGENT", "2"),
@@ -206,10 +206,10 @@ fn request_limits_default_and_can_be_set() {
             ("WARDEN_REQUEST_LIMIT_WINDOW_SECS", "60"),
         ])
         .unwrap(),
-        RequestLimits {
-            max_pending: 2,
-            max_new: 2,
-            window_secs: 60,
+        RequestOverrides {
+            max_pending: Some(2),
+            max_new: Some(2),
+            window_secs: Some(60),
         }
     );
 }

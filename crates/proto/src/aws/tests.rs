@@ -127,6 +127,19 @@ fn an_operation_with_something_sensitive_in_its_answer_says_so() {
 }
 
 #[test]
+fn an_operation_that_needs_no_signature_says_so() {
+    for (prefix, name, is_unsigned) in [
+        ("sts", "AssumeRoleWithWebIdentity", true),
+        ("cognito-idp", "SignUp", true),
+        ("portal.sso", "GetRoleCredentials", true),
+        ("sts", "AssumeRole", false),
+        ("cognito-idp", "AdminCreateUser", false),
+    ] {
+        assert_eq!(only(prefix, name).unsigned, is_unsigned, "{prefix}:{name}");
+    }
+}
+
+#[test]
 fn dynamodb_has_its_target_prefix() {
     let dynamodb = service("dynamodb").unwrap();
     assert_eq!(dynamodb.protocols, [Protocol::Json]);
@@ -263,7 +276,9 @@ fn a_file_as_the_generator_writes_it_parses() {
         "\tGet\t-\tx:Get\tX_1\n\tGet\t-\tx:List\tX_2\n",
         "\tGet\tGET /x\tx:Get\t-\tform\n",
         "\tGet\tGET /x\tx:Get\t-\tform sensitive\n",
+        "\tGet\tGET /x\tx:Get\t-\tform sensitive unsigned\n",
         "\tGet\t-\tx:Get\t-\tsensitive\n",
+        "\tGet\t-\tx:Get\t-\tunsigned\n",
         "\tGet\t-\tx:Get\tX_1\tsensitive\n\tGet\t-\tx:List\tX_2\n",
     ] {
         assert_eq!(read(good), Some(1), "{good:?}");
@@ -283,6 +298,10 @@ fn a_line_that_does_not_parse_leaves_no_catalog() {
         "\tGet\tGET /x\tx:Get\t-\tsensitive form\n",
         "\tGet\tGET /x\tx:Get\t-\tsensitive sensitive\n",
         "\tGet\tGET /x\tx:Get\t-\tsensitive \n",
+        "\tGet\tGET /x\tx:Get\t-\tunsigned sensitive\n",
+        "\tGet\tGET /x\tx:Get\t-\tunsigned unsigned\n",
+        "\tGet\tGET /x\tx:Get\t-\tUnsigned\n",
+        "\tGet\tGET /x\tx:Get\tunsigned\n",
         "\tGet\tGET /x\tx:Get\t-\tsecret\n",
         "\tGet\tGET /x\tx:Get\t-\t-\n",
         "\tGet\tGET /x\tx:Get\t-\t\n",

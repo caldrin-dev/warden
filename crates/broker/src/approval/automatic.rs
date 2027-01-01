@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::release::{ReleaseCount, RepoName};
@@ -23,7 +23,8 @@ use crate::AppState;
 use crate::api::launch::AppCall;
 use crate::launcher::words::{LEFT_SINCE, RULE_SAVED, SAVED_TOO};
 use crate::requests::automatic::{
-    Eligibility, REVIEWED_RULE_CHANGED, ReachKind, Rule, RuleInput, RuleList, RulePlan,
+    Eligibility, REVIEWED_RULE_CHANGED, RULE_ALREADY_EXISTS, ReachKind, Rule, RuleInput, RuleList,
+    RulePlan, SAVED_OPERATION,
 };
 use crate::requests::{
     AuditOutcome, Destination, Extent, LinkHash, PendingView, RequestError, is_unusable, sha256_hex,
@@ -267,19 +268,11 @@ pub(super) async fn for_request(
         Err(e @ RequestError::NotFound) => return no_page(&state, &token, e).await,
         Err(e) => return request_error(&e),
     };
-    match state.requests.rule_eligibility(&view).await {
-        Ok(Eligibility::NotShown) => {
-            let page = pages::call_rule::not_possible(&token);
-            return (StatusCode::BAD_REQUEST, page).into_response();
-        }
-        Ok(
-            Eligibility::Offered
-            | Eligibility::Partial
-            | Eligibility::NoPasskey
-            | Eligibility::PasskeyOnly
-            | Eligibility::SavesItsRule,
-        ) => {}
-        Err(e) => return request_error(&e),
+    // A hidden body has its own page regardless of passkey enrolment.
+    // prepare checks the full eligibility, including the saved rules.
+    if Eligibility::of(&view, true) == Eligibility::NotShown {
+        let page = pages::call_rule::not_possible(&token);
+        return (StatusCode::BAD_REQUEST, page).into_response();
     }
     let is_over = form.expires_at.is_some_and(|end| end <= state.clock.now());
     if is_over && matches!(view.destination, Destination::Call(_)) {
@@ -291,15 +284,27 @@ pub(super) async fn for_request(
         reach: form.reach,
         ..rule_from_request(&view, form.cap.unwrap_or(Window::M15), form.expires_at)
     };
-    render_review(
-        &state,
-        ReviewInput {
-            catalogue_revision: None,
-            rule,
-            approval: Some(RequestApproval { token, window }),
-        },
-    )
-    .await
+    let input = ReviewInput {
+        catalogue_revision: None,
+        rule,
+        approval: Some(RequestApproval { token, window }),
+    };
+    let call = input.approval.as_ref().filter(|_| view.operation.is_some());
+    match (prepare(&state, &input).await, call) {
+        (Ok(reviewed), _) => render_prepared(&input, &reviewed),
+        // The call can end between reading the link and preparing its review.
+        (Err(e @ RequestError::NotFound), Some(approval)) => {
+            no_page(&state, &approval.token, e).await
+        }
+        // Either eligibility or the later plan check found a duplicate. Let
+        // the original page show the current choices, even if the rule changes again.
+        (Err(RequestError::Rejected(why)), Some(approval))
+            if matches!(why.as_str(), SAVED_OPERATION | RULE_ALREADY_EXISTS) =>
+        {
+            Redirect::to(&format!("/approve/{}", approval.token)).into_response()
+        }
+        (Err(e), _) => not_prepared(&state, &input, &e).await,
+    }
 }
 
 pub(super) fn rule_from_request(
@@ -371,7 +376,11 @@ async fn render_review(state: &AppState, input: ReviewInput) -> Response {
         Err(e) if edits_missing_rule(&input, &e) => return rule_gone(),
         Err(e) => return not_prepared(state, &input, &e).await,
     };
-    let json = match serde_json::to_string(&input) {
+    render_prepared(&input, &reviewed)
+}
+
+fn render_prepared(input: &ReviewInput, reviewed: &Review) -> Response {
+    let json = match serde_json::to_string(input) {
         Ok(json) => json,
         Err(e) => return internal_page("automatic approval review", &e),
     };

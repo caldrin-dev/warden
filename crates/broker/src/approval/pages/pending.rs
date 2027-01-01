@@ -244,7 +244,12 @@ fn marks(entry: &PendingEntry, permissions: Option<&PermissionSet>, now: i64) ->
         }
         (Destination::Permission(terms), _) => {
             let Permission { action, resource } = &terms.scope.permission;
-            operation_details::whole_warning(action, resource.as_deref(), terms.scope.logs)
+            operation_details::whole_warning(
+                action,
+                &terms.scope.place,
+                resource.as_deref(),
+                terms.scope.logs,
+            )
         }
         (Destination::ReleasePermission(terms), _) => {
             release_rule::request_warnings(&entry.agent, terms)

@@ -254,7 +254,7 @@ fn request() -> Value {
 #[tokio::test]
 async fn concurrent_proposals_share_pending_and_durable_rate_limits() {
     // warden-wnic.11: no ledger churn or provider reads past either limit.
-    let f = Fixture::new().await;
+    let f = rule_limits::limited_fixture().await;
     let body = json!({"generation":f.generation,"request":request()});
     let proposals = futures_util::future::join_all((0..6).map(|_| f.post("create", &body))).await;
     let mut accepted = Vec::new();

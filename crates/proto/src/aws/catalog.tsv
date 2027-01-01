@@ -5210,10 +5210,10 @@ cognito-identity	cognito-identity	cognito-identity	json	AWSCognitoIdentityServic
 	DeleteIdentityPool	-	cognito-identity:DeleteIdentityPool=w
 	DescribeIdentity	-	cognito-identity:DescribeIdentity
 	DescribeIdentityPool	-	cognito-identity:DescribeIdentityPool
-	GetCredentialsForIdentity	-	cognito-identity:GetCredentialsForIdentity	-	sensitive
-	GetId	-	cognito-identity:GetId=w
+	GetCredentialsForIdentity	-	cognito-identity:GetCredentialsForIdentity	-	sensitive unsigned
+	GetId	-	cognito-identity:GetId=w	-	unsigned
 	GetIdentityPoolRoles	-	cognito-identity:GetIdentityPoolRoles
-	GetOpenIdToken	-	cognito-identity:GetOpenIdToken	-	sensitive
+	GetOpenIdToken	-	cognito-identity:GetOpenIdToken	-	sensitive unsigned
 	GetOpenIdTokenForDeveloperIdentity	-	cognito-identity:GetOpenIdTokenForDeveloperIdentity	-	sensitive
 	GetPrincipalTagAttributeMap	-	cognito-identity:GetPrincipalTagAttributeMap
 	ListIdentities	-	cognito-identity:ListIdentities=l
@@ -5225,7 +5225,7 @@ cognito-identity	cognito-identity	cognito-identity	json	AWSCognitoIdentityServic
 	SetPrincipalTagAttributeMap	-	cognito-identity:SetPrincipalTagAttributeMap=w
 	TagResource	-	cognito-identity:TagResource=wt
 	UnlinkDeveloperIdentity	-	cognito-identity:UnlinkDeveloperIdentity=w
-	UnlinkIdentity	-	cognito-identity:UnlinkIdentity=w
+	UnlinkIdentity	-	cognito-identity:UnlinkIdentity=w	-	unsigned
 	UntagResource	-	cognito-identity:UntagResource=wt
 	UpdateIdentityPool	-	cognito-identity:TagResource=wt cognito-identity:UntagResource=wt cognito-identity:UpdateIdentityPool=w
 cognito-idp	cognito-idp	cognito-idp	json	AWSCognitoIdentityProviderService	-	-	-
@@ -5262,14 +5262,14 @@ cognito-idp	cognito-idp	cognito-idp	json	AWSCognitoIdentityProviderService	-	-	-
 	AdminUpdateUserAttributes	-	cognito-idp:AdminUpdateUserAttributes=w
 	AdminUserGlobalSignOut	-	cognito-idp:AdminUserGlobalSignOut=w
 	AssociateManagedLoginBranding	-	-	-	sensitive
-	AssociateSoftwareToken	-	cognito-idp:AssociateSoftwareToken=w	-	sensitive
+	AssociateSoftwareToken	-	cognito-idp:AssociateSoftwareToken=w	-	sensitive unsigned
 	AssociateTerms	-	-	-	sensitive
 	CancelPointInTimeRecovery	-	cognito-idp:CancelPointInTimeRecovery=w
-	ChangePassword	-	cognito-idp:ChangePassword=w
-	CompleteWebAuthnRegistration	-	-
-	ConfirmDevice	-	cognito-idp:ConfirmDevice=w
-	ConfirmForgotPassword	-	cognito-idp:ConfirmForgotPassword=w
-	ConfirmSignUp	-	cognito-idp:ConfirmSignUp=w	-	sensitive
+	ChangePassword	-	cognito-idp:ChangePassword=w	-	unsigned
+	CompleteWebAuthnRegistration	-	-	-	unsigned
+	ConfirmDevice	-	cognito-idp:ConfirmDevice=w	-	unsigned
+	ConfirmForgotPassword	-	cognito-idp:ConfirmForgotPassword=w	-	unsigned
+	ConfirmSignUp	-	cognito-idp:ConfirmSignUp=w	-	sensitive unsigned
 	CreateCIMDPolicy	-	cognito-idp:CreateCIMDPolicy=w	-	sensitive
 	CreateGroup	-	cognito-idp:CreateGroup=w iam:PassRole=w
 	CreateIdentityProvider	-	cognito-idp:CreateIdentityProvider=w
@@ -5287,14 +5287,14 @@ cognito-idp	cognito-idp	cognito-idp	json	AWSCognitoIdentityProviderService	-	-	-
 	DeleteManagedLoginBranding	-	cognito-idp:DeleteManagedLoginBranding=w
 	DeleteResourceServer	-	cognito-idp:DeleteResourceServer=w
 	DeleteTerms	-	cognito-idp:DeleteTerms=w
-	DeleteUser	-	cognito-idp:DeleteUser=w
-	DeleteUserAttributes	-	cognito-idp:DeleteUserAttributes=w
+	DeleteUser	-	cognito-idp:DeleteUser=w	-	unsigned
+	DeleteUserAttributes	-	cognito-idp:DeleteUserAttributes=w	-	unsigned
 	DeleteUserPool	-	cognito-idp:DeleteUserPool=w
 	DeleteUserPoolClient	-	cognito-idp:DeleteUserPoolClient=w
 	DeleteUserPoolClientSecret	-	cognito-idp:DeleteUserPoolClientSecret=w
 	DeleteUserPoolDomain	-	cognito-idp:DeleteUserPoolDomain=w
 	DeleteUserPoolReplica	-	cognito-idp:DeleteUserPoolReplica=w
-	DeleteWebAuthnCredential	-	-
+	DeleteWebAuthnCredential	-	-	-	unsigned
 	DescribeCIMDPolicy	-	cognito-idp:DescribeCIMDPolicy	-	sensitive
 	DescribeIdentityProvider	-	cognito-idp:DescribeIdentityProvider
 	DescribeManagedLoginBranding	-	cognito-idp:DescribeManagedLoginBranding
@@ -5310,31 +5310,31 @@ cognito-idp	cognito-idp	cognito-idp	json	AWSCognitoIdentityProviderService	-	-	-
 	DescribeUserPoolDomain	-	cognito-idp:DescribeUserPoolDomain
 	DisassociateManagedLoginBranding	-	-
 	DisassociateTerms	-	-
-	ForgetDevice	-	cognito-idp:ForgetDevice=w
-	ForgotPassword	-	cognito-idp:ForgotPassword=w
+	ForgetDevice	-	cognito-idp:ForgetDevice=w	-	unsigned
+	ForgotPassword	-	cognito-idp:ForgotPassword=w	-	unsigned
 	GetCSVHeader	-	cognito-idp:GetCSVHeader
 	GetClientToken	-	cognito-idp:GetClientToken=w	-	sensitive
 	GetDerivedToken	-	cognito-idp:GetDerivedToken=w	-	sensitive
-	GetDevice	-	cognito-idp:GetDevice	-	sensitive
+	GetDevice	-	cognito-idp:GetDevice	-	sensitive unsigned
 	GetGroup	-	cognito-idp:GetGroup
 	GetIdentityProviderByIdentifier	-	cognito-idp:GetIdentityProviderByIdentifier
 	GetLogDeliveryConfiguration	-	cognito-idp:GetLogDeliveryConfiguration
 	GetProvisionedLimit	-	cognito-idp:GetProvisionedLimit
 	GetSigningCertificate	-	cognito-idp:GetSigningCertificate
-	GetTokensFromRefreshToken	-	cognito-idp:GetTokensFromRefreshToken=w	-	sensitive
+	GetTokensFromRefreshToken	-	cognito-idp:GetTokensFromRefreshToken=w	-	sensitive unsigned
 	GetUICustomization	-	cognito-idp:GetUICustomization	-	sensitive
-	GetUser	-	cognito-idp:GetUser	-	sensitive
-	GetUserAttributeVerificationCode	-	cognito-idp:GetUserAttributeVerificationCode
-	GetUserAuthFactors	-	-	-	sensitive
+	GetUser	-	cognito-idp:GetUser	-	sensitive unsigned
+	GetUserAttributeVerificationCode	-	cognito-idp:GetUserAttributeVerificationCode	-	unsigned
+	GetUserAuthFactors	-	-	-	sensitive unsigned
 	GetUserPoolClientSessionConfiguration	-	cognito-idp:GetUserPoolClientSessionConfiguration	-	sensitive
 	GetUserPoolMfaConfig	-	cognito-idp:GetUserPoolMfaConfig
 	GetUserPoolSessionConfiguration	-	cognito-idp:GetUserPoolSessionConfiguration
-	GlobalSignOut	-	cognito-idp:GlobalSignOut=w
-	InitiateAuth	-	cognito-idp:InitiateAuth=w	-	sensitive
+	GlobalSignOut	-	cognito-idp:GlobalSignOut=w	-	unsigned
+	InitiateAuth	-	cognito-idp:InitiateAuth=w	-	sensitive unsigned
 	InitiatePointInTimeRecovery	-	cognito-idp:InitiatePointInTimeRecovery=w
 	ListCIMDPolicies	-	cognito-idp:ListCIMDPolicies=l	-	sensitive
 	ListClientMetadataURLs	-	cognito-idp:ListClientMetadataURLs=l
-	ListDevices	-	cognito-idp:ListDevices=l	-	sensitive
+	ListDevices	-	cognito-idp:ListDevices=l	-	sensitive unsigned
 	ListGroups	-	cognito-idp:ListGroups=l
 	ListIdentityProviders	-	cognito-idp:ListIdentityProviders=l
 	ListManagedLoginBrandingAssociations	-	-	-	sensitive
@@ -5349,46 +5349,46 @@ cognito-idp	cognito-idp	cognito-idp	json	AWSCognitoIdentityProviderService	-	-	-
 	ListUserPoolClients	-	cognito-idp:ListUserPoolClients=l	-	sensitive
 	ListUserPoolReplicas	-	cognito-idp:ListUserPoolReplicas=l
 	ListUserPools	-	cognito-idp:ListUserPools=l
-	ListUserSessions	-	cognito-idp:ListUserSessions=l	-	sensitive
+	ListUserSessions	-	cognito-idp:ListUserSessions=l	-	sensitive unsigned
 	ListUsers	-	cognito-idp:ListUsers=l	-	sensitive
 	ListUsersInGroup	-	cognito-idp:ListUsersInGroup=l	-	sensitive
-	ListWebAuthnCredentials	-	-
-	ResendConfirmationCode	-	cognito-idp:ResendConfirmationCode=w
-	RespondToAuthChallenge	-	cognito-idp:RespondToAuthChallenge=w	-	sensitive
-	RevokeToken	-	cognito-idp:RevokeToken=w
-	RevokeUserSession	-	cognito-idp:RevokeUserSession=w
+	ListWebAuthnCredentials	-	-	-	unsigned
+	ResendConfirmationCode	-	cognito-idp:ResendConfirmationCode=w	-	unsigned
+	RespondToAuthChallenge	-	cognito-idp:RespondToAuthChallenge=w	-	sensitive unsigned
+	RevokeToken	-	cognito-idp:RevokeToken=w	-	unsigned
+	RevokeUserSession	-	cognito-idp:RevokeUserSession=w	-	unsigned
 	SetLogDeliveryConfiguration	-	cognito-idp:SetLogDeliveryConfiguration=w
 	SetRiskConfiguration	-	cognito-idp:SetRiskConfiguration=w	-	sensitive
 	SetUICustomization	-	cognito-idp:SetUICustomization=w	-	sensitive
-	SetUserMFAPreference	-	cognito-idp:SetUserMFAPreference=w
+	SetUserMFAPreference	-	cognito-idp:SetUserMFAPreference=w	-	unsigned
 	SetUserPoolClientSessionConfiguration	-	cognito-idp:SetUserPoolClientSessionConfiguration=w	-	sensitive
 	SetUserPoolMfaConfig	-	cognito-idp:SetUserPoolMfaConfig=w iam:PassRole=w
 	SetUserPoolSessionConfiguration	-	cognito-idp:SetUserPoolSessionConfiguration=w
-	SetUserSettings	-	cognito-idp:SetUserSettings=w
-	SignUp	-	cognito-idp:SignUp=w	-	sensitive
+	SetUserSettings	-	cognito-idp:SetUserSettings=w	-	unsigned
+	SignUp	-	cognito-idp:SignUp=w	-	sensitive unsigned
 	StartPointInTimeRecovery	-	cognito-idp:StartPointInTimeRecovery=w
 	StartUserImportJob	-	cognito-idp:StartUserImportJob=w
-	StartWebAuthnRegistration	-	-
+	StartWebAuthnRegistration	-	-	-	unsigned
 	StopUserImportJob	-	cognito-idp:StopUserImportJob=w
 	TagResource	-	cognito-idp:TagResource=wt
 	UntagResource	-	cognito-idp:UntagResource=wt
-	UpdateAuthEventFeedback	-	cognito-idp:UpdateAuthEventFeedback=w
+	UpdateAuthEventFeedback	-	cognito-idp:UpdateAuthEventFeedback=w	-	unsigned
 	UpdateCIMDPolicy	-	cognito-idp:UpdateCIMDPolicy=w	-	sensitive
 	UpdateClientMetadataURLState	-	cognito-idp:UpdateClientMetadataURLState=w
-	UpdateDeviceStatus	-	cognito-idp:UpdateDeviceStatus=w
+	UpdateDeviceStatus	-	cognito-idp:UpdateDeviceStatus=w	-	unsigned
 	UpdateGroup	-	cognito-idp:UpdateGroup=w iam:PassRole=w
 	UpdateIdentityProvider	-	cognito-idp:UpdateIdentityProvider=w
 	UpdateManagedLoginBranding	-	cognito-idp:UpdateManagedLoginBranding=w
 	UpdateProvisionedLimit	-	cognito-idp:UpdateProvisionedLimit=w
 	UpdateResourceServer	-	cognito-idp:UpdateResourceServer=w
 	UpdateTerms	-	cognito-idp:UpdateTerms=w
-	UpdateUserAttributes	-	cognito-idp:UpdateUserAttributes=w
+	UpdateUserAttributes	-	cognito-idp:UpdateUserAttributes=w	-	unsigned
 	UpdateUserPool	-	cognito-idp:TagResource=wt cognito-idp:UntagResource=wt cognito-idp:UpdateUserPool=w iam:PassRole=w
 	UpdateUserPoolClient	-	cognito-idp:UpdateUserPoolClient=w iam:PassRole=w	-	sensitive
 	UpdateUserPoolDomain	-	cognito-idp:UpdateUserPoolDomain=w
 	UpdateUserPoolReplica	-	cognito-idp:UpdateUserPoolReplica=w
-	VerifySoftwareToken	-	cognito-idp:VerifySoftwareToken=w	-	sensitive
-	VerifyUserAttribute	-	cognito-idp:VerifyUserAttribute=w
+	VerifySoftwareToken	-	cognito-idp:VerifySoftwareToken=w	-	sensitive unsigned
+	VerifyUserAttribute	-	cognito-idp:VerifyUserAttribute=w	-	unsigned
 cognito-sync	cognito-sync	cognito-sync	rest-json	-	-	-	-
 	BulkPublish	POST /identitypools/{IdentityPoolId}/bulkpublish	cognito-sync:BulkPublish=w
 	DeleteDataset	DELETE /identitypools/{IdentityPoolId}/identities/{IdentityId}/datasets/{DatasetName}	cognito-sync:DeleteDataset=w
@@ -15013,10 +15013,10 @@ odb	odb	odb	json	Odb	-	-	-
 	UpdateOdbNetwork	-	odb:UpdateOdbNetwork=w
 	UpdateOdbPeeringConnection	-	odb:UpdateOdbPeeringConnection=w
 oidc	sso-oauth	sso-oauth	rest-json	-	-	-	-
-	CreateToken	POST /token	sso-oauth:CreateTokenWithIAM=w	-	sensitive
+	CreateToken	POST /token	sso-oauth:CreateTokenWithIAM=w	-	sensitive unsigned
 	CreateTokenWithIAM	POST /token?aws_iam=t	sso-oauth:CreateTokenWithIAM=w	-	sensitive
-	RegisterClient	POST /client/register	-	-	sensitive
-	StartDeviceAuthorization	POST /device_authorization	-
+	RegisterClient	POST /client/register	-	-	sensitive unsigned
+	StartDeviceAuthorization	POST /device_authorization	-	-	unsigned
 omics	omics	omics	rest-json	-	-	-	-
 	AbortMultipartReadSetUpload	DELETE /sequencestore/{sequenceStoreId}/upload/{uploadId}/abort	omics:AbortMultipartReadSetUpload=w
 	AcceptShare	POST /share/{shareId}	omics:AcceptShare=w
@@ -15825,10 +15825,10 @@ polly	polly	polly	rest-json	-	-	-	-
 	TagResource	POST /v1/tagResource	polly:TagResource=wt
 	UntagResource	POST /v1/untagResource	polly:UntagResource=wt
 portal.sso	awsssoportal	sso	rest-json	-	-	-	-
-	GetRoleCredentials	GET /federation/credentials	-	-	sensitive
-	ListAccountRoles	GET /assignment/roles	-
-	ListAccounts	GET /assignment/accounts	-
-	Logout	POST /logout	-
+	GetRoleCredentials	GET /federation/credentials	-	-	sensitive unsigned
+	ListAccountRoles	GET /assignment/roles	-	-	unsigned
+	ListAccounts	GET /assignment/accounts	-	-	unsigned
+	Logout	POST /logout	-	-	unsigned
 pricingplanmanager	pricingplanmanager	pricingplanmanager	rest-json	-	-	-	-
 	ApprovePaidSubscription	POST /v1/ApprovePaidSubscription	pricingplanmanager:ApprovePaidSubscription=w
 	AssociateResourcesToSubscription	POST /v1/AssociateResourcesToSubscription	pricingplanmanager:AssociateResourcesToSubscription=w
@@ -18754,9 +18754,9 @@ signer	signer	signer	rest-json	-	-	-	-
 signin	signin	signin	rest-json	-	-	-	-
 	BatchRevokeSessions	POST /batch-revoke-sessions	signin:BatchRevokeSessions=w
 	CreateBearerToken	POST /v1/token?x-amz-token-request-type=bearer	-	-	sensitive
-	CreateOAuth2Token	POST /v1/token	signin:CreateOAuth2Token	-	sensitive
+	CreateOAuth2Token	POST /v1/token	signin:CreateOAuth2Token	-	sensitive unsigned
 	CreateOAuth2TokenWithIAM	POST /v1/token?x-amz-client-auth-method=iam	signin:CreateOAuth2Token	-	sensitive
-	CreateOAuth2TokenWithTokenExchange	POST /v1/token?x-amz-oauth-token-method=token-exchange	-	-	sensitive
+	CreateOAuth2TokenWithTokenExchange	POST /v1/token?x-amz-oauth-token-method=token-exchange	-	-	sensitive unsigned
 	DeleteConsoleAuthorizationConfiguration	POST /delete-console-authorization-configuration	signin:DeleteConsoleAuthorizationConfiguration=w
 	DeleteResourcePermissionStatement	POST /delete-resource-permission-statement	signin:DeleteResourcePermissionStatement=w
 	GetConsoleAuthorizationConfiguration	POST /get-console-authorization-configuration	signin:GetConsoleAuthorizationConfiguration
@@ -19538,8 +19538,8 @@ streams.dynamodb	dynamodb	dynamodb	json	DynamoDBStreams_20120810	-	-	-
 	ListStreams	-	dynamodb:ListStreams
 sts	sts	sts	query	-	-	sts.amazonaws.com	-
 	AssumeRole	-	sts:AssumeRole=w sts:SetContext=w sts:SetSourceIdentity=w sts:TagSession=wt	-	sensitive
-	AssumeRoleWithSAML	-	-	-	sensitive
-	AssumeRoleWithWebIdentity	-	-	-	sensitive
+	AssumeRoleWithSAML	-	-	-	sensitive unsigned
+	AssumeRoleWithWebIdentity	-	-	-	sensitive unsigned
 	AssumeRoot	-	sts:AssumeRoot=w	-	sensitive
 	DecodeAuthorizationMessage	-	sts:DecodeAuthorizationMessage=w
 	GetAccessKeyInfo	-	sts:GetAccessKeyInfo

@@ -201,7 +201,7 @@ impl Action {
         }
     }
 
-    /// See [`crate::operation::permission::Action::danger`].
+    /// See [`crate::operation::permission::Action::warnings`].
     pub(in crate::operation) const fn danger(&self) -> Option<&'static str> {
         Some(match self {
             Self::ListDevices

@@ -4,6 +4,7 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::policy::SecretBackend as _;
 use warden_broker::testkit::CapturingNotifier;
+use warden_broker::testkit::wait::within_hang;
 use warden_broker_proto::Window;
 
 use super::calls::{Calls, SCOPES, auth_key, bearer, devices, request, target};
@@ -67,6 +68,63 @@ async fn a_rule_for_list_devices_covers_the_next_read_and_each_gets_its_own_chil
 }
 
 #[tokio::test]
+async fn a_call_already_waiting_when_a_rule_is_saved_still_has_its_own_decision() {
+    // warden-dq4y: two requests arrive before the owner saves a rule on one.
+    let calls = Box::pin(Calls::new(SCOPES)).await;
+    let (operation, token) = calls.propose(&devices()).await;
+    let path = format!("/approve/{token}");
+    always(&calls, &devices()).await;
+    assert_eq!(asked(&calls, &devices()).await["status"], "approved");
+
+    // A tap on a stale Always approve button returns to the pending call.
+    let stale = calls.broker.get(&format!("{path}/automatic")).await;
+    assert_eq!(stale.status, StatusCode::SEE_OTHER, "{}", stale.body);
+    assert_eq!(stale.headers["location"], path);
+    let page = calls.broker.get(&path).await;
+    assert!(page.body.contains("id=\"no-rule\""), "{}", page.body);
+    assert!(!page.body.contains("id=\"set-up-rule\""));
+    let done = calls.broker.approve(&token, Window::M15).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    let sent = calls.send(&operation, &devices()).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+}
+
+#[tokio::test]
+async fn a_call_expiring_as_the_rule_review_opens_still_returns_an_html_page() {
+    // warden-dq4y: the call is pending when the browser asks but ends before review.
+    let calls = Box::pin(Calls::new(SCOPES)).await;
+    calls.broker.enroll_soft_passkey().await;
+    let (_, token) = calls.propose(&devices()).await;
+    let path = format!("/approve/{token}/automatic");
+    let mut lock = calls.broker.operator().begin().await.unwrap();
+    sqlx::query("LOCK TABLE requests IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let expire = async {
+        // Hold the first read, which already has the time the page was opened.
+        within_hang("reading the waiting call", async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
+                 AND mode = 'AccessShareLock' AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+            )
+            .fetch_one(&mut *lock)
+            .await
+            .unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        calls.broker.clock.advance(3600);
+        lock.rollback().await.unwrap();
+    };
+    let (page, ()) = tokio::join!(calls.broker.get(&path), expire);
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+    assert!(page.header("content-type").starts_with("text/html"));
+}
+
+#[tokio::test]
 async fn a_rule_for_one_device_does_not_cover_another() {
     let calls = Box::pin(Calls::new(SCOPES)).await;
     let delete = |device: &str| request("DELETE", &format!("/api/v2/device/{device}"), "");
@@ -92,6 +150,13 @@ async fn a_changed_parent_puts_the_rule_in_review() {
     let next = asked(&calls, &devices()).await;
     assert_eq!(next["status"], "pending");
     assert_eq!(state(&calls).await, "needs_review");
+    let token = CapturingNotifier::token(&calls.broker.capture.next().await);
+    let offer = calls
+        .broker
+        .get(&format!("/approve/{token}/automatic"))
+        .await;
+    assert_eq!(offer.status, StatusCode::OK, "{}", offer.body);
+    assert!(offer.body.contains("id=\"enable-rule\""), "{}", offer.body);
 
     // Signed again, it holds for the identity that there is now.
     let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules")

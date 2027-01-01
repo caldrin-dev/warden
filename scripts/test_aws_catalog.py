@@ -418,6 +418,37 @@ class Catalog(unittest.TestCase):
         )
         self.assertEqual(text.splitlines()[1], "\tGet\tGET /a\t-\t-\tform sensitive")
 
+    def generate_signed(self, *ways):
+        """Services at one prefix whose `Get` says each of `ways` how it is signed."""
+        models = {}
+        for name, way in zip("ab", ways):
+            service = model("x", ["query"], ["Get"])
+            service["operations"]["Get"].update(way)
+            models[f"{name}/2020-01-01"] = service
+        return self.generate(models, {})
+
+    def test_marks_an_operation_that_needs_no_signature(self):
+        for way, marked in [
+            ({}, False),
+            ({"authtype": "none"}, True),
+            ({"auth": ["smithy.api#noAuth"]}, True),
+            ({"authtype": "none", "auth": ["smithy.api#noAuth"]}, True),
+            ({"authtype": "v4-unsigned-body"}, False),
+            ({"auth": ["aws.auth#sigv4"]}, False),
+            # It takes a signature too.
+            ({"auth": ["aws.auth#sigv4", "smithy.api#noAuth"]}, False),
+            ({"auth": []}, False),
+        ]:
+            with self.subTest(way):
+                text, errors = self.generate_signed(way)
+                line = "\tGet\t-\t-\t-\tunsigned" if marked else "\tGet\t-\t-"
+                self.assertEqual(text.splitlines()[1], line)
+                self.assertIn(f"{int(marked)} operations need no signature", errors)
+
+    def test_refuses_services_of_one_prefix_that_differ_on_the_signature_of_an_operation(self):
+        with self.assertRaisesRegex(ValueError, "only some services of x need a signature"):
+            self.generate_signed({}, {"authtype": "none"})
+
     def test_a_service_without_a_form_of_sigv4_takes_a_token(self):
         for flag, metadata in [
             ("bearer", {"signatureVersion": "v4", "auth": ["smithy.api#httpBearerAuth"]}),

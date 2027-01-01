@@ -4,9 +4,9 @@ use maud::{Html, html};
 use warden_broker_proto::AgentName;
 
 use super::format::utc_parts;
-use super::operation_details::whole_warning;
+use super::operation_details::{operation_name, whole_warning};
 use super::words::OTHER_TAILNET;
-use crate::operation::permission::Reach;
+use crate::operation::permission::{Action, Reach};
 use crate::requests::automatic::{OperationScope, Rule};
 
 /// Longest name in the sentence of a rule that leaves the warning below it in sight on a phone, in
@@ -29,8 +29,25 @@ pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
     };
     let resource = scope.permission.resource.as_deref();
     let named = resource.or(action.unclassified().map(|(_, path)| path));
-    let long = named.is_some_and(|name| name.len() > SEEN_ABOVE_WARNING);
-    let warning = whole_warning(action, resource, scope.logs);
+    let operation = match action {
+        Action::Aws(call) => Some(call.operation.as_str()),
+        Action::Nomad(_) | Action::Tailscale(_) | Action::Cloudflare { .. } => None,
+    };
+    let long = named
+        .or(operation)
+        .is_some_and(|name| name.len() > SEEN_ABOVE_WARNING);
+    let warning = whole_warning(action, &scope.place, resource, scope.logs);
+    if let Action::Aws(call) = action {
+        return html! {
+            @if long { (warning) (place(scope)) }
+            h2 {
+                bdi { (agent) } " can " (before) " " (operation_name(action, &call.name(), false))
+                " " (after) (call.rule_reaches(&scope.place))
+            }
+            @if !long { (place(scope)) (warning) }
+            p.detail { (call.covers()) }
+        };
+    }
     html! {
         @if long { (warning) }
         h2 {
@@ -44,16 +61,12 @@ pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
                 Reach::Namespace | Reach::EveryRegion => { " in " (namespace) }
                 Reach::ById => { " of " (namespace) }
                 Reach::ByIdInAnyRegion => { " of " (namespace) " and any region" }
-                Reach::Cluster | Reach::Tailnet | Reach::OfCredential | Reach::Unknown => "",
+                Reach::Cluster | Reach::Role | Reach::Tailnet | Reach::OfCredential
+                | Reach::Unknown => "",
             }
             @if scope.logs { ", and read one log of each deployment" }
         }
-        p.detail {
-            "On " bdi { (scope.target) }
-            @if let Some(region) = &scope.place.region { " · region " bdi { (region) } }
-            @if let Some(tailnet) = &scope.place.tailnet { " · tailnet " bdi { (tailnet) } }
-            " · repo " bdi { (scope.repository) }
-        }
+        (place(scope))
         @match reach {
             Reach::ById => p.detail {
                 "Nomad finds it by ID, whatever namespace the call names."
@@ -67,9 +80,24 @@ pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
                 "The rule is for calls that name " (namespace) " and this region. Warden cannot \
                  tell whether that limits them."
             },
-            Reach::Namespace | Reach::EveryRegion | Reach::Cluster | Reach::Tailnet => {}
+            Reach::Namespace | Reach::EveryRegion | Reach::Cluster | Reach::Role
+            | Reach::Tailnet => {}
         }
         @if !long { (warning) }
+    }
+}
+
+/// The target of a rule, and what else limits where its calls go.
+fn place(scope: &OperationScope) -> Html {
+    let place = &scope.place;
+    html! {
+        p.detail {
+            "On " bdi { (scope.target) }
+            @if let Action::Aws(call) = &scope.permission.action { " · " (call.placed(place)) }
+            @else if let Some(region) = &place.region { " · region " bdi { (region) } }
+            @if let Some(tailnet) = &place.tailnet { " · tailnet " bdi { (tailnet) } }
+            " · repo " bdi { (scope.repository) }
+        }
     }
 }
 

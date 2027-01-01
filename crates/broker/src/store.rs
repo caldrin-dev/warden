@@ -16,13 +16,16 @@ pub mod fixture;
 #[cfg(test)]
 mod legacy;
 mod migrations;
+pub mod standalone;
 #[cfg(test)]
 #[cfg(feature = "testkit")]
 mod tests;
 
+pub(crate) use deployment::STANDALONE_DATABASE;
 pub use deployment::{DEPLOYMENT, Deployment, WrongDatabase};
 #[cfg(any(test, feature = "testkit"))]
 pub use fixture::open;
+pub(crate) use migrations::CATALOG;
 use migrations::{STATE_VERSION, make_state};
 
 /// Longest a statement of the server waits for a lock, in milliseconds. Twice what a write
@@ -50,6 +53,10 @@ enum For {
 /// Network connections must authenticate the server even if the environment
 /// would otherwise allow fallback to a plaintext connection.
 pub(crate) async fn connection_options() -> Result<PgConnectOptions> {
+    #[cfg(any(test, feature = "testkit"))]
+    if let Some(options) = fixture::chosen() {
+        return Ok(options.disable_statement_logging());
+    }
     let host = std::env::var("PGHOST").context("missing PostgreSQL host or socket")?;
     ensure!(
         !host.is_empty()
@@ -137,6 +144,11 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
 
 async fn existing(deployment: &Deployment, used: For) -> Result<PgPool> {
     let pool = connect(deployment, used, false).await?;
+    if !deployment.is_standalone() && standalone::is_standalone(&mut *pool.acquire().await?).await?
+    {
+        pool.close().await;
+        return Err(WrongDatabase::Standalone(deployment.clone()).into());
+    }
     // Any other connection has no schema of warden's on its search path.
     let (ours, exists): (bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT current_schema() = $1, ({HAS_IDENTITY})"
@@ -165,6 +177,9 @@ pub async fn initialize() -> Result<(PgPool, Deployment)> {
     let deployment = Deployment::random();
     let pool = connect(&deployment, For::Command, true).await?;
     let mut tx = pool.begin().await?;
+    if standalone::is_standalone(&mut tx).await? {
+        return Err(WrongDatabase::Standalone(deployment).into());
+    }
     make_state(&mut tx, &deployment).await?;
     tx.commit().await?;
     Ok((pool, deployment))

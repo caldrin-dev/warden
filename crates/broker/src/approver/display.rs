@@ -215,6 +215,11 @@ pub(crate) fn plain(text: &str) -> String {
     visible(text, Form::Plain)
 }
 
+/// As [`plain`], for a part of a valid `json`: its own escapes stay as they are.
+pub(crate) fn plain_json(json: &str) -> String {
+    visible(json, Form::Escaped)
+}
+
 /// The lines of a text: those with warden's words, and after them those with the words of whoever
 /// asks.
 #[derive(Default)]

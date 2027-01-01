@@ -10,6 +10,7 @@ mod approve_page;
 mod approver_display;
 mod apps_page;
 mod automatic_fixtures;
+mod aws_page;
 mod call_page;
 mod choose_page;
 mod damaged_page;

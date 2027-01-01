@@ -454,11 +454,7 @@ impl Catalog {
     }
 
     async fn insert(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
-        for migration in [
-            include_str!("../../../postgres/0002_catalog.sql"),
-            include_str!("../../../postgres/0013_federation_kinds.sql"),
-            include_str!("../../../postgres/0024_cloudflare_catalog.sql"),
-        ] {
+        for migration in crate::store::CATALOG {
             sqlx::raw_sql(migration).execute(&mut *db).await?;
         }
         self.write_rows(db).await
@@ -681,6 +677,12 @@ impl OnePasswordConnect {
             .connect_with(options)
             .await
             .map_err(err)?;
+        let mut conn = pool.acquire().await.map_err(err)?;
+        let is_standalone = crate::store::standalone::is_standalone(&mut conn)
+            .await
+            .map_err(err)?;
+        drop(conn);
+        ensure!(!is_standalone, "{}", crate::store::STANDALONE_DATABASE);
         Ok(pool)
     }
 }

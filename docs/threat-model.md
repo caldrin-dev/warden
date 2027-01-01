@@ -1465,7 +1465,7 @@ These were recorded during implementation and are accepted for this release.
   Approval ceremonies as a whole stop at 1024, with a 429, to bound memory. A request
   that has ended keeps its ceremonies until they expire, after 120 s, so ended requests
   count too. With the default limits, reaching this takes the owner's login and about
-  26 agents each spending its 10 new requests within 2 minutes, and fewer agents where
+  three agents spending up to 120 new requests each within 2 minutes, and fewer agents where
   the [request limits](configuration.md#request-limits) are raised. It would refuse new
   approvals for up to 120 s, not enrollment. An agent's own limits are spent doing it.
 - **Cloned authenticators are detected, not prevented.** The broker keeps
@@ -1519,15 +1519,15 @@ These were recorded during implementation and are accepted for this release.
 - **An agent can ask for up to 20 permissions with one notification.**
   `POST /v1/permissions/request` makes an ordinary request for each one that is missing.
   - They take one place in the request limits. So with the default of 5 places an agent can
-    have 100 requests waiting, and make 200 every 10 minutes, where it was 5 and 10. The owner
+    have 100 requests waiting, and make 1,200 every minute in sets of 20. The owner
     still gets as many notifications as before, and more to read behind each.
   - One place also allows more reads of the secret backend, and of GitHub for releases and extra
     permissions, where it allowed those of one request. For one answer warden reads the policy of
     an SSH target, of an API secret or of a GitHub App once for the check of all of them, so
     asking for the same one 20 times costs one read, and one more for each request that an
     automatic approval rule approves, which is checked against the policy of that moment. 20
-    different ones cost the reads of 20 requests, with the default limits up to 200 requests'
-    worth every 10 minutes for each agent, and Pending and the page of the set read them again
+    different ones cost the reads of 20 requests, with the default limits up to 1,200 requests'
+    worth every minute for each agent, and Pending and the page of the set read them again
     each time the owner opens them.
   - The owner may approve all without reading. A dangerous permission can hide among harmless
     ones: the notification names only the first five, and **Approve all** takes one tap. Against that, each
@@ -1596,14 +1596,14 @@ These were recorded during implementation and are accepted for this release.
         complete the request.
 - **An agent can still send the owner some notifications.** A flood of requests
     makes a careless approval more likely and can hide one that matters, so each
-    agent may have 5 requests pending and make 10 new ones per 10 minutes by
+    agent may have 5 requests pending and make 60 new ones per minute by
     default ([configuration](configuration.md#request-limits)). The counts come
     from the database, in the transaction that would store the request: creates
     cannot race past them, a restart does not reset them, and a database that
     cannot be read refuses the request. Every stored request counts, so cancelling
     and asking again gains nothing, but a duplicate of a pending request does not,
     as it stores nothing and rings nobody. Within the limits an agent can still
-    cause up to 60 notifications an hour. An owner who sees that should revoke the
+    cause up to 3,600 notifications an hour. An owner who sees that should revoke the
     agent. Requests that end in `error` because no notification channel worked
     count too, so an outage of the channels can use up an agent's allowance for
     one window.
@@ -1653,9 +1653,9 @@ These were recorded during implementation and are accepted for this release.
     - **Token calls under an automatic approval count apart.** A `POST /v1/github-token`
         call that no live grant covers, by an agent with an installation rule, takes a place
         before the broker reads the App to find the rule, and keeps it whatever comes of it.
-        A scheduled read takes one before its App is read. These places are an allowance of
-        the same size as the one for requests, in the same database, so an agent can cause
-        at most twice as many reads and stored rows as one allowance gives. In return, calls
+        A scheduled read takes one before its App is read. These places have a separate allowance
+        in the same database. The default is 10 checks per 10 minutes.
+        Calls
         that fail while GitHub is down do not stop the agent's requests, which several
         sessions can share. These calls ring nobody. After a downgrade to 0.27.0 or earlier,
         the broker drops the places of these calls, so this allowance starts afresh once.

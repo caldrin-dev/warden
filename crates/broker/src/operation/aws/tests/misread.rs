@@ -317,6 +317,8 @@ fn the_headers_of_warden_and_of_an_s3_session_are_refused() {
     for name in [
         "x-warden-agent",
         "x-warden-aws-regions",
+        "warden-cloudflare-upload",
+        "warden-agent",
         "x-amz-s3session-token",
     ] {
         let why = ec2("Action=DescribeInstances").with(name, "x").refused();
