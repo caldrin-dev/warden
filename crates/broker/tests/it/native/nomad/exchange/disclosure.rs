@@ -137,7 +137,7 @@ async fn one_node_status_never_returns_the_inventory_or_node_secrets() {
     upstream["NodeResources"]["Cpu"]["Other"] = json!(TOKEN);
     upstream["NodeResources"]["Networks"] = json!([{"Device":TOKEN}]);
     let reply = send_node(&path, upstream.clone()).await.unwrap();
-    assert!(reply.headers.is_empty());
+    assert_eq!(reply.headers, [] as [(String, String); 0]);
     assert_eq!(
         serde_json::from_slice::<Value>(&reply.body).unwrap(),
         expected

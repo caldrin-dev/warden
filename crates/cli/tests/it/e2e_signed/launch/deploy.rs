@@ -492,7 +492,7 @@ async fn one_named_worker_call_needs_no_inventory() {
         let _ = serve.await;
         let state = state.lock().unwrap();
         assert_eq!(result.status.success(), id == FIRST, "{action}: {result:?}");
-        assert!(state.calls.is_empty());
+        assert_eq!(state.calls, [] as [String; 0]);
         assert_eq!(state.closed, 1);
         if id == CHANGED {
             assert!(state.node.is_none());
