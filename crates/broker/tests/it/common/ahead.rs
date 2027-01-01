@@ -2,7 +2,7 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, Row as _};
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::permissions::{Answer, CheckResponse};
 
@@ -34,26 +34,35 @@ pub(crate) async fn put_rules_in(broker: &TestBroker, state: &str) {
 /// be sent twice.
 pub(crate) async fn stored(broker: &TestBroker) -> Vec<(String, String)> {
     let pool = &broker.state().pool;
-    let tables: Vec<String> = sqlx::query_scalar(
-        "SELECT tablename::text FROM pg_tables
+    let tables: Vec<(String, String)> = sqlx::query_as(
+        "SELECT tablename::text, format('%I.%I', schemaname, tablename) FROM pg_catalog.pg_tables
          WHERE schemaname = current_schema() AND tablename != 'agent_nonces' ORDER BY 1",
     )
     .fetch_all(pool)
     .await
     .unwrap();
     assert!(tables.len() > 20, "{tables:?}");
-    let mut stored = Vec::new();
-    for table in tables {
-        let rows = format!(
-            r#"SELECT coalesce(string_agg(t::text, E'\n' ORDER BY t::text), '') FROM "{table}" t"#
-        );
-        let rows = sqlx::query_scalar(AssertSqlSafe(rows))
-            .fetch_one(pool)
-            .await
-            .unwrap();
-        stored.push((table, rows));
-    }
-    stored
+    // PostgreSQL quoted both identifiers above. Send all reads together.
+    // Each aggregate returns one row, even for an empty table, in statement order.
+    let batch = tables
+        .iter()
+        .map(|(_, table)| {
+            format!(
+                r"SELECT coalesce(string_agg(t::text, E'\n' ORDER BY t::text), '') FROM {table} t"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(";");
+    let rows = sqlx::raw_sql(AssertSqlSafe(batch))
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), tables.len());
+    tables
+        .into_iter()
+        .zip(rows)
+        .map(|((name, _), row)| (name, row.get(0)))
+        .collect()
 }
 
 /// What [`stored`] gives, except the places that count how often an agent makes the broker look
