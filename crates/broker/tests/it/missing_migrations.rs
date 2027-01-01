@@ -207,14 +207,21 @@ const UNDO_DEVICES: &str = concat!(
      ALTER TABLE broker_identity \
          ADD CONSTRAINT broker_identity_version_check CHECK (version = 7)"
 );
-/// What 0016 to 0022 changed, which came after, goes too.
+/// From state version 7, only 0015 remains to undo to get to 6.
+macro_rules! undo_children {
+    () => {
+        "DROP TABLE tailscale_children; \
+         ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+         UPDATE broker_identity SET version = 6; \
+         ALTER TABLE broker_identity \
+             ADD CONSTRAINT broker_identity_version_check CHECK (version = 6)"
+    };
+}
+use undo_children;
 const UNDO_CHILDREN: &str = concat!(
     undo_by_device!(),
-    "DROP TABLE approver_devices, tailscale_children; \
-     ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-     UPDATE broker_identity SET version = 6; \
-     ALTER TABLE broker_identity \
-         ADD CONSTRAINT broker_identity_version_check CHECK (version = 6)"
+    "DROP TABLE approver_devices; ",
+    undo_children!()
 );
 /// The indexes of 0014 go with its tables.
 const UNDO_APPROVERS: &str = "DROP TABLE trusted_app_roles, trusted_apps; \
@@ -366,14 +373,31 @@ impl Server {
         create_database(&server.db());
         server.succeeds(&["agent", "add", "bot"]);
         server.succeeds(&["delegate", "add", "controller"]);
-        server.change(
-            "INSERT INTO passkeys (id, label, credential, created_at) \
-             VALUES ('passkey-1', 'phone', '{}', 1)",
-        );
-        for sql in sql {
-            server.change(sql);
-        }
+        let passkey = "INSERT INTO passkeys (id, label, credential, created_at) \
+             VALUES ('passkey-1', 'phone', '{}', 1)";
+        server.changes(std::iter::once(passkey).chain(sql.iter().copied()));
         server
+    }
+
+    /// Record the schema made by all the real migrations before undoing any of
+    /// them. Each test still compares against a newly initialized database.
+    fn downgraded(undo: &[&'static str]) -> (Vec<String>, Self) {
+        let server = Self::new(&[]);
+        let new = server.schema();
+        server.changes(undo.iter().copied());
+        (new, server)
+    }
+
+    /// Refusals leave the database intact. Step back through versions 7 and 6
+    /// in the same fixture, still trying each migration in its own session.
+    fn refuses_wrong_versions(migration: &'static str, reason: &str) {
+        let server = Self::new(&[]);
+        server.refuses(migration, "already applied");
+        for (undo, left) in [(UNDO_DEVICES, 7), (undo_children!(), 6)] {
+            server.change(undo);
+            server.refuses(migration, reason);
+            assert_eq!(server.count("SELECT version FROM broker_identity"), left);
+        }
     }
 
     fn db(&self) -> PathBuf {
@@ -381,21 +405,28 @@ impl Server {
     }
 
     fn change(&self, sql: &'static str) {
+        self.changes([sql]);
+    }
+
+    /// Reuse a pool for consecutive changes, still committing each separately.
+    fn changes(&self, statements: impl IntoIterator<Item = &'static str> + Send) {
         with_database(&self.db(), async |pool| {
-            match sql {
-                // Earlier upgrade tests go on with 0025, which needs 0023.
-                LAUNCHER_RULES => {
-                    apply(pool, LAUNCHER_RULES).await;
-                    apply(pool, CLOUDFLARE_TOKENS).await;
-                }
-                // From 0025 on, the caller expects a complete database.
-                LEFT_CALLS | LAUNCH_ASKS | KEY_INDEX | AGENT_CREDENTIALS | REQUEST_LIMITS => {
-                    upgrade_from(pool, sql).await;
-                }
-                _ if sql.contains("DO $migration$") => apply(pool, sql).await,
-                // Fixture setup, undo statements and pre-lease migrations.
-                _ => {
-                    sqlx::raw_sql(sql).execute(pool).await.unwrap();
+            for sql in statements {
+                match sql {
+                    // Earlier upgrade tests go on with 0025, which needs 0023.
+                    LAUNCHER_RULES => {
+                        apply(pool, LAUNCHER_RULES).await;
+                        apply(pool, CLOUDFLARE_TOKENS).await;
+                    }
+                    // From 0025 on, the caller expects a complete database.
+                    LEFT_CALLS | LAUNCH_ASKS | KEY_INDEX | AGENT_CREDENTIALS | REQUEST_LIMITS => {
+                        upgrade_from(pool, sql).await;
+                    }
+                    _ if sql.contains("DO $migration$") => apply(pool, sql).await,
+                    // Fixture setup, undo statements and pre-lease migrations.
+                    _ => {
+                        sqlx::raw_sql(sql).execute(pool).await.unwrap();
+                    }
                 }
             }
         });

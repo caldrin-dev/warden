@@ -109,12 +109,7 @@ async fn revoked_without_0019(f: &Fixture) -> Vec<(String, Option<String>)> {
 #[test]
 fn the_database_refuses_0019_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::new(&[]).refuses(APP_LAUNCHES, "already applied");
-    for (undo, left) in [(UNDO_DEVICES, 7), (UNDO_CHILDREN, 6)] {
-        let earlier = Server::new(&[undo]);
-        earlier.refuses(APP_LAUNCHES, "lacks migration 0018");
-        assert_eq!(earlier.count(version), left);
-    }
+    Server::refuses_wrong_versions(APP_LAUNCHES, "lacks migration 0018");
 
     let server = Server::new(&[UNDO_APP_LAUNCHES]);
     // An earlier broker would serve on beside it until it loses its connections.
@@ -135,8 +130,7 @@ fn the_database_refuses_0019_where_it_does_not_belong() {
 /// A database made by 0001 to 0018 and one made with 0019 have the same.
 #[test]
 fn applying_0019_leaves_what_a_new_database_has() {
-    let new = Server::new(&[]).schema();
-    let earlier = Server::new(&[UNDO_APP_LAUNCHES]);
+    let (new, earlier) = Server::downgraded(&[UNDO_APP_LAUNCHES]);
     assert_ne!(earlier.schema(), new);
     earlier.change(APP_LAUNCHES);
     earlier.change(LAUNCH_CALLS);

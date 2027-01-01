@@ -4,8 +4,7 @@ use sqlx::{PgPool, postgres::PgDatabaseError};
 
 use super::{
     BrokerLease, GIVING, LAUNCH_CALL_USES, LAUNCHER_RULES, LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY,
-    Server, UNDO_CHILDREN, UNDO_DEVICES, undo_launch_call_uses, undo_launcher_rules,
-    undo_left_calls, with_database,
+    Server, undo_launch_call_uses, undo_launcher_rules, undo_left_calls, with_database,
 };
 
 const UNDO_LAUNCH_CALL_USES: &str = concat!(
@@ -36,12 +35,7 @@ fn without_0021_a_change_that_gives_access_names_it_and_the_others_work() {
 #[test]
 fn the_database_refuses_0021_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::new(&[]).refuses(LAUNCH_CALL_USES, "already applied");
-    for (undo, left) in [(UNDO_DEVICES, 7), (UNDO_CHILDREN, 6)] {
-        let earlier = Server::new(&[undo]);
-        earlier.refuses(LAUNCH_CALL_USES, "lacks migration 0020");
-        assert_eq!(earlier.count(version), left);
-    }
+    Server::refuses_wrong_versions(LAUNCH_CALL_USES, "lacks migration 0020");
 
     let server = Server::new(&[UNDO_LAUNCH_CALL_USES]);
     // An earlier broker would serve on beside it until it loses its connections.
@@ -62,8 +56,7 @@ fn the_database_refuses_0021_where_it_does_not_belong() {
 /// A database made by 0001 to 0020 and one made with 0021 have the same.
 #[test]
 fn applying_0021_leaves_what_a_new_database_has() {
-    let new = Server::new(&[]).schema();
-    let earlier = Server::new(&[UNDO_LAUNCH_CALL_USES]);
+    let (new, earlier) = Server::downgraded(&[UNDO_LAUNCH_CALL_USES]);
     assert_ne!(earlier.schema(), new);
     earlier.change(LAUNCH_CALL_USES);
     earlier.change(LAUNCHER_RULES);

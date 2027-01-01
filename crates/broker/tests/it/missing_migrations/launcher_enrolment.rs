@@ -4,9 +4,8 @@ use sqlx::PgPool;
 
 use super::{
     APP_LAUNCHES, BrokerLease, ENROLMENT, GIVING, LAUNCH_CALL_USES, LAUNCH_CALLS, LAUNCHER_RULES,
-    LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN, UNDO_DEVICES, undo_app_launches,
-    undo_enrolment, undo_launch_call_uses, undo_launch_calls, undo_launcher_rules, undo_left_calls,
-    with_database,
+    LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server, undo_app_launches, undo_enrolment,
+    undo_launch_call_uses, undo_launch_calls, undo_launcher_rules, undo_left_calls, with_database,
 };
 use crate::native::nomad::exchange::launch::Fixture;
 use crate::native::nomad::exchange::launch::rules::{always, asked, call, proposal};
@@ -48,12 +47,7 @@ fn without_0018_a_change_that_gives_access_names_it_and_the_others_work() {
 #[test]
 fn the_database_refuses_0018_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::new(&[]).refuses(ENROLMENT, "already applied");
-    for (undo, left) in [(UNDO_DEVICES, 7), (UNDO_CHILDREN, 6)] {
-        let earlier = Server::new(&[undo]);
-        earlier.refuses(ENROLMENT, "lacks migration 0017");
-        assert_eq!(earlier.count(version), left);
-    }
+    Server::refuses_wrong_versions(ENROLMENT, "lacks migration 0017");
 
     let server = Server::new(&[UNDO_ENROLMENT]);
     // An earlier broker would serve on beside it until it loses its connections.
@@ -74,8 +68,7 @@ fn the_database_refuses_0018_where_it_does_not_belong() {
 /// A database made by 0001 to 0017 and one made with 0018 have the same.
 #[test]
 fn applying_0018_leaves_what_a_new_database_has() {
-    let new = Server::new(&[]).schema();
-    let earlier = Server::new(&[UNDO_ENROLMENT]);
+    let (new, earlier) = Server::downgraded(&[UNDO_ENROLMENT]);
     assert_ne!(earlier.schema(), new);
     earlier.change(ENROLMENT);
     earlier.change(APP_LAUNCHES);

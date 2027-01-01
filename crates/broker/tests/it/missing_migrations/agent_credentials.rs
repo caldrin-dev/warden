@@ -5,8 +5,7 @@ use warden_broker_proto::Id;
 
 use super::app_launches::refused_by;
 use super::{
-    AGENT_CREDENTIALS, BrokerLease, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN,
-    UNDO_DEVICES, with_database,
+    AGENT_CREDENTIALS, BrokerLease, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server, with_database,
 };
 
 const UNDO_AGENT_CREDENTIALS: &str = concat!(
@@ -35,12 +34,7 @@ fn without_0028_a_change_that_gives_access_names_it_and_the_others_work() {
 #[test]
 fn the_database_refuses_0028_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::new(&[]).refuses(AGENT_CREDENTIALS, "already applied");
-    for (undo, left) in [(UNDO_DEVICES, 7), (UNDO_CHILDREN, 6)] {
-        let earlier = Server::new(&[undo]);
-        earlier.refuses(AGENT_CREDENTIALS, "lacks migration 0027");
-        assert_eq!(earlier.count(version), left);
-    }
+    Server::refuses_wrong_versions(AGENT_CREDENTIALS, "lacks migration 0027");
 
     let server = Server::new(&[UNDO_AGENT_CREDENTIALS]);
     // An earlier broker would serve on beside it until it loses its connections.
@@ -61,8 +55,7 @@ fn the_database_refuses_0028_where_it_does_not_belong() {
 /// A database that 0028 is applied to and one made with it have the same.
 #[test]
 fn applying_0028_leaves_what_a_new_database_has() {
-    let new = Server::new(&[]).schema();
-    let earlier = Server::new(&[UNDO_AGENT_CREDENTIALS]);
+    let (new, earlier) = Server::downgraded(&[UNDO_AGENT_CREDENTIALS]);
     assert_ne!(earlier.schema(), new);
     earlier.change(AGENT_CREDENTIALS);
     assert_eq!(earlier.schema(), new);
