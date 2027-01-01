@@ -247,7 +247,7 @@ fn is_bucket(name: &str) -> bool {
         && is_edge(name.bytes().last())
         && !name.contains("..")
         && name.parse::<std::net::Ipv4Addr>().is_err()
-        && !["xn--", "sthree-", "amzn-s3-demo-"]
+        && !["xn--", "sthree-"]
             .iter()
             .any(|start| name.starts_with(start))
         && !["-s3alias", "--ol-s3", ".mrap", "--x-s3", "--table-s3"]
