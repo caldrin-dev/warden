@@ -25,6 +25,19 @@ approval page shows; and whoever can write to the AWS CLI's folder controls what
 parser of what the tool sends has a fuzz target. Tested against a fake of AWS, and no call was made at AWS. No rating
 changes.
 
+**2027-01-01, release 0.48.0.** The broker checks that the worker ID
+in Nomad's answer matches the approved UUID before returning any fields.
+Existing `read_nodes` rules grant no access to that view. Check running
+allocations separately before maintenance. A scheduling change alone
+cannot tell you that the worker is idle.
+
+For AWS, the broker checks the target again after login. The approved
+call can still return a secret to the session. Grant only the operations
+whose answers the session may see. An unreadable launch rule now goes
+into review and approves nothing. An earlier broker may refuse to start
+with such a rule, which limits rollback after saving new rules.
+No risk ratings changed.
+
 **2026-12-31, the broker sends approved calls of a launch to AWS.** Each call logs in for itself with the session policy
 that the owner read, is signed by warden as the bytes that were approved, and is sent once. Reviewed: that the call is
 classified again from its bytes and the target is read again right before the login and before the call is sent; that a
@@ -40,7 +53,7 @@ target only at the next proposed call or when a paused rule is resumed. A change
 accepted for now, as the target is then what the owner approved. Signatures were compared
 with AWS's published example and with botocore's. The broker's code was tested against a fake and has made no call at AWS. No rating changes.
 
-**2026-12-31, unreleased, named Nomad worker.** A caller with
+**2026-12-31, named Nomad worker.** A caller with
 `read_node_status` for one UUID can learn when that worker accepts work,
 its reported health and its CPU and memory capacity. Changes over time can
 reveal maintenance windows. Grant the view only for the required worker
