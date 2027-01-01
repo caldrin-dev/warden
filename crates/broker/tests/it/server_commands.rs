@@ -39,6 +39,7 @@ impl Server {
         let mut command = Command::new(env!("CARGO_BIN_EXE_warden-server"));
         command
             .args(args)
+            .envs(warden_broker::testkit::postgres_env())
             .env(
                 "WARDEN_DEPLOYMENT",
                 store::fixture::setting(self.path("db.sqlite")),

@@ -35,8 +35,14 @@ pub(crate) use others::SESSIONS_END_MS;
 
 const LAYOUT: &str = include_str!("../../../postgres/standalone/0001_layout.sql");
 
-/// How long another run of this command gets to end.
-const OTHER_RUN_ENDS: Duration = Duration::from_secs(10);
+/// Total wait and the shorter wait for each PostgreSQL lock attempt.
+fn run_lock_wait() -> (Duration, &'static str) {
+    #[cfg(feature = "testkit")]
+    if let Some(window) = crate::store::fixture::short_run_wait() {
+        return (window, "SET LOCAL lock_timeout = '10ms'");
+    }
+    (Duration::from_secs(10), "SET LOCAL lock_timeout = '1s'")
+}
 
 /// How many files of the catalog's series this program has.
 #[expect(
@@ -237,12 +243,11 @@ async fn be_the_only_run(conn: &mut PgConnection) -> Result<()> {
 }
 
 async fn take_the_run(conn: &mut PgConnection) -> Result<()> {
-    let end = Instant::now() + OTHER_RUN_ENDS;
+    let (window, timeout) = run_lock_wait();
+    let end = Instant::now() + window;
     loop {
         let mut tx = begin(&mut *conn).await?;
-        sqlx::raw_sql("SET LOCAL lock_timeout = '1s'")
-            .execute(&mut *tx)
-            .await?;
+        sqlx::raw_sql(timeout).execute(&mut *tx).await?;
         let tried =
             sqlx::query("SELECT pg_advisory_lock(hashtextextended('warden_standalone', 0))")
                 .execute(&mut *tx)

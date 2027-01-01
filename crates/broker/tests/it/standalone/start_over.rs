@@ -354,6 +354,7 @@ async fn a_start_over_waits_for_no_other_run_for_ever() {
         "SELECT pg_advisory_lock(hashtextextended('warden_standalone', 0))",
     )
     .await;
+    let _briefly = fixture::wait_briefly_for_other_run();
     let said = refused(&database, &role, &deployment).await;
     assert!(said.contains("another run"), "{said}");
     other.close().await.unwrap();

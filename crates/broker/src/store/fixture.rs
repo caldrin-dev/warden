@@ -69,6 +69,29 @@ pub async fn start_over_by(
     start_over_with(confirmed, role, word, clock).await
 }
 
+#[cfg(feature = "testkit")]
+static RUN_WAIT_MS: crate::limit::Limit = crate::limit::Limit::new(10_000);
+
+#[cfg(feature = "testkit")]
+const BRIEF_MS: u64 = 100;
+
+#[cfg(feature = "testkit")]
+pub(crate) const SHORT_RUN_WAIT: &str = "TESTKIT_SHORT_RUN_WAIT";
+
+/// With the other session already holding the advisory lock, exercise the
+/// same timed retries in a tenth of a second. Restore the wait on drop.
+#[cfg(feature = "testkit")]
+pub fn wait_briefly_for_other_run() -> crate::limit::Lowered {
+    RUN_WAIT_MS.lower(BRIEF_MS)
+}
+
+#[cfg(feature = "testkit")]
+pub(crate) fn short_run_wait() -> Option<std::time::Duration> {
+    // The CLI case runs in a child started with the fixture's postgres_env.
+    (RUN_WAIT_MS.get() == BRIEF_MS || std::env::var_os(SHORT_RUN_WAIT).is_some())
+        .then(|| std::time::Duration::from_millis(BRIEF_MS))
+}
+
 /// Until the result is dropped, `standalone prepare-database` in this process refuses at once
 /// while a session of another role is there, and does not wait for it to end. For a test that
 /// holds one.

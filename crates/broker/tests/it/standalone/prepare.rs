@@ -565,6 +565,7 @@ async fn a_lock_that_is_not_given_up_ends_the_run() {
         .execute(&mut holder)
         .await
         .unwrap();
+    let _briefly = fixture::wait_briefly_for_other_run();
     let (code, said) = run_prepare(&database, &role.to_string());
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains("lock timeout"), "{said}");

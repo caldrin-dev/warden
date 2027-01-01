@@ -237,6 +237,7 @@ async fn a_second_run_that_waits_too_long_says_why() {
         .execute(&mut *other)
         .await
         .unwrap();
+    let _briefly = fixture::wait_briefly_for_other_run();
     let error = prepare(&role, ROOT).await.unwrap_err();
     assert!(error.to_string().contains("another run"), "{error:#}");
     other.rollback().await.unwrap();
@@ -259,6 +260,7 @@ async fn a_migration_that_does_not_make_its_version_changes_nothing() {
 async fn a_running_service_stops_a_migration_and_not_the_grants() {
     let (database, role, deployment) = prepared().await;
     let pool = store::open_existing(&deployment).await.unwrap();
+    let _sooner = fixture::wait_for_no_service();
     let lease = BrokerLease::claim(&pool, || {}).await.unwrap();
     assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
 
