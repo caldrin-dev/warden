@@ -116,7 +116,9 @@ pub(super) use operation::store_decision;
 pub(crate) use operation::{CallType, OperationScope, launcher_policy};
 pub(super) use overlap::StoppedRules;
 pub use permission::PermissionTerms;
-pub(super) use permission::{NO_RULE, PreparedPermission, check_neither, permission_slot};
+pub(super) use permission::{
+    NO_RULE, PreparedPermission, approved_calls, check_neither, permission_slot,
+};
 pub(super) use prepared::PreparedRules;
 pub use release_permission::ReleasePermissionTerms;
 pub(super) use release_permission::release_permission_slot;

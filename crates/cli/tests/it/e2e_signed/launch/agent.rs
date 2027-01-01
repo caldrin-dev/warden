@@ -2,12 +2,12 @@
 
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Output, Stdio},
 };
 
 use ssh_key::PrivateKey;
-use tokio::process::Child;
+use tokio::process::{Child, Command};
 use url::Url;
 use warden_broker::testkit::{CapturingNotifier, TestBroker, wait::within_hang};
 use warden_broker_proto::Window;
@@ -67,8 +67,18 @@ impl Agent {
 
     pub(super) fn start(&self, args: &[&str]) -> Child {
         self.reach(args[0] == "launch");
-        relay::command(&self.cli, &self.checkout)
-            .args(args)
+        Self::spawn(relay::command(&self.cli, &self.checkout).args(args))
+    }
+
+    /// Start the launcher as the tool `link`, in a session whose variables are also `session`.
+    pub(super) fn start_as(&self, link: &Path, args: &[&str], session: &[(&str, &str)]) -> Child {
+        self.reach(true);
+        let mut command = relay::command_as(link, &self.cli, &self.checkout);
+        Self::spawn(command.args(args).envs(session.iter().copied()))
+    }
+
+    fn spawn(command: &mut Command) -> Child {
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

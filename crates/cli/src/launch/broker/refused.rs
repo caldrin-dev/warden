@@ -4,6 +4,7 @@ use std::fmt;
 
 use reqwest::{Response, StatusCode, header::RETRY_AFTER};
 use serde::Deserialize;
+use warden_broker_proto::launch::says_how_far;
 
 use crate::launch::call::shorten;
 
@@ -88,6 +89,11 @@ impl Refused {
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(reason) = self.reason.as_deref().filter(|_| self.may_be_sent)
+            && says_how_far(reason)
+        {
+            return f.write_str(reason);
+        }
         let what = if self.may_be_sent {
             "the broker gave no result for a call that it may have sent"
         } else {

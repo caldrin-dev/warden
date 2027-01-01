@@ -124,6 +124,11 @@ pub(super) async fn serve(
 
 /// `warden` in `checkout`, killed with its handle.
 pub(super) fn command(cli: &SignedCli, checkout: &Path) -> Command {
+    command_as(Path::new(cli.command().get_program()), cli, checkout)
+}
+
+/// [`command`], started by the name `program`.
+pub(super) fn command_as(program: &Path, cli: &SignedCli, checkout: &Path) -> Command {
     // The in-process test broker may open inherited OS descriptors
     // during DNS resolution. Give the CLI only standard descriptors.
     let template = cli.command();
@@ -136,7 +141,7 @@ pub(super) fn command(cli: &SignedCli, checkout: &Path) -> Command {
         }
     }
     command.args(["-I","-c","import os,sys; os.closerange(3,os.sysconf('SC_OPEN_MAX')); os.execv(sys.argv[1],sys.argv[1:])"])
-        .arg(template.get_program()).args(template.get_args())
+        .arg(program).args(template.get_args())
         .current_dir(checkout).kill_on_drop(true);
     command
 }

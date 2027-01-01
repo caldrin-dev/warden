@@ -19,6 +19,7 @@ use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
+use futures_util::StreamExt as _;
 use http_body_util::BodyExt as _;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde_json::Value;
@@ -509,9 +510,14 @@ async fn handle(State(shared): State<Shared>, request: Request) -> Response {
     drop(inner);
     let status = StatusCode::from_u16(answer.status).expect("a status");
     if answer.is_cut {
-        let cut = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
-        let body = futures_util::stream::iter([Err::<Vec<u8>, _>(cut)]);
-        return (status, axum::body::Body::from_stream(body)).into_response();
+        let start = futures_util::stream::iter([Ok(b"<".to_vec())]);
+        let end = futures_util::stream::once(async {
+            // The server sends the start while it waits for the rest.
+            tokio::task::yield_now().await;
+            Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+        });
+        let body = axum::body::Body::from_stream(start.chain(end));
+        return (status, body).into_response();
     }
     let mut response = (status, answer.body).into_response();
     for (name, value) in answer.headers {

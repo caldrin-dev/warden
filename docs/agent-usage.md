@@ -567,6 +567,18 @@ the `RootCAs` of its TLS configuration.
 The `tailscale` command does not use this API and does not pass through warden: it acts on the machine that it
 runs on.
 
+### The AWS CLI
+
+`warden launch` runs the stock AWS CLI, with no AWS key on the machine. [Use the AWS CLI](aws.md#use-the-aws-cli) has the
+setup, the command forms and the limits.
+
+```sh
+warden launch --goal 'Find the stopped instances' -- \
+  aws --profile build ec2 describe-instances --region eu-west-1
+```
+
+Before long work, [ask for its calls ahead](#calls-of-warden-launch-ahead).
+
 ### Nomad deployment
 
 Use a standalone macOS launcher with a broker that supports deployments.
@@ -740,7 +752,7 @@ These rules keep the owner's approval meaningful and the audit trail true.
 At the start of long work, check what the task needs, so that nobody has to be
 woken in the middle of it. Ask for what is missing before you start, [in one
 go](#asking-for-several-permissions-at-once). `warden check` asks nobody: the owner is not notified, nothing is
-stored or counted, and no secret is read.
+stored or counted, and no secret is used.
 
 ```sh
 warden check ssh build-01 --user deploy --for 8h
@@ -751,10 +763,11 @@ warden check release example-owner/example-repo v1.2.3 --commit <sha> --for 2h
 warden check release example-owner/example-repo --next 2 --for 7d
 warden check nomad deploy_job web --for 8h
 warden check tailscale list_devices --for 8h
+warden check aws build ec2:DescribeInstances --region eu-west-1 --for 8h
 warden check --file needs.json
 ```
 
-`nomad` and `tailscale` are about calls through `warden launch`: see [Calls of `warden
+`nomad`, `tailscale` and `aws` are about calls through `warden launch`: see [Calls of `warden
 launch`](#calls-of-warden-launch-ahead). `release` with `--next` says whether a rule already allows that
 many more releases until then: see [Asking for releases ahead](#asking-for-releases-ahead).
 
@@ -781,7 +794,8 @@ It prints one line for each need, or with `--json` the broker's answer:
 | `not possible` | Asking the owner now would not give it; the line says why. |
 
 It exits 0 only if every need is allowed, 5 if not, 1 on an error or a broker too
-old to check, and 64 for wrong arguments.
+old to check, and 64 for wrong arguments or for calls to AWS that cannot be asked for as you named them: the answer says
+which name to use, or that there is none.
 
 A grant or a rule covers a need if it ends no earlier than the asked time less a
 tenth of it, and at most 5 minutes early. So a grant just approved for an hour
@@ -790,7 +804,7 @@ covers `--for 1h`.
 The answer is a snapshot, and its limits are these:
 
 - A grant can be revoked, and a rule paused, right after.
-- The secret backend is not read. A rule whose destination changed since it was
+- The secret backend is not read, except for the target of calls to AWS. A rule whose destination changed since it was
   saved still answers `allowed`, and the real request then asks the owner. A
   target or secret that does not exist answers `needs the owner's approval`. A
   live API grant still answers `allowed` after its secret's settings changed,
@@ -878,6 +892,21 @@ All of the above holds, but there is no `--namespace`, `--region` or `--logs`. T
 [actions](proxy-operation.md#tailscale-calls) are others. The target is the tailnet that the checkout is
 enrolled for. If there are several, name one with `--target`. It must be one that `warden list`
 shows: the command asks the broker which tailnet it is. In a file, the action is `{"tailscale": "list_devices"}`.
+
+For calls to [AWS](#the-aws-cli), name the target, and the operation as `service:Operation`:
+
+```sh
+warden check aws build ec2:DescribeInstances --region eu-west-1 --for 8h
+warden request aws build ec2:DescribeInstances --region eu-west-1 --for 8h --goal "Watch the build hosts tonight"
+```
+
+Without `--region` it is the first region of the target, which `warden list` need not show. The command exits 64 for a name or a region
+that the broker cannot take, and says what to write instead, such as `--endpoint` for a service whose name means several. For
+an operation that no rule can cover it says whether to make the call, for which the owner is then asked, or to leave it. If
+warden would send the calls with the whole role, the command says so. [Ask for calls ahead](aws.md#ask-for-calls-ahead) has the
+rules for the names. In a file, name the `target`, and the action is
+`{"aws": {"service": "ec2", "operation": "DescribeInstances"}}`. For another region than the first, add
+`"provider": {"aws": {"region": "eu-central-1"}}`.
 
 ## Asking for several permissions at once
 

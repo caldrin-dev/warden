@@ -278,6 +278,7 @@ impl From<CallEnd> for Failure {
 const fn status_of(e: &RequestError) -> Option<StatusCode> {
     match e {
         RequestError::Rejected(_)
+        | RequestError::Misnamed(_)
         | RequestError::TargetInvalid { .. }
         | RequestError::SecretInvalid { .. } => Some(StatusCode::BAD_REQUEST),
         RequestError::UnknownTarget(_)

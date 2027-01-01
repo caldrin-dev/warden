@@ -78,6 +78,21 @@ impl TestBroker {
         key
     }
 
+    /// [`Self::enroll_nomad_launcher`], for the AWS target `build`.
+    ///
+    /// # Panics
+    /// If test setup fails.
+    pub async fn enroll_aws_launcher(&self, target: crate::policy::AwsTarget) -> PrivateKey {
+        let key = self
+            .add_signing_agent("build-agent", Algorithm::Ed25519)
+            .await;
+        self.launcher_policy("build", warden_broker_proto::aws::ORIGIN)
+            .await;
+        self.backend.set_issuer(true);
+        self.backend.set_aws("build", Some(target));
+        key
+    }
+
     /// Bind the test checkout to a Cloudflare launcher.
     ///
     /// # Panics

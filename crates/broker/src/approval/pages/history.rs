@@ -234,7 +234,11 @@ fn access(access: &Access, details: &Details) -> Html {
                 code { (commit) }
             }
             Access::ReleasePermission { repository, count } => (releases(repository, *count, details)),
-            Access::Permission(permission) => { code { bdi { (summary_ahead(permission)) } } }
+            Access::Permission(permission) => {
+                @let saved = details.saved_calls.as_deref();
+                @let saved = saved.map(|saved| (&saved.permission, &saved.place));
+                code { bdi { (summary_ahead(permission, saved)) } }
+            }
             Access::TrustedApp(asked) => { span { bdi { (asked.summary()) } } }
             Access::Call(call) => {
                 span { bdi { (subject(call)) } }

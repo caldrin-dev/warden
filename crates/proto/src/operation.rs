@@ -66,10 +66,14 @@ pub enum Principal {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Provider {
     /// The account and the name of the role that a call is made with, and the region it is signed
-    /// for.
+    /// for. Each is only ever left out, and then empty, by an agent that
+    /// [asks ahead](crate::permissions::OperationPermission): the broker has them from the target.
     Aws {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         account: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         role: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         region: String,
     },
     Cloudflare {
@@ -96,6 +100,26 @@ impl Provider {
         }
     }
 
+    /// [`Self::check`] for what an agent asks for ahead, which can leave out the region at AWS, and
+    /// the account together with the role.
+    pub(crate) fn check_ahead(&self) -> Result<(), ParseError> {
+        let Self::Aws {
+            account,
+            role,
+            region,
+        } = self
+        else {
+            return self.check();
+        };
+        if !(account.is_empty() && role.is_empty()) {
+            check_role(account, role)?;
+        }
+        if region.is_empty() {
+            return Ok(());
+        }
+        check_region(region)
+    }
+
     /// Checks that each part is a name that the provider could have.
     pub(crate) fn check(&self) -> Result<(), ParseError> {
         let (namespace, region) = match self {
@@ -105,7 +129,10 @@ impl Provider {
                 account,
                 role,
                 region,
-            } => return check_role(account, role, region),
+            } => {
+                check_role(account, role)?;
+                return check_region(region);
+            }
             Self::Cloudflare { account } => {
                 return is_lower_hex(account, 32)
                     .then_some(())
@@ -132,12 +159,17 @@ impl Provider {
 }
 
 /// Checks that `role` is a name, without a path, that a role of the AWS account `account` could
-/// have, and that `region` could be a region.
-fn check_role(account: &str, role: &str, region: &str) -> Result<(), ParseError> {
+/// have.
+fn check_role(account: &str, role: &str) -> Result<(), ParseError> {
     format!("arn:aws:iam::{account}:role/{role}").parse::<RoleArn>()?;
     if role.contains('/') {
         return Err(invalid("the role must be a name without a path"));
     }
+    Ok(())
+}
+
+/// Checks that `region` could be a region of AWS.
+fn check_region(region: &str) -> Result<(), ParseError> {
     if (1..=32).contains(&region.len())
         && region
             .bytes()

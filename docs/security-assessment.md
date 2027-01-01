@@ -1,5 +1,30 @@
 # Security assessment
 
+**2026-12-31, an agent asks ahead for calls to AWS.** An approval saves a rule for every call of one operation in one region,
+whatever the calls send. Reviewed: that the agent sends names only, and that warden finds the account, the role, what limits the
+calls and their warnings from the target and its catalog, as for a real call; that the approval is refused if the target
+changed since the page was made; that the rule matches a real call only if both come out the same, which a test
+compares for operations of every protocol; that an operation that AWS takes without a credential, or that
+warden cannot tell from another, cannot be asked for; that only an agent with a launcher policy for the target learns
+whether an operation can be asked for; that the offers show the account and the role only if the owner lets them; and that the notification, the pending
+list and History say when the calls would have the whole role. New points: **the check, which has no limit, now reads the policy of
+such a target in the secret backend each time**, where it read only the database before; and a rule for an operation that the
+catalog lacks allows all that the role may do with it. Tested against a fake of AWS. No rating changes.
+
+**2026-12-31, `warden launch` runs the stock AWS CLI.** The tool gets a placeholder for a key, so its own signature opens
+nothing. Reviewed: that the launcher reads only the region and the service from that signature, removes it with its date,
+token and hash, and refuses a call without one or one with a signature in the query; that the framing of an upload is
+undone or the call refused, never passed on; that the broker decides from the bytes it is given and trusts neither; that
+the sandbox adds only reads: of the folder of the AWS CLI, of one configuration file without a secret, and of the metadata of
+the folders above; that a folder that holds the checkout, warden's configuration or the home folder, also as the system names
+it, is refused; that a call with an unknown outcome is not sent again; that an answer that was withheld is not taken for a call that
+was not sent; and that starting warden by the name of a tool runs only a tool that the operator enrolled, and that a name
+that starts with `warden`, in any case, is none.
+New points: **the session names the account's role by a profile, so a wrong profile asks for another enrolled role**, which the
+approval page shows; and whoever can write to the AWS CLI's folder controls what the tool asks for, not what is approved. The
+parser of what the tool sends has a fuzz target. Tested against a fake of AWS, and no call was made at AWS. No rating
+changes.
+
 **2026-12-31, the broker sends approved calls of a launch to AWS.** Each call logs in for itself with the session policy
 that the owner read, is signed by warden as the bytes that were approved, and is sent once. Reviewed: that the call is
 classified again from its bytes and the target is read again right before the login and before the call is sent; that a
@@ -12,8 +37,8 @@ working. New points: **a session gets AWS's whole answer, with any secret in it*
 credential works at AWS for 15 minutes, also after its call was revoked; the adapter wipes its copy of the credential, but
 the HTTP client frees the headers that hold the token and the signature without wiping them; and warden sees a change of a
 target only at the next proposed call or when a paused rule is resumed. A change and a change back that no call saw is
-accepted for now, as the target is then what the owner approved. No launcher can make such a call yet. Signatures were compared with AWS's published example and with
-botocore's. The broker's code was tested against a fake and has made no call at AWS. No rating changes.
+accepted for now, as the target is then what the owner approved. Signatures were compared
+with AWS's published example and with botocore's. The broker's code was tested against a fake and has made no call at AWS. No rating changes.
 
 **2026-12-31, release 0.47.0, per-agent request limits.** Only the schema owner changes the
 stored policy. The higher default increases the possible notification load

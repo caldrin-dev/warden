@@ -10,21 +10,33 @@ All notable changes to this project are recorded here. The format follows
 
 - The broker can [send approved calls of a launch to
   AWS](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#aws-calls). Each logs in for itself with a
-  credential that is limited to the actions the owner approved. `warden launch` cannot make such calls yet.
+  credential that is limited to the actions the owner approved.
 - The broker tells the [calls to S3](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#s3) apart that share a
   method and path, such as `GetObject` and `GetObjectAcl`, and refuses one that is not exactly one operation. The bucket must
   be in the path, and a call sends at most 1 MiB.
+- `warden launch` [runs the stock AWS CLI](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#use-the-aws-cli)
+  without an AWS key. `--profile` or `AWS_PROFILE` names the target. `warden list` and `warden prime` show the targets
+  that the owner does not hide. Uploads to S3 over 1 MiB
+  and commands that write files [do not work](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#s3).
+- If AWS's answer is withheld, such as one over 1 MiB, or its connection is lost, `warden launch` says that the call was
+  or may have been sent, why there is no answer and what to do next.
+- `warden setup launch-links <folder>` links the tools of `launch.toml` to warden on macOS, so that an agent can type
+  plain `aws`. `WARDEN_GOAL` gives the goal.
+- A tool in `launch.toml` can have arguments that always come first.
+- `warden check aws` and `warden request aws` [ask ahead for calls to
+  AWS](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#ask-for-calls-ahead), by operation and region. The broker
+  finds out what the calls can do and what limits them, and an approval saves a rule.
 
 ### Fixed
 
 - `warden launch` now explains when Warden withholds a Nomad job read instead of reporting that launch state is unavailable.
+- An automatic approval rule for calls of `warden launch` that this version cannot read is put in review, and its calls
+  ask the owner. Until now it kept the broker from starting, and every call that it could cover failed.
 
 ## [0.47.1] - 2026-12-31
 
 ### Fixed
 
-- An automatic approval rule for calls of `warden launch` that this version cannot read is put in review, and its calls
-  ask the owner. Until now it kept the broker from starting, and every call that it could cover failed.
 - Wrangler can wait past five minutes for a Warden approval. The launcher
   sends local HTTP 102 progress responses while the decision is pending.
 - A pending launcher call no longer offers to save a duplicate rule. If another

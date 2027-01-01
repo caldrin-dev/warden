@@ -119,11 +119,7 @@ pub(super) fn find(
     match (here.as_slice(), elsewhere.first()) {
         (&[one], _) => Ok(one),
         ([], None) => Err(shape.unknown()),
-        ([], Some(other)) => Err(format!(
-            "warden does not call {}: it is for S3 Express directory buckets or S3 Object Lambda, \
-             which have hosts of their own",
-            other.name
-        )),
+        ([], Some(other)) => Err(not_called(other)),
         ([one, other, ..], _) => Err(format!(
             "warden cannot tell whether this call is {} or {}",
             one.name, other.name
@@ -181,11 +177,20 @@ impl Shape<'_> {
     }
 }
 
+/// Why warden does not call `entry`, which S3 answers at another host.
+pub(super) fn not_called(entry: &Operation) -> String {
+    format!(
+        "warden does not call {}: it is for S3 Express directory buckets or S3 Object Lambda, \
+         which have hosts of their own",
+        entry.name
+    )
+}
+
 fn has(keys: &[Key], name: &str) -> bool {
     keys.iter().any(|key| key.name == name)
 }
 
-fn required(keys: &'static [Key]) -> impl Iterator<Item = &'static Key> {
+pub(super) fn required(keys: &'static [Key]) -> impl Iterator<Item = &'static Key> {
     keys.iter().filter(|key| key.required)
 }
 

@@ -6,6 +6,7 @@ use warden_broker::testkit::audit_text;
 use warden_broker::testkit::aws::{FakeAws, login_answer};
 use warden_broker::testkit::tailscale::issuer;
 
+mod ahead;
 mod answers;
 mod calls;
 mod rules;
@@ -124,6 +125,7 @@ async fn a_refused_login_reads_as_not_sent() {
         assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE);
         let said = format!("Not sent: AWS refused warden's own login ({status}).");
         assert!(sent.body.contains(&said), "{}", sent.body);
+        assert!(sent.body.contains("again, tell the owner"), "{}", sent.body);
         let history = calls.history().await.replace("&#39;", "'");
         assert!(history.contains(&said), "{history}");
         let (logins, services) = calls.seen();

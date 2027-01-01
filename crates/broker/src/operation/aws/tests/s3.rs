@@ -335,7 +335,7 @@ fn a_presigned_url_is_refused() {
 }
 
 /// `entry`'s request with each of the keys of its query and headers that `has` picks.
-fn sample(entry: &Operation, has: impl Fn(&Key) -> bool) -> Call {
+pub(super) fn sample(entry: &Operation, has: impl Fn(&Key) -> bool) -> Call {
     let (method, template) = entry.routes[0];
     let mut uri = template
         .replace("{Bucket}", "build-artifacts")

@@ -140,6 +140,8 @@ impl SignedCli {
             .current_dir(self.root.path())
             .env_remove("WARDEN_AGENT_KEY")
             .env_remove("WARDEN_SESSION")
+            .env_remove("WARDEN_GOAL")
+            .env_remove("AWS_PROFILE")
             .env_remove("WARDEN_PROFILE")
             .stdin(Stdio::null());
         cmd

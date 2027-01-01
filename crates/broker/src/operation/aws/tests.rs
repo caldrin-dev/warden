@@ -16,6 +16,7 @@ use crate::operation::permission::{Action, Permission};
 use crate::policy::AwsTarget;
 use crate::testkit::github_app::RSA2048_PKCS8;
 
+mod ahead;
 mod approval;
 mod curated;
 mod misread;
@@ -697,33 +698,5 @@ fn an_unknown_operation_of_a_known_service_is_whole_role_unknown() {
         assert!(policy(&found.narrowing).is_none());
         let groups: Vec<_> = found.danger.iter().map(|warning| warning.group).collect();
         assert_eq!(groups, [Group::WholeRole, Group::Change { deletes: false }]);
-    }
-}
-
-#[test]
-fn no_permission_for_aws_can_be_asked_for_ahead() {
-    let wanted = |action: serde_json::Value| {
-        let wanted = serde_json::from_value(serde_json::json!({
-            "provider": {"aws": {
-                "account": "123456789012", "role": "warden-build", "region": "eu-west-1",
-            }},
-            "target": "build",
-            "repository": "example/build",
-            "project": "00000000000000000000000000000001",
-            "action": action,
-            "resource": null,
-            "logs": false,
-        }));
-        Permission::asked(&wanted.unwrap())
-    };
-    let describe = serde_json::json!({
-        "aws": {"service": "ec2", "operation": "DescribeInstances"}
-    });
-    assert!(wanted(serde_json::json!({"nomad": "list_jobs"})).is_err());
-    for action in [describe, serde_json::json!({"aws": "x"})] {
-        assert_eq!(
-            wanted(action).err(),
-            Some("warden takes no permission for calls to AWS yet")
-        );
     }
 }

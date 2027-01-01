@@ -187,7 +187,8 @@ fn best(
     match best.find(|other| !std::ptr::eq(other.entry, first.entry)) {
         None => Ok(Some(first.clone())),
         Some(other) => Err(format!(
-            "warden cannot tell whether this call is {} or {}",
+            "warden cannot tell whether this call is {} or {} yet, so it refuses it. Do not try it \
+             again: no approval and no rule can change that",
             first.entry.name, other.entry.name
         )),
     }
