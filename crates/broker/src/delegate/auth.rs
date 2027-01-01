@@ -15,7 +15,8 @@ use crate::signed::{self, SignedAgent};
 /// from the owner (by `Tailscale-User-Login`, as for an agent bearer key), and
 /// carry no agent credential: a signed request, any `Warden-*` header or the
 /// `WardenDevice` scheme is refused. Unknown or revoked tokens get 401, a
-/// caller other than the owner 403.
+/// caller other than the owner 403. Where the broker has no owner login, every
+/// token gets 401.
 #[derive(Debug, Clone)]
 pub struct AuthedDelegate(pub DelegateName);
 

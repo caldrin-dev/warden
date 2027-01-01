@@ -24,6 +24,31 @@ async fn get(state: ApprovalState, path: &str, headers: &[(&str, &str)]) -> Stat
     api.oneshot(request).await.unwrap().status()
 }
 
+/// The status of `GET /pending`, an approval page for the owner only, on `state`, from a
+/// caller that Serve names `login`.
+async fn pending_page(state: ApprovalState, login: &str) -> StatusCode {
+    let request = Request::get("/pending")
+        .header("Tailscale-User-Login", login)
+        .body(Body::empty())
+        .unwrap();
+    let (_, approval) = build_routers(state);
+    approval.oneshot(request).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn without_an_owner_nobody_opens_the_approval_pages() {
+    let broker = TestBroker::new().await;
+    let mut without = broker.state().clone();
+    without.app.owner_login = None;
+
+    let hosted = pending_page(broker.state().clone(), TEST_OWNER).await;
+    assert_eq!(hosted, StatusCode::OK);
+    for login in [TEST_OWNER, ""] {
+        let refused = pending_page(without.clone(), login).await;
+        assert_eq!(refused, StatusCode::FORBIDDEN, "{login:?}");
+    }
+}
+
 #[tokio::test]
 async fn the_source_alone_says_which_device_calls() {
     let broker = TestBroker::new().await;

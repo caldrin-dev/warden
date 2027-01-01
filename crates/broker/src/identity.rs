@@ -261,7 +261,8 @@ async fn device(
 ///   tagged devices, which have none, and who may reach the API at all is
 ///   decided by the tailnet policy in front of it; or
 /// - the owner (by `Tailscale-User-Login`), presenting a valid
-///   `Authorization: Bearer wdn_…` agent key.
+///   `Authorization: Bearer wdn_…` agent key. Where the broker has no owner
+///   login, such a key gets 401.
 ///
 /// A request with any `Warden-*` header that [`signed::verify`] did not
 /// accept as an agent's is refused here as well, so a route without that
