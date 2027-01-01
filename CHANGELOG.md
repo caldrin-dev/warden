@@ -11,6 +11,7 @@ All notable changes to this project are recorded here. The format follows
 - The broker can [send approved calls of a launch to
   AWS](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#aws-calls). Each logs in for itself with a
   credential that is limited to the actions the owner approved. `warden launch` cannot make such calls yet.
+## [0.47.1] - 2026-12-31
 
 ### Fixed
 
