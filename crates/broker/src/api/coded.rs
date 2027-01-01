@@ -1,4 +1,4 @@
-//! What trusted apps are told of a call that failed: the reason, with a code that a program can act
+//! What callers are told of a call that failed: the reason, with a code that a program can act
 //! on.
 
 use axum::Json;
@@ -33,6 +33,12 @@ impl IntoResponse for Refused {
             }
             Self::Plain(failure) => failure.into_response(),
         }
+    }
+}
+
+impl From<Failure> for Refused {
+    fn from(e: Failure) -> Self {
+        Self::Plain(e)
     }
 }
 

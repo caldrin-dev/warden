@@ -6,6 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `warden launch` now explains when Warden withholds a Nomad job read instead of reporting that launch state is unavailable.
+
 ## [0.47.1] - 2026-12-31
 
 ### Fixed
