@@ -50,6 +50,12 @@ timeout of 18 minutes and never blocks a merge by itself. The time with a cache 
 measured yet, as only main saves one. After about 20 runs with a cache, measure the 95th
 percentile, and revisit this budget if it is still over 10 minutes.
 
+All of the times above include the check of the broker as it ships, which took 1.3 to 3.2
+minutes without a cache. It has since had a job of its own in the same workflow,
+`server as it ships (macos-arm64)`, so that it no longer counts against the limit of the
+tests. Its budget allows for the 3.2 minutes and about one more to set up the runner and
+save the cache, plus about 30%.
+
 CodeQL runs all five analyses on PRs, on pushes to main and nightly. GitHub
 requires a report for each category on main. For prose-only PRs the Rust
 job can reuse extraction from the published database for the exact base
@@ -73,6 +79,7 @@ The new workflow keeps the same analysis categories and default queries.
 | ci | `image (*)` (required) | 9 | 5.4 |
 | ci | `cli (*)` (required), `server (*)` | 11 | 2.9, 5.6 |
 | server-macos | `server tests (macos-arm64)` | 18, an exception, and 55 for a run of the whole suite | not yet measured: 9.0 to over 19 in nine runs without a cache, and 31.9 to 41.0 in three of the whole suite, see above |
+| server-macos | `server as it ships (macos-arm64)` | 6 | not yet measured: its one step took 1.3 to 3.2 without a cache as part of the tests' job |
 | server-macos | `changes`, `report-failure` | 5 | not yet measured |
 | coverage | `coverage` (manual dispatch only) | 9 | 6.8 |
 | ci | `main-ci` (PR scope or tag lookup) | 5 | not yet measured |
