@@ -15,7 +15,7 @@ fn object<'de, T: Deserialize<'de>, D: Deserializer<'de>>(data: D) -> Result<T, 
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-struct Node<'a> {
+struct WorkerStatus<'a> {
     #[serde(rename = "ID")]
     id: &'a str,
     status: &'a str,
@@ -48,7 +48,7 @@ struct Memory {
 
 pub(super) fn status(bytes: &[u8], expected: &[u8; 36]) -> Option<Value> {
     let mut input = serde_json::Deserializer::from_slice(bytes);
-    let node: Node<'_> = object(&mut input).ok()?;
+    let node: WorkerStatus<'_> = object(&mut input).ok()?;
     input.end().ok()?;
     if node.id.as_bytes() != expected
         || !matches!(
