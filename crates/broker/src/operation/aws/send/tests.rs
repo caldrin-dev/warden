@@ -240,7 +240,25 @@ fn the_credential_of_a_call_is_found_in_every_usual_encoding() {
     };
     assert!(!is_withheld(&[("x-amz-a", "b")], b"nothing"));
 
+    // Hex means the same in either case.
+    let upper = signature.to_ascii_uppercase();
+    let mixed: String = signature
+        .chars()
+        .enumerate()
+        .map(|(at, digit)| match at % 2 {
+            0 => digit.to_ascii_uppercase(),
+            _ => digit,
+        })
+        .collect();
+    assert!(mixed != signature && mixed != upper);
+    assert!(is_withheld(&[], mixed.as_bytes()), "mixed case: body");
+    assert!(
+        is_withheld(&[("x-amz-a", &*mixed)], b""),
+        "mixed case: value"
+    );
+
     for (what, secret) in [
+        ("signature in upper case", &*upper),
         ("signature", signature),
         ("header", &*authorization),
         ("token", session.token.as_str()),

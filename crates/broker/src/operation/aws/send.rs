@@ -49,7 +49,8 @@ struct Prepared {
     client: reqwest::Client,
     call: reqwest::Request,
     /// What the call is signed with. `None` if AWS takes it without a signature.
-    secrets: Option<Secrets>,
+    /// Boxed, as it is large and stays in the future of the send.
+    secrets: Option<Box<Secrets>>,
 }
 
 /// Why an answer that arrived is not passed on.
@@ -119,7 +120,7 @@ async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Un
         let (region, service) = (found.region.as_str(), found.service.signing_name);
         let now = state.clock.now();
         call = signed(call, region, service, session.credentials(), now).map_err(|_| SETUP)?;
-        Some(Secrets::of(&session, &call).ok_or(SETUP)?)
+        Some(Box::new(Secrets::of(&session, &call).ok_or(SETUP)?))
     } else {
         None
     };
@@ -247,9 +248,17 @@ async fn read(
 struct Secrets {
     /// The token and the signature. An answer that has one of them, or the key, is withheld.
     token: Needles,
+    /// The signature in upper case: it is hex, so it is the same one in any case.
+    upper_signature: Needles,
     key: Needles,
     /// The ID of the key, which opens nothing alone. AWS names it in some of its errors.
     id: Needles,
+}
+
+/// Whether `text` has one of `needles`, whatever became of its case.
+fn holds_in_any_case(text: &[u8], needles: &Needles) -> bool {
+    // The second finds what changed its case, and the first an escape, which keeps it.
+    redact(text, needles).1 != 0 || redact_name(text, needles).1 != 0
 }
 
 impl Secrets {
@@ -260,6 +269,7 @@ impl Secrets {
         // Alone, as it is also part of whatever repeats the whole header.
         (!signature.is_empty()).then(|| Self {
             token: Needles::new(&session.token, signature),
+            upper_signature: Needles::new(&signature.to_ascii_uppercase(), ""),
             key: Needles::new(&session.secret_access_key, ""),
             id: Needles::new(&session.access_key_id, ""),
         })
@@ -268,20 +278,18 @@ impl Secrets {
     /// `text` without the ID of the key, or `None` if it repeats a secret.
     fn cleaned(&self, text: &[u8]) -> Option<Vec<u8>> {
         let repeats = |needles| redact(text, needles).1 != 0;
-        (!repeats(&self.token) && !repeats(&self.key)).then(|| redact(text, &self.id).0)
+        let is_secret = repeats(&self.token)
+            || repeats(&self.key)
+            || holds_in_any_case(text, &self.upper_signature);
+        (!is_secret).then(|| redact(text, &self.id).0)
     }
 
     /// `answer` without the ID of the key, or `None` if it repeats a secret, or has any of them in the
     /// name of a header.
     fn without(&self, answer: Reply) -> Option<Reply> {
-        let is_in_name = |name: &str, needles: &Needles| {
-            // The second finds what lost its case, and the first an escape, which keeps it.
-            let name = name.as_bytes();
-            redact(name, needles).1 != 0 || redact_name(name, needles).1 != 0
-        };
         let clean = |(name, value): (String, String)| {
-            let mut all = [&self.token, &self.key, &self.id].into_iter();
-            if all.any(|needles| is_in_name(&name, needles)) {
+            let mut all = [&self.token, &self.upper_signature, &self.key, &self.id].into_iter();
+            if all.any(|needles| holds_in_any_case(name.as_bytes(), needles)) {
                 return None;
             }
             let value = String::from_utf8(self.cleaned(value.as_bytes())?).ok()?;
