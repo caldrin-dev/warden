@@ -8,7 +8,7 @@ Warden on your Mac reads one 1Password vault made for it. To change what it can 
 
 - A personal account allows 1,000 requests a day. An ordinary day costs about 202.
 - 1Password's library has closed code, and macOS runs it only with weaker memory protection.
-- Two review rounds left no critical problem. The last corrections were not reviewed again.
+- Two review rounds left no critical problem. A final check's corrections were not reviewed again.
 
 ## Your decisions
 

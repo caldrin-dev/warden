@@ -521,8 +521,9 @@ follows. Uses that read the catalog in memory wait from before the transaction u
 takes the write lock, checks that the present number and digest are those the change was made from,
 [ends access](#what-happens-to-access), stores the new document and deletes the one before. If the log takes no entry,
 nothing happens. After the commit, **first** the sessions and calls of ended grants are cut, **then** the new catalog takes its place.
-So no call that was allowed under the old one **uses** a secret of the new. One that was still preparing may read it, and then finds its
-grant ended: today's code looks at the grant again right before it sends a call and before it gives out a signature. Then the agents that waited are told, and the mark and
+So no call that was allowed under the old one **uses** a secret of the new. One that was still preparing may read it and cannot use it.
+A call through the proxy finds its grant ended, as today's code looks at the grant again right before it sends. A signature is refused
+because the key is not the one that its grant was given for. A signature whose key was read before the change may still be given out. Then the agents that waited are told, and the mark and
 the file `seen-secrets` move. Until both have, the change reads `not_yet_certain`.
 
 If the process dies before the commit, nothing changed. After it, the next start loads the new one.
@@ -649,11 +650,14 @@ Hosted code still derives them from the key.
   - Three in a row, over two items or more, pause every read. So do three in a row in which the list failed too, and three
     failures of the reader. An item that the list no longer has does not count here: it is gone, and holds up nobody else.
   - The pause is 1 minute. Then one read is let through, and if it fails too, the pause doubles, up to an hour.
+  - **An item that the list still has counts for all only until its own pause begins,** and again once a read of it has succeeded.
+    In between, its reads neither use up the one that is let through nor make the pause for all longer. So a few broken items
+    do not hold up the others for good: two of them pause every read for 15 minutes in all, however often an agent asks.
 
   So warden also stops asking if 1Password's limit turns out to have no type.
 - **Why not the time that 1Password names.** Its page shows HTTP 429 with "Please retry in 59 minutes" or "23 hours and 59
   minutes". The SDK's error has only a text, which the reader drops. Whether refused questions count is not documented: if they
-  do, these are at most about 30 a day.
+  do, these are at most about 30 a day, or about 30 failed reads for each item in use if the limit has no type.
 
 The owner sees on the phone and in the status: how many requests in the last 24 hours, of how many, and for each agent.
 
@@ -664,7 +668,7 @@ Nothing is ever answered from an earlier read. Each state is in the status and i
 | What happened | What warden sees | What it does and says |
 |---|---|---|
 | No network, 1Password down, the vault deleted, or a token that ended or was revoked in a way the SDK has no type for | `other` for the item, and for the list | `not_answering`: "1Password does not answer for the warden vault. No network, a revoked token, a deleted vault and a reached request limit can look the same from here." |
-| Reads fail again and again without a type, and the list still has the items. It may be the request limit | `other` for the item, three times in a row, while the list answers with it | `reads_failing`, for as long as an item or every read is [paused](#the-budget) for it: "1Password lists the warden vault, but reading from it fails and it does not say why. Its request limit may be reached. Warden asks again after a pause of up to an hour." |
+| Reads fail again and again without a type, and the list still has the items. It may be the request limit | `other` for the item, three times in a row, while the list answers with it | `reads_failing`: "1Password lists the warden vault, but reading some or all of it fails and it does not say why. Its request limit may be reached. Warden asks again after a pause of up to an hour." It begins with a [pause](#the-budget) and outlasts it. A pause of one item holds it until a read of that item succeeds, or the list or the catalog no longer has the item. The pause for all holds it until any read succeeds. It ends when neither holds it any more, or with an approved new token |
 | Token expired or revoked | `auth` | `token_refused`: "1Password refuses warden's token. Link a new one." |
 | The SDK's session expired | `auth` or `other` from a connection that worked before | One new connection, and the question once more. If that fails too, as above |
 | Item deleted, archived or moved to another vault | `other` for the item, while the list answers without it | That entry alone: "is no longer in the warden vault". The rest works |
@@ -826,8 +830,15 @@ put an item into the warden vault: the phone then shows an entry that the owner 
 approved API secret, which asks no phone: agents would then send the owner's data to an account of the attacker's at the same
 address. So can everybody with whom the owner shares the vault.
 
-**The owner's user as an agent.** An agent can use up its share, and two agents together the agents' part of the day. It
-cannot make warden ask 1Password after a limit.
+**The owner's user as an agent.** An agent can use up its share, and two agents together the agents' part of the day. After a
+limit that 1Password names, it gets no more than the one question after each pause.
+
+**It can have every read paused, for all agents,** if it holds grants for entries that 1Password lists and does not give. Its grants alone do not
+make an item unreadable. Two such entries pause every read for 15 minutes in all. With more, a pause lasts up to an hour,
+and there are at most three for each entry. Then each holds up only itself, until a read of it succeeds. **There is no such end while the list fails too, or if reading
+an item breaks the reader:** an agent that asks again after each pause can then keep every read paused, up to an hour at a time. Its
+share does not stop that, as about 30 failed reads a day cost about 60 of its 400 requests. The owner stops it by revoking the grant or
+by repairing or removing the item. Nothing is given out wrongly meanwhile: uses are refused.
 
 **A service that was taken over** holds the token and can read and hand out the whole vault for as long as the token works. It can
 write a false catalog and a false phone, and tell each real phone whatever number it likes, so **no phone notices.**
