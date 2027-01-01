@@ -13,7 +13,7 @@ use super::{Deployment, HAS_IDENTITY, STATE_VERSION, connection_options};
 use crate::standalone::administrator::Administrator;
 
 pub(crate) mod directory;
-mod next_run;
+pub(crate) mod next_run;
 pub mod prepare;
 pub mod start_over;
 

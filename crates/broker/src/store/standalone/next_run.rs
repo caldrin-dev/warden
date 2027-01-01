@@ -115,6 +115,16 @@ pub(super) fn of_service(error: &Error) -> Error {
     )
 }
 
+/// The same for `faults`, which the service found in the rights of its role. Each says only what
+/// is wrong.
+pub(crate) fn of_faults(faults: &[String]) -> Error {
+    of_service(&anyhow!(
+        "{}. Take back, as who gave it, each right and membership that the role must not have. A \
+         superuser or an owner cannot be the service's role",
+        faults.join("; ")
+    ))
+}
+
 /// What lets `role` in again after a `start-over` of `confirmed` that took its rights and did not
 /// end, with `error` if that is known. Each command is refused if another than `seen` is stored
 /// by then.
@@ -152,7 +162,7 @@ mod tests {
     use anyhow::{Context as _, Error, anyhow};
     use warden_broker_proto::Id;
 
-    use super::{InDoubt, SaysAll, of_prepare, of_service, of_start_over, ways_back};
+    use super::{InDoubt, SaysAll, of_faults, of_prepare, of_service, of_start_over, ways_back};
     use crate::standalone::administrator::Administrator;
 
     const KEY: &str =
@@ -200,6 +210,7 @@ mod tests {
             of_start_over(&in_doubt(), Some(&root)).to_string(),
             ways_back(Some(&in_doubt()), &id, &role, &root),
             of_service(&in_doubt()).to_string(),
+            of_faults(&["it has DELETE".to_owned()]).to_string(),
         ] {
             assert!(said.contains(CHOSEN), "{said}");
             assert!(!said.contains("`--administrator root`"), "{said}");
@@ -208,6 +219,19 @@ mod tests {
         assert!(said.contains("`--administrator root`"), "{said}");
         let said = of_start_over(&in_doubt(), Some(&helper)).to_string();
         assert!(said.contains("with a word of the administrator"), "{said}");
+    }
+
+    #[test]
+    fn what_a_start_found_comes_before_what_to_run() {
+        let faults = ["it has DELETE", "it lacks INSERT"].map(str::to_owned);
+        assert_eq!(
+            of_faults(&faults).to_string(),
+            "it has DELETE; it lacks INSERT. Take back, as who gave it, each right and membership \
+             that the role must not have. A superuser or an owner cannot be the service's role. \
+             Then run `warden-server standalone prepare-database` with `--administrator` and the \
+             administrator that you chose: it is refused if another one is stored, before you \
+             start warden again"
+        );
     }
 
     #[test]

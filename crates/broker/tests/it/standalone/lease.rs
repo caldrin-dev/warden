@@ -10,15 +10,16 @@ use super::update::prepared;
 use crate::common::own_database::OwnDatabase;
 
 /// Start the service on `database` as `role`, and see that it is refused with a line in its log
-/// that says `why`, and that it holds nothing then. Returns the line.
-async fn is_refused(database: &OwnDatabase, role: &RoleName, why: &str) -> String {
+/// that says `why` and what to run next, and that it holds nothing then.
+async fn is_refused(database: &OwnDatabase, role: &RoleName, why: &str) {
     let mut service = Service::start(database, &role.to_string()).await;
     let status = service.until("refused", Some("database_refused")).await;
     assert_eq!(status["audit_log_takes_entries"], false, "{status}");
     let line = service.logged("database_refused").await;
-    assert!(line.contains(why), "{why}: {line}");
+    for said in [why, "prepare-database", "the administrator that you chose"] {
+        assert!(line.contains(said), "{said}: {line}");
+    }
     database.until(NOBODY_HOLDS_THE_LEASE).await;
-    line
 }
 
 /// No session of this database has a lock that a program took by its number.
@@ -102,10 +103,7 @@ async fn a_role_with_a_way_around_to_the_log_is_refused() {
             .replace("{s}", deployment.schema())
             .replace("{r}", &role.to_string());
         database.change(sql).await;
-        let line = is_refused(&database, &role, why).await;
-        for advice in ["prepare-database", "the administrator that you chose"] {
-            assert!(line.contains(advice), "{line}");
-        }
+        is_refused(&database, &role, why).await;
     }
 }
 
@@ -125,6 +123,7 @@ async fn a_log_that_does_not_verify_is_not_ready() {
     let service = Service::start(&database, &role).await;
     let status = service.until("refused", Some("audit_refused")).await;
     assert_eq!(status["audit_log_takes_entries"], false, "{status}");
+    database.until(NOBODY_HOLDS_THE_LEASE).await;
 }
 
 #[tokio::test]

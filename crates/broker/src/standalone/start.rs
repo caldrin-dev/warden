@@ -20,6 +20,7 @@ use crate::lease::{AnotherBroker, BrokerLease, settle_wait};
 use crate::limit::Limit;
 use crate::policy::local::files::Refusal;
 use crate::serve::{ServeLimits, serve};
+use crate::store::standalone::next_run::of_faults;
 use crate::store::standalone::prepare::check_own_way_to_log;
 use crate::store::standalone::{Found, directory, look};
 use crate::store::{Deployment, MissingMigration, WrongDatabase, open_serving};
@@ -83,7 +84,9 @@ pub async fn run(settings: Standalone, lost: fn(), stop: impl Future<Output = ()
 /// What keeps the service from running, and more of it for the log. That names no path, user or
 /// database, with one exception: what the service's role can do that it must not, or lacks, names
 /// the role and the relations. Without them nobody could correct it, and the sentence of
-/// [`Reason::DatabaseRefused`] says that the log says why.
+/// [`Reason::DatabaseRefused`] says that the log says why. As long as the cause is the same, so is
+/// the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Kept {
     by: Reason,
     why: String,
@@ -127,7 +130,7 @@ async fn start(
             }
             Err(kept) => kept,
         };
-        if changed(&mut logged, kept.by) {
+        if changed(&mut logged, &kept) {
             tracing::warn!(
                 reason = kept.by.code(),
                 why = kept.why,
@@ -169,10 +172,15 @@ async fn close(pool: &PgPool) {
     }
 }
 
-/// Whether `now` is another reason than the last one, which it then replaces. So the log has one
-/// line for each change, not one for each try.
-fn changed(last: &mut Option<Reason>, now: Reason) -> bool {
-    last.replace(now) != Some(now)
+/// Whether `now` has another reason than the last one, or another cause of the same reason. It then
+/// replaces the last one. So the log has one line for each change, not one for each try, and never
+/// ends with a cause that is over.
+fn changed(last: &mut Option<Kept>, now: &Kept) -> bool {
+    if last.as_ref() == Some(now) {
+        return false;
+    }
+    *last = Some(now.clone());
+    true
 }
 
 /// Check the directory of the database's socket, then look at the database. Nothing connects
@@ -305,7 +313,7 @@ async fn open_log(
     })?;
     match timeout(LOOK_TAKES, audit_log_rights(deployment)).await {
         Ok(Ok(faults)) if faults.is_empty() => {}
-        Ok(Ok(faults)) => return Err(Kept::refused(faults.join("; "))),
+        Ok(Ok(faults)) => return Err(Kept::refused(of_faults(&faults).to_string())),
         // What the server said can name the role.
         Ok(Err(_)) => {
             return Err(Kept::unreachable(

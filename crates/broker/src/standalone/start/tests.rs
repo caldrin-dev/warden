@@ -10,13 +10,13 @@ use sqlx::{AssertSqlSafe, ConnectOptions as _, Connection as _, PgConnection};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
 use warden_broker_proto::Id;
 
-use super::{changed, claim, close, found, look_again, run};
+use super::{Kept, changed, claim, close, found, look_again, open_log, run};
 use crate::config::Standalone;
 use crate::lease::SETTLE_MS;
 use crate::standalone::administrator::Administrator;
@@ -28,16 +28,22 @@ use crate::store::{Deployment, fixture};
 use crate::test_wait::{HANG, until, within_hang};
 
 #[test]
-fn each_change_of_reason_is_logged_once() {
+fn each_change_of_reason_or_cause_is_logged_once() {
     let mut last = None;
-    for (now, is_new) in [
-        (Reason::DatabaseUnreachable, true),
-        (Reason::DatabaseUnreachable, false),
-        (Reason::DatabaseUnreachable, false),
-        (Reason::DatabaseOlder, true),
-        (Reason::DatabaseUnreachable, true),
+    for (by, why, is_new) in [
+        (Reason::DatabaseUnreachable, "connection refused", true),
+        (Reason::DatabaseUnreachable, "connection refused", false),
+        (Reason::DatabaseUnreachable, "code 42501", true),
+        (Reason::DatabaseUnreachable, "code 42501", false),
+        (Reason::AuditUnreadable, "code 42501", true),
+        (Reason::AuditUnreadable, "code 42501", false),
+        (Reason::DatabaseUnreachable, "connection refused", true),
     ] {
-        assert_eq!(changed(&mut last, now), is_new, "{now:?}");
+        let now = Kept {
+            by,
+            why: why.to_owned(),
+        };
+        assert_eq!(changed(&mut last, &now), is_new, "{now:?}");
         assert_eq!(last, Some(now));
     }
 }
@@ -242,8 +248,11 @@ async fn reported(conn: &mut PgConnection, deployment: &Deployment, sql: String)
     reason
 }
 
+/// It ends the process, as the real one does. A panic would end only the task that watches the
+/// lease, and the test would pass.
 fn never_lost() {
-    unreachable!("the lease was not lost")
+    eprintln!("the lease was lost");
+    std::process::abort();
 }
 
 /// Wait until another session, `conn`, gets the lock of `deployment`, and let it go again.
@@ -325,6 +334,45 @@ async fn starting_over_just_before_the_lease_is_seen() {
     assert!(kept.why.contains("another deployment"), "{}", kept.why);
     is_free(&mut conn, &deployment).await;
     assert_ne!(found(look()).await.ok().unwrap(), deployment);
+}
+
+/// A query of each look at the rights fails, as it can at any moment. That is no refusal, which
+/// would stay until the service is started again.
+#[tokio::test]
+async fn a_database_that_fails_while_the_rights_are_read_is_tried_again() {
+    let _sooner = SETTLE_MS.lower(0);
+    let (mut conn, role, deployment) = prepared().await;
+    let options = PgConnectOptions::new().ssl_mode(PgSslMode::Disable);
+    let name: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    fixture::connect_with(options.database(&name).username(&role.to_string()));
+    let claimed = claim(&deployment, never_lost, async || {}).await;
+    let (pool, _lease) = claimed.ok().unwrap();
+    let (audit, _opened) = watch::channel(None);
+    for (catalog, why) in [
+        // Only the first look reads this one, and only the second the other.
+        ("pg_auth_members", "the rights of the service's role"),
+        ("pg_rewrite", "code 42501"),
+    ] {
+        change(
+            &mut conn,
+            format!("REVOKE SELECT ON pg_catalog.{catalog} FROM PUBLIC"),
+        )
+        .await;
+        let kept = within_hang("the looks", open_log(&deployment, &pool, &audit)).await;
+        let kept = kept.err().unwrap();
+        assert_eq!(kept.by, Reason::DatabaseUnreachable, "{catalog}");
+        assert!(kept.why.contains(why), "{catalog}: {}", kept.why);
+        change(
+            &mut conn,
+            format!("GRANT SELECT ON pg_catalog.{catalog} TO PUBLIC"),
+        )
+        .await;
+    }
+    let opened = within_hang("the looks", open_log(&deployment, &pool, &audit)).await;
+    assert!(opened.is_ok());
 }
 
 /// A step failed, and the database is as it was: it is tried again, and the log says what failed.

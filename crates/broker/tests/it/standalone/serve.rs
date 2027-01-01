@@ -340,6 +340,27 @@ async fn it_waits_while_its_role_is_kept_out() {
     service.until("running", None).await;
 }
 
+/// The status has the same reason for both causes, so only the log tells that the first is over.
+#[tokio::test]
+async fn a_new_cause_of_the_same_reason_is_logged() {
+    let (database, role, _) = prepared().await;
+    let role = role.to_string();
+    let name = database.options(None);
+    let name = name.get_database().unwrap();
+    database.change(format!("ALTER ROLE {role} NOLOGIN")).await;
+    let mut service = Service::start(&database, &role).await;
+    let line = service.logged("database_unreachable").await;
+    assert!(line.contains("refused with code 28000"), "{line}");
+    database
+        .change(format!(
+            "REVOKE CONNECT ON DATABASE {name} FROM {role}, PUBLIC; ALTER ROLE {role} LOGIN"
+        ))
+        .await;
+    let line = service.logged("database_unreachable").await;
+    assert!(line.contains("refused with code 42501"), "{line}");
+    service.until("waiting", Some("database_unreachable")).await;
+}
+
 #[tokio::test]
 async fn it_waits_for_an_older_schema_and_refuses_a_newer_one() {
     let (database, role, deployment) = prepared().await;
