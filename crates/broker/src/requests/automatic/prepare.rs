@@ -88,7 +88,7 @@ impl Requests {
             }
             let rule = self.automatic_rule(id).await?;
             rule.check_has_form()?;
-            Some(rule)
+            Some(self.compared_with_aws(rule).await?)
         } else {
             None
         };

@@ -30,6 +30,7 @@ use warden_broker_proto::{
 };
 mod bytes;
 mod current;
+mod deliver;
 mod provider;
 mod streaming;
 mod upload;
@@ -38,6 +39,8 @@ mod workflow;
 use bytes::Bytes;
 pub(crate) use bytes::Shown;
 pub(super) use current::{current, current_at};
+pub(in crate::api) use deliver::execute;
+use deliver::{answered, consume, deliver, release, unfit};
 use provider::Policy;
 pub(super) use provider::tailnet_name;
 pub(in crate::api) use streaming::stream;
@@ -135,7 +138,13 @@ impl Launch {
         provider: &Provider,
         step: Option<&Step>,
     ) -> Result<Digest, Failure> {
-        let destination = self.destination(state, provider).await?;
+        let destination = match provider {
+            // Not in `destination`: that is also read while an approval is being stored.
+            Provider::Aws { .. } => provider::aws_proposed_at(state, self, provider).await?,
+            Provider::Cloudflare { .. } | Provider::Nomad { .. } | Provider::Tailscale { .. } => {
+                self.destination(state, provider).await?
+            }
+        };
         if step.is_some_and(|s| s.root().scope().destination != destination) {
             return Err(denied());
         }
@@ -238,7 +247,7 @@ async fn propose(
     let request = bytes.request(&mut headers);
     let (mut policy, place) = Policy::proposed(state, &launch, request).await?;
     let issued = state.clock.usable_now().ok_or_else(unavailable)?;
-    let mut shown = Shown::of(request, &policy.permission.action);
+    let mut shown = policy.shown(request);
     let workflow = deploy
         .map(|d| Workflow::new(d, request, &launch, &mut policy, &mut shown.details))
         .transpose()?;
@@ -588,180 +597,4 @@ impl Launch {
         let limit = warden_broker_proto::cloudflare::MAX_UPLOAD;
         Bytes::bounded(raw, &self.origin, limit)
     }
-}
-
-pub(in crate::api) async fn execute<const UPLOAD: bool>(
-    State(state): State<AppState>,
-    caller: Caller,
-    headers: http::HeaderMap,
-    body: Body<Execute>,
-) -> Result<Json<Reply>, Refused> {
-    let Json(body) = body.map_err(|_| denied())?;
-    // Launchers through 0.46 reject any additional response headers.
-    let legacy = body.request.path_and_query.starts_with("/r2-s3/")
-        && headers
-            .get(warden_broker_proto::cloudflare::r2::OPT_IN)
-            .is_none_or(|v| v != "1");
-    let mut reply = deliver(state, caller, body, UPLOAD, None).await?;
-    if legacy {
-        reply
-            .headers
-            .retain(|(name, _)| !matches!(name.as_str(), "content-length" | "content-range"));
-    }
-    Ok(reply)
-}
-
-async fn deliver(
-    state: AppState,
-    caller: Caller,
-    body: Execute,
-    large: bool,
-    stream: Option<upload::Payload>,
-) -> Result<Json<Reply>, Refused> {
-    let Execute {
-        operation_b64,
-        request,
-    } = body;
-    let review = state
-        .requests
-        .reviews
-        .authenticated(&caller, &operation_b64)?;
-    let bytes = review.launch.decode(&request, large)?;
-    drop(request);
-    let mut headers = vec![];
-    let request = bytes.request(&mut headers);
-    let manifest = crate::operation::cloudflare::manifest(request).map_err(|_| denied())?;
-    let payload = match (stream, manifest) {
-        (None, None) => None,
-        (Some(input), Some(info)) if review.launch.origin == crate::policy::cloudflare::ORIGIN => {
-            Some(input.verified(info)?)
-        }
-        _ => return Err(denied().into()),
-    };
-    let dispatch = consume(&state, &review, request, false).await?;
-    let sent = dispatch
-        .run(
-            || review.live(&state),
-            async |guard| provider::send(guard, request, payload).await,
-        )
-        .await;
-    release(&state, &review);
-    let mut reply = match sent {
-        Ok(reply) => reply,
-        Err(Error::NeverSent(status)) => {
-            let target = request.path_and_query.path();
-            return Err(never_sent(&state, &review.op, target, status).await.into());
-        }
-        Err(Error::JobWithheld) => {
-            return Err(Refused::Coded(
-                StatusCode::BAD_GATEWAY,
-                launch::JOB_WITHHELD,
-                launch::JOB_WITHHELD_REASON.into(),
-            ));
-        }
-        Err(_) => return Err(unavailable().into()),
-    };
-    if reply.status == 200
-        && let Some(workflow) = &review.workflow
-    {
-        workflow.planned(&reply)?;
-    }
-    if let Some(step) = &review.step {
-        // Its own refusals read as if nothing had been sent.
-        step.observe(&mut reply).map_err(|_| unfit())?;
-    }
-    Ok(Json(Reply {
-        status: reply.status,
-        headers: reply
-            .headers
-            .into_iter()
-            .map(|(name, value)| (name, STANDARD.encode(value)))
-            .collect(),
-        body_b64: STANDARD.encode(reply.body),
-    }))
-}
-
-/// What the launcher is told of `op`, which was not sent as warden got no token for it: the words
-/// of History, which can name what was missing.
-async fn never_sent(
-    state: &AppState,
-    op: &Operation,
-    target: &str,
-    status: Option<u16>,
-) -> Failure {
-    let told = match state.requests.operation_request(op).await {
-        Ok(Some((id, _))) => state.requests.call_words(&id).await.ok().flatten(),
-        _ => None,
-    };
-    let words = told.or_else(|| {
-        let (_, provider) = op.scope().on_target()?;
-        Some(launch::not_sent_call(provider, target, status))
-    });
-    words.map_or_else(unavailable, |words| {
-        Failure::Client(StatusCode::SERVICE_UNAVAILABLE, words)
-    })
-}
-
-/// The end of a deployment whose call was sent and answered, because of `why`.
-fn answered(why: &str) -> Failure {
-    Failure::Client(
-        StatusCode::BAD_GATEWAY,
-        format!("the call was sent and answered, but {why}"),
-    )
-}
-
-fn unfit() -> Failure {
-    answered("the answer does not allow the next step of the deployment")
-}
-
-/// Give up the bytes of the call in `review`, which was sent and is over. A deployment keeps
-/// its own until its time is over: its steps depend on it.
-fn release(state: &AppState, review: &Review) {
-    if !review.deployment() {
-        state.requests.reviews.end_call(&review.op);
-    }
-}
-
-async fn consume<'a>(
-    state: &'a AppState,
-    review: &Review,
-    request: Request<'_>,
-    stream: bool,
-) -> Result<crate::operation::Dispatch<'a>, Failure> {
-    let ledger = Ledger::new(state);
-    if nomad::is_stream(request) != stream
-        || ledger.status(&review.op).await.map_err(|_| unavailable())? != Some(Status::Approved)
-    {
-        return Err(denied());
-    }
-    // Reject substitutions before the catalog read. The ledger still
-    // verifies the live scope and spends the decision atomically below.
-    review
-        .op
-        .verify(
-            review.op.scope(),
-            request,
-            state.clock.usable_now().ok_or_else(unavailable)?,
-        )
-        .map_err(|_| denied())?;
-    let mut scope = review.live(state).await.ok_or_else(denied)?;
-    // As it was just read, which the adapter checks again.
-    let (target, provider) = scope.on_target().ok_or_else(denied)?;
-    let policy = if matches!(provider, Provider::Cloudflare { .. }) {
-        Policy::cloudflare(state, target, request).await?
-    } else {
-        let tailnet = state.ceilings.target(target);
-        Policy::of(request, tailnet.as_ref())?
-    };
-    scope.provider = Some(policy.provider);
-    scope.authority = policy.authority;
-    scope.output = policy.output;
-    ledger
-        .consume(&review.op, &scope, request)
-        .await
-        .map_err(|e| {
-            let look = "Nothing was sent. The status of the operation shows whether its approval \
-                        is spent";
-            failed(&e, denied(), look)
-        })
 }

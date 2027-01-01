@@ -596,7 +596,7 @@ impl Requests {
     /// Stop `rule`, which does not hold any more as the owner saved it, unless this is only a check.
     async fn stop_for_review(&self, rule: Rule, purpose: Purpose) -> Result<(), RequestError> {
         match purpose {
-            Purpose::Ask => self.mark_rule_for_review(rule).await,
+            Purpose::Ask => self.mark_rule_for_review(rule.id, rule.generation).await,
             Purpose::Check => Ok(()),
         }
     }

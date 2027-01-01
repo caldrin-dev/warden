@@ -90,6 +90,9 @@ this order:
 4. **The clock of the broker's host:** a pass says when it was signed and lives for 60 seconds, so AWS refuses it if
    the clock is wrong.
 
+A call of a launch does not check the public files. If they differ from the broker's key, AWS refuses the login: nothing is
+sent, the session is told that AWS refused warden's login, and doctor names the cause.
+
 For any other failure, the check says which step it was and the status that AWS gave: no answer from the STS host, an answer
 to the login without a usable credential, or a refusal to say whose session it is. If the targets cannot be read, it
 names the item to correct, which can be another one with a key: the issuer's key is compared with those.
@@ -135,12 +138,15 @@ A rule also holds what limits the credential, which is the exact list of actions
 kinds of warning that the call had. If one of these differs for a later call, for example because a new version of warden knows
 more about the operation or because you changed `whole_role`, the rule does not cover it and warden asks you.
 
+A change of the target puts its rules in review, also paused ones. If you change a target and change it back before any call
+to it is proposed, warden does not notice, and its rules stand: the target is then what you approved.
+
 ## What CloudTrail shows
 
-| | A native controller's operation | Doctor |
-| --- | --- | --- |
-| Source identity | The verified session's UUID | `warden-doctor` |
-| Role session name | The fingerprint of the request | `warden-doctor` |
+| | A call of a launch | A native controller's operation | Doctor |
+| --- | --- | --- | --- |
+| Source identity | `warden-` and the ID of the request | The verified session's UUID | `warden-doctor` |
+| Role session name | The same | The fingerprint of the request | `warden-doctor` |
 
 ## Ending access
 
