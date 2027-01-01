@@ -260,6 +260,7 @@ async fn a_migration_that_does_not_make_its_version_changes_nothing() {
 async fn a_running_service_stops_a_migration_and_not_the_grants() {
     let (database, role, deployment) = prepared().await;
     let pool = store::open_existing(&deployment).await.unwrap();
+    let _sooner = fixture::wait_for_no_service();
     let lease = BrokerLease::claim(&pool, || {}).await.unwrap();
     assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
 
