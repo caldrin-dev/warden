@@ -13,15 +13,19 @@ use crate::policy::onepassword::parse_host_port;
 use crate::proxy::ProxyLimits;
 use crate::requests::{LinkHosts, RequestOverrides};
 use crate::signed::BodyReadTimeout;
+use crate::standalone::NotOffered;
 use crate::store::{DEPLOYMENT, Deployment};
 
 mod plain_http;
 mod removed;
 mod sources;
+mod standalone;
 mod warnings;
 
 pub use plain_http::{ALLOW_PLAIN_HTTP, AllowedPlainHttp, UrlTransport, parse_service_url};
 pub(crate) use sources::Settings;
+pub use sources::from_environment;
+pub use standalone::{Mode, Standalone, mode};
 pub use warnings::SettingWarning;
 
 /// Largest value accepted for `WARDEN_RELAY_MAX_SESSIONS`: each session
@@ -124,6 +128,9 @@ pub enum ConfigError {
         /// What to set instead.
         replacement: &'static str,
     },
+    /// `WARDEN_MODE` asks for a mode that this build does not have.
+    #[error("WARDEN_MODE is standalone, and {0}")]
+    NotOffered(NotOffered),
 }
 
 /// A URL that embeds a secret (for example a webhook id). Redacted in
@@ -605,6 +612,7 @@ impl CatalogConfig {
     /// [`ConfigError`] naming the first missing or invalid variable.
     pub fn from_env() -> Result<Self, ConfigError> {
         let lookup = |var: &str| std::env::var(var).ok();
+        standalone::refuse_unless_hosted(&lookup)?;
         if wants_local_backend(&lookup)? {
             return Err(ConfigError::Invalid {
                 var: "WARDEN_SECRET_BACKEND",
@@ -646,7 +654,8 @@ impl Config {
     ///
     /// [`ConfigError`] naming the first missing or invalid variable.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
-        // First, so that a refused combination reads no secret file.
+        standalone::refuse_unless_hosted(&lookup)?;
+        // Before the settings, so that a refused combination reads no secret file.
         removed::refuse(&lookup)?;
         let local_backend = wants_local_backend(&lookup)?;
         let settings = Settings::read(&lookup)?;

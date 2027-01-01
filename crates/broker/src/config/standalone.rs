@@ -1,0 +1,146 @@
+//! `WARDEN_MODE`, and the settings of the standalone mode. They are a type of their own: no
+//! code of the hosted service can run with them.
+
+use std::path::PathBuf;
+
+use super::warnings::{server_settings, unknown_settings};
+use super::{ConfigError, SettingWarning, local_path};
+use crate::standalone::{NotOffered, check_offered, socket};
+
+/// Which service runs. Unset, it is today's.
+pub(super) const MODE: &str = "WARDEN_MODE";
+
+/// The path of the control socket.
+pub(super) const CONTROL_SOCKET: &str = "WARDEN_CONTROL_SOCKET";
+
+/// The system user that runs PostgreSQL.
+pub(super) const DATABASE_UID: &str = "WARDEN_DATABASE_UID";
+
+/// The directory of the database's socket, as for every program of PostgreSQL.
+const DATABASE_DIRECTORY: &str = "PGHOST";
+
+/// Which service `WARDEN_MODE` asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Today's, for which the variable is unset or blank.
+    Hosted,
+    /// The one that starts with nothing and is set up while it runs.
+    Standalone,
+}
+
+/// Which service `WARDEN_MODE` asks for.
+///
+/// # Errors
+/// It has another value, or asks for a mode that this build does not offer.
+pub fn mode(lookup: &impl Fn(&str) -> Option<String>) -> Result<Mode, ConfigError> {
+    mode_if(check_offered(), lookup)
+}
+
+/// [`mode`], in a build that has the standalone mode if it is `offered`.
+pub(super) fn mode_if(
+    offered: Result<(), NotOffered>,
+    lookup: &impl Fn(&str) -> Option<String>,
+) -> Result<Mode, ConfigError> {
+    match set(lookup, MODE).as_deref() {
+        None => Ok(Mode::Hosted),
+        Some("standalone") => {
+            offered.map_err(ConfigError::NotOffered)?;
+            Ok(Mode::Standalone)
+        }
+        Some(_) => Err(ConfigError::Invalid {
+            var: MODE,
+            reason: "must be standalone, or unset for the hosted service",
+        }),
+    }
+}
+
+/// `var`, unless it is unset or blank.
+fn set(lookup: &impl Fn(&str) -> Option<String>, var: &str) -> Option<String> {
+    lookup(var).filter(|value| !value.trim().is_empty())
+}
+
+/// The first step of everything that reads the settings of the hosted service. A setting of the
+/// standalone mode without the mode is refused: someone believes that the mode is on.
+pub(super) fn refuse_unless_hosted(
+    lookup: &impl Fn(&str) -> Option<String>,
+) -> Result<(), ConfigError> {
+    if mode(lookup)? == Mode::Standalone {
+        return Err(ConfigError::Invalid {
+            var: MODE,
+            reason: "is standalone, and these settings are of the hosted service",
+        });
+    }
+    match [CONTROL_SOCKET, DATABASE_UID]
+        .into_iter()
+        .find(|var| set(lookup, var).is_some())
+    {
+        Some(var) => Err(ConfigError::Invalid {
+            var,
+            reason: "set, but WARDEN_MODE is not standalone",
+        }),
+        None => Ok(()),
+    }
+}
+
+/// The settings of the standalone service. Those of the database are PostgreSQL's own variables.
+#[derive(Debug, Clone)]
+pub struct Standalone {
+    /// `WARDEN_CONTROL_SOCKET`: where the service makes its control socket.
+    pub control_socket: PathBuf,
+    /// `WARDEN_DATABASE_UID`: the only user, next to root, that may have made the directory of
+    /// the database's socket.
+    pub database_uid: u32,
+    /// Variables that look like a setting and are none.
+    pub warnings: Vec<SettingWarning>,
+}
+
+impl Standalone {
+    /// Read the settings from the process environment.
+    ///
+    /// # Errors
+    /// [`ConfigError`] naming the first missing or invalid variable.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let mut settings = Self::from_lookup(super::from_environment)?;
+        let names = std::env::vars_os().map(|(name, _)| name);
+        settings.warnings = unknown_settings(names);
+        Ok(settings)
+    }
+
+    /// Read the settings through `lookup` (variable name to value).
+    ///
+    /// # Errors
+    /// [`ConfigError`] naming the first missing or invalid variable.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        if mode(&lookup)? != Mode::Standalone {
+            return Err(ConfigError::Invalid {
+                var: MODE,
+                reason: "is not standalone, and these settings are of that mode",
+            });
+        }
+        if let Some(var) = server_settings().find(|var| set(&lookup, var).is_some()) {
+            return Err(ConfigError::Invalid {
+                var,
+                reason: "has no effect while WARDEN_MODE is standalone: unset it",
+            });
+        }
+        let required = |var| set(&lookup, var).ok_or(ConfigError::Missing(var));
+        let control_socket = local_path(CONTROL_SOCKET, &required(CONTROL_SOCKET)?)?;
+        socket::check_path(&control_socket).map_err(|reason| ConfigError::Invalid {
+            var: CONTROL_SOCKET,
+            reason,
+        })?;
+        let database_uid = required(DATABASE_UID)?
+            .parse()
+            .map_err(|_| ConfigError::Invalid {
+                var: DATABASE_UID,
+                reason: "must be the number of the system user that runs PostgreSQL",
+            })?;
+        // The service reads it again when it connects, as each of its commands does.
+        local_path(DATABASE_DIRECTORY, &required(DATABASE_DIRECTORY)?)?;
+        Ok(Self {
+            control_socket,
+            database_uid,
+            warnings: Vec::new(),
+        })
+    }
+}

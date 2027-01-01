@@ -21,6 +21,13 @@ use crate::notify::ChannelKind;
 /// keeps a wrong path from being read into memory whole.
 pub(super) const MAX_SECRET_FILE_BYTES: u16 = 32 * 1024;
 
+/// The variable `var` of the process, to tell the mode and read its settings. One that is not
+/// text comes with its unreadable parts replaced: it is never read as unset.
+#[must_use]
+pub fn from_environment(var: &str) -> Option<String> {
+    std::env::var_os(var).map(|value| value.to_string_lossy().into_owned())
+}
+
 /// The settings: the environment, and the secrets read from files.
 pub(crate) struct Settings<'a> {
     lookup: &'a dyn Fn(&str) -> Option<String>,

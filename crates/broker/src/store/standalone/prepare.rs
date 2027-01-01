@@ -7,16 +7,18 @@
 //! Either way the command succeeds only after one last look at what the role can do, which
 //! nothing that began before can still change.
 
+use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use sqlx::{ConnectOptions as _, Connection as _, PgConnection, Postgres, Transaction};
 use tokio::time::Instant;
 use warden_broker_proto::Id;
 
 use super::next_run::{self, InDoubt, SaysAll};
 use super::{
-    AdministratorChanged, Found, LAYOUT_VERSION, RoleName, check_same_administrator, found,
+    AdministratorChanged, Found, LAYOUT_VERSION, RoleName, check_same_administrator, directory,
+    found,
 };
 use crate::requests::{Clock as _, SystemClock};
 use crate::standalone::administrator::Administrator;
@@ -61,7 +63,8 @@ pub enum Prepared {
 /// compares with its own.
 ///
 /// # Errors
-/// The server or `role` does not meet what the mode needs, the database holds something else,
+/// Somebody else can have made the database's socket, the server or `role` does not meet what the
+/// mode needs, the database holds something else,
 /// or code that another role could have made, or was made by a later program, it is new and there
 /// is no `administrator`, or stores another one, it needs an update while the service or another
 /// role uses it, `role` could change the audit log or the stored administrator in a way that the
@@ -99,6 +102,19 @@ struct Run {
     keeps_out: bool,
 }
 
+/// Refuse, before anything connects, a directory of the database's socket in which somebody else
+/// can have put it. This command runs as the user of the database, so the directory is its own.
+fn check_directory() -> Result<()> {
+    let path = std::env::var_os("PGHOST").context("missing PostgreSQL host or socket")?;
+    let user = rustix::process::geteuid().as_raw();
+    directory::check(Path::new(&path), user).map_err(|refusal| {
+        anyhow!(
+            "nothing was changed, as the socket directory that PGHOST names is not one that only \
+             the user who runs this can write to: {refusal}"
+        )
+    })
+}
+
 async fn prepare_noting(
     role: &RoleName,
     administrator: Option<&Administrator>,
@@ -106,6 +122,7 @@ async fn prepare_noting(
     to: i64,
     run: &mut Run,
 ) -> Result<Prepared> {
+    check_directory()?;
     let mut conn = connect_as_the_only_run().await?;
     let mut tx = begin(&mut conn).await?;
     check_server(&mut tx).await?;

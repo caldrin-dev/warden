@@ -61,10 +61,16 @@ pub fn postgres_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)
 }
 
 /// In a server that a test started with [`postgres_env`]: do not wait for an earlier broker to
-/// end, until the result is dropped. No release has this.
+/// end, and in the standalone mode try the steps of the start again soon, until the result is
+/// dropped. No release has this.
 #[must_use = "the server waits as before once this is dropped"]
-pub fn settle_sooner() -> Option<Lowered> {
-    std::env::var_os(SETTLE_SOONER).map(|_| crate::lease::SETTLE_MS.lower(0))
+pub fn settle_sooner() -> Option<[Lowered; 2]> {
+    std::env::var_os(SETTLE_SOONER).map(|_| {
+        [
+            crate::lease::SETTLE_MS.lower(0),
+            crate::standalone::start::RETRY_MS.lower(50),
+        ]
+    })
 }
 pub use github_app::github_app_key;
 pub use notify::{CapturingNotifier, FailingNotifier, LongErrorNotifier};

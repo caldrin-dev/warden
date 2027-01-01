@@ -14,7 +14,7 @@ use warden_broker::approval::passkeys::Passkeys;
 use warden_broker::approver::ApproverState;
 use warden_broker::audit::AuditLog;
 use warden_broker::audit_throttle::FlushHeld;
-use warden_broker::config::{BackendSettings, Config};
+use warden_broker::config::{BackendSettings, Config, Mode, Standalone};
 use warden_broker::github_app::GithubApi;
 use warden_broker::identity::TailscaleServeIdentity;
 use warden_broker::lease::BrokerLease;
@@ -27,6 +27,7 @@ use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
 use warden_broker::requests::{Requests, SystemClock, Teller};
 use warden_broker::serve::{self as listen, ServeLimits};
 use warden_broker::shutdown::serve_until;
+use warden_broker::standalone::start;
 use warden_broker::{AppState, ServingLimits, build_routers, server_cli, store};
 use warden_broker_proto::signing::Audience;
 
@@ -407,10 +408,31 @@ fn log_listening(config: &Config, api: &TcpListener, approval: &TcpListener) -> 
     Ok(())
 }
 
-pub(super) async fn serve(activation: Option<&Path>) -> Result<()> {
+/// The service of the standalone mode: nothing of the hosted one runs.
+async fn serve_standalone(activation: Option<&Path>) -> Result<()> {
+    anyhow::ensure!(
+        activation.is_none(),
+        "--activation-file has no effect while WARDEN_MODE is standalone: leave it out"
+    );
+    let settings = Standalone::from_env().context("reading configuration")?;
+    for warning in &settings.warnings {
+        tracing::warn!(target: TARGET, "{warning}");
+    }
+    let mut termination = Termination::install()?;
+    start::run(settings, termination.requested()).await
+}
+
+pub(super) async fn serve(activation: Option<&Path>, mode: Mode) -> Result<()> {
     server_cli::start_logging();
     #[cfg(feature = "testkit")]
     let _sooner = warden_broker::testkit::settle_sooner();
+    match mode {
+        Mode::Hosted => serve_hosted(activation).await,
+        Mode::Standalone => serve_standalone(activation).await,
+    }
+}
+
+async fn serve_hosted(activation: Option<&Path>) -> Result<()> {
     // This reads secret files, so it does not run on the async workers.
     let config = tokio::task::spawn_blocking(Config::from_env)
         .await

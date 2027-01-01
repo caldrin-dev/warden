@@ -1,6 +1,11 @@
 //! The standalone mode.
 
+use std::fs::{self, Permissions};
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::path::Path;
+
 use sqlx::PgPool;
+use tempfile::TempDir;
 
 use warden_broker::standalone::administrator::Administrator;
 
@@ -18,6 +23,8 @@ mod next_run;
 mod others;
 #[cfg(test)]
 mod prepare;
+#[cfg(test)]
+mod serve;
 #[cfg(test)]
 mod start_over;
 #[cfg(test)]
@@ -46,6 +53,19 @@ fn run_prepare(database: &OwnDatabase, role: &str) -> (Option<i32>, String) {
     let output = database.run(&[], &prepare_args(role));
     let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
     (output.status.code(), said)
+}
+
+/// A directory with `mode` in which the test's server answers, there as long as the first value,
+/// and its real path.
+fn socket_directory(mode: u32) -> (TempDir, String) {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().canonicalize().unwrap();
+    let name = ".s.PGSQL.5432";
+    let server = Path::new(&std::env::var_os("PGHOST").unwrap()).join(name);
+    symlink(server, path.join(name)).unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+    let path = path.into_os_string().into_string().unwrap();
+    (dir, path)
 }
 
 /// Every schema, relation, right and row of the database of `pool`, to see that nothing changed.

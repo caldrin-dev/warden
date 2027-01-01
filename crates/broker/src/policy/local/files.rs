@@ -31,7 +31,7 @@ pub(super) const MAX_POLICY_BYTES: usize = 1024 * 1024;
 const GROUP_OTHER: u32 = 0o077;
 
 /// The write bits for group and others.
-const GROUP_OTHER_WRITE: u32 = 0o022;
+pub(crate) const GROUP_OTHER_WRITE: u32 = 0o022;
 
 /// Whoever can write into a sticky directory can still not replace what
 /// another user owns there.
@@ -43,7 +43,7 @@ const SYMLINK: &str =
 /// Why a file was not read. Fixed text and an error kind: never a path, and
 /// never anything from the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Refusal {
+pub(crate) enum Refusal {
     /// It breaks a rule, or its content is unusable.
     Rule(&'static str),
     /// It does not exist.
@@ -112,7 +112,7 @@ fn check_ancestor(directory: &File, euid: u32) -> Result<(), Refusal> {
 }
 
 /// Open `path`, an absolute path, checking each directory on the way.
-pub(super) fn open_directory(path: &Path, euid: u32) -> Result<File, Refusal> {
+pub(crate) fn open_directory(path: &Path, euid: u32) -> Result<File, Refusal> {
     let mut current = File::from(rustix::fs::open("/", directory_flags(), Mode::empty())?);
     check_ancestor(&current, euid)?;
     for component in path.components() {

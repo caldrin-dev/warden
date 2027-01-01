@@ -14,6 +14,12 @@ All notable changes to this project are recorded here. The format follows
   certificates are checked as before. A bearer-key login now refuses to replace a configuration file that it cannot
   open, or that it cannot load and that names `server_key`.
 
+### Changed
+
+- `warden-server` refuses to start if `WARDEN_MODE`, `WARDEN_CONTROL_SOCKET` or `WARDEN_DATABASE_UID` is set, unless it is
+  blank. They were unknown names that gave a warning, and are now reserved for a mode that no release has yet: unset them.
+  With `WARDEN_MODE` set, its commands are refused too.
+
 ### Fixed
 
 - `warden-server` no longer says that migration 0013 is missing if it starts, or runs a command, at the moment that

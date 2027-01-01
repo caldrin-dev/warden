@@ -5,7 +5,7 @@ use warden_broker::audit::{AuditEvent, AuditLog};
 use warden_broker::store::standalone::{Found, RoleName, look, prepare};
 use warden_broker::store::{self, Deployment, fixture};
 
-use super::{ROOT, prepare_args, run_prepare, snapshot};
+use super::{ROOT, prepare_args, run_prepare, snapshot, socket_directory};
 use crate::common::own_database::{OwnDatabase, run_server};
 
 /// The deployment that the service role finds in `database`.
@@ -241,6 +241,28 @@ async fn a_host_that_is_not_a_socket_directory_is_refused() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let said = String::from_utf8(output.stderr).unwrap();
     assert!(said.contains("PGHOST"), "{said}");
+}
+
+/// Whoever can write to the directory can have put the socket of another server there.
+#[tokio::test]
+async fn a_socket_directory_that_others_can_write_is_refused() {
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await;
+    let (_dir, open) = socket_directory(0o777);
+    let before = snapshot(&database.pool).await;
+    let role = role.to_string();
+    let args = prepare_args(&role);
+    let output = database.run(&[("PGHOST", &open)], &args);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("can be written by group or others"), "{said}");
+    assert!(said.contains("nothing was changed"), "{said}");
+    assert!(!said.contains(&open), "{said}");
+    assert_eq!(snapshot(&database.pool).await, before);
+
+    let (_dir, closed) = socket_directory(0o750);
+    let output = database.run(&[("PGHOST", &closed)], &args);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
 
 #[tokio::test]
