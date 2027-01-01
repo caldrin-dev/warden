@@ -58,7 +58,7 @@ impl SignedRoute {
             .ok_or(Refusal::Busy("unverified bodies use the whole budget"))?;
         let body_timeout = self
             .state
-            .config
+            .limits
             .body_read_timeout
             .for_limit(self.body_limit);
         let mut body_req = Request::new(body);

@@ -7,7 +7,7 @@ use warden_broker_proto::DelegateName;
 
 use super::{DelegateError, authenticate, is_token};
 use crate::AppState;
-use crate::identity::{AuthRejection, Owner};
+use crate::identity::{AuthRejection, require_owner_of_bearer};
 use crate::signed::{self, SignedAgent};
 
 /// Extractor: an authenticated delegate. The request must carry exactly one
@@ -15,7 +15,8 @@ use crate::signed::{self, SignedAgent};
 /// from the owner (by `Tailscale-User-Login`, as for an agent bearer key), and
 /// carry no agent credential: a signed request, any `Warden-*` header or the
 /// `WardenDevice` scheme is refused. Unknown or revoked tokens get 401, a
-/// caller other than the owner 403.
+/// caller other than the owner 403. Where the broker has no owner login, every
+/// token gets 401.
 #[derive(Debug, Clone)]
 pub struct AuthedDelegate(pub DelegateName);
 
@@ -40,7 +41,7 @@ impl FromRequestParts<AppState> for AuthedDelegate {
             .filter(|token| is_token(token))
             .ok_or(AuthRejection::Unauthorized)?
             .to_owned();
-        Owner::from_request_parts(parts, state).await?;
+        require_owner_of_bearer(state, &parts.headers)?;
         match authenticate(&state.pool, &token).await {
             Ok(name) => Ok(Self(name)),
             Err(DelegateError::Unknown | DelegateError::Revoked) => {

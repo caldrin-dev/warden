@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use warden_broker_proto::Id;
 
 use super::{
-    DENIED_UNAUDITED, done, internal, internal_page, json_error, pages, passkey_error,
-    request_error,
+    ApprovalState, DENIED_UNAUDITED, done, internal, internal_page, json_error, pages,
+    passkey_error, request_error,
 };
 use crate::AppState;
 use crate::requests::{AuditOutcome, RequestError};
@@ -143,7 +143,7 @@ pub(super) async fn live(State(state): State<AppState>, Query(page): Query<Shown
 
 /// `POST /pending/{id}/open`: a new approval link for a pending request or set. Ceremonies
 /// begun on the old link can no longer finish, so they stop taking up room.
-pub(super) async fn open(State(state): State<AppState>, Path(id): Path<Id>) -> Response {
+pub(super) async fn open(State(state): State<ApprovalState>, Path(id): Path<Id>) -> Response {
     let link = match state.requests.replace_link(&id).await {
         Ok(link) => link,
         Err(e) => return refusal(&e),

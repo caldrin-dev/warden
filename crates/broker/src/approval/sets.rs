@@ -14,8 +14,8 @@ use super::decision::{not_denied, told_denied};
 use super::passkeys::SetBinding;
 use super::refusal::over_since;
 use super::{
-    CeremonyStarted, check_policy, clock_wrong_page, done, grant, internal_page, json_error,
-    no_page, pages, passkey_error, permission, release, request_error,
+    ApprovalState, CeremonyStarted, check_policy, clock_wrong_page, done, grant, internal_page,
+    json_error, no_page, pages, passkey_error, permission, release, request_error,
 };
 use crate::AppState;
 use crate::relay::RelayEndpoint;
@@ -426,7 +426,7 @@ async fn work_out(state: &AppState, token: &str, entries: &[Entry]) -> Result<De
 
 /// `POST /sets/{token}/begin`.
 pub(super) async fn begin(
-    State(state): State<AppState>,
+    State(state): State<ApprovalState>,
     Path(token): Path<String>,
     Json(body): Json<Begin>,
 ) -> Response {
@@ -453,7 +453,7 @@ pub(super) async fn begin(
 /// `POST /sets/{token}/finish`. It takes the choices from the ceremony, never from the browser
 /// again.
 pub(super) async fn finish(
-    State(state): State<AppState>,
+    State(state): State<ApprovalState>,
     Path(token): Path<String>,
     Json(body): Json<Finish>,
 ) -> Response {

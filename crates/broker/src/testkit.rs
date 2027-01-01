@@ -14,6 +14,7 @@ mod database;
 pub mod github_app;
 pub mod github_release;
 mod hung;
+mod identity;
 mod keyed_server;
 mod launcher;
 mod notify;
@@ -41,6 +42,7 @@ pub use database::{
     role_without_grants, service_role, with_database,
 };
 pub use hung::HungCommits;
+pub use identity::OwnerWithoutDevices;
 pub use keyed_server::{AUDIENCE, Keyed, KeyedServer};
 pub use launcher::{
     AskEvent, HandedOver, TestAsks, TestCall, TestLaunch, TestLauncher, github_payload,

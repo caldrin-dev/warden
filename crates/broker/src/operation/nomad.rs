@@ -158,7 +158,7 @@ async fn send(guard: Guard<'_>, prepared: Prepared) -> Option<Sent<Reply>> {
         let response = client.execute(call).await.ok()?;
         policy
             .projection
-            .read(response, state.config.proxy.max_response_bytes, &token)
+            .read(response, state.limits.proxy.max_response_bytes, &token)
             .await
     })
     .await

@@ -16,8 +16,8 @@ use super::decision::call_ended;
 use super::passkeys::{Assertion, PasskeyError};
 use super::refusal::not_approved;
 use super::{
-    CeremonyStarted, DESTINATION_CHANGED, check_policy, done, grant, internal_page, json_error,
-    no_page, not_reviewable, pages, passkey_error, request_error,
+    ApprovalState, CeremonyStarted, DESTINATION_CHANGED, check_policy, done, grant, internal_page,
+    json_error, no_page, not_reviewable, pages, passkey_error, request_error,
 };
 use crate::AppState;
 use crate::api::launch::AppCall;
@@ -530,7 +530,7 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
     })
 }
 
-pub(super) async fn begin(State(state): State<AppState>, Json(body): Json<Begin>) -> Response {
+pub(super) async fn begin(State(state): State<ApprovalState>, Json(body): Json<Begin>) -> Response {
     let reviewed = match prepare(&state, &body.input).await {
         Ok(reviewed) => reviewed,
         Err(e) => return reviewed_error(&state, &body.input, &e).await,
@@ -554,7 +554,10 @@ pub(super) async fn begin(State(state): State<AppState>, Json(body): Json<Begin>
     }
 }
 
-pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finish>) -> Response {
+pub(super) async fn finish(
+    State(state): State<ApprovalState>,
+    Json(body): Json<Finish>,
+) -> Response {
     let reviewed = match prepare(&state, &body.input).await {
         Ok(reviewed) => reviewed,
         Err(e) => return reviewed_error(&state, &body.input, &e).await,
