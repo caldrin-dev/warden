@@ -9,14 +9,14 @@ const UNDO: &str = "DROP TABLE request_limits;
 
 #[test]
 fn a_database_without_limits_allows_revocation_and_upgrades_to_the_new_schema() {
-    let server = Server::new(&[UNDO]);
+    let (new, server) = Server::downgraded(&[UNDO]);
     for args in GIVING {
         server.names(args, "0029_request_limits.sql");
     }
     server.succeeds(&["agent", "revoke", "bot"]);
     server.succeeds(&["audit", "verify"]);
     server.change(REQUEST_LIMITS);
-    assert_eq!(server.schema(), Server::new(&[]).schema());
+    assert_eq!(server.schema(), new);
     server.succeeds(&["agent", "add", "other"]);
     server.change("UPDATE request_limits SET max_new = 256, max_pending = 256");
     server.refuses(REQUEST_LIMITS, "already applied");

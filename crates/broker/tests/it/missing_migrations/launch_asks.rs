@@ -4,10 +4,7 @@ use serde_json::json;
 use warden_broker::testkit::{TestBroker, TestLauncher};
 use warden_broker_proto::Id;
 
-use super::{
-    BrokerLease, GIVING, LAUNCH_ASKS, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN,
-    UNDO_DEVICES, with_database,
-};
+use super::{BrokerLease, GIVING, LAUNCH_ASKS, NOT_FIRST, REMOVE_PASSKEY, Server, with_database};
 
 const UNDO_LAUNCH_ASKS: &str = concat!(
     undo_agent_credentials!(),
@@ -36,12 +33,7 @@ fn without_0026_a_change_that_gives_access_names_it_and_the_others_work() {
 #[test]
 fn the_database_refuses_0026_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::new(&[]).refuses(LAUNCH_ASKS, "already applied");
-    for (undo, left) in [(UNDO_DEVICES, 7), (UNDO_CHILDREN, 6)] {
-        let earlier = Server::new(&[undo]);
-        earlier.refuses(LAUNCH_ASKS, "lacks migration 0025");
-        assert_eq!(earlier.count(version), left);
-    }
+    Server::refuses_wrong_versions(LAUNCH_ASKS, "lacks migration 0025");
 
     let server = Server::new(&[UNDO_LAUNCH_ASKS]);
     // An earlier broker would serve on beside it until it loses its connections.
@@ -62,8 +54,7 @@ fn the_database_refuses_0026_where_it_does_not_belong() {
 /// A database that 0026 is applied to and one made with it have the same.
 #[test]
 fn applying_0026_leaves_what_a_new_database_has() {
-    let new = Server::new(&[]).schema();
-    let earlier = Server::new(&[UNDO_LAUNCH_ASKS]);
+    let (new, earlier) = Server::downgraded(&[UNDO_LAUNCH_ASKS]);
     assert_ne!(earlier.schema(), new);
     earlier.change(LAUNCH_ASKS);
     assert_eq!(earlier.schema(), new);

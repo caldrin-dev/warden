@@ -44,11 +44,12 @@ fn without_0016_a_change_that_gives_access_names_it_and_the_others_work() {
 /// The first one that is missing, which has to be applied before.
 #[test]
 fn without_an_earlier_migration_the_commands_for_approver_devices_name_that_one() {
+    let server = Server::new(&[]);
     for (undo, file) in [
-        (&[UNDO_CHILDREN][..], "0015_tailscale_children.sql"),
-        (&[UNDO_CHILDREN, UNDO_APPROVERS], "0014_approvers.sql"),
+        (UNDO_CHILDREN, "0015_tailscale_children.sql"),
+        (UNDO_APPROVERS, "0014_approvers.sql"),
     ] {
-        let server = Server::new(undo);
+        server.change(undo);
         for args in APPROVER_DEVICES {
             server.names(args, file);
         }
@@ -58,17 +59,9 @@ fn without_an_earlier_migration_the_commands_for_approver_devices_name_that_one(
 #[test]
 fn the_database_refuses_0016_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::new(&[]).refuses(DEVICES, "already applied");
-    for (undo, left) in [
-        (&[UNDO_CHILDREN][..], 6),
-        (&[UNDO_CHILDREN, UNDO_APPROVERS], 5),
-    ] {
-        let earlier = Server::new(undo);
-        earlier.refuses(DEVICES, "lacks migration 0015");
-        assert_eq!(earlier.count(version), left);
-    }
-
-    let server = Server::new(&[UNDO_DEVICES]);
+    let server = Server::new(&[]);
+    server.refuses(DEVICES, "already applied");
+    server.change(UNDO_DEVICES);
     // An earlier broker would serve on beside it until it loses its connections.
     with_database(&server.db(), async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
@@ -82,13 +75,18 @@ fn the_database_refuses_0016_where_it_does_not_belong() {
     let added = "SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()
                  AND tablename = 'approver_devices'";
     assert_eq!(server.count(added), 0);
+
+    for (undo, left) in [(super::undo_children!(), 6), (UNDO_APPROVERS, 5)] {
+        server.change(undo);
+        server.refuses(DEVICES, "lacks migration 0015");
+        assert_eq!(server.count(version), left);
+    }
 }
 
 /// A database made by 0001 to 0015 and one made with 0016 have the same.
 #[test]
 fn applying_0016_leaves_what_a_new_database_has() {
-    let new = Server::new(&[]).schema();
-    let earlier = Server::new(&[UNDO_DEVICES]);
+    let (new, earlier) = Server::downgraded(&[UNDO_DEVICES]);
     assert_ne!(earlier.schema(), new);
     earlier.change(DEVICES);
     earlier.change(BY_DEVICE);

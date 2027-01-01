@@ -6,8 +6,8 @@ use warden_broker::testkit::{TestBroker, TestLauncher};
 use warden_broker_proto::Id;
 
 use super::{
-    BrokerLease, GIVING, LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN,
-    UNDO_DEVICES, undo_left_calls, with_database,
+    BrokerLease, GIVING, LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server, undo_left_calls,
+    with_database,
 };
 
 const UNDO_LEFT_CALLS: &str = concat!(
@@ -36,12 +36,7 @@ fn without_0025_a_change_that_gives_access_names_it_and_the_others_work() {
 #[test]
 fn the_database_refuses_0025_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::new(&[]).refuses(LEFT_CALLS, "already applied");
-    for (undo, left) in [(UNDO_DEVICES, 7), (UNDO_CHILDREN, 6)] {
-        let earlier = Server::new(&[undo]);
-        earlier.refuses(LEFT_CALLS, "lacks migration 0023");
-        assert_eq!(earlier.count(version), left);
-    }
+    Server::refuses_wrong_versions(LEFT_CALLS, "lacks migration 0023");
 
     let server = Server::new(&[UNDO_LEFT_CALLS]);
     // An earlier broker would serve on beside it until it loses its connections.
@@ -66,8 +61,7 @@ fn the_database_refuses_0025_where_it_does_not_belong() {
 /// A database that 0025 is applied to and one made with it have the same.
 #[test]
 fn applying_0025_leaves_what_a_new_database_has() {
-    let new = Server::new(&[]).schema();
-    let earlier = Server::new(&[UNDO_LEFT_CALLS]);
+    let (new, earlier) = Server::downgraded(&[UNDO_LEFT_CALLS]);
     assert_ne!(earlier.schema(), new);
     earlier.change(LEFT_CALLS);
     assert_eq!(earlier.schema(), new);

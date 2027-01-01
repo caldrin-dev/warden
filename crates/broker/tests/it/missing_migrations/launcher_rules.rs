@@ -4,7 +4,7 @@ use sqlx::postgres::PgDatabaseError;
 
 use super::{
     BrokerLease, GIVING, LAUNCHER_RULES, LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server,
-    UNDO_CHILDREN, UNDO_DEVICES, undo_launcher_rules, undo_left_calls, with_database,
+    undo_launcher_rules, undo_left_calls, with_database,
 };
 use crate::native::nomad::exchange::launch::Fixture;
 use crate::native::nomad::exchange::launch::rules::{always, asked, call, proposal};
@@ -36,12 +36,7 @@ fn without_0022_a_change_that_gives_access_names_it_and_the_others_work() {
 #[test]
 fn the_database_refuses_0022_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::new(&[]).refuses(LAUNCHER_RULES, "already applied");
-    for (undo, left) in [(UNDO_DEVICES, 7), (UNDO_CHILDREN, 6)] {
-        let earlier = Server::new(&[undo]);
-        earlier.refuses(LAUNCHER_RULES, "lacks migration 0021");
-        assert_eq!(earlier.count(version), left);
-    }
+    Server::refuses_wrong_versions(LAUNCHER_RULES, "lacks migration 0021");
 
     let server = Server::new(&[UNDO_LAUNCHER_RULES]);
     // An earlier broker would serve on beside it until it loses its connections.
@@ -62,8 +57,7 @@ fn the_database_refuses_0022_where_it_does_not_belong() {
 /// A database made by 0001 to 0021 and one made with 0022 have the same.
 #[test]
 fn applying_0022_leaves_what_a_new_database_has() {
-    let new = Server::new(&[]).schema();
-    let earlier = Server::new(&[UNDO_LAUNCHER_RULES]);
+    let (new, earlier) = Server::downgraded(&[UNDO_LAUNCHER_RULES]);
     let before = earlier.schema();
     assert_ne!(before, new);
     earlier.change(LAUNCHER_RULES);
