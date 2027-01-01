@@ -657,11 +657,11 @@ mod tests {
             ("description", "the builds"),
         ];
         let id = || Ok(vec!["i6".to_owned()]);
-        assert!(extend(&old, &[("i6", role("build", &[]))]) == id());
-        assert!(extend(&old, &[("i6", role("build", &optional))]) == id());
+        assert_eq!(extend(&old, &[("i6", role("build", &[]))]), id());
+        assert_eq!(extend(&old, &[("i6", role("build", &optional))]), id());
         let both = [("i2", issuer_item("jwt2")), ("i6", role("build", &[]))];
         let ids = vec!["i2".to_owned(), "i6".to_owned()];
-        assert!(extend(&old[..1], &both) == Ok(ids));
+        assert_eq!(extend(&old[..1], &both), Ok(ids));
 
         let with = |field| role("build", &[field]);
         let without = |field: &str| {
