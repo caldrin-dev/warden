@@ -18,7 +18,7 @@ All eight await you. The design assumes each recommendation.
 2. **Should warden's token expire?** Recommended: after one year, with reminders. Old copies then stop working. So does warden, if you ignore them.
 3. **Should linking ask you to find three words in 1Password on your phone?** Recommended: yes, once. It makes linking a false vault harder, but proves nothing.
 4. **May I make one more throwaway service account?** Recommended: yes, with a test vault, read-only, for 7 days. It shows what 1Password's documents leave open, and needs you at the Mac.
-5. **May that account reach the request limit once?** Recommended: yes. Nobody has seen what the limit looks like to warden. It uses up that day's 1,000 requests. Without it, warden still pauses after repeated failures.
+5. **May that account reach the request limit once?** Recommended: yes. Nobody has seen how the limit looks. It uses up that day's requests. Without it, warden still pauses after repeated failures.
 6. **May the token lie unencrypted in a folder that your user cannot read?** Recommended: yes for now. 1Password advises against it, and a backup would hold a working token. Encrypting it with the Mac's security chip is tried before the Mac app ships.
 7. **May warden itself keep the list of what it can hand out?** Recommended: yes. Nothing outside would notice a false list, but whoever takes over warden can read the vault anyway.
 8. **When should the app say that only the warden vault can be read?** You asked for every step.
