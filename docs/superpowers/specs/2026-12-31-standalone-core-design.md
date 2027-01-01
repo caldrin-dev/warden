@@ -975,7 +975,8 @@ A command run on the host still must not give access: a phone does.
 `audit accept` and doctor also check that no role that may connect can change the log, directly or through
 a role that it can become with `SET ROLE` or by a membership that it can give itself. `audit accept` does
 so before it changes anything and once more after it accepted a log, as it makes a table of the log.
-Superusers, and roles that can become the owner, are trusted and left out. The service's role never is.
+Superusers, and roles that can become the owner, are trusted and left out. The service's role never is:
+it may be a member of no role, PostgreSQL's own included, as `prepare-database` requires of it.
 
 Refusing is a matter of consistency, not a boundary. Whoever is root can write to the database.
 `approver-device remove` says, when it removed the last phone, that only the recovery key or starting
