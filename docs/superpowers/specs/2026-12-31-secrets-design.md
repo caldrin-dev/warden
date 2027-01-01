@@ -353,6 +353,7 @@ the words and the phone.
    The name comes last, on a line whose label says whose words it is, through `approver::display::plain` and cut to 64
    characters. So nothing in it can pass for a sentence of warden's or stand before the instruction. If warden is linked
    already, the text begins with "This replaces the vault that warden reads now. Everything that warden can hand out from it ends."
+
 5. **Approved.** The token is stored and the catalog starts at its next number with no entries. Cancelled or after
    10 minutes: the token is forgotten and its reader ends.
 
@@ -655,6 +656,7 @@ Hosted code still derives them from the key.
     do not hold up the others for good: two of them pause every read for 15 minutes in all, however often an agent asks.
 
   So warden also stops asking if 1Password's limit turns out to have no type.
+
 - **Why not the time that 1Password names.** Its page shows HTTP 429 with "Please retry in 59 minutes" or "23 hours and 59
   minutes". The SDK's error has only a text, which the reader drops. Whether refused questions count is not documented: if they
   do, these are at most about 30 a day, or about 30 failed reads for each item in use if the limit has no type.
