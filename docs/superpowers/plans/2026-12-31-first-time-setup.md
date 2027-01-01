@@ -133,6 +133,65 @@ Opus, the driver. After tasks 1 to 4: fold the findings into the spec, and bring
 | `agents` | Pairing by code, `warden-server setup` with a machine-readable form, the owner's skill | `phone-build`, `secrets-build` | Sonnet, one review |
 | `release` | The threat model and assurance case complete, a release, and a first install on a clean Mac | all of the above, the iPhone app, the push relay | Driver |
 
+### What earlier parts require of the Mac app
+
+`app-design` copies these rules into its own plan, each with the test or the trial that holds it, and
+`app-build` does not ship without them. They come from the
+[secrets design](../specs/2026-12-31-secrets-design.md), which has the reasons. "The reader" is the
+program that reads 1Password.
+
+**The reader. Without these the app is not released:**
+
+- The installer makes a third system user for it, field by field like the other two, with a group of its
+  own. It is in no other group, the control group and the service's included, and `pg_ident.conf` does not
+  name it.
+- The program and its job belong to root. `launchd` makes the socket: owner the service's user, mode
+  `0600`, in a directory that root owns with mode `0755`, like all above it. The job starts one process for each
+  connection, in the form that trial 9 of the secrets design found to work, and allows no core dumps.
+- The service's settings name the socket and the reader's user. A released service refuses a reader that
+  runs as root, as itself or as the database's user. No setting turns that off.
+- The reader alone has the entitlement `allow-unsigned-executable-memory`. The service does not.
+- The release workflow builds it with `scripts/build-reader.sh` as a product of its own in
+  `.github/scripts/collect_archives.py`, with an attestation job of its own, checks the age of its modules
+  against the last release, and has it in the signed manifest. `reader/NOTICES.md` ships with it.
+- 1Password has answered the questions of `warden-t6ea.18`.
+
+**The token:**
+
+- The owner's user runs 1Password's tool, and nothing trusts that step: the service checks the token itself.
+- The app starts the tool by its absolute path, with a launch requirement that names 1Password's signature,
+  so that the program that runs is the one that was checked. If macOS cannot do that for it, the app checks
+  the running process before it uses its output. A check of the file before the start is not enough.
+- The tool gets an environment that the app builds: nothing is inherited. `OP_ACCOUNT`, `OP_CONNECT_HOST`,
+  `OP_CONNECT_TOKEN`, `OP_SERVICE_ACCOUNT_TOKEN` and settings of a proxy are not in it. The account is given by
+  its ID, which the owner chose on the screen, and the configuration folder by its path.
+- The service account gets one vault with `read_items` and never `--can-create-vaults`.
+- The tool's output goes through a pipe to the app's root helper, and from there to the control socket. It is
+  never in a file, an argument, an environment, a log, the clipboard or on the screen. Each wipes its copy.
+- The helper takes `link_store` and `replace_token` only from the app that it was installed with, by its
+  signature, and passes nothing else on. It asks for no administrator password: the phone is the authority.
+- To renew, the app makes a new service account. It does not lead to **Rotate token** on the website.
+
+**What it says:** the table [What the app can truthfully say](../specs/2026-12-31-secrets-design.md#what-the-app-can-truthfully-say),
+in both of its columns. Among them: that nobody outside the service guards the list of what warden can hand out,
+that the words make a false vault harder and prove nothing, and that the stored token is not encrypted. It
+says whether FileVault is on, and what it means if not.
+
+**Backups:** the installer leaves the service's state directory out of Time Machine and checks that it is out. The
+app says that other backup programs may not honour that.
+
+**To be tried before the release,** on a real Mac:
+
+- The reader under its job for some days: nobody logged in, after a restart, asleep and awake, and with the
+  entitlement under a Developer ID signature and notarization.
+- As the reader's user: the state directory, the database's socket and the control socket are each refused.
+- Wrapping the token with a key in the Secure Enclave that needs nobody present, from a launch daemon with
+  nobody logged in. If it works, the app does not ship without it. If not, the plain file stays, and the
+  result goes to the owner before the release.
+- A sandbox profile for the reader that refuses writes, other programs and the users' folders. It is an
+  addition: if it does not work, nothing above changes.
+- The launch requirement and the built environment on 1Password's tool, from its package and from Homebrew.
+
 ## Beads
 
 Epic `warden-t6ea`. `proto-service` .1, `proto-tailnet` .2, `proto-1password` .3,

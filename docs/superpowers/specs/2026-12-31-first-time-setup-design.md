@@ -322,16 +322,19 @@ the app.
   to appear. No account does not prove that the switch is off: macOS may have refused the app
   access to 1Password's data, or the 1Password app may not be running. The app then names all
   three. This was tried with the switch simulated off, and not from a signed Mac app.
-- **Revoking or replacing the token happens on 1Password's website.** The tool can do neither,
-  so the app sends the user to the page and says what to press there.
+- **Revoking the token happens on 1Password's website.** The tool cannot do it, so the app sends the
+  user to the page and says what to press there. To replace the token the app makes a new service
+  account for the same vault, and the old one is then removed on the website.
 - **The app is for 1Password users.** It requires a 1Password account and the 1Password app
   on the Mac, and says so, and that the tool is needed, before anything is installed. There
   is no path that pastes a token by hand.
-- **What the screens say**, in this order: warden gets one vault and cannot see any other;
-  it can read and never write; what you put in that vault is what warden may hand out on
-  your approval; nothing is handed out without your phone. The service then lists the
-  vaults the token reaches and refuses a token that reaches more than one. It says plainly
-  that it cannot prove the token is read-only.
+- **What the screens say**, in this order: warden gets one vault; what you put in that vault is
+  what warden may hand out on your approval; nothing is handed out before you approve it on your
+  phone. The service then lists the vaults the token reaches and refuses a token that reaches
+  more than one. Only after that does a screen say that warden sees no other vault. No screen
+  says that warden can only read: the app asks for a read-only token, and the service cannot
+  prove that it got one. The [secrets design](2026-12-31-secrets-design.md#what-the-app-can-truthfully-say)
+  has the sentences, with what must not be said.
 - **Limits.** A personal 1Password plan allows 1,000 requests a day across the account, and
   1,000 reads an hour per token. A secret is still read fresh each time a grant uses it, as
   today, and is never cached. The list of what the vault holds is read when the owner changes
@@ -356,7 +359,10 @@ the app.
   | The command-line tool that the user installed, its signature checked | 403 requests on the ordinary day, over the mark, and a new process for each read. Homebrew's copy can be changed by the owner's user, and the service runs only programs that root owns. |
 
   The prototype recommends the first: it meets the mark through the SDK's public functions, and
-  keeps the entitlement and 1Password's closed core in a process that holds only the token.
+  keeps the entitlement and 1Password's closed core in a process that holds only the token. The
+  [secrets design](2026-12-31-secrets-design.md#the-reader) builds on it, with one change that the
+  owner has still to confirm: the helper gets a system user of its own. Started by the service, as
+  the service's user, it could read the service's keys and enter its database.
 - **The memory entitlement.** Under the hardened runtime, which notarization requires, macOS killed
   both the Go and the Rust program unless they were signed with
   `allow-unsigned-executable-memory`. `allow-jit` was not enough. The entitlement lets a process
@@ -371,8 +377,9 @@ the app.
   the new digest, and the service checks at each start that a linked phone signed the one
   it loads. Today the approved digest is kept outside the database, where the service
   cannot write it. Here the service keeps it, so a service process that was taken over
-  could alter it. The design of that part looks for a place the service cannot write, and
-  the threat model says what is given up if there is none.
+  could alter it. The [secrets design](2026-12-31-secrets-design.md#where-the-approved-catalog-lives)
+  found no place for it that the service cannot write, and says what is given up. Whether that is
+  accepted is the owner's to say.
 
 ### Notifications
 
@@ -471,16 +478,16 @@ Before the Mac app part relies on them:
   refused first, so their refusals never ran.
 - Everything about Developer ID signing and notarization: a signed package, Gatekeeper on a
   download, and how System Settings names the service.
+- What the program that reads 1Password needs on a real Mac. The list is in the
+  [plan](../plans/2026-12-31-first-time-setup.md#what-earlier-parts-require-of-the-mac-app), with what
+  that part must do before a release.
 
-Before the 1Password part relies on them:
+Before the 1Password part relies on them: the nine trials of the
+[secrets design](2026-12-31-secrets-design.md#to-be-tried-before-building), a client kept open for a
+day and the request limit among them.
 
-- One SDK client kept open for a day: whether its session expires, and how the service notices and
-  starts another.
-- The program that hosts the SDK in a real launch daemon, with no user logged in.
-- What the SDK does at the hourly and the daily limit.
-- The memory entitlement under a Developer ID signature and notarization.
-- If the core is to run in the Rust service without the entitlement: the interpreter with a real
-  token, and its speed.
+If the SDK's core is to run in the Rust service without the entitlement: the interpreter with a real
+token, and its speed.
 
 ## Open risks
 
@@ -567,7 +574,8 @@ The author's, open to override:
 - The names of the mode, its settings and its commands.
 - The form of the control channel and of the setup states.
 - Whether the phone app is modelled as a built-in trusted app or as a new kind of caller.
-- In the design of the 1Password part: which of the [three ways](#1password) hosts the SDK.
+- In the design of the 1Password part: which of the [three ways](#1password) hosts the SDK. It
+  recommends one, and the owner decides.
 - In the design of the "reach" part: whether Tailscale is linked into the service or runs as a
   small helper process, and whether Tailscale's own Rust crate can replace the Go library.
 - How standalone mode gets its PostgreSQL on Linux.
