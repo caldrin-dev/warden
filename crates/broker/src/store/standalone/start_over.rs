@@ -84,7 +84,7 @@ pub async fn what_is_forgotten() -> Result<(Deployment, Forgotten, Administrator
 /// # Errors
 /// Nothing was changed: another deployment is in use, `word` does not allow it, the service or
 /// another role uses the database, another role left code there or can add any, `role` could
-/// change the audit log, or the log does not verify. Or, where the error says so, nothing was
+/// change the audit log or the stored administrator, or the log does not verify. Or, where the error says so, nothing was
 /// deleted, but `role` has no right left and may not connect until this or `prepare-database`
 /// succeeds. The error proposes neither where the stored administrator changed meanwhile. Or the
 /// last commit was not confirmed, and the error says that it is not known what became of it.

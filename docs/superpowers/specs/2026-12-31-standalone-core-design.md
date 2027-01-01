@@ -403,6 +403,9 @@ foreign key of theirs follows with `CASCADE`, `SET NULL` or `SET DEFAULT`. A wri
 reaches the log with the rights of somebody else. A view of the log in one of warden's own schemas is
 always refused, as the grants cover every table there.
 
+The same look covers `warden_standalone.layout`, which stores
+[who may start over](#the-administrator): there the role may not `INSERT` either.
+
 **Why nothing older can undo that.** Nobody sees a right that an open transaction gives. So, right
 before the last look, the command waits for every transaction that was open then in this database, of any
 role that is no superuser, the owner's other sessions too, and for every prepared transaction of such a
@@ -424,7 +427,8 @@ transactions again once nothing is prepared, and waits for those too.
   command, and whoever can act as it needs no way around the command. Either can give the service's
   role any right after the command has ended, and so can a role that has the owner's rights. So the
   command looks for no transaction or object of a superuser's, and does not wait for a superuser's
-  session that commits a prepared transaction.
+  session that commits a prepared transaction. If such a right lets the role write to the stored choice
+  of the administrator, the role can store `root`, and the next `start-over` then needs no word.
 - A function can hold any statement, and the server does not list what it touches. The command does not
   see a function of the owner's that changes the log, if the service's role can have it run with the
   owner's rights: one that is `SECURITY DEFINER`, or the function of a trigger that a cascading foreign
@@ -458,7 +462,8 @@ transaction, which changes nothing if it refuses:
    a member of none.
 5. Refuse if a table of warden's has a trigger that is not one of those that warden's files make,
    compared whole. A trigger has no owner, and its condition can hold any expression.
-6. Refuse if the role could still change the audit log in a way that is not in warden's schemas. Commit.
+6. Refuse if the role could still change the audit log, or the stored choice of the administrator, in a
+   way that is not in warden's schemas. Commit.
 
 The second transaction begins with all that other roles could have changed until the first was
 committed: 1, 3, 4 and 5, in one function that both run. It takes no right, but refuses one that it

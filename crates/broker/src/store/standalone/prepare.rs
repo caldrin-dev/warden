@@ -63,9 +63,9 @@ pub enum Prepared {
 /// The server or `role` does not meet what the mode needs, the database holds something else,
 /// or code that another role could have made, or was made by a later program, it is new and there
 /// is no `administrator`, or stores another one, it needs an update while the service or another
-/// role uses it, `role` could change the audit log in a way that the server can tell, or the
-/// database cannot be changed. Then nothing was changed, but for two cases, which the error tells.
-/// Where an update fails once it has begun, `role` has no right left, and may not connect, until
+/// role uses it, `role` could change the audit log or the stored administrator in a way that the
+/// server can tell, or the database cannot be changed. Then nothing was changed, but for two cases,
+/// which the error tells. Where an update fails once it has begun, `role` has no right left, and may not connect, until
 /// this or the earlier program prepares the database again. And where the last look at the rights
 /// fails on a new database, or with the grants alone, they are set, but `role` may be able to do
 /// more. Either can also be because the stored administrator changed while this ran.
@@ -335,9 +335,10 @@ pub(super) async fn keep_out(
          run this again"
     );
     check_others(&mut *conn, deployment, role, Look::First).await?;
-    // What decides is the last look. But it refuses a way to the log that is not in warden's
-    // schemas too, which neither command takes away: better before anything is changed.
-    rights::check_audit_log(conn, deployment.schema(), role).await
+    // What decides is the last look. But it refuses a way to the log or to the stored choice that
+    // is not in warden's schemas too, which neither command takes away: better before anything is
+    // changed.
+    rights::check_what_is_kept(conn, deployment.schema(), role).await
 }
 
 /// That no other role uses the database, left code in it or can add any. Both transactions of

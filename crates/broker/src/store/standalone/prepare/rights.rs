@@ -263,15 +263,18 @@ pub(super) async fn check_rights(
          who granted it, then run this again",
         beyond.join(", ")
     );
-    check_audit_log(conn, schema, role).await
+    check_what_is_kept(conn, schema, role).await
 }
 
-/// The audit log in the schema `$1`, and what an earlier `audit accept` kept of it, where the
-/// role `$2` has a right to change or remove entries, or to add a trigger. And every relation,
-/// in any schema, through which a write reaches them with the rights of another, where the role
-/// may write: a view or a rule that names them, at any depth, a parent table, and a table that a
-/// foreign key of theirs follows when a row there is changed or removed.
-const AUDIT_LOG_CHANGEABLE: &str = "WITH RECURSIVE leads(door, place) AS (
+/// The tables of the schema `$1` that `$tables` picks, where the role `$2` has a right to change
+/// or remove rows, or to add a trigger. And every relation, in any schema, through which a write
+/// reaches them with the rights of another, where the role may write: a view or a rule that names
+/// them, at any depth, a parent table, and a table that a foreign key of theirs follows when a row
+/// there is changed or removed. `$adds` says where a right to add rows counts too.
+macro_rules! changeable {
+    (tables: $tables:literal, adds: $adds:literal) => {
+        concat!(
+            "WITH RECURSIVE leads(door, place) AS (
     SELECT w.ev_class, d.refobjid
         FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_rewrite w ON w.oid = d.objid
         WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass
@@ -281,13 +284,15 @@ const AUDIT_LOG_CHANGEABLE: &str = "WITH RECURSIVE leads(door, place) AS (
     UNION ALL
     SELECT confrelid, conrelid FROM pg_catalog.pg_constraint
         WHERE contype = 'f' AND (confdeltype IN ('c', 'n', 'd') OR confupdtype IN ('c', 'n', 'd'))
-), log(oid) AS (
+), kept(oid) AS (
     SELECT c.oid
         FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = $1 AND c.relkind = 'r'
-            AND (c.relname = 'audit_entries' OR c.relname LIKE 'audit\\_entries\\_archive\\_%')
+            AND (",
+            $tables,
+            ")
 ), doors(oid) AS (
-    SELECT oid FROM log
+    SELECT oid FROM kept
     UNION
     SELECT l.door FROM doors d JOIN leads l ON l.place = d.oid
 )
@@ -297,20 +302,31 @@ FROM doors d JOIN pg_catalog.pg_class c ON c.oid = d.oid
     JOIN pg_catalog.pg_roles r ON r.rolname = $2
 WHERE has_table_privilege(r.oid, c.oid, 'UPDATE, DELETE, TRUNCATE, TRIGGER')
     OR has_any_column_privilege(r.oid, c.oid, 'UPDATE')
-    OR c.oid NOT IN (SELECT oid FROM log) AND has_any_column_privilege(r.oid, c.oid, 'INSERT')
-ORDER BY 1";
+    OR ",
+            $adds,
+            " AND has_any_column_privilege(r.oid, c.oid, 'INSERT')
+ORDER BY 1"
+        )
+    };
+}
 
-/// Ask the server what `role` can do on the audit log in `schema`, whatever gave it the right.
-pub(super) async fn check_audit_log(
+/// The audit log, and what an earlier `audit accept` kept of it. The role adds entries.
+const AUDIT_LOG_CHANGEABLE: &str = changeable!(
+    tables: "c.relname = 'audit_entries' OR c.relname LIKE 'audit\\_entries\\_archive\\_%'",
+    adds: "c.oid NOT IN (SELECT oid FROM kept)"
+);
+
+/// The table that stores the administrator. The role adds nothing there.
+const CHOICE_CHANGEABLE: &str = changeable!(tables: "c.relname = 'layout'", adds: "true");
+
+/// Ask the server what `role` can do on the audit log in `schema` and on the stored choice of the
+/// administrator, whatever gave it the right.
+pub(super) async fn check_what_is_kept(
     conn: &mut PgConnection,
     schema: &str,
     role: &RoleName,
 ) -> Result<()> {
-    let changeable: Vec<String> = sqlx::query_scalar(AUDIT_LOG_CHANGEABLE)
-        .bind(schema)
-        .bind(&role.0)
-        .fetch_all(conn)
-        .await?;
+    let changeable = writable(&mut *conn, AUDIT_LOG_CHANGEABLE, schema, role).await?;
     ensure!(
         changeable.is_empty(),
         "the role {role} could still change or remove what is in the audit log, with a right to \
@@ -319,7 +335,32 @@ pub(super) async fn check_audit_log(
          own schemas has to go, as this command grants rights on all that is there",
         changeable.join(", ")
     );
+    let changeable = writable(conn, CHOICE_CHANGEABLE, "warden_standalone", role).await?;
+    ensure!(
+        changeable.is_empty(),
+        "the role {role} could still change who may start over, which the table \
+         warden_standalone.layout stores, with a right to write to {}. Take that right back as who \
+         gave it, or drop the view or table if warden did not make it, without CASCADE. What warden \
+         did not make in its own schemas has to go. The role may have used the right already: so \
+         then run `prepare-database` with `--administrator`, which refuses if another administrator \
+         is stored than the one that you name",
+        changeable.join(", ")
+    );
     Ok(())
+}
+
+/// What `query`, one of [`changeable`], finds for `role` and the tables in `schema`.
+async fn writable(
+    conn: &mut PgConnection,
+    query: &'static str,
+    schema: &str,
+    role: &RoleName,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(query)
+        .bind(schema)
+        .bind(&role.0)
+        .fetch_all(conn)
+        .await
 }
 
 #[cfg(test)]
