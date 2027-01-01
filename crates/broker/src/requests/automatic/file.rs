@@ -248,7 +248,10 @@ impl Requests {
         // What one that cannot be read allows cannot be compared with the file.
         let mut failed = rules.failure();
         for rule in &rules.lost {
-            match self.end_lost_rule(rule).await {
+            let stopped = self.end_lost_rule(rule).await;
+            // Whatever came of it, as below.
+            self.moved();
+            match stopped {
                 Ok(Some(entries)) => cuts.push(Cut {
                     what: rule.stopping(),
                     entries,
