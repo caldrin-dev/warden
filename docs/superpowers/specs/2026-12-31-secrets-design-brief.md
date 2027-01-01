@@ -24,7 +24,7 @@ You can override these calls:
 - **[call]** Your phone approves which SSH and signing keys are used. Other secrets can be rotated in 1Password without asking.
 - **[call]** Agents together get 800 of the 1,000 requests, and one agent at most 400.
 - **[call]** Each phone remembers the last list it saw, and warns if warden's differs.
-- **[call]** The token lies unencrypted in a folder that your user cannot read. Encrypting it would put the key beside it.
+- **[call]** The token lies unencrypted in a folder that your user cannot read. 1Password advises against storing it in plaintext. But warden starts without you, so an encryption key would lie beside it.
 - **[guess]** Archived items and revoked tokens give a clear error. This is tried first.
 
 ## What it costs

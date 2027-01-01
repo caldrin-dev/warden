@@ -216,7 +216,9 @@ The app can delete the item with the words afterwards.
 
 **The token on disk.** `<WARDEN_STATE_DIR>/<deployment id>/token-<change id>`, mode `0600`, of the service's user, in
 a directory of mode `0700`, written as the core writes a key. It is not encrypted. The service starts
-without anyone present, so the key would lie next to it, and encrypting would only look like protection. What protects it:
+without anyone present, so the key would lie next to it, and encrypting would only look like protection. **This departs from
+1Password's advice:** its page on [getting started](https://developer.1password.com/docs/service-accounts/get-started/) says to
+treat the token like a password and not to store it in plaintext. The brief tells the owner so. What protects it:
 the owner's user is not the service's user, FileVault while the Mac is off, and the token's end. What does not: root, and
 a copy of the disk or a backup. So the token [should end](#decisions), and the Mac app's installer should keep the
 directory out of Time Machine, which that part has to try.
@@ -229,6 +231,11 @@ vaults with it and refuses anything but exactly the linked vault, so no words ar
 through the owner's 1Password. The phone approves, as for anything that the service will hold. The catalog and all
 access stay. The text says that the old token still works until the owner removes its service account on 1Password's
 website, under Developer, Service accounts.
+
+The Mac app makes a new service account for this, so that nobody copies a token by hand. 1Password's website can also rotate a
+token: by its documentation, not observed, that gives a new token with the same permissions and lets the old one end at once,
+after 1 hour or after 3 days. `replace_token` takes such a token as well, since it only looks at the vault. Warden cannot rotate by
+itself: no call of the SDK does it.
 
 Only one of `link_store` and `replace_token` waits at a time.
 
@@ -403,8 +410,14 @@ Hosted code still derives them from the key.
   the exact one, and 1Password's answer wins.
 - At its share or at the agents' limit, a call is refused before 1Password is asked: 429, "this agent has used its share of
   1Password requests for today". The audit log has the first refusal, then one entry a minute with how many.
-- **When 1Password says `limit`,** warden asks nothing for 10 minutes, then lets one question through. Refused calls count, so
-  asking on would prolong it. Every use is refused meanwhile, with the reason, on the phone too.
+- **1Password also has an hourly limit** for each token: 1,000 reads, or 10,000 for Business. Warden does not count by it. With
+  the 1,000 a day of a personal account it cannot be reached first. With a higher setting it can, and then the next point holds.
+- **When 1Password says `limit`,** warden asks nothing for 10 minutes, then lets one question through. Every use is refused
+  meanwhile, with the reason, on the phone too, which says that this can last an hour or, at the daily limit, a day.
+- **Why not the time that 1Password names.** Its page shows HTTP 429 with "Please retry in 59 minutes" or "23 hours and 59
+  minutes". That is read from the documentation, as the command-line tool's message, and not observed. The SDK's error has only
+  a text, which the reader drops. One question every 10 minutes needs no such text, and finds out soon when the limit is
+  lifted. Whether refused questions count is not documented: if they do, these are at most 6 an hour.
 
 The owner sees on the phone and in the status: how many requests in the last 24 hours, of how many, and for each agent.
 
@@ -570,6 +583,7 @@ The [terms](https://1password.com/legal/api-sdk-terms-of-service) as read on 202
 | Term | Here |
 |---|---|
 | 9.2, use and keep data to the minimum | No value is kept. The reader drops all but the asked field. Only the present catalog is stored. Names and rules stay in the audit log: needed to show what was approved |
+| 4.1(j), no databases or lasting archives of 1Password's data, "except as strictly necessary" for what the application does | The catalog holds names, IDs and rules of the tagged items, and no secret. Without it no phone could approve what may be handed out. The audit log keeps earlier names and rules for the same reason |
 | 9.4, delete on request | Starting over deletes the token, the catalog and the log |
 | 4.1(o), no getting around limits | One service account, a count that stays below the limit, a pause after a refusal |
 | 4.2(c), do not mislead about security | The texts say what was not checked |
@@ -633,8 +647,8 @@ used, so this needs a new approval:
 Before the Mac app relies on it, in that part: the reader under a real launch daemon, one client open for days, the entitlement
 with a Developer ID signature and notarization, the state directory left out of backups, and the reader as a user of its own.
 
-**What the prototype did not establish,** besides these: behaviour at a limit, seen only as an error type in the SDK's source; an
-Individual account; how long the cached vault key lives.
+**What the prototype did not establish,** besides these: behaviour at a limit, seen only as an error type in the SDK's source
+and as a message in the documentation (reaching it would use up the owner's own day, so it is not tried); an Individual account; how long the cached vault key lives.
 
 ## Left to the builder
 
