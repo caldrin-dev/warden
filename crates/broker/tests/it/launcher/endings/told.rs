@@ -3,7 +3,7 @@
 use super::*;
 
 /// What History says: how the request ended or how far the call went, and who or what revoked it.
-type Said = (&'static str, Option<&'static str>);
+pub(super) type Said = (&'static str, Option<&'static str>);
 
 const NEVER_SENT: &str = "Never sent";
 const UNKNOWN: Said = ("Call outcome unknown: it may have been carried out", None);
@@ -79,21 +79,46 @@ const HISTORY: [(Cause, &[(State, Said)]); 13] = [
     (Cause::PasskeyRemoved, &NO_LONGER_TRUSTED),
 ];
 
-/// What becomes of one that nothing ended is in `launcher::github`.
-#[tokio::test]
-async fn history_says_how_each_call_ended() {
-    let mut cells = Vec::new();
-    for (cause, states) in HISTORY {
-        for (state, said_of_it) in states {
-            let cell = Box::pin(is_in_history(cause, *state, *said_of_it));
-            cells.push((format!("{cause:?}, {state:?}"), cell));
+/// Each expectation belongs to exactly one GitHub call in the endings matrix.
+#[derive(Default)]
+pub(super) struct Expectations(Vec<((Cause, State), Said)>);
+
+impl Expectations {
+    pub(super) fn for_kind(kind: Kind) -> Self {
+        let mut pending = Self::default();
+        if kind == Kind::Issue {
+            for (cause, states) in HISTORY {
+                for &(state, words) in states {
+                    pending.0.push(((cause, state), words));
+                }
+            }
         }
+        pending
     }
-    each_holds(cells).await;
+
+    pub(super) fn take(&mut self, kind: Kind, cause: Cause, state: State) -> Option<Said> {
+        // Withdrawing the project leaves its call open.
+        if kind != Kind::Issue || cause == Cause::Withdrawn {
+            return None;
+        }
+        let index = self
+            .0
+            .iter()
+            .position(|(key, _)| *key == (cause, state))
+            .unwrap_or_else(|| panic!("missing History expectation for {cause:?}, {state:?}"));
+        Some(self.0.swap_remove(index).1)
+    }
+
+    pub(super) fn check_consumed(self) {
+        assert!(
+            self.0.is_empty(),
+            "unused History expectations: {:?}",
+            self.0
+        );
+    }
 }
 
-async fn is_in_history(cause: Cause, state: State, (words, revoked_by): Said) {
-    let scene = Box::pin(brought(Kind::Issue, cause, state)).await;
+pub(super) async fn is_in_history(scene: &Scene, (words, revoked_by): Said) {
     let history = scene.broker.get("/history?agent=launch-app").await.body;
     assert_eq!(history.matches(words).count(), 1, "{history}");
     let revoked: Vec<_> = history.matches("<span>Revoked ").collect();

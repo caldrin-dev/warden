@@ -18,6 +18,16 @@ allows all that the role may do with it. Checking what can be asked for now
 reads the target's policy in the secret backend, with no limit on checks.
 No risk ratings changed.
 
+**2027-01-01, adding an AWS target to a pinned catalog.** `stage-catalog --extend` now adds an AWS target while approvals stay
+in force. Before, the first one needed `--replace`, and so the end of every grant and rule. Reviewed: that a target with a field for
+native controllers is refused, as what a controller may do can name a target before it is there, and that warden refuses a
+controller's operation on a target without `service`; that no call, rule or permission asked for ahead can be approved for a
+target that the catalog lacks, and that a rule is bound to the item, the issuer's URL, the role, the regions and `whole_role`;
+that the catalog has an issuer or gets it in the same document, and never gets one that brings an older target to life; and that the preview names
+the account, the role, the regions and the operations that get the whole role. The operator could already make this
+change with `--replace`, and a new target still gives nobody access, so no rating changes. See [the threat
+model](threat-model.md#adding-to-the-catalog).
+
 **2026-12-31, an agent asks ahead for calls to AWS.** An approval saves a rule for every call of one operation in one region,
 whatever the calls send. Reviewed: that the agent sends names only, and that warden finds the account, the role, what limits the
 calls and their warnings from the target and its catalog, as for a real call; that the approval is refused if the target

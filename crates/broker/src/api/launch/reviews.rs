@@ -358,6 +358,24 @@ impl Reviews {
         launches
     }
 
+    /// Reserve places on an idle broker after the agent's first call.
+    #[cfg(feature = "testkit")]
+    pub(crate) fn hold_places(
+        &self,
+        agent: &AgentName,
+        free: usize,
+    ) -> Option<[OwnedSemaphorePermit; 2]> {
+        let agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
+        let hold = |room: &Room, limit: usize| {
+            let count = u32::try_from(limit.checked_sub(free)?).ok()?;
+            room.count.clone().try_acquire_many_owned(count).ok()
+        };
+        Some([
+            hold(agents.get(agent)?, AGENT_COUNT)?,
+            hold(&self.all, COUNT)?,
+        ])
+    }
+
     /// Room for a call of `agent` with `size` bytes.
     ///
     /// # Errors

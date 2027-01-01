@@ -247,4 +247,8 @@ async fn a_paused_rule_is_not_resumed_for_a_target_that_is_gone() {
     calls.broker.backend.set_aws("build", None);
     let refused = calls.broker.get(&path).await;
     assert!(refused.status.is_client_error(), "{}", refused.body);
+    // Back as it was, it is for the owner to resume the rule.
+    calls.change(&[]);
+    assert_eq!(state(&calls).await, "paused");
+    assert_eq!(calls.asked(&instances()).await["status"], "pending");
 }
