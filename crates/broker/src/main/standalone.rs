@@ -21,9 +21,10 @@ pub(crate) enum StandaloneCommand {
         service_role: RoleName,
     },
     /// Delete the deployment and begin a new one in the same database. Every phone, agent, rule
-    /// and grant is forgotten, and the audit log is kept. Stop the service first, and run this
-    /// as the owner of the database. Without --confirm it changes nothing and says what would
-    /// be forgotten.
+    /// and grant is forgotten, and the audit log is kept. What else in the database depends on
+    /// what is deleted, such as a view of yours over warden's requests, goes too. Stop the
+    /// service first, and run this as the owner of the database. Without --confirm it changes
+    /// nothing and says what would be forgotten.
     StartOver {
         /// The PostgreSQL role that the service logs in as.
         #[arg(long, value_name = "ROLE")]
@@ -83,7 +84,9 @@ async fn say_what_is_forgotten(role: &RoleName) -> Result<()> {
     let id = deployment.id();
     bail!(
         "nothing was changed. To start over deletes deployment {id}, with {forgotten}, and keeps \
-         only its audit log. That cannot be undone. To do it, stop the service and run \
+         only its audit log. What else in the database depends on what is deleted, such as a \
+         view of yours over warden's requests, goes too. That cannot be undone. To do it, stop \
+         the service and run \
          `warden-server standalone start-over --service-role {role} --confirm {id}`"
     )
 }

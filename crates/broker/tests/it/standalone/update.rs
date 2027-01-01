@@ -6,6 +6,7 @@ use warden_broker::store::standalone::prepare::{Prepared, prepare};
 use warden_broker::store::standalone::{Found, RoleName, look};
 use warden_broker::store::{self, Deployment, fixture};
 
+use super::others::closed;
 use super::{run_prepare, snapshot};
 use crate::common::own_database::OwnDatabase;
 
@@ -134,7 +135,7 @@ pub(super) async fn plant(database: &OwnDatabase, role: &RoleName, schema: &str,
         .execute(&mut conn)
         .await
         .unwrap();
-    conn.close().await.unwrap();
+    closed(database, role, conn).await;
     database
         .change(format!("REVOKE CREATE ON SCHEMA {schema} FROM {role}"))
         .await;

@@ -11,7 +11,7 @@ use warden_broker::store::{self, Deployment, fixture};
 use warden_broker_proto::Id;
 
 use super::others::{
-    command_waits_for_a_lock, log_in, prepared_by_a_plain_owner, run, the_role_is_kept_out,
+    closed, command_waits_for_a_lock, log_in, prepared_by_a_plain_owner, run, the_role_is_kept_out,
     with_a_policy_of_the_roles,
 };
 use super::snapshot;
@@ -110,7 +110,7 @@ async fn refused(database: &OwnDatabase, role: &RoleName, deployment: &Deploymen
     said
 }
 
-async fn fails(role: &RoleName, deployment: &Deployment) -> String {
+pub(super) async fn fails(role: &RoleName, deployment: &Deployment) -> String {
     let error = start_over(deployment.id(), role).await.unwrap_err();
     format!("{error:#}")
 }
@@ -167,7 +167,7 @@ async fn starts_over(
 }
 
 /// Have `statement` run in the transaction that drops the schema `dropped`, once it is dropped.
-async fn when_dropped(database: &OwnDatabase, dropped: &str, statement: &str) {
+pub(super) async fn when_dropped(database: &OwnDatabase, dropped: &str, statement: &str) {
     database
         .change(format!(
             "CREATE FUNCTION public.at_drop() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN
@@ -293,6 +293,59 @@ async fn the_same_phone_and_agent_name_can_come_again() {
     assert_eq!(what_is_forgotten().await.unwrap(), (new, ONE_OF_EACH));
 }
 
+/// Entries that wait are written to the log in this order, whatever the order of their rows.
+#[tokio::test]
+async fn the_entries_that_wait_keep_their_order() {
+    let _sooner = fixture::wait_for_no_service();
+    let (database, role, old) = prepared().await;
+    let table = format!("{}.unwritten_audit", old.schema());
+    // The update puts the row of the first entry after that of the second.
+    database
+        .change(format!(
+            "INSERT INTO {table} (event, took_effect_at, counted) VALUES ('{WAITS}', 1, 0); \
+             INSERT INTO {table} (event, took_effect_at, counted) VALUES ('{WAITS}', 2, 0); \
+             UPDATE {table} SET counted = 0 WHERE took_effect_at = 1"
+        ))
+        .await;
+    let (new, _) = start_over(old.id(), &role).await.unwrap();
+    let waiting: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT took_effect_at FROM {}.unwritten_audit ORDER BY id",
+        new.schema()
+    )))
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(waiting, [1, 2]);
+}
+
+/// A second run waits for the first, and gives up where that one takes too long.
+#[tokio::test]
+async fn a_start_over_waits_for_no_other_run_for_ever() {
+    let (database, role, deployment) = prepared().await;
+    // A connection of its own: the snapshot needs those of the pool.
+    let mut other = database.options(None).connect().await.unwrap();
+    run(
+        &mut other,
+        "SELECT pg_advisory_lock(hashtextextended('warden_standalone', 0))",
+    )
+    .await;
+    let said = refused(&database, &role, &deployment).await;
+    assert!(said.contains("another run"), "{said}");
+    other.close().await.unwrap();
+}
+
+/// It is refused before the role loses a right.
+#[tokio::test]
+async fn a_role_that_is_more_than_a_login_stops_start_over() {
+    let (database, role, deployment) = prepared().await;
+    database
+        .change(format!("ALTER ROLE {role} CREATEROLE"))
+        .await;
+    let said = refused(&database, &role, &deployment).await;
+    assert!(said.contains("it may create roles"), "{said}");
+    log_in(&database, &role).await.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn without_the_right_id_nothing_changes() {
     let (database, role, deployment) = prepared().await;
@@ -307,6 +360,7 @@ async fn without_the_right_id_nothing_changes() {
     for part in [
         "1 phone, 1 agent, 1 rule and 1 live grant",
         &format!("--confirm {id}"),
+        "depends on what is deleted",
     ] {
         assert!(said.contains(part), "{said}");
     }
@@ -416,33 +470,6 @@ async fn a_start_over_that_is_cut_short_leaves_the_role_out_and_a_rerun_recovers
     is_kept_out(&database, &role, &deployment, &said).await;
     nothing_when_dropped(&database).await;
     starts_over(&database, &role, &deployment).await;
-}
-
-/// The answer to a commit can be lost, and then the commit can have been made.
-#[tokio::test]
-async fn a_last_step_that_is_not_confirmed_is_not_called_a_failure() {
-    let _sooner = fixture::wait_for_no_service();
-    let (database, role, deployment) = prepared().await;
-    database
-        .change(
-            "CREATE TABLE public.late (x INTEGER); \
-             CREATE FUNCTION public.fail_late() RETURNS trigger LANGUAGE plpgsql AS \
-                 $$ BEGIN RAISE EXCEPTION 'fails in the commit'; END $$; \
-             CREATE CONSTRAINT TRIGGER late AFTER INSERT ON public.late \
-                 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fail_late()",
-        )
-        .await;
-    when_dropped(
-        &database,
-        deployment.schema(),
-        "INSERT INTO public.late VALUES (1)",
-    )
-    .await;
-    let said = fails(&role, &deployment).await;
-    assert!(said.contains("fails in the commit"), "{said}");
-    assert!(said.contains("it is not known whether"), "{said}");
-    assert!(said.contains("without `--confirm`"), "{said}");
-    assert!(!said.contains("is kept out"), "{said}");
 }
 
 #[tokio::test]
@@ -613,7 +640,7 @@ async fn a_session_or_a_prepared_transaction_of_the_roles_stops_start_over() {
         format!("BEGIN; SELECT pg_current_xact_id(); PREPARE TRANSACTION '{role}'"),
     )
     .await;
-    conn.close().await.unwrap();
+    closed(&database, &role, conn).await;
     let said = refused(&database, &role, &deployment).await;
     assert!(
         said.contains(&format!("the prepared transaction '{role}'")),

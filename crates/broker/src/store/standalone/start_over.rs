@@ -113,7 +113,9 @@ pub async fn start_over(confirmed: &Id, role: &RoleName) -> Result<(Deployment, 
         anyhow!(
             "the database did not confirm the last step, so it is not known whether warden was \
              started over: {error}. `warden-server standalone start-over --service-role {role}`, \
-             without `--confirm`, shows the deployment in use. If that is still {confirmed}, \
+             without `--confirm`, shows the deployment in use. If it shows another one, warden \
+             was started over: start the service now, as the old keys stay on the disk until it \
+             runs, and revoke the 1Password token if there was one. If it shows {confirmed}, \
              nothing was deleted, and the role {role} has no rights. {ways_back}"
         )
     })?;

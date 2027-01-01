@@ -15,6 +15,8 @@ mod prepare;
 #[cfg(test)]
 mod start_over;
 #[cfg(test)]
+mod unconfirmed;
+#[cfg(test)]
 mod update;
 
 /// Run `prepare-database` for `role` on `database`, with the real binary, and give its exit
