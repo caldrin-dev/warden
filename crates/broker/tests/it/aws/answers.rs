@@ -25,15 +25,18 @@ async fn withheld(calls: &Calls, answers: &[Answer<'_>]) {
         let sent = calls.run(&instances()).await;
         assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE, "{why}");
         for part in ["session-token", "yyyy", "Signature", "Not sent"] {
-            assert!(!sent.body.contains(part), "{why}: {}", sent.body);
+            assert!(!sent.body.contains(part), "answer {index}, {why}: {part}");
         }
         assert_eq!(calls.seen().1.len(), index + 1, "{why}");
         let noted = calls.broker.audit_events("error").await;
-        assert_eq!(noted.len(), index + 1, "{why}: {noted:?}");
+        assert_eq!(noted.len(), index + 1, "answer {index}, {why}");
         let noted = noted[index]["message"].as_str().unwrap();
-        assert!(noted.contains(why) && noted.contains("203"), "{noted}");
+        assert!(
+            noted.contains(why) && noted.contains("203"),
+            "answer {index}, {why}"
+        );
         for secret in ["session-token", "yyyy"] {
-            assert!(!noted.contains(secret), "{noted}");
+            assert!(!noted.contains(secret), "answer {index}, {why}: {secret}");
         }
     }
     // Once the approvals are over.
@@ -80,7 +83,7 @@ async fn an_answer_to_a_head_that_repeats_the_token_is_withheld() {
         .answer_with(200, &[("x-amz-meta-a", "<token>")], "");
     let sent = calls.run(&request(to, ("s3", "eu-west-1"), &[], "")).await;
     assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(!sent.body.contains("session-token"), "{}", sent.body);
+    assert!(!sent.body.contains("session-token"));
 }
 
 #[tokio::test]
