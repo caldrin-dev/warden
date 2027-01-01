@@ -174,7 +174,10 @@ fn render_providers(out: &mut String, offers: &Offers, now: i64) {
             let _ = writeln!(
                 out,
                 "AWS: {name}: account {account}, role {role}, regions {regions} (the first is the \
-                 default)\n  call: warden launch --goal '...' -- aws --profile {name} ..."
+                 default)\n  call: warden launch --goal '...' -- aws --profile {name} ...\n  \
+                 check: warden check aws {name} <service>:<Operation> --region <region> --for 8h\n  \
+                 request: warden request aws {name} <service>:<Operation> --region <region> \
+                 --for 8h --goal '...'"
             );
         }
     }

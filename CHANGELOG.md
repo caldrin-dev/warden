@@ -16,6 +16,9 @@ All notable changes to this project are recorded here. The format follows
 - `warden setup launch-links <folder>` links the tools of `launch.toml` to warden on macOS, so that an agent can type
   plain `aws`. `WARDEN_GOAL` gives the goal.
 - A tool in `launch.toml` can have arguments that always come first.
+- `warden check aws` and `warden request aws` [ask ahead for calls to
+  AWS](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#ask-for-calls-ahead), by operation and region. The broker
+  finds out what the calls can do and what limits them, and an approval saves a rule.
 
 ### Fixed
 

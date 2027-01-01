@@ -55,7 +55,7 @@ use crate::client::Client;
 use crate::commands::{HttpCall, run_http, run_setup_git, run_ssh, status};
 use crate::config::Config;
 use crate::login::{KeyLogin, login, login_with_key};
-use crate::needs::{Launches, offered_tailnets};
+use crate::needs::{Launches, offered};
 use crate::request::{SetArgs, cancel, request_app, request_one, request_permission, request_set};
 
 /// Exit code: any other failure.
@@ -444,6 +444,14 @@ async fn run_request(set: SetArgs, kind: Option<RequestKind>) -> Result<()> {
             goal,
             context,
         } => request_permission(need.asked(Launches::here)?, goal, context).await,
+        RequestKind::Aws {
+            need,
+            goal,
+            context,
+        } => {
+            let asked = need.asked(Launches::here, offered).await?;
+            request_permission(asked, goal, context).await
+        }
         RequestKind::Cloudflare {
             need,
             goal,
@@ -454,7 +462,7 @@ async fn run_request(set: SetArgs, kind: Option<RequestKind>) -> Result<()> {
             goal,
             context,
         } => {
-            let asked = need.asked(Launches::here, offered_tailnets).await?;
+            let asked = need.asked(Launches::here, offered).await?;
             request_permission(asked, goal, context).await
         }
         RequestKind::App { need, context } => request_app(need, context).await,

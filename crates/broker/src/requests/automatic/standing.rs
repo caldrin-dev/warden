@@ -1,7 +1,8 @@
 //! What the saved rules answer an agent that asks ahead of a request, found by the functions
 //! that find a rule for a real one. Nothing here charges a rule or stops one. The secret
-//! backend is not read, so a destination that changed since the rule was saved is found out
-//! by the real request, which then asks the owner.
+//! backend is read only for calls to AWS, whose target decides what limits them. Else a
+//! destination that changed since the rule was saved is found out by the real request, which
+//! then asks the owner.
 
 use warden_broker_proto::commit_signing::DAILY_LIMIT;
 use warden_broker_proto::permissions::{Answer, OperationPermission};
@@ -10,7 +11,6 @@ use warden_broker_proto::{Access, AgentName, GrantAccess, GrantView};
 use super::issue::{Live, live_beside};
 use super::operation::{CallType, OperationScope, Uses, launcher_policy};
 use super::{RuleScope, RuleTarget, refused};
-use crate::operation::permission::Permission;
 use crate::requests::{RequestError, Requests};
 
 /// Why no call can be made, whoever approves. It does not say which part is not enrolled.
@@ -72,6 +72,7 @@ impl Requests {
             GrantAccess::CommitSigning(_) if !self.has_signature(&grant.grant_id).await? => {
                 Some(Answer::Impossible {
                     reason: DAILY_LIMIT.to_owned(),
+                    misnamed: false,
                 })
             }
             GrantAccess::Release(held) => {
@@ -103,8 +104,13 @@ impl Requests {
         wanted: &OperationPermission,
         end: i64,
     ) -> Result<Answer, RequestError> {
-        let permission = Permission::asked(wanted).map_err(refused)?;
-        let place = permission.action.place(&wanted.provider);
+        let mut conn = self.pool.acquire().await?;
+        let to = (&wanted.project, &wanted.repository, &wanted.target);
+        let (policy_revision, origin) = launcher_policy(&mut conn, agent, key, to)
+            .await?
+            .ok_or_else(|| refused(NOT_ENROLLED))?;
+        drop(conn);
+        let (permission, place, destination) = self.asked_ahead(wanted).await?;
         let call = CallType {
             target: &wanted.target,
             project: &wanted.project,
@@ -113,12 +119,6 @@ impl Requests {
             permission: &permission,
             logs: wanted.logs,
         };
-        let mut conn = self.pool.acquire().await?;
-        let place = (&wanted.project, &wanted.repository, &wanted.target);
-        let (policy_revision, origin) = launcher_policy(&mut conn, agent, key, place)
-            .await?
-            .ok_or_else(|| refused(NOT_ENROLLED))?;
-        drop(conn);
         let mut used_up = Vec::new();
         let mut calls = call.with_rules();
         let mut is_approved_now = false;
@@ -133,6 +133,9 @@ impl Requests {
                 policy_revision,
                 origin: origin.clone(),
                 logs: wanted.logs,
+                destination: destination
+                    .clone()
+                    .unwrap_or_else(|| saved.destination.clone()),
                 ..OperationScope::clone(saved)
             };
             // The call takes this rule and no other, and then asks the owner.

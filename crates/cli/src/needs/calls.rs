@@ -2,14 +2,16 @@
 //! where a launch comes from and goes to, and the words for one that was asked for.
 
 use anyhow::Result;
+use serde::Deserialize as _;
 use serde_json::{Map, Value, json};
-use warden_broker_proto::offers::TailscaleOffer;
+use warden_broker_proto::aws::AskedCalls;
+use warden_broker_proto::offers::Offers;
 use warden_broker_proto::operation::Provider;
 use warden_broker_proto::permissions::OperationPermission;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{Id, TargetName};
 
-use super::{nomad, tailscale, usage};
+use super::{aws, nomad, tailscale, usage};
 use crate::setup_github::shell_quote;
 
 /// What this checkout is enrolled to launch.
@@ -68,12 +70,12 @@ pub(super) fn lower_case(repository: &RepoName) -> Result<RepoName> {
 /// A repository that it names can be in any case, as on the command line.
 ///
 /// # Errors
-/// Those of `here` and of `tailnets`, each asked only if it is needed, and a usage error if they
-/// do not say which tailnet the calls go to.
-pub(super) async fn fill_in(
+/// Those of `here` and of `offers`, each asked only if it is needed, and a usage error if they
+/// do not say which tailnet or AWS role the calls go to.
+pub(super) async fn fill_in<'a>(
     access: &mut Map<String, Value>,
     here: impl FnOnce() -> Result<Launches>,
-    tailnets: impl AsyncFnOnce() -> Result<Vec<TailscaleOffer>>,
+    offers: impl AsyncFnOnce() -> Result<&'a Offers>,
 ) -> Result<()> {
     let here = if ["target", "project", "repository"]
         .iter()
@@ -84,18 +86,32 @@ pub(super) async fn fill_in(
         Some(here()?)
     };
     let has_place = access.contains_key("target") && access.contains_key("provider");
-    let action = access.get("action");
-    if !has_place && action.is_some_and(|action| action.get("tailscale").is_some()) {
+    let is_for = |provider: &str| {
+        let action = access.get("action");
+        action.is_some_and(|action| action.get(provider).is_some())
+    };
+    let (is_tailscale, is_aws) = (is_for("tailscale"), is_for("aws"));
+    if !has_place && (is_tailscale || is_aws) {
         let named = access.get("target").map(|name| {
             let name = name.as_str().unwrap_or_default().to_owned();
             TargetName::try_from(name).map_err(|e| usage(&e))
         });
-        let offered = tailnets().await?;
-        let tailnet = tailscale::choose(named.transpose()?.as_ref(), here.as_ref(), &offered)?;
-        access.entry("target").or_insert(json!(tailnet.name));
-        access
-            .entry("provider")
-            .or_insert_with(|| json!({"tailscale": {"tailnet": tailnet.tailnet}}));
+        let named = named.transpose()?;
+        if is_tailscale {
+            let tailnet = tailscale::choose(named.as_ref(), here.as_ref(), offers().await?)?;
+            access.entry("target").or_insert(json!(tailnet.name));
+            access
+                .entry("provider")
+                .or_insert_with(|| json!({"tailscale": {"tailnet": tailnet.tailnet}}));
+        } else {
+            let named = named.ok_or_else(|| {
+                usage(
+                    &"a permission for calls to AWS has to name its target, as `warden list` does",
+                )
+            })?;
+            let role = aws::provider(aws::role(&named, offers().await?)?, None);
+            access.entry("provider").or_insert(json!(role));
+        }
     }
     if let Some(here) = here {
         let repository = lower_case(&here.repository)?;
@@ -155,6 +171,11 @@ fn unknown(wanted: &OperationPermission, kind: &str) -> String {
     if let Some([method, path, group]) = cloudflare_call(wanted) {
         return format!("cloudflare {method} {path} with {group}");
     }
+    if let Some(call) = aws_call(wanted) {
+        let at = call.endpoint.map(|endpoint| format!(" at {endpoint}"));
+        let at = at.unwrap_or_default();
+        return format!("aws {}:{}{at}", call.service, call.operation);
+    }
     let given = |field: &str| {
         let action = wanted.action.get(kind)?.get("unclassified")?;
         action.get(field)?.as_str()
@@ -176,10 +197,27 @@ fn cloudflare_call(wanted: &OperationPermission) -> Option<[&str; 3]> {
     ])
 }
 
+fn aws_call(wanted: &OperationPermission) -> Option<AskedCalls> {
+    AskedCalls::deserialize(wanted.action.get("aws")?).ok()
+}
+
 /// All of `wanted`, as the arguments that ask for it again, for a shell. In words if no command
 /// can ask for it.
 pub(crate) fn command(wanted: &OperationPermission) -> String {
     let (project, repository) = (&wanted.project, &wanted.repository);
+    if let Provider::Aws { region, .. } = &wanted.provider
+        && let Some(call) = aws_call(wanted)
+    {
+        let endpoint = call.endpoint.as_deref().map(word);
+        let endpoint = endpoint.map(|endpoint| format!(" --endpoint {endpoint}"));
+        return format!(
+            "aws {} {} --region {}{} --project {project} --repository {repository}",
+            wanted.target,
+            word(&format!("{}:{}", call.service, call.operation)),
+            word(region),
+            endpoint.unwrap_or_default(),
+        );
+    }
     if let Provider::Cloudflare { account } = &wanted.provider
         && let Some([method, path, group]) = cloudflare_call(wanted)
     {
@@ -201,7 +239,7 @@ pub(crate) fn command(wanted: &OperationPermission) -> String {
             let (namespace, region) = (word(namespace), word(region));
             Some(format!(" --namespace {namespace} --region {region}{logs}"))
         }
-        // No command asks for one of AWS.
+        // No command asks for one of AWS that has no operation.
         Provider::Aws { .. } => None,
         Provider::Tailscale { .. } | Provider::Cloudflare { .. } => {
             (!wanted.logs).then(String::new)

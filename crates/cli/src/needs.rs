@@ -1,7 +1,7 @@
 //! The permissions that an agent names on the command line, in the same words for `warden
 //! request` and `warden check`, and the file that lists several.
 
-use anyhow::Result;
+use anyhow::{Result, bail, ensure};
 use clap::Args;
 use clap::builder::{NonEmptyStringValueParser, TypedValueParser};
 use serde::Deserialize;
@@ -9,24 +9,26 @@ use serde_json::Value;
 use tokio::sync::OnceCell;
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::github_permissions::PermissionSet;
-use warden_broker_proto::offers::TailscaleOffer;
+use warden_broker_proto::offers::{OfferPart, Offers};
 use warden_broker_proto::permissions::{Need, Needs};
 use warden_broker_proto::release::{CommitId, ReleaseCount, ReleaseTag, RepoName};
 use warden_broker_proto::{Access, GithubTokenAccess, SecretName, TargetName, UnixUser, Window};
 
 use crate::cli::parse_permissions;
 use crate::request::default_window;
-use crate::{EXIT_USAGE, Exit, http};
+use crate::{EXIT_ERROR, EXIT_USAGE, Exit, client, http, list};
 
+mod aws;
 mod calls;
 mod cloudflare;
 mod nomad;
 mod tailscale;
 pub(crate) use cloudflare::CloudflareNeed;
 
+pub(crate) use aws::AwsNeed;
 pub(crate) use calls::{Launches, command as calls_command};
 pub(crate) use nomad::NomadNeed;
-pub(crate) use tailscale::{TailscaleNeed, offered as offered_tailnets};
+pub(crate) use tailscale::TailscaleNeed;
 
 /// A request that no agent makes and that the broker lists to none.
 pub(crate) const APP_CALL: &str = "one call of a trusted app";
@@ -219,17 +221,17 @@ pub(crate) fn describe(access: &Access) -> String {
 /// The needs that `file` lists, or standard input for `-`: a JSON array of what
 /// `POST /v1/permissions/check` takes. SSH access may leave out its `public_key`: `key_for`
 /// then gives one for the target and the user. A permission for calls of `warden launch` may
-/// leave out where they come from and go to, which is then what `here` says, and `tailnets`, those
-/// that the broker offers.
+/// leave out where they come from and go to, which is then what `here` says, and the `offers` of the
+/// broker.
 ///
 /// # Errors
-/// If the file cannot be read, or `key_for`, `here` or `tailnets` fails; a usage error if it is no
+/// If the file cannot be read, or `key_for`, `here` or `offers` fails; a usage error if it is no
 /// list of 1 to 20 needs.
 pub(crate) async fn from_file(
     file: &str,
     mut key_for: impl AsyncFnMut(&TargetName, &UnixUser) -> Result<String>,
     here: impl Fn() -> Result<Launches>,
-    tailnets: impl AsyncFn() -> Result<Vec<TailscaleOffer>>,
+    offers: impl AsyncFn() -> Result<Offers>,
 ) -> Result<Needs> {
     /// What finds the key.
     #[derive(Deserialize)]
@@ -248,11 +250,8 @@ pub(crate) async fn from_file(
         };
         let kind = access.get("kind").and_then(Value::as_str);
         if kind == Some("permission") {
-            let tailnets = async || {
-                let known = offered.get_or_try_init(|| tailnets()).await?;
-                Ok(known.clone())
-            };
-            calls::fill_in(access, &here, tailnets).await?;
+            let offers = async || offered.get_or_try_init(|| offers()).await;
+            calls::fill_in(access, &here, offers).await?;
             continue;
         }
         if kind != Some("ssh") || access.contains_key("public_key") {
@@ -273,6 +272,32 @@ pub(crate) async fn from_file(
 pub(crate) fn one(access: Access, window: Window) -> Result<Needs> {
     let secs = u32::try_from(window.secs()).map_err(|e| usage(&e))?;
     Needs::try_from(vec![Need { access, secs }]).map_err(|e| usage(&e))
+}
+
+/// What the broker offers this agent.
+///
+/// # Errors
+/// If the broker cannot be asked, or cannot say it.
+pub(crate) async fn offered() -> Result<Offers> {
+    let (_, client) = client()?;
+    let Some(body) = client.offers().await? else {
+        bail!(Exit::new(EXIT_ERROR, list::too_old_message()));
+    };
+    Ok(client::read_offer(&body)?)
+}
+
+/// That the broker could read the `part` of its `offers`, which is its `what`.
+fn readable(offers: &Offers, part: OfferPart, what: &str) -> Result<()> {
+    ensure!(
+        !offers.unavailable.contains(&part),
+        Exit::new(
+            EXIT_ERROR,
+            format!(
+                "the broker cannot read its {what} now. `warden-server doctor` tells the owner why"
+            )
+        )
+    );
+    Ok(())
 }
 
 /// The text can quote the file, so it is made safe to print.
@@ -296,14 +321,44 @@ mod tests {
         let key_for =
             async |target: &TargetName, user: &UnixUser| Ok(format!("key of {user}@{target}"));
         let asked = Cell::new(false);
-        let tailnets = async || {
+        let offers = async || {
             assert!(!asked.replace(true), "the broker was asked twice");
-            let offer = json!({"name": "tailnet-01", "tailnet": "example.ts.net", "scopes": [],
-                "tags": [], "read_at": null});
-            Ok(vec![serde_json::from_value(offer)?])
+            Ok(offers())
         };
         let file = file.path().to_str().unwrap();
-        from_file(file, key_for, calls::tests::here, tailnets).await
+        from_file(file, key_for, calls::tests::here, offers).await
+    }
+
+    /// Those of a broker with one tailnet and one AWS target.
+    pub(super) fn offers() -> Offers {
+        serde_json::from_value(json!({
+            "ssh_targets": [], "api_secrets": [], "github": {"configured": false},
+            "commit_signing": {"available": false}, "releases": {"available": false},
+            "tailscale": [{"name": "tailnet-01", "tailnet": "example.ts.net", "scopes": [],
+                "tags": [], "read_at": null}],
+            "aws": [{"name": "build", "account": "123456789012", "role": "warden-build",
+                "regions": ["eu-west-1", "eu-central-1"]}],
+            "unavailable": [],
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_file_can_leave_out_the_role_and_the_region_of_calls_to_aws() {
+        let calls = json!({"kind": "permission", "target": "build",
+            "action": {"aws": {"service": "ec2", "operation": "DescribeInstances"}}});
+        let needs = read(&json!([{"access": calls, "secs": 60}])).await.unwrap();
+        let needs = serde_json::to_value(needs).unwrap();
+        let role = json!({"aws": {"account": "123456789012", "role": "warden-build",
+            "region": "eu-west-1"}});
+        assert_eq!(needs[0]["access"]["provider"], role);
+
+        // A checkout can be enrolled for several, so the file says which.
+        let mut unnamed = calls;
+        unnamed.as_object_mut().unwrap().remove("target");
+        let refused = read(&json!([{"access": unnamed, "secs": 60}])).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("name its target"), "{refused}");
     }
 
     #[test]

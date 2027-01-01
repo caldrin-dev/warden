@@ -10,7 +10,7 @@ use warden_broker_proto::{SecretName, TargetName};
 
 use super::Requests;
 use crate::policy::{
-    ApiSecretPolicy, GithubAppKey, GithubPermissionPolicy, PolicyError, SshTarget,
+    ApiSecretPolicy, AwsTarget, GithubAppKey, GithubPermissionPolicy, PolicyError, SshTarget,
 };
 
 /// What was read so far. It is dropped with the [`Requests`] of [`Requests::reading_once`],
@@ -19,6 +19,7 @@ use crate::policy::{
 pub(super) struct Seen {
     ssh_targets: Kept<TargetName, SshTarget>,
     api_secrets: Kept<SecretName, ApiSecretPolicy>,
+    aws_targets: Kept<TargetName, AwsTarget>,
     /// By owner.
     github_apps: Kept<String, GithubAppKey>,
     /// By owner.
@@ -81,6 +82,16 @@ impl Requests {
         let read = self.backend.api_secret(secret);
         match &self.seen {
             Some(seen) => seen.api_secrets.or_read(secret, read).await,
+            None => read.await,
+        }
+    }
+
+    /// For a permission that is asked for ahead and for a rule. A call that is made reads its
+    /// target by [`Self::aws_target_for_call`].
+    pub(super) async fn aws_policy(&self, target: &TargetName) -> Result<AwsTarget, PolicyError> {
+        let read = self.backend.aws_target(target);
+        match &self.seen {
+            Some(seen) => seen.aws_targets.or_read(target, read).await,
             None => read.await,
         }
     }

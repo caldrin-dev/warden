@@ -130,8 +130,18 @@ for another one.
 Each call waits for the person, unless they allowed that kind of call before, and one command can
 make several: `aws s3 cp` of a large file makes one per part. A call sends and returns at most 1 MiB. The
 command cannot write files: print the result, and redirect it. If warden says that the outcome of a
-call is unknown, check what it did before you run the command again. Calls to AWS cannot be asked for
-ahead yet: make the ones that long work needs while the person is there.
+call is unknown, check what it did before you run the command again.
+
+Before long work, ask for each operation that it calls, in each region, or each one stops to ask:
+
+```sh
+warden check aws <target> ec2:DescribeInstances --region eu-west-1 --for 8h || \
+  warden request aws <target> ec2:DescribeInstances --region eu-west-1 --for 8h --goal "<what and why>"
+```
+
+The service is named as in IAM and the operation as in AWS's API, not as the CLI's command. An
+approval covers every call of the operation there, whatever it sends. Exit code 64 says how to name
+it. If warden does not know an operation, make the call itself while the person is there.
 <!-- warden:end -->
 
 <!-- warden:section tailscale -->

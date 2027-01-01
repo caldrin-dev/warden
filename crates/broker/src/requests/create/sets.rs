@@ -45,6 +45,7 @@ fn answer(created: CreatedResponse) -> Requested {
 fn impossible(error: RequestError) -> Result<Requested, RequestError> {
     match error {
         RequestError::Rejected(_)
+        | RequestError::Misnamed(_)
         | RequestError::UnknownTarget(_)
         | RequestError::UnknownSecret(_)
         | RequestError::TargetInvalid { .. }
@@ -131,10 +132,11 @@ impl Requests {
             .map_err(|e| RequestError::Rejected(e.to_string()))?;
         let mut answers: Vec<Option<Requested>> = Vec::with_capacity(MAX_NEEDS);
         let grants = self.live_grants(agent, &asked.needs).await?;
+        let once = self.reading_once();
         for (at, need) in asked.needs.as_slice().iter().enumerate() {
-            let known = self.known(agent, key, need, &grants).await;
+            let known = once.known(agent, key, need, &grants).await;
             answers.push(known.map_err(|error| match error {
-                RequestError::Rejected(reason) => {
+                RequestError::Rejected(reason) | RequestError::Misnamed(reason) => {
                     RequestError::Rejected(format!("permission {}: {reason}", at + 1))
                 }
                 other => other,
@@ -143,7 +145,6 @@ impl Requests {
         let mut set = None;
         if answers.iter().any(Option::is_none) {
             let place = self.take_place(agent).await?;
-            let once = self.reading_once();
             once.answer_held_releases(agent, &requests, &mut answers, key)
                 .await?;
             if answers.iter().all(Option::is_some) {

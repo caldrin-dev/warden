@@ -11,7 +11,11 @@ pub(super) const CATALOG: &str = include_str!("../../../../../proto/src/aws/cata
 
 /// The calls of the operation `name` of `service`, which has these `routes`. Each comes with its
 /// route, if it has one.
-fn calls<'a>(service: &Service, name: &str, routes: &'a str) -> Vec<(Option<&'a str>, Call)> {
+pub(super) fn calls<'a>(
+    service: &Service,
+    name: &str,
+    routes: &'a str,
+) -> Vec<(Option<&'a str>, Call)> {
     let host = format!("{}.eu-west-1.amazonaws.com", service.prefix);
     let scope = (service.signing_name, "eu-west-1");
     let mut calls = Vec::new();

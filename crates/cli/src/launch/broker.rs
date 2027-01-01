@@ -119,17 +119,18 @@ impl Proposal {
             1..120 => format!(", for up to {seconds} seconds"),
             _ => format!(", for up to {} minutes", (seconds + 30) / 60),
         };
-        let ahead = match self.provider {
-            // Nothing at AWS can be asked for ahead.
-            "aws" => String::new(),
-            provider => format!(
-                ". `warden request {provider}` asks for such calls before you start long work"
-            ),
+        let ask = match scope.on_target() {
+            // Its command names what no other does.
+            Some((target, Provider::Aws { region, .. })) => {
+                format!("aws {target} <service>:<Operation> --region {region}")
+            }
+            _ => self.provider.to_owned(),
         };
-        format!(
+        sanitize(&format!(
             "warden: {what} waits for the owner's approval{time}. Let this command run: once it \
-             stops waiting, the request is over{ahead}"
-        )
+             stops waiting, the request is over. `warden request {ask}` asks for such calls \
+             before you start long work"
+        ))
     }
 }
 

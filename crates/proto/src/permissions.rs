@@ -186,6 +186,19 @@ pub struct CheckRequest {
 pub struct CheckResponse {
     /// One answer for each need, in the same order.
     pub answers: Vec<Answer>,
+    /// What else there is to know of some of the needs. Absent if there is nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
+}
+
+/// What the agent should know of a permission whatever the answer: that its calls to AWS would be
+/// sent with the whole role, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    /// The place of the need in the list, from 0.
+    pub need: usize,
+    /// For the agent.
+    pub text: String,
 }
 
 /// What the agent would get if it used or requested the permission now.
@@ -209,6 +222,10 @@ pub enum Answer {
     Impossible {
         /// Why, for the agent.
         reason: String,
+        /// The need itself is wrong, such as an operation of AWS that does not exist: the agent
+        /// has to name it in another way.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        misnamed: bool,
     },
 }
 
@@ -378,8 +395,16 @@ mod tests {
             (
                 Answer::Impossible {
                     reason: "unknown target".to_owned(),
+                    misnamed: false,
                 },
                 json!({"answer": "impossible", "reason": "unknown target"}),
+            ),
+            (
+                Answer::Impossible {
+                    reason: "unknown operation".to_owned(),
+                    misnamed: true,
+                },
+                json!({"answer": "impossible", "reason": "unknown operation", "misnamed": true}),
             ),
         ] {
             assert_eq!(serde_json::to_value(&answer).unwrap(), wire);

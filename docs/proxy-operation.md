@@ -208,7 +208,8 @@ the owner.
 - **A call to AWS** is matched by the account, the role, the region, the service and the operation, and by what limits
   its credential: the exact list of allowed actions, or the reason that it has the whole role. It is also matched by
   the kinds of warning that it had when you saved the rule. [What you are told of
-  a call](aws.md#what-you-are-told-of-a-call) has the rest.
+  a call](aws.md#what-you-are-told-of-a-call) has the rest. If the agent [asked
+  ahead](aws.md#ask-for-calls-ahead), it sent names only, and the broker found out the same of the operation.
 - **When the target's address, credentials or TLS settings, or the launcher policy, change,** the
   rule stops and shows **Needs review**, and the call asks the owner. It then counts as a request. So does a rule that
   this version of warden cannot read: it covers nothing.

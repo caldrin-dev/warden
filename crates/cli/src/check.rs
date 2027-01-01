@@ -6,18 +6,18 @@ use serde_json::Value;
 use ssh_key::{Certificate, PublicKey};
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::output::println;
-use warden_broker_proto::permissions::{Answer, CheckResponse, Need, Needs};
+use warden_broker_proto::permissions::{Answer, CheckResponse, Need, Needs, Note};
 use warden_broker_proto::{Access, TargetName, UnixUser, Window};
 
 use crate::agent::{is_gone, load_grants, state_dir_path};
 use crate::client::Client;
 use crate::needs::{
-    ApiNeed, GithubNeed, Launches, NomadNeed, ReleaseNeed, SigningNeed, SshNeed, TailscaleNeed,
-    describe, from_file, offered_tailnets, one,
+    ApiNeed, AwsNeed, GithubNeed, Launches, NomadNeed, ReleaseNeed, SigningNeed, SshNeed,
+    TailscaleNeed, describe, from_file, offered, one,
 };
 use crate::request::new_ssh_key;
 use crate::ssh_agent::AgentClient;
-use crate::{EXIT_ERROR, EXIT_NO_GRANT, EXIT_USAGE, Exit, client, local_time, unix_now};
+use crate::{EXIT_ERROR, EXIT_NO_GRANT, EXIT_USAGE, Exit, client, local_time, tell, unix_now};
 
 #[derive(Debug, Args)]
 #[command(subcommand_negates_reqs = true)]
@@ -48,6 +48,8 @@ enum Kind {
     Release(ReleaseNeed),
     /// Calls to Nomad through `warden launch`.
     Nomad(NomadNeed),
+    /// Calls to AWS through `warden launch`.
+    Aws(AwsNeed),
     /// Cloudflare API calls through `warden launch`.
     Cloudflare(crate::needs::CloudflareNeed),
     /// Calls to Tailscale through `warden launch`.
@@ -66,8 +68,9 @@ impl Kind {
             Self::Github(need) => need.asked()?,
             Self::Release(need) => need.asked()?,
             Self::Nomad(need) => need.asked(Launches::here)?,
+            Self::Aws(need) => need.asked(Launches::here, offered).await?,
             Self::Cloudflare(need) => need.asked()?,
-            Self::Tailscale(need) => need.asked(Launches::here, offered_tailnets).await?,
+            Self::Tailscale(need) => need.asked(Launches::here, offered).await?,
         })
     }
 }
@@ -75,33 +78,44 @@ impl Kind {
 /// `warden check`.
 ///
 /// # Errors
-/// With [`EXIT_NO_GRANT`] if not all of it is allowed for the time asked.
+/// With [`EXIT_USAGE`] if one of them has to be named in another way, and else with
+/// [`EXIT_NO_GRANT`] if not all of it is allowed for the time asked.
 pub(crate) async fn run(check: Check) -> Result<()> {
     let needs = match (check.kind, check.file) {
         (Some(kind), None) => {
             let (access, window) = kind.asked().await?;
             one(access, window)?
         }
-        (None, Some(file)) => {
-            from_file(&file, held_or_new_key, Launches::here, offered_tailnets).await?
-        }
+        (None, Some(file)) => from_file(&file, held_or_new_key, Launches::here, offered).await?,
         _ => bail!(Exit::new(
             EXIT_USAGE,
             "name one permission or give --file, not both"
         )),
     };
     let (_, client) = client()?;
-    let Some((body, answers)) = ask(&client, &needs).await? else {
+    let Some((body, CheckResponse { answers, notes })) = ask(&client, &needs).await? else {
         bail!(Exit::new(EXIT_ERROR, TOO_OLD));
     };
     if check.json {
         let text = serde_json::to_string_pretty(&body).context("cannot write the answer")?;
         println!("{text}");
     } else {
-        for (need, answer) in needs.as_slice().iter().zip(&answers) {
+        for (at, (need, answer)) in needs.as_slice().iter().zip(&answers).enumerate() {
             println!("{}", line(need, answer));
+            for note in notes.iter().filter(|note| note.need == at) {
+                println!("  {}", sanitize(&note.text));
+            }
         }
     }
+    ensure!(
+        !answers
+            .iter()
+            .any(|a| matches!(a, Answer::Impossible { misnamed: true, .. })),
+        Exit::new(
+            EXIT_USAGE,
+            "warden cannot tell what is asked for: name it as the answer says"
+        )
+    );
     ensure!(
         answers.iter().all(|a| matches!(a, Answer::Allowed { .. })),
         Exit::new(
@@ -118,16 +132,23 @@ pub(crate) async fn run(check: Check) -> Result<()> {
 ///
 /// # Errors
 /// If it cannot be reached, refuses, or does not answer for each.
-pub(crate) async fn ask(client: &Client, needs: &Needs) -> Result<Option<(Value, Vec<Answer>)>> {
+pub(crate) async fn ask(client: &Client, needs: &Needs) -> Result<Option<(Value, CheckResponse)>> {
     let Some(body) = client.check(needs).await? else {
         return Ok(None);
     };
-    let CheckResponse { answers } = client::read_offer(&body)?;
+    let checked: CheckResponse = client::read_offer(&body)?;
     ensure!(
-        answers.len() == needs.as_slice().len(),
+        checked.answers.len() == needs.as_slice().len(),
         "the broker did not answer for each permission"
     );
-    Ok(Some((body, answers)))
+    Ok(Some((body, checked)))
+}
+
+/// Say the `notes` of the broker beside what a request prints.
+pub(crate) fn tell_notes(notes: &[Note]) {
+    for note in notes {
+        tell(&format!("warden: {}", sanitize(&note.text)));
+    }
 }
 
 /// It names no version: the one of this CLI may be that of a broker without the route.
@@ -145,7 +166,7 @@ fn line(need: &Need, answer: &Answer) -> String {
         }
         Answer::Pending { id } => format!("waiting for the owner (request {id}): {what}"),
         Answer::NeedsApproval => format!("needs the owner's approval: {what}"),
-        Answer::Impossible { reason } => format!("not possible: {what}: {reason}"),
+        Answer::Impossible { reason, .. } => format!("not possible: {what}: {reason}"),
     })
 }
 

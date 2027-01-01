@@ -113,6 +113,19 @@ pub fn service(prefix: &str) -> Option<&'static Service> {
     SERVICES.get(index)
 }
 
+/// Every service, in the order of their prefixes.
+#[must_use]
+pub fn services() -> &'static [Service] {
+    &SERVICES
+}
+
+/// The operation of `service` whose name differs from `name` only in upper and lower case.
+#[must_use]
+pub fn like(service: &Service, name: &str) -> Option<&'static Operation> {
+    let mut all = service.operations.iter();
+    all.find(|o| o.name != name && o.name.eq_ignore_ascii_case(name))
+}
+
 /// The service with this exact global host.
 #[must_use]
 pub fn service_of_host(host: &str) -> Option<&'static Service> {

@@ -332,15 +332,24 @@ impl Action {
     }
 }
 
-/// Why no permission for AWS can be asked for ahead, for the agent.
-const NOT_FOR_AWS: &str = "warden takes no permission for calls to AWS yet";
-
 impl Permission {
-    /// The permission that an agent asks for ahead of any call, as a call that needs it has it.
+    /// The permission that an agent asks for ahead of any call, as a call that needs it has it, and
+    /// where such a call is. What limits a call to AWS also depends on its target, which this does
+    /// not read: `aws::asked_at` says what a rule holds.
     ///
     /// # Errors
     /// Why no call can need it, for the agent.
-    pub fn asked(wanted: &OperationPermission) -> Result<Self, &'static str> {
+    pub fn asked(wanted: &OperationPermission) -> Result<(Self, Place), Cow<'static, str>> {
+        if matches!(wanted.provider, Provider::Aws { .. }) {
+            return aws::asked(wanted).map_err(Cow::Owned);
+        }
+        let asked = Self::of_action(wanted)?;
+        let place = asked.action.place(&wanted.provider);
+        Ok((asked, place))
+    }
+
+    /// [`Self::asked`], for a provider whose actions the agent names as they are stored.
+    fn of_action(wanted: &OperationPermission) -> Result<Self, &'static str> {
         static OF_NOMAD: LazyLock<String> = LazyLock::new(|| {
             let names = nomad::Action::names();
             format!("warden does not know this action. Those of Nomad are: {names}")
@@ -353,11 +362,11 @@ impl Permission {
             Provider::Nomad { .. } => OF_NOMAD.as_str(),
             Provider::Tailscale { .. } => OF_TAILSCALE.as_str(),
             Provider::Cloudflare { .. } => "unknown Cloudflare operation",
-            Provider::Aws { .. } => NOT_FOR_AWS,
+            Provider::Aws { .. } => OTHER_PROVIDER,
         })?;
         let (resource, provider) = (wanted.resource.as_deref(), &wanted.provider);
         match &action {
-            Action::Aws(_) => return Err(NOT_FOR_AWS),
+            Action::Aws(_) => return Err(OTHER_PROVIDER),
             Action::Nomad(known) => known.check(resource, provider)?,
             Action::Tailscale(known) => known.check(resource, provider)?,
             Action::Cloudflare {
@@ -387,6 +396,9 @@ impl Permission {
     }
 }
 
+/// Why an agent is refused calls of one provider at another.
+const OTHER_PROVIDER: &str = "this action is of another provider than these calls go to";
+
 /// The region of a call that names none, unless the target says another.
 const USUAL_REGION: &str = "global";
 
@@ -394,15 +406,23 @@ const USUAL_REGION: &str = "global";
 /// if it is not the usual one, and the log if the agent gets one.
 #[must_use]
 pub fn summary_ahead(wanted: &OperationPermission) -> String {
-    let Ok(Permission { action, resource }) = Permission::asked(wanted) else {
+    let Ok((Permission { action, resource }, place)) = Permission::asked(wanted) else {
         return wanted.kind();
     };
+    if let Action::Aws(operation) = &action {
+        let (name, at) = named_at(operation, &place);
+        let new = if operation.is_known() {
+            ""
+        } else {
+            ", which warden does not know"
+        };
+        return format!("{} to make any call of {name}{new}, {at}", wanted.kind());
+    }
     let (before, after) = action.words().rule;
     let mut line = format!("{} to {before}", wanted.kind());
     let call = action
         .unclassified()
         .map(|(method, path)| format!("{method} {path}"));
-    let place = action.place(&wanted.provider);
     let namespace = place.namespace.map(|name| format!("in namespace {name}"));
     for part in [call, resource, Some(after.to_owned()), namespace]
         .into_iter()
@@ -422,29 +442,29 @@ pub fn summary_ahead(wanted: &OperationPermission) -> String {
     line
 }
 
+/// The name of `operation` for one line, cut short if it is long, and as whom and where such a call
+/// in `place` is made.
+fn named_at(operation: &aws::Call, place: &Place) -> (String, String) {
+    let with = if operation.has_whole_role() {
+        "with the whole"
+    } else {
+        "as"
+    };
+    let account = place.account.as_deref().unwrap_or("unknown");
+    let (role, region) = (place.role(), operation.region(place.region.as_deref()));
+    let shortened = operation.shortened_name().map(|start| format!("{start}…"));
+    let name = shortened.unwrap_or_else(|| operation.name());
+    let at = format!("{with} {role} of account {account} in {region}");
+    (name, at)
+}
+
 /// The call in one line, for the notification, the audit log and the lists. A phone cuts it
 /// short, so what the call does comes before the names that the agent chose.
 #[must_use]
 pub fn summary(call: &OperationAccess) -> String {
     let action = Action::of(call);
-    if let (
-        Action::Aws(operation),
-        Provider::Aws {
-            account,
-            role,
-            region,
-        },
-    ) = (&action, &call.provider)
-    {
-        let place = operation.region(Some(region));
-        let with = if operation.has_whole_role() {
-            "with the whole"
-        } else {
-            "as"
-        };
-        let place = format!("{with} role {role} of account {account} in {place}");
-        let shortened = operation.shortened_name().map(|start| format!("{start}…"));
-        let name = shortened.unwrap_or_else(|| operation.name());
+    if let Action::Aws(operation) = &action {
+        let (name, place) = named_at(operation, &action.place(&call.provider));
         let does = if !operation.is_known() {
             format!("send, {place}, a call that warden does not know: {name}")
         } else if operation.is_unsigned() {

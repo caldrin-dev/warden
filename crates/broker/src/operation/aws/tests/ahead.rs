@@ -1,0 +1,311 @@
+//! Calls that are asked for ahead by the name of their operation.
+
+use serde_json::{Value, json};
+use warden_broker_proto::aws::catalog::{self, operations};
+use warden_broker_proto::permissions::OperationPermission;
+
+use super::super::{Limit, asked_at};
+use super::whole_catalog::{CATALOG, calls};
+use super::*;
+use crate::operation::permission::{Place, summary_ahead};
+
+/// A permission for the calls of `operation` of `service` in `region`, at `endpoint` if that is
+/// said.
+fn wanted(
+    service: &str,
+    operation: &str,
+    region: &str,
+    endpoint: Option<&str>,
+) -> OperationPermission {
+    let mut action = json!({"service": service, "operation": operation});
+    if let Some(endpoint) = endpoint {
+        action["endpoint"] = json!(endpoint);
+    }
+    with_action(&json!({ "aws": action }), region)
+}
+
+fn with_action(action: &Value, region: &str) -> OperationPermission {
+    let wanted = json!({
+        "provider": {"aws": {
+            "account": "123456789012", "role": "warden-build", "region": region,
+        }},
+        "target": "build",
+        "repository": "example/build",
+        "project": "00000000000000000000000000000001",
+        "action": action,
+    });
+    serde_json::from_value(wanted).unwrap()
+}
+
+/// What a rule made from `found` holds of it.
+fn held(found: Classification) -> (Permission, Place) {
+    let place = found.permission.action.place(&found.provider);
+    (found.permission, place)
+}
+
+/// Each operation that can be asked for is exactly what its real calls are, in each form that a
+/// tool can give them, whether or not the target sends it with the whole role.
+#[test]
+fn an_operation_of_the_catalog_asked_for_ahead_is_what_its_calls_are() {
+    let narrowed = target();
+    let mut service = None;
+    let (mut equal, mut refused) = (0, Vec::new());
+    for (index, line) in CATALOG.lines().enumerate() {
+        let fields: Vec<_> = line.split('\t').collect();
+        if !fields[0].is_empty() {
+            service = catalog::service(fields[0]);
+            continue;
+        }
+        let (service, name) = (service.unwrap(), fields[1]);
+        let (prefix, entries) = (service.prefix, operations(service, name));
+        // A part of those that nothing sets apart is enough, and all of them take seconds.
+        if entries.len() == 1 && !entries[0].unsigned && prefix != "s3" && index % 8 != 0 {
+            continue;
+        }
+        let asked = wanted(prefix, name, "eu-west-1", Some(prefix));
+        let asked = asked_at(&asked, &narrowed);
+        for (_, call) in calls(service, name, fields[2]) {
+            // A regional host of a global service is none that a tool calls.
+            let Ok(found) = call.at_target(&narrowed) else {
+                continue;
+            };
+            match &asked {
+                Ok(_) if service.global => {}
+                Ok(asked) => {
+                    assert_eq!(*asked, held(found), "{prefix}:{name}");
+                    equal += 1;
+                }
+                // Which of several APIs is meant cannot be said, and no role limits the others.
+                Err(why) => {
+                    let has_reason =
+                        entries.len() > 1 || entries.iter().any(|entry| entry.unsigned);
+                    assert!(has_reason, "{prefix}:{name}: {why}");
+                    refused.push(name);
+                }
+            }
+        }
+    }
+    assert!(equal > 2_000, "{equal}");
+    assert!(refused.len() < 200, "{refused:?}");
+}
+
+/// A call as the CLI makes it, and the words that ask for it ahead.
+#[test]
+fn the_role_the_region_and_the_target_decide_what_is_asked_for() {
+    let iam = || {
+        call("POST", "iam.amazonaws.com", "/", ("iam", "us-east-1"))
+            .with("content-type", FORM)
+            .body("Action=ListUsers&Version=2010-05-08")
+    };
+    let describe = || ec2("Action=DescribeInstances&Version=2016-11-15&MaxResults=5");
+    let of_path = || lambda("PUT", "/2015-03-31/unlisted?b=1&acl");
+    for (service, operation, whole_role, real) in [
+        ("ec2", "DescribeInstances", "", describe()),
+        (
+            "ec2",
+            "DescribeInstances",
+            "ec2:DescribeInstances",
+            describe(),
+        ),
+        // One that the catalog lacks, by the name that the call has.
+        ("ec2", "MakeCoffee", "", ec2("Action=MakeCoffee")),
+        ("lambda", "PUT /2015-03-31/unlisted?acl&b", "", of_path()),
+        // For every region, whatever the region that the agent gives.
+        ("iam", "ListUsers", "", iam()),
+        (
+            "ecr",
+            "DescribeImages",
+            "",
+            call(
+                "POST",
+                "api.ecr.eu-west-1.amazonaws.com",
+                "/",
+                ("ecr", "eu-west-1"),
+            )
+            .with("content-type", JSON)
+            .with(
+                "x-amz-target",
+                "AmazonEC2ContainerRegistry_V20150921.DescribeImages",
+            ),
+        ),
+    ] {
+        let target = target_with(whole_role);
+        let asked = wanted(service, operation, "eu-west-1", None);
+        let asked = asked_at(&asked, &target).unwrap_or_else(|why| panic!("{operation}: {why}"));
+        let found = real
+            .at_target(&target)
+            .unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(asked, held(found), "{service}:{operation} {whole_role}");
+    }
+}
+
+#[test]
+fn what_cannot_be_asked_for_ahead_is_refused_saying_why() {
+    let target = target_in("eu-west-1 eu-central-1", "");
+    for (service, operation, region, endpoint, said) in [
+        (
+            "ec2",
+            "DescribeInstances",
+            "us-west-2",
+            None,
+            "its regions are eu-west-1, eu-central-1",
+        ),
+        (
+            "nothing",
+            "Get",
+            "eu-west-1",
+            None,
+            "does not know the AWS service",
+        ),
+        // Both have it.
+        (
+            "ses",
+            "TagResource",
+            "eu-west-1",
+            None,
+            "--endpoint: email, mail-manager",
+        ),
+        (
+            "ses",
+            "TagResource",
+            "eu-west-1",
+            Some("ec2"),
+            "Its endpoints are: email, mail-manager",
+        ),
+        (
+            "lambda",
+            "MakeCoffee",
+            "eu-west-1",
+            None,
+            "does not know the operation",
+        ),
+        (
+            "lambda",
+            "getfunction",
+            "eu-west-1",
+            None,
+            "lambda:GetFunction",
+        ),
+        (
+            "ec2",
+            "describeinstances",
+            "eu-west-1",
+            None,
+            "ec2:DescribeInstances",
+        ),
+        // It has a name.
+        (
+            "lambda",
+            "GET /2015-03-31/functions/nightly",
+            "eu-west-1",
+            None,
+            "ask for lambda:GetFunction",
+        ),
+        // Two ways to write one name.
+        (
+            "lambda",
+            "PUT /unlisted?b&acl",
+            "eu-west-1",
+            None,
+            "in order",
+        ),
+        (
+            "lambda",
+            "PUT /unlisted?acl=1",
+            "eu-west-1",
+            None,
+            "in order",
+        ),
+        (
+            "sts",
+            "AssumeRoleWithWebIdentity",
+            "eu-west-1",
+            None,
+            "without a credential",
+        ),
+        // A rule for it would match no call, as warden refuses each.
+        ("s3", "PutObject", "eu-west-1", None, "cannot tell"),
+        (
+            "ec2",
+            "Describe Instances",
+            "eu-west-1",
+            None,
+            "no method and path",
+        ),
+        (
+            "ec2",
+            "x\r\ny",
+            "eu-west-1",
+            None,
+            "does not name an operation",
+        ),
+    ] {
+        let why = asked_at(&wanted(service, operation, region, endpoint), &target).unwrap_err();
+        assert!(why.contains(said), "{service}:{operation}: {why}");
+    }
+}
+
+/// Nothing that an agent can send says what limits the calls.
+#[test]
+fn only_names_are_read_of_what_is_asked_for() {
+    let full = json!({"service": "ec2", "operation": "RunInstances",
+        "limit": {"actions": ["ec2:DescribeInstances"]}, "groups": ["read"]});
+    for action in [
+        json!({ "aws": full }),
+        json!({"aws": "x"}),
+        json!({"nomad": "list_jobs"}),
+    ] {
+        assert!(asked_at(&with_action(&action, "eu-west-1"), &target()).is_err());
+    }
+    let mut other = wanted("ec2", "DescribeInstances", "eu-west-1", None);
+    for (account, role) in [
+        ("210987654321", "warden-build"),
+        ("123456789012", "warden-other"),
+    ] {
+        other.provider = Provider::Aws {
+            account: account.to_owned(),
+            role: role.to_owned(),
+            region: "eu-west-1".to_owned(),
+        };
+        assert!(asked_at(&other, &target()).is_err(), "{account} {role}");
+    }
+}
+
+#[test]
+fn an_operation_that_warden_does_not_know_is_noted_to_have_the_whole_role() {
+    for (operation, whole_role, noted) in [
+        ("DescribeInstances", "", None),
+        (
+            "DescribeInstances",
+            "ec2:DescribeInstances",
+            Some("whole_role"),
+        ),
+        ("MakeCoffee", "", Some("does not know")),
+    ] {
+        let asked = wanted("ec2", operation, "eu-west-1", None);
+        let (found, place) = asked_at(&asked, &target_with(whole_role)).unwrap();
+        let Action::Aws(call) = found.action else {
+            panic!("{operation}")
+        };
+        assert_eq!(matches!(call.limit, Limit::WholeRole(_)), noted.is_some());
+        let note = call.whole_role_note(&place);
+        assert_eq!(note.is_some(), noted.is_some());
+        assert!(note.unwrap_or_default().contains(noted.unwrap_or_default()));
+    }
+}
+
+/// The line of the notification, which is made without the target.
+#[test]
+fn a_line_says_what_is_asked_for_as_whom_and_where() {
+    let line = |operation| summary_ahead(&wanted("ec2", operation, "eu-west-1", None));
+    assert_eq!(
+        line("DescribeInstances"),
+        "AWS permission on build to make any call of ec2:DescribeInstances, as role warden-build \
+         of account 123456789012 in region eu-west-1"
+    );
+    let unknown = line("MakeCoffee");
+    assert!(
+        unknown.contains("does not know, with the whole role"),
+        "{unknown}"
+    );
+}

@@ -145,7 +145,34 @@ What to know about it:
 - **S3 uploads with `PutObject` are refused for now**, because warden cannot tell them from `CopyObject` yet.
 - **Nothing is sent twice.** The CLI's own retries are off. If the outcome of a call is unknown, the command says so and fails:
   check at AWS before you run it again.
-- **Calls cannot be asked for ahead yet.** `warden check` and `warden request` have no form for AWS.
+- **Long work can ask first.** See [Ask for calls ahead](#ask-for-calls-ahead).
+
+### Ask for calls ahead
+
+An agent can ask before long work, so that its calls do not wait for you:
+
+```sh
+warden check aws build ec2:DescribeInstances --region eu-west-1 --for 8h
+warden request aws build ec2:DescribeInstances --region eu-west-1 --for 8h --goal "Watch the build hosts tonight"
+```
+
+`check` asks nobody and says whether a rule allows the calls already. `request` asks you, and your approval saves a rule for
+every call of that operation in that region, whatever it sends. The page says what the page of a real call says, except for
+the body, which nobody knows yet.
+
+- **The agent sends names only.** The broker reads the target and finds out what the credential will allow and what the call
+  can do, as it does for a real call. If the target changes after that, such as its `whole_role`, the rule stops and the next
+  call asks you.
+- **The service is named as in IAM**, such as `ec2`, or by the start of its host names. If the name means several services that
+  have the operation, the command exits 64 and names them: pick one with `--endpoint`.
+- **The operation is named as in AWS's API**, such as `DescribeInstances`, and not as the command of the CLI.
+- **The region** is the first of the target without `--region`. Another than those of the target exits 64 and names them. A
+  service without regions, such as IAM, is asked for in any region of the target.
+- **An operation that warden does not know** can be asked for by the name that the page of its call gives. For a REST service
+  that is the method, the path and the names of the query fields, such as `'lambda:GET /2031-01-01/new?a&b'`. The command says
+  that it would be sent with the whole role. Any other name exits 64: make the call, and decide on it then.
+- **Some operations cannot be asked for**: those that AWS takes without a credential, and those that warden cannot tell from
+  another by the request alone, such as `s3:GetObject`.
 
 ## What you are told of a call
 

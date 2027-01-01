@@ -1208,6 +1208,9 @@ the rule, and ends at once when the owner pauses, removes, edits or replaces the
 - `target`, `project` and `repository` (in lower case): those of a launcher policy of this agent.
 - `action`: what the calls do. A `400` for a name that the broker does not know lists those it knows.
   `{"nomad":{"unclassified":{"method":"…","path":"…"}}}` is any other call, by its exact method and path.
+  For AWS it is `{"aws":{"service":"ec2","operation":"DescribeInstances"}}`, with `endpoint` if the name of the
+  service means several, and `provider` is `{"aws":{"account":"…","role":"…","region":"…"}}`. It has [names
+  only](aws.md#ask-for-calls-ahead): the broker finds out what limits the calls from its own catalog and the target.
 - `resource`: the job, the node by its full ID or the variable by its path that the action names.
   Absent for an action that names none.
 - `logs` (optional): `true` for deployments that also return the log of a task. Only with `deploy_job`.
@@ -1559,8 +1562,8 @@ approval link then shows "Cancelled by the agent." and cannot be approved.
 
 What the agent would get if it asked now. Signed like every agent route. It only
 reads the agent's own grants, pending requests and rules, and the reads enrolled
-for a device: it notifies nobody, stores and counts nothing, and reads no secret
-backend.
+for a device: it notifies nobody, and stores and counts nothing. It reads the secret
+backend only for the target of calls to AWS, and only if the agent may launch there.
 
 ```json
 {"needs":[{"access":{"kind":"commit_signing"},"secs":28800}]}
@@ -1581,7 +1584,11 @@ ignores it: the answer would be about something else. `secs` is whole minutes, f
   the need carries that grant's `public_key`.
 - `pending`: a request like it waits for the owner.
 - `needs_approval`: ask with `POST /v1/requests`.
-- `impossible`: a request now would not give it, for the `reason` stated.
+- `impossible`: a request now would not give it, for the `reason` stated. With `"misnamed":true` the
+  need is wrong, such as an operation of AWS that warden does not know: name it as the `reason` says.
+
+The answer has `notes` if there is more to say of a need: `{"need":0,"text":"…"}`, with its place in the
+list from 0. They say which calls to AWS would be sent with the whole role, and why.
 
 For a `release_permission`, `allowed` means that a rule has at least `count` releases left and lasts long
 enough. For a `release` it can mean that such a rule would approve it. The check reads only the database, so

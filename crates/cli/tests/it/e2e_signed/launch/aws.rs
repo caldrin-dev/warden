@@ -12,7 +12,7 @@ use warden_broker::testkit::{
 use warden_broker_proto::Window;
 
 use super::{
-    agent::{Agent, EXIT_USAGE, ended},
+    agent::{Agent, EXIT_NO_GRANT, EXIT_USAGE, ended},
     relay::Forward,
 };
 
@@ -100,8 +100,8 @@ async fn plain_aws_makes_its_call_after_approval() {
     let (answer, said) = ended(asking, 0).await;
     assert_eq!(answer, "<Instances/>");
     assert!(said.contains("DescribeInstances at AWS"), "{said}");
-    // Nothing at AWS can be asked for ahead.
-    assert!(!said.contains("warden request"), "{said}");
+    let ahead = "`warden request aws build <service>:<Operation> --region eu-west-1`";
+    assert!(said.contains(ahead), "{said}");
     let calls = sent(&fake, "ec2");
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].body, DESCRIBE.as_bytes());
@@ -111,6 +111,105 @@ async fn plain_aws_makes_its_call_after_approval() {
     for name in ["x-warden-aws-region", "x-warden-aws-service"] {
         assert!(!headers.contains_key(name), "{name}");
     }
+    agent.end().await;
+}
+
+/// curl joins what each `-d` gives it, in order.
+#[tokio::test(flavor = "multi_thread")]
+async fn fixed_arguments_come_first() {
+    let (agent, fake) = enrolled("ec2").await;
+    let profile = agent.cli.config_path().with_file_name("launch.toml");
+    let text = fs::read_to_string(&profile).unwrap();
+    let (action, version) = DESCRIBE.split_once('&').unwrap();
+    let text = text.replace("\"-sS\"", &format!("\"-sS\", \"-d\", {action:?}"));
+    fs::write(profile, text).unwrap();
+    fake.answer_next(200, "");
+    let asking = launch(&agent, &["-d", version, EC2]);
+    agent.approve(&agent.rung().await, Window::M15).await;
+    ended(asking, 0).await;
+    assert_eq!(sent(&fake, "ec2")[0].body, DESCRIBE.as_bytes());
+    agent.end().await;
+}
+
+/// The owner is asked once, before the launch, which then does not wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_makes_the_calls_that_were_approved_ahead() {
+    let (agent, fake) = enrolled("ec2").await;
+    let calls = ["aws", "build", "ec2:DescribeInstances"];
+    let time = ["--region", "eu-west-1", "--for", "1h"];
+    let check = [&["check"][..], &calls, &time].concat();
+    let ask = [
+        &["request"][..],
+        &calls,
+        &time,
+        &["--goal", "Look at night"],
+    ]
+    .concat();
+    let what = "aws ec2:DescribeInstances on build, AWS account 123456789012, role warden-build, \
+                region eu-west-1";
+    let (said, _) = agent.run(&check, EXIT_NO_GRANT).await;
+    assert_eq!(said, format!("needs the owner's approval: {what}\n"));
+
+    let asking = agent.start(&ask);
+    agent.approve(&agent.rung().await, Window::H1).await;
+    let (said, _) = ended(asking, 0).await;
+    assert!(said.starts_with(&format!("approved: {what}")), "{said}");
+    let (said, _) = agent.run(&check, 0).await;
+    assert!(said.starts_with("allowed until "), "{said}");
+    fake.answer_next(200, "<Instances/>");
+    let (answer, _) = ended(launch(&agent, &["-d", DESCRIBE, EC2]), 0).await;
+    assert_eq!(answer, "<Instances/>");
+    assert_eq!(agent.broker.capture.rung().len(), 1);
+    agent.end().await;
+}
+
+/// The broker says why, and asks nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_that_cannot_be_asked_for_ahead_exit_64_saying_why() {
+    let (agent, _fake) = enrolled("ec2").await;
+    for (call, flags, named) in [
+        (
+            "ec2:DescribeInstances",
+            ["--region", "us-west-2"],
+            "its regions are eu-west-1",
+        ),
+        (
+            "lambda:MakeCoffee",
+            ["--region", "eu-west-1"],
+            "does not know the operation",
+        ),
+        (
+            "ses:TagResource",
+            ["--region", "eu-west-1"],
+            "--endpoint: email, mail-manager",
+        ),
+        (
+            "cognito-idp:InitiateAuth",
+            ["--region", "eu-west-1"],
+            "without a credential",
+        ),
+    ] {
+        let check = [&["check", "aws", "build", call][..], &flags].concat();
+        let (said, _) = agent.run(&check, EXIT_USAGE).await;
+        assert!(said.contains(named), "{said}");
+        let ask = [
+            &["request", "aws", "build", call][..],
+            &flags,
+            &["--goal", "x"],
+        ]
+        .concat();
+        let (_, said) = agent.run(&ask, EXIT_USAGE).await;
+        assert!(said.contains(named), "{said}");
+    }
+    let (_, said) = agent
+        .run(&["check", "aws", "other", "ec2:RunInstances"], EXIT_USAGE)
+        .await;
+    assert!(said.contains("It offers: build"), "{said}");
+
+    let unknown = ["check", "aws", "build", "lambda:PUT /2015-03-31/new?acl&b"];
+    let (said, _) = agent.run(&unknown, EXIT_NO_GRANT).await;
+    assert!(said.contains("with the whole role warden-build"), "{said}");
+    assert_eq!(agent.broker.capture.rung().len(), 0);
     agent.end().await;
 }
 

@@ -3,6 +3,7 @@
 
 use sqlx::Row as _;
 use url::Url;
+use warden_broker_proto::operation::Provider;
 use warden_broker_proto::{
     Access, AgentName, CreateRequest, CreatedResponse, GithubTokenAccess, Id,
 };
@@ -106,9 +107,14 @@ pub(super) fn check_form(access: &Access) -> Result<(), RequestError> {
         | Access::Release { .. }
         | Access::ReleasePermission { .. }
         | Access::TrustedApp(_) => Ok(()),
-        Access::Permission(wanted) => Permission::asked(wanted)
-            .map(drop)
-            .map_err(|reason| RequestError::Rejected(reason.to_owned())),
+        Access::Permission(wanted) => Permission::asked(wanted).map(drop).map_err(|reason| {
+            let reason = reason.into_owned();
+            if matches!(wanted.provider, Provider::Aws { .. }) {
+                RequestError::Misnamed(reason)
+            } else {
+                RequestError::Rejected(reason)
+            }
+        }),
         Access::Operation(_) => Err(made_by_launch()),
         Access::Call(_) => Err(made_by_app()),
     }

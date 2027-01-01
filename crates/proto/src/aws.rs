@@ -1,6 +1,7 @@
 //! Commercial AWS IAM role identifiers, operator-selected grant limits and the
 //! catalog of services and operations.
 use crate::{ParseError, Window};
+use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
 pub mod catalog;
@@ -20,6 +21,22 @@ pub const ORIGIN: &str = "https://amazonaws.com";
 pub const SCOPE_REGION: &str = "x-warden-aws-region";
 /// The header in which the launcher says the service that the tool signed for.
 pub const SCOPE_SERVICE: &str = "x-warden-aws-service";
+
+/// The calls to AWS that an agent asks for ahead, as the action `aws` of an
+/// [`OperationPermission`](crate::permissions::OperationPermission). They have only names: the
+/// broker finds out what limits the credential of such a call and what it can do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskedCalls {
+    /// The service, as IAM names it or by the start of its hosts.
+    pub service: String,
+    /// The operation by its name at AWS. For a call without one that warden does not know, the
+    /// method, the path and the names of the fields of its query.
+    pub operation: String,
+    /// The start of the hosts of the service, if its name means several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+}
 
 /// An IAM role in the commercial AWS partition.
 #[derive(Clone, PartialEq, Eq, Debug)]

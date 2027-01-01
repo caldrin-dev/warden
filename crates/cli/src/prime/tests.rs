@@ -381,8 +381,8 @@ fn cloudflare_section_tracks_discovery() {
     assert!(kept(&offers).contains(&Section::Cloudflare));
 }
 
-#[test]
-fn the_aws_section_shows_with_a_target() {
+#[tokio::test]
+async fn the_aws_section_shows_with_a_target() {
     let mut offers = empty();
     offers.aws = vec![warden_broker_proto::offers::AwsOffer {
         name: "build".parse().unwrap(),
@@ -392,6 +392,15 @@ fn the_aws_section_shows_with_a_target() {
     }];
     assert_eq!(brief_offers(&offers), "AWS: build");
     assert_eq!(kept(&offers), HashSet::from([Section::Aws]));
+    let fake = broker(Some(&offers), None).await;
+    let text = prime(ready(&fake.url), None, false).await;
+    for part in [
+        "AWS: build: account 123456789012, role warden-build, regions eu-west-1",
+        "warden check aws <target> ec2:DescribeInstances --region eu-west-1",
+        "warden request aws <target> ec2:DescribeInstances --region eu-west-1",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
     offers.aws.clear();
     offers.unavailable = vec![OfferPart::Aws];
     assert_eq!(brief_offers(&offers), "AWS: could not be read");

@@ -231,6 +231,8 @@ fn render_shows_an_aws_target_with_its_regions_and_how_to_call_it() {
     for part in [
         "AWS: build: account 123456789012, role warden-build, regions eu-west-1, us-east-1",
         "aws --profile build",
+        "warden check aws build <service>:<Operation> --region <region>",
+        "warden request aws build <service>:<Operation> --region <region>",
     ] {
         assert!(text.contains(part), "{text}");
     }

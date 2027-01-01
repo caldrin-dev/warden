@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use warden_broker::testkit::audit_text;
 use warden_broker::testkit::aws::login_answer;
 
+mod ahead;
 mod calls;
 mod rules;
 

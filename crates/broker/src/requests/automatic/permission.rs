@@ -99,12 +99,12 @@ pub(in crate::requests) fn permission_slot(
     agent: &AgentName,
     wanted: &OperationPermission,
 ) -> Option<String> {
-    let permission = Permission::asked(wanted).ok()?;
+    let (permission, place) = Permission::asked(wanted).ok()?;
     let call = CallType {
         target: &wanted.target,
         project: &wanted.project,
         repository: &wanted.repository,
-        place: &permission.action.place(&wanted.provider),
+        place: &place,
         permission: &permission,
         logs: wanted.logs,
     };
@@ -264,8 +264,12 @@ impl Requests {
         agent: &AgentName,
         wanted: &OperationPermission,
     ) -> Result<PermissionTerms, RequestError> {
-        let permission = Permission::asked(wanted).map_err(refused)?;
-        let place = permission.action.place(&wanted.provider);
+        let asked = self.asked_ahead(wanted).await.map_err(|e| match e {
+            // The names were right when the agent asked, and the target changed.
+            RequestError::Misnamed(why) => RequestError::Rejected(why),
+            e => e,
+        });
+        let (permission, place, _) = asked?;
         let to = (&wanted.project, &wanted.repository, &wanted.target);
         let launches = self.launches_to(agent, to, &place, &permission).await?;
         let (policy_revision, origin, destination) =
