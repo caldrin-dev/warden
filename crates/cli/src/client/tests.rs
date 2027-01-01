@@ -16,6 +16,7 @@ fn debug_redacts_the_agent_key() {
     let client = Client::new(
         &url::Url::parse("https://warden.example/api").unwrap(),
         bearer(&key),
+        None,
     )
     .unwrap();
     let shown = format!("{client:?}");
@@ -48,7 +49,7 @@ async fn answering(status: u16, body: &'static str) -> url::Url {
 }
 
 fn client(url: &url::Url) -> Client {
-    Client::new(url, bearer(&format!("wdn_{}", "S".repeat(43)))).unwrap()
+    Client::new(url, bearer(&format!("wdn_{}", "S".repeat(43))), None).unwrap()
 }
 
 #[tokio::test]
@@ -340,7 +341,7 @@ async fn broker_messages_are_sanitized() {
 #[test]
 fn cleartext_remote_server_is_refused() {
     let url = url::Url::parse("http://warden.example/").unwrap();
-    let Err(refused) = Client::new(&url, bearer("")) else {
+    let Err(refused) = Client::new(&url, bearer(""), None) else {
         panic!("a cleartext remote server was accepted");
     };
     assert!(refused.to_string().contains("must use https"), "{refused}");
@@ -450,7 +451,7 @@ async fn signed_calls_sign_what_is_sent() {
         agent.socket.clone(),
     );
     let (url, mut seen) = recording(200, r#"{"status":"pending"}"#).await;
-    let client = Client::new(&url, Auth::Signed(Box::new(signer))).unwrap();
+    let client = Client::new(&url, Auth::Signed(Box::new(signer)), None).unwrap();
 
     let id = Id::random();
     for _ in 0..2 {
@@ -521,7 +522,7 @@ async fn grants_do_not_depend_on_the_words_of_their_requests() {
             "goal":"","session":""}]"#,
     )
     .await;
-    let client = Client::new(&url, bearer("wdn_x")).unwrap();
+    let client = Client::new(&url, bearer("wdn_x"), None).unwrap();
     assert!(client.listed_grants().await.is_err());
     assert_eq!(client.grants().await.unwrap().len(), 1);
 }
@@ -531,7 +532,7 @@ async fn grants_do_not_depend_on_the_words_of_their_requests() {
 async fn bearer_calls_are_unsigned() {
     let (url, mut seen) = recording(200, "[]").await;
     let key = format!("wdn_{}", "S".repeat(43));
-    let client = Client::new(&url, bearer(&key)).unwrap();
+    let client = Client::new(&url, bearer(&key), None).unwrap();
     assert_eq!(client.grants().await, Ok(Vec::new()));
     let got = seen.recv().await.unwrap();
     assert_eq!(
@@ -566,7 +567,7 @@ fn signed_client_needs_a_root_url() {
         "/s".into(),
     );
     let url = url::Url::parse("https://warden.example/api/").unwrap();
-    let err = Client::new(&url, Auth::Signed(Box::new(signer))).unwrap_err();
+    let err = Client::new(&url, Auth::Signed(Box::new(signer)), None).unwrap_err();
     assert!(err.to_string().contains("no path"), "{err}");
 }
 

@@ -30,6 +30,7 @@ use zeroize::Zeroizing;
 
 #[cfg(target_os = "macos")]
 use crate::keychain;
+use crate::pin::{self, ServerKey};
 use crate::sign::{self, Signer};
 
 /// Environment variable that overrides the Keychain as the agent key source.
@@ -78,6 +79,9 @@ pub(crate) fn check_profile(agent: &AgentName, inherited_signer: bool) -> Result
 pub(crate) struct Config {
     /// Base URL of the broker's agent API.
     pub server: Url,
+    /// SHA-256 of the server's public key. With it, exactly that key is accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_key: Option<ServerKey>,
     /// Name of the agent whose key is used.
     pub agent: AgentName,
     /// Explicitly authenticate with a Serve capability instead of a local key.
@@ -244,6 +248,9 @@ fn load_from(path: &Path) -> Result<Config> {
 pub(crate) fn parse(raw: &str) -> Result<Config> {
     let config: Config = toml::from_str(raw)?;
     check_server_url(&config.server)?;
+    if config.server_key.is_some() {
+        pin::check_url(&config.server)?;
+    }
     if config.device && config.ssh_key.is_some() {
         bail!("device and ssh_key cannot both be set");
     }
@@ -448,6 +455,7 @@ mod tests {
     fn sample() -> Config {
         Config {
             server: url("https://warden.example.ts.net/"),
+            server_key: None,
             agent: "bot".parse().unwrap(),
             device: false,
             ssh_key: None,

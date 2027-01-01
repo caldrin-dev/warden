@@ -26,7 +26,7 @@ use warden_broker_proto::{
 use zeroize::Zeroizing;
 
 use super::{call::Call, provider::Rules, supervisor::controller::Channel};
-use crate::{config::Config, sign::Signer, unix_now};
+use crate::{config::Config, pin, sign::Signer, unix_now};
 mod offers;
 mod refused;
 pub(super) mod stream;
@@ -172,6 +172,14 @@ impl Broker {
         ensure!(config.server.scheme() == "https", "launcher requires HTTPS");
         crate::config::check_root_url(&config.server)?;
         let mut builder = Client::builder();
+        if let Some(key) = &config.server_key {
+            ensure!(
+                ca.is_none(),
+                "launch.toml has a broker_ca and the configuration a server_key: each alone \
+                 says whom to trust, so remove one"
+            );
+            builder = pin::pinned(builder, key)?;
+        }
         if let Some(pem) = ca {
             builder = builder.tls_certs_only([reqwest::Certificate::from_pem(pem)?]);
         }

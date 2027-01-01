@@ -330,7 +330,7 @@ async fn refused_grant(created_here: bool) -> (String, Id, RequestStatus) {
     let broker = TestBroker::new().await;
     let key = zeroize::Zeroizing::new(broker.add_agent("bot").await);
     let urls = broker.spawn_behind_serve().await;
-    let client = Client::new(&urls.api, crate::client::Auth::Bearer(key)).unwrap();
+    let client = Client::new(&urls.api, crate::client::Auth::Bearer(key), None).unwrap();
     let req = TestBroker::pi_request("restart the backup job", Window::M30);
     let created = client.create(&req).await.unwrap();
     let token = CapturingNotifier::token(&broker.capture.next().await);

@@ -208,8 +208,10 @@ pub(crate) async fn cached_or_mint(
 ) -> Result<Zeroizing<String>> {
     let mint = || async {
         match asked {
-            AskedSet::Default => require_scoped(&config.server).await?,
-            AskedSet::Exactly(_) => require_permissions(&config.server).await?,
+            AskedSet::Default => require_scoped(&config.server, config.server_key.as_ref()).await?,
+            AskedSet::Exactly(_) => {
+                require_permissions(&config.server, config.server_key.as_ref()).await?;
+            }
         }
         let response = client.github_token(repository, asked, fresh).await?;
         if let Some(hint) = cannot_push(&response, repository) {

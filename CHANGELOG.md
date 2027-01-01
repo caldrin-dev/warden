@@ -6,6 +6,14 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `warden login --server-key <hex>` [pins the server's
+  key](https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#pinning-the-servers-key):
+  the CLI then accepts exactly that key, over TLS 1.3, and asks no public authority. Without a pin,
+  certificates are checked as before. A bearer-key login now refuses to replace a configuration file that it cannot
+  open, or that it cannot load and that names `server_key`.
+
 ## [0.49.0] - 2027-01-01
 
 [Upgrade the broker first, then the CLI](https://github.com/caldrin-dev/warden/blob/v0.49.0/docs/upgrading.md#upgrading-from-0480).

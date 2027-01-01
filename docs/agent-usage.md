@@ -362,6 +362,32 @@ the broker's `https://` address.
 The CLI never sets the `Tailscale-User-Login` header: Tailscale Serve adds it
 after authenticating the machine.
 
+#### Pinning the server's key
+
+For a server whose certificate no public authority signed, the owner gives the
+SHA-256 of its public key, 64 lowercase hex characters:
+
+```sh
+warden login --server https://192.0.2.10:8443 --agent build-agent \
+    --ssh-key ~/.ssh/warden-signing.pub --server-key <64 hex characters>
+```
+
+`--server-key` works with every form of `warden login`. The CLI keeps the key as
+`server_key` in its configuration and then accepts exactly that key, over TLS 1.3,
+from `warden` and `warden launch` alike. The certificate's name, dates and issuer
+are not checked, and no public authority is asked. A server with another key is
+refused before a request is sent, and nothing turns the check off.
+
+- The URL must be `https://`.
+- A later login to the same server keeps the key. With `--server-key`, the given
+  key takes its place. A login to another server URL, also another spelling of the
+  same server's, does not carry it over and says so.
+- Without `--server-key`, a bearer-key login refuses to replace a configuration
+  file that it cannot open, or that it cannot load and that names `server_key`.
+- `broker_ca` in `launch.toml` cannot be set beside it: the launch is refused.
+- A `warden` older than this option ignores `server_key`, checks the certificate
+  against the public authorities as before and drops the key at its next login.
+
 ### Standalone launcher
 
 On macOS, use the trusted host launcher outside the tool sandbox. The
@@ -373,7 +399,8 @@ is needed. All programs on the device share that identity. A goal or session lab
 The launcher needs an `https://` broker URL, also for a broker on this machine: it refuses the plain
 `http://` loopback address that `warden login` accepts. For a broker with a private certificate authority,
 `broker_ca` in `launch.toml` names its certificate. Only the launcher reads it: the other `warden`
-commands use the system's trust store.
+commands use the system's trust store, unless the configuration
+[pins the server's key](#pinning-the-servers-key).
 
 The broker must separately enroll that identity for the project,
 repository, target and origin. The launcher checks the broker's audience

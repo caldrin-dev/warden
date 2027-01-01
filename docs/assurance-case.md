@@ -425,7 +425,7 @@ the signed data to `p256`, and the CLI has its own small `ssh-agent` client
 | Pinned target host keys | Ed25519, ECDSA P-256, P-384 or P-521, or RSA; verified only | at least 128 bits for the elliptic curves; for RSA, what the operator pinned ([below](#key-lengths)) | `russh`, `ssh-key` | `host_key_algorithms` in [`relay/onward.rs`](../crates/broker/src/relay/onward.rs) |
 | SSH transport (relay, both sides) | `mlkem768x25519-sha256`, `curve25519-sha256`, then Diffie-Hellman with SHA-2: group exchange (at least 3072 bits as a client), groups 14 to 18. ChaCha20-Poly1305, AES-GCM, AES-CTR. HMAC with SHA-2. No compression. | at least 112 bits | `russh` defaults, with `aws-lc-rs` and the features `Cargo.toml` lists | the test `transport_algorithms` in [`relay/mod.rs`](../crates/broker/src/relay/mod.rs) |
 | Passkeys | ES256, ES384 or RS256; user verification required; origin and RP id checked | about 128 bits for ES256 | `webauthn-rs` (RustCrypto) | `COSEAlgorithm::secure_algs` in `webauthn-rs-proto` 0.6.2 |
-| TLS out of the broker and CLI | TLS through `rustls`, certificates verified | as `rustls` configures | `reqwest` with `rustls` | `client_for` in [`proxy/client.rs`](../crates/broker/src/proxy/client.rs) |
+| TLS out of the broker and CLI | TLS through `rustls`, certificates verified; a CLI with a pinned server key [checks that key instead](#certificate-verification) | as `rustls` configures | `reqwest` with `rustls` | `client_for` in [`proxy/client.rs`](../crates/broker/src/proxy/client.rs) |
 | Challenge for an approver device | 256 random bits; in memory only; single use, 120 seconds | 256 bits | `getrandom` | `Challenges::begin` in [`approver/challenge.rs`](../crates/broker/src/approver/challenge.rs) |
 | Approval tokens | 256 random bits; stored as SHA-256 | 256 bits | `getrandom`, `sha2` | `approval_token` in [`requests.rs`](../crates/broker/src/requests.rs) |
 | Bearer keys | 256 random bits; stored as SHA-256 | 256 bits | `getrandom`, `sha2` | `AgentKey::generate` in [`agents.rs`](../crates/broker/src/agents.rs) |
@@ -480,14 +480,22 @@ key sizes warden does not inspect beyond what `rustls` accepts.
 
 ### Certificate verification
 
-`crypto_certificate_verification`. No code in the repository turns verification
-off: nothing calls `danger_accept_invalid_certs`, `danger_accept_invalid_hostnames`
-or anything like them, which a search of `crates/` confirms.
+`crypto_certificate_verification`. Verification is on by default, and nothing
+calls `danger_accept_invalid_certs` or `danger_accept_invalid_hostnames`. One
+piece of code replaces it: the CLI's check of a
+[pinned server key](agent-usage.md#pinning-the-servers-key), `PinnedKey` in
+[`cli/src/pin.rs`](../crates/cli/src/pin.rs), used only when the configuration has
+a `server_key`. The CLI then does not check the certificate's chain, names or
+expiry. It accepts only a certificate whose public key has the pinned SHA-256,
+over TLS 1.3, and verifies the handshake signature against that key, so the server
+must hold the private half. There is no fallback to the ordinary checks.
+`only_the_pinned_key_is_accepted` and `a_server_without_the_private_key_is_refused`
+in [`pin/tests.rs`](../crates/cli/src/pin/tests.rs) check this.
 
 | Client | Verification | Code |
 |---|---|---|
 | Proxied API calls | Hostname always checked. System roots, or only the item's `ca_pem`. `https_only`. Redirects not followed. | `client_for` in [`proxy/client.rs`](../crates/broker/src/proxy/client.rs); `untrusted_cert_refused_without_ca_pem` in [`tests/proxy/upstream.rs`](../crates/broker/tests/it/proxy/upstream.rs) and `redirect_is_returned_not_followed` in [`tests/proxy/forwarding.rs`](../crates/broker/tests/it/proxy/forwarding.rs) |
-| CLI to broker | `reqwest` defaults, which verify. `http` only to loopback. Redirects not followed. | `http_client` in [`cli/src/client.rs`](../crates/cli/src/client.rs) |
+| CLI to broker | Without a pin, `reqwest` defaults, which verify; `warden launch` trusts only its `broker_ca` when that is set. With a `server_key`, only that key, as above. `http` only to loopback and never with a pin. Redirects not followed. | `http_client` in [`cli/src/client.rs`](../crates/cli/src/client.rs), `Broker::new` in [`cli/src/launch/broker.rs`](../crates/cli/src/launch/broker.rs), `pinned` in [`cli/src/pin.rs`](../crates/cli/src/pin.rs) |
 | Notifiers | `reqwest` defaults. Redirects not followed. | `http_client` in [`notify/mod.rs`](../crates/broker/src/notify/mod.rs) |
 | Connect | `reqwest` defaults, when the URL is `https`. Redirects not followed. | `OnePasswordConnect::new` in [`policy/onepassword.rs`](../crates/broker/src/policy/onepassword.rs) |
 

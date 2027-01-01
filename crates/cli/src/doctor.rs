@@ -15,7 +15,6 @@ pub(crate) mod signing;
 use std::cell::OnceCell;
 
 use anyhow::Error;
-use url::Url;
 use warden_broker_proto::doctor::{Check, Report};
 use warden_broker_proto::signing::PROTOCOL;
 use warden_broker_proto::{GrantAccess, InfoResponse};
@@ -38,7 +37,7 @@ pub(crate) trait Probes {
     /// text from the file.
     fn config(&self) -> Result<Config, String>;
     /// The broker's `GET /v1/info`.
-    async fn info(&self, server: &Url) -> Result<InfoResponse, CallError>;
+    async fn info(&self, config: &Config) -> Result<InfoResponse, CallError>;
     /// Whether this agent's credential is available here: the signing key in
     /// the `ssh-agent`, or the bearer key.
     async fn credential(&self, config: &Config) -> Result<(), String>;
@@ -79,8 +78,8 @@ impl Probes for Live {
         config::load().map_err(|e| describe_config_error(&e))
     }
 
-    async fn info(&self, server: &Url) -> Result<InfoResponse, CallError> {
-        fetch_info(server).await
+    async fn info(&self, config: &Config) -> Result<InfoResponse, CallError> {
+        fetch_info(&config.server, config.server_key.as_ref()).await
     }
 
     async fn credential(&self, config: &Config) -> Result<(), String> {
@@ -210,7 +209,7 @@ async fn checks(probes: &impl Probes) -> Vec<Check> {
         format!("Agent {} at {}.", config.agent, config.server),
     )];
     checks.extend(hook::settings::doctor_check(&config));
-    let info = probes.info(&config.server).await;
+    let info = probes.info(&config).await;
     checks.push(match &info {
         Ok(_) => Check::pass("server.reachable", "The broker answered GET /v1/info."),
         Err(e) => Check::fail(
@@ -437,6 +436,7 @@ mod tests {
     fn config(signed: bool) -> Config {
         Config {
             server: Url::parse("https://warden.example.ts.net/").unwrap(),
+            server_key: None,
             agent: "build-agent".to_owned().try_into().unwrap(),
             device: false,
             ssh_key: signed.then(|| SshKeyConfig {
@@ -489,7 +489,7 @@ mod tests {
             self.config.clone()
         }
 
-        fn info(&self, _server: &Url) -> impl Future<Output = Result<InfoResponse, CallError>> {
+        fn info(&self, _config: &Config) -> impl Future<Output = Result<InfoResponse, CallError>> {
             ready(self.info.clone())
         }
 
