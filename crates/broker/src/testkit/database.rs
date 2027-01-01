@@ -8,34 +8,15 @@ use std::path::Path;
 /// # Panics
 /// If initialization fails.
 pub async fn new_database(path: &Path) -> PgPool {
-    let pool = crate::store::fixture::initialize(path)
+    crate::store::fixture::initialize_with_helpers(path)
         .await
-        .expect("initialize test database");
-    with_helpers(pool).await
+        .expect("initialize test database")
 }
 
 pub(super) async fn fresh_broker(path: &Path) -> PgPool {
-    let pool = crate::store::fixture::fresh_broker(path)
+    crate::store::fixture::fresh_broker(path)
         .await
-        .expect("initialize broker database");
-    with_helpers(pool).await
-}
-
-async fn with_helpers(pool: PgPool) -> PgPool {
-    sqlx::raw_sql("CREATE FUNCTION json_set(body text, path text, replacement text) RETURNS text LANGUAGE sql AS $$
-        SELECT jsonb_set(body::jsonb,string_to_array(substr(path,3),'.'),to_jsonb(replacement))::text $$;
-        CREATE FUNCTION json_set(body text, path text, replacement integer) RETURNS text LANGUAGE sql AS $$
-        SELECT jsonb_set(body::jsonb,string_to_array(replace(substr(path,3),'[0]','.0'),'.'),to_jsonb(replacement))::text $$;
-        CREATE FUNCTION json_set(body text, path text, replacement json) RETURNS text LANGUAGE sql AS $$
-        SELECT jsonb_set(body::jsonb,string_to_array(substr(path,3),'.'),replacement::jsonb)::text $$;
-        CREATE FUNCTION test_refuse() RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN RAISE EXCEPTION 'storage unavailable'; END $$;
-        CREATE FUNCTION test_stop_other() RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN
-            UPDATE automatic_rules SET state = TG_ARGV[0], generation = generation + 1 WHERE id != NEW.id;
-            RETURN NEW;
-        END $$;").execute(&pool).await.expect("initialize failure fixtures");
-    pool
+        .expect("initialize broker database")
 }
 
 /// Create a role for the server, with the grants that `docs/postgres.md` gives it on the

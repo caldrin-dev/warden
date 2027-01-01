@@ -97,6 +97,29 @@ pub async fn initialize(path: &Path) -> Result<PgPool> {
     Ok(pool)
 }
 
+#[cfg(feature = "testkit")]
+const HELPERS: &str = "CREATE FUNCTION json_set(body text, path text, replacement text) RETURNS text LANGUAGE sql AS $$
+        SELECT jsonb_set(body::jsonb,string_to_array(substr(path,3),'.'),to_jsonb(replacement))::text $$;
+        CREATE FUNCTION json_set(body text, path text, replacement integer) RETURNS text LANGUAGE sql AS $$
+        SELECT jsonb_set(body::jsonb,string_to_array(replace(substr(path,3),'[0]','.0'),'.'),to_jsonb(replacement))::text $$;
+        CREATE FUNCTION json_set(body text, path text, replacement json) RETURNS text LANGUAGE sql AS $$
+        SELECT jsonb_set(body::jsonb,string_to_array(substr(path,3),'.'),replacement::jsonb)::text $$;
+        CREATE FUNCTION test_refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'storage unavailable'; END $$;
+        CREATE FUNCTION test_stop_other() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            UPDATE automatic_rules SET state = TG_ARGV[0], generation = generation + 1 WHERE id != NEW.id;
+            RETURN NEW;
+        END $$;";
+
+/// The testkit also needs its failure triggers on a fully migrated database.
+#[cfg(feature = "testkit")]
+pub(crate) async fn initialize_with_helpers(path: &Path) -> Result<PgPool> {
+    let pool = initialize(path).await?;
+    sqlx::raw_sql(HELPERS).execute(&pool).await?;
+    Ok(pool)
+}
+
 /// Only for an in-process test broker on the private cluster. Explicit connections,
 /// migration tests and the real initializer continue to apply the migration files.
 #[cfg(feature = "testkit")]
@@ -104,7 +127,7 @@ pub(crate) async fn fresh_broker(path: &Path) -> Result<PgPool> {
     use super::{Audience, For, WrongDatabase, connect, standalone};
 
     if chosen().is_some() || std::env::var_os("TESTKIT_SCHEMA_SNAPSHOT").is_none() {
-        return initialize(path).await;
+        return initialize_with_helpers(path).await;
     }
     anyhow::ensure!(
         std::env::var("TESTKIT_SCHEMA_SNAPSHOT")? == "1"
@@ -134,6 +157,9 @@ pub(crate) async fn fresh_broker(path: &Path) -> Result<PgPool> {
         .bind(Audience::random().as_str())
         .execute(&mut *tx)
         .await?;
+    // The transaction already targets this broker's private schema. Install the
+    // helpers here to avoid a second pool checkout and commit for every broker.
+    sqlx::raw_sql(HELPERS).execute(&mut *tx).await?;
     tx.commit().await?;
     tokio::fs::write(path, deployment.to_string()).await?;
     Ok(pool)
