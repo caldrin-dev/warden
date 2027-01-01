@@ -136,11 +136,12 @@ A call sends and returns at most 1 MiB. If an answer was withheld because it is 
 smaller page with `--page-size`. If the outcome of a call is unknown, check the state before you
 repeat a call that can change something.
 
-These do not work yet, so do not try them: `aws s3 ls` without a bucket, `aws s3 cp`, `mv`, `rm` and
-`sync`, and whatever else needs `GetObject`, `PutObject`, `CopyObject`, `DeleteObject`, `ListBuckets` or the parts of
-an upload of S3. Nor do `aws s3api` calls for a bucket's lifecycle, notification, analytics, intelligent tiering,
-inventory or metrics configuration, or for annotations. `aws s3 ls s3://<bucket>` works, and so do `aws s3api` calls such
-as `get-object-tagging` and `get-bucket-acl`.
+Of `aws s3`, these work: `ls`, `rm`, `mb`, `rb`, `website`, `cp`, `mv` and `sync` from bucket to bucket, `cp` of an object to
+standard output (`aws s3 cp s3://<bucket>/<key> -`), and `cp` of one file to a bucket, with `--input <file>` before the
+`--` of `warden launch` and the absolute path of the file in the command. Do not try the others: no command can write
+a file or read a folder, and `cp -` to a bucket is refused, as it would upload an empty object. Do not
+upload a file over 1 MiB: it fails before the person is asked. The bucket must
+be in the path, as the launcher sets it up: no access points, directory buckets or presigned URLs.
 `aws --version`, `configure`, `help` and `s3 presign` make no call, and fail.
 
 Before long work, ask for each operation that it calls, in each region, or each one stops to ask:

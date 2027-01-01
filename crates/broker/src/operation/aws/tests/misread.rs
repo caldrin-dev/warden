@@ -115,27 +115,27 @@ fn a_form_to_a_route_is_refused_however_it_is_said() {
 
 #[test]
 fn an_unknown_path_is_named_with_the_keys_of_its_query() {
-    let s3 = |method: &str, uri: &str| {
-        let host = "s3.eu-west-1.amazonaws.com";
-        call(method, host, uri, ("s3", "eu-west-1")).found()
-    };
+    // S3 has no such call: one that is none of its operations is refused.
     for (uri, name) in [
-        ("/bucket/", "s3:PUT /bucket/"),
-        ("/bucket/?", "s3:PUT /bucket/"),
-        ("/bucket/?policy", "s3:PUT /bucket/?policy"),
-        ("/bucket/?acl", "s3:PUT /bucket/?acl"),
-        ("/bucket/?b=secret&a&&b=1", "s3:PUT /bucket/?a&b"),
+        ("/unlisted/", "lambda:PUT /unlisted/"),
+        ("/unlisted/?", "lambda:PUT /unlisted/"),
+        ("/unlisted/?policy", "lambda:PUT /unlisted/?policy"),
+        ("/unlisted/?acl", "lambda:PUT /unlisted/?acl"),
+        ("/unlisted/?b=secret&a&&b=1", "lambda:PUT /unlisted/?a&b"),
         // One name for each key, however it is escaped, and none that reads as two.
-        ("/bucket/?%61cl", "s3:PUT /bucket/?acl"),
-        ("/bucket/?a%26b&%0A+%20", "s3:PUT /bucket/?%0A++&a%26b"),
+        ("/unlisted/?%61cl", "lambda:PUT /unlisted/?acl"),
+        (
+            "/unlisted/?a%26b&%0A+%20",
+            "lambda:PUT /unlisted/?%0A++&a%26b",
+        ),
     ] {
-        let found = s3("PUT", uri);
+        let found = lambda("PUT", uri).found();
         assert_eq!(operation(&found), name, "{uri}");
         assert_eq!(actions(&found.narrowing), Err(Whole::Unknown));
     }
     assert_ne!(
-        s3("PUT", "/bucket/?policy").authority,
-        s3("PUT", "/bucket/?acl").authority
+        lambda("PUT", "/unlisted/?policy").found().authority,
+        lambda("PUT", "/unlisted/?acl").found().authority
     );
     let broken = lambda("GET", "/unlisted?%zz").refused();
     assert!(broken.contains("percent"), "{broken}");

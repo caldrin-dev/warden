@@ -5,6 +5,7 @@ use warden_broker_proto::aws::catalog::{self, operations};
 use warden_broker_proto::permissions::OperationPermission;
 
 use super::super::{Limit, asked_at};
+use super::s3::sample;
 use super::whole_catalog::{CATALOG, calls};
 use super::*;
 use crate::operation::permission::{Place, summary_ahead};
@@ -37,8 +38,13 @@ fn with_action(action: &Value, region: &str) -> OperationPermission {
     serde_json::from_value(wanted).unwrap()
 }
 
+/// What a rule holds for the calls of `operation` of S3.
+pub(super) fn ahead(operation: &str) -> (Permission, Place) {
+    asked_at(&wanted("s3", operation, "eu-west-1", None), &target()).unwrap()
+}
+
 /// What a rule made from `found` holds of it.
-fn held(found: Classification) -> (Permission, Place) {
+pub(super) fn held(found: Classification) -> (Permission, Place) {
     let place = found.permission.action.place(&found.provider);
     (found.permission, place)
 }
@@ -58,14 +64,18 @@ fn an_operation_of_the_catalog_asked_for_ahead_is_what_its_calls_are() {
         }
         let (service, name) = (service.unwrap(), fields[1]);
         let (prefix, entries) = (service.prefix, operations(service, name));
+        if prefix == "s3" {
+            continue;
+        }
         // A part of those that nothing sets apart is enough, and all of them take seconds.
-        if entries.len() == 1 && !entries[0].unsigned && prefix != "s3" && index % 8 != 0 {
+        if entries.len() == 1 && !entries[0].unsigned && index % 8 != 0 {
             continue;
         }
         let asked = wanted(prefix, name, "eu-west-1", Some(prefix));
         let asked = asked_at(&asked, &narrowed);
-        for (_, call) in calls(service, name, fields[2]) {
+        for call in calls(service, name, fields[2]) {
             let Ok(found) = call.at_target(&narrowed) else {
+                assert!(asked.is_err(), "{prefix}:{name}");
                 continue;
             };
             match &asked {
@@ -86,6 +96,67 @@ fn an_operation_of_the_catalog_asked_for_ahead_is_what_its_calls_are() {
     }
     assert!(equal > 2_000 && global > 20, "{equal} {global}");
     assert!(refused.len() < 200, "{refused:?}");
+}
+
+/// Its real calls have only what they need, or all that they can have. None has a deprecated name,
+/// so a rule for one would cover nothing.
+#[test]
+fn an_operation_of_s3_is_found_as_itself_and_asked_for_ahead_or_refused_for_a_reason() {
+    let target = target();
+    let (mut exact, mut renamed, mut elsewhere) = (0, Vec::new(), Vec::new());
+    for entry in catalog::routes(catalog::service("s3").unwrap()) {
+        let name = entry.name;
+        let calls = [sample(entry, |key| key.required), sample(entry, |_| true)];
+        let asked = asked_at(&wanted("s3", name, "eu-west-1", None), &target);
+        if let Some(successor) = entry.keys.successor {
+            let why = asked.unwrap_err();
+            assert!(why.contains(&format!("ask for s3:{successor}")), "{name}");
+            for call in calls {
+                assert_eq!(operation(&call.found()), format!("s3:{successor}"));
+            }
+            renamed.push(name);
+            continue;
+        }
+        if entry.keys.other_host {
+            let said = format!("does not call {name}:");
+            assert!(asked.unwrap_err().contains(&said), "{name}");
+            // With nothing of its own, this is the request of ListBuckets.
+            let shared = usize::from(name == "ListDirectoryBuckets");
+            for call in &calls[shared..] {
+                call.refused();
+            }
+            elsewhere.push(name);
+            continue;
+        }
+        assert!(asked.is_ok(), "{name}");
+        for call in calls {
+            let found = call.found();
+            assert_eq!(operation(&found), format!("s3:{name}"));
+            assert!(asked == Ok(held(found)), "{name}");
+        }
+        exact += 1;
+    }
+    assert_eq!(exact, 111);
+    // AWS has another name for each of these requests now.
+    assert_eq!(
+        renamed,
+        [
+            "GetBucketLifecycle",
+            "GetBucketNotification",
+            "PutBucketLifecycle",
+            "PutBucketNotification"
+        ]
+    );
+    // For directory buckets and Object Lambda.
+    assert_eq!(
+        elsewhere,
+        [
+            "CreateSession",
+            "ListDirectoryBuckets",
+            "RenameObject",
+            "WriteGetObjectResponse"
+        ]
+    );
 }
 
 /// A call as the CLI makes it, and the words that ask for it ahead.
@@ -209,7 +280,15 @@ fn what_cannot_be_asked_for_ahead_is_refused_saying_why() {
             "no rule can cover it. Make the call when you need it",
         ),
         // A rule for it would match no call, as warden refuses each.
-        ("s3", "PutObject", "eu-west-1", None, "so it refuses it"),
+        (
+            "s3",
+            "GET /build-artifacts/key?acl&tagging",
+            "eu-west-1",
+            None,
+            "so it refuses it",
+        ),
+        // Only S3 Control, which shares the name `s3`, has it.
+        ("s3", "CreateJob", "eu-west-1", None, "not S3 Control"),
         (
             "ec2",
             "Describe Instances",
@@ -240,6 +319,8 @@ fn another_spelling_of_an_operation_is_refused_with_its_name() {
         ("rds", "create-db-instance", Some("rds:CreateDBInstance")),
         // Two services have the name `s3`, and one of them the operation.
         ("s3", "list-objects-v2", Some("s3:ListObjectsV2")),
+        // Both have it, and warden calls only one of them.
+        ("s3", "create-bucket", Some("s3:CreateBucket")),
         ("lambda", "make-coffee", None),
     ] {
         let wanted = wanted(service, operation, "eu-west-1", None);

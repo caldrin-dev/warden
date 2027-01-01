@@ -1,5 +1,7 @@
 use super::RoleArn;
-use super::catalog::{Operation, Protocol, Service, operations, routes, service, service_of_host};
+use super::catalog::{
+    Key, Operation, Protocol, Service, operations, routes, service, service_of_host,
+};
 
 /// The one entry of a name that all of a prefix's APIs agree on.
 fn only(prefix: &str, name: &str) -> &'static Operation {
@@ -280,9 +282,76 @@ fn a_file_as_the_generator_writes_it_parses() {
         "\tGet\t-\tx:Get\t-\tsensitive\n",
         "\tGet\t-\tx:Get\t-\tunsigned\n",
         "\tGet\t-\tx:Get\tX_1\tsensitive\n\tGet\t-\tx:List\tX_2\n",
+        "\tGet\tGET /x\tx:Get\t-\t-\t?id!\n",
+        "\tGet\tGET /x\tx:Get\t-\tsensitive\t:x-a! :x-a-b =List ?id ?to! @other-host\n",
     ] {
         assert_eq!(read(good), Some(1), "{good:?}");
     }
+}
+
+#[test]
+fn the_keys_of_a_line_must_be_as_the_generator_writes_them() {
+    for bad in [
+        "",
+        "-",
+        "id",
+        "?",
+        "?!",
+        ":",
+        "=",
+        "= ",
+        "?id ",
+        "?id  ?to",
+        "?to ?id",
+        "?id ?id",
+        "?id ?id!",
+        ":a :a!",
+        "?id :a",
+        "=Get =List",
+        "@host",
+        "@other-host ?id",
+    ] {
+        let line = format!("\tGet\tGET /x\tx:Get\t-\t-\t{bad}\n");
+        assert!(read(&line).is_none(), "{bad:?}");
+    }
+    for bad in [
+        // Nothing but a route can need them.
+        "\tGet\t-\tx:Get\t-\t-\t?id!\n",
+        "\tGet\tGET /x\tx:Get\t-\t\t?id!\n",
+        "\tGet\tGET /x\tx:Get\t-\tforms\t?id!\n",
+    ] {
+        assert!(read(bad).is_none(), "{bad:?}");
+    }
+}
+
+#[test]
+fn only_operations_of_s3_have_keys() {
+    let mut prefix = "";
+    for line in CATALOG.lines() {
+        match line.split_once('\t') {
+            Some(("", _)) => {
+                let has_keys = line.split('\t').count() == 7;
+                assert!(!has_keys || prefix == "s3", "{line}");
+            }
+            Some((service, _)) => prefix = service,
+            None => panic!("{line}"),
+        }
+    }
+    let keys = |name: &str| only("s3", name).keys;
+    let id = Key {
+        name: "id",
+        required: true,
+    };
+    assert_eq!(keys("GetBucketMetricsConfiguration").query, [id]);
+    let from = Key {
+        name: "x-amz-copy-source",
+        required: true,
+    };
+    assert_eq!(keys("CopyObject").headers.first(), Some(&from));
+    assert_eq!(keys("PutObject").headers, []);
+    let now = keys("GetBucketLifecycle").successor;
+    assert_eq!(now, Some("GetBucketLifecycleConfiguration"));
+    assert!(keys("ListDirectoryBuckets").other_host && !keys("ListBuckets").other_host);
 }
 
 #[test]

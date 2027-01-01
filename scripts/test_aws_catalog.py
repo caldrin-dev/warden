@@ -265,10 +265,11 @@ class Catalog(unittest.TestCase):
         aws.pack(folder, packed)
         return botocore, packed
 
-    def generate(self, *args, **kwargs):
+    def generate(self, *args, additions="", **kwargs):
         errors = io.StringIO()
+        inputs = (path.read_bytes() for path in self.inputs(*args, **kwargs))
         with contextlib.redirect_stderr(errors):
-            text = aws.generate(*(path.read_bytes() for path in self.inputs(*args, **kwargs)))
+            text = aws.generate(*inputs, additions)
         return text, errors.getvalue()
 
     def test_writes_the_exact_file(self):
@@ -304,6 +305,23 @@ class Catalog(unittest.TestCase):
         unknown = reference("iam", "iam", [], {"PutRolePolicy": [needs("iam", "PutRolePolicy")]})
         with self.assertRaisesRegex(ValueError, "iam:PutRolePolicy"):
             self.generate(references={"iam": unknown})
+
+    def test_adds_the_actions_that_the_reference_leaves_out(self):
+        text, _ = self.generate(additions="# Why\nec2:DescribeInstances\tiam:PassRole\tA guide\n")
+        line = "\tDescribeInstances\t-\tec2:DescribeInstances=l"
+        self.assertEqual(text, EXPECTED.replace(line, f"{line} iam:PassRole=w"))
+
+    def test_refuses_an_addition_that_aws_does_not_have_or_that_is_not_needed(self):
+        twice = "ec2:DescribeInstances\tiam:PassRole\tA\nec2:DescribeInstances\tiam:PassRole\tB"
+        for line, why in [
+            (twice, "twice"),
+            ("ec2:MakeCoffee\tiam:PassRole\tA guide", "does not have .*MakeCoffee"),
+            ("ec2:DescribeInstances\tec2:MakeCoffee\tA guide", "not describe ec2:MakeCoffee"),
+            ("ec2:RunInstances\tiam:PassRole\tA guide", "take the addition out"),
+            ("ec2:DescribeInstances\tiam:PassRole\t", "without a source"),
+        ]:
+            with self.subTest(line), self.assertRaisesRegex(ValueError, why):
+                self.generate(additions=line)
 
     def test_refuses_text_that_would_break_a_line(self):
         for uri in ["/a b", "/a\tb", "/a|b", "a", "/a\n"]:
@@ -478,6 +496,115 @@ class Catalog(unittest.TestCase):
                 known = {"aws-global": everywhere, **{name: {} for name in others}}
                 found = aws.global_host("x", {"x": {"endpoints": known}})
                 self.assertEqual(found, ("x.amazonaws.com", is_global))
+
+    def generate_s3(self, **operations):
+        """The keys of each operation of an S3 that has these: a method, a URI, the members of
+        the input (a location, a name and whether it is required) and more of the model."""
+        service = model("s3", ["rest-xml"], [(name, *of[:2]) for name, of in operations.items()])
+        for name, (_, _, members, more) in operations.items():
+            service["shapes"][f"{name}Request"] = {
+                "type": "structure",
+                "required": [said for _, said, required in members if required],
+                "members": {
+                    said: {"shape": "S", "location": location, "locationName": said}
+                    for location, said, _ in members
+                },
+            }
+            service["operations"][name].update(input={"shape": f"{name}Request"}, **more)
+        text, _ = self.generate({"s3/2006-03-01": service}, {})
+        lines = [line.split("\t") for line in text.splitlines()[1:]]
+        return {fields[1]: fields[6] if len(fields) > 6 else None for fields in lines}
+
+    def test_writes_the_keys_that_tell_operations_of_s3_apart(self):
+        key = "/{Bucket}/{Key+}"
+        found = self.generate_s3(
+            PutObject=("PUT", key, [("header", "x-amz-acl", False)], {}),
+            CopyObject=(
+                "PUT",
+                key,
+                [
+                    ("header", "X-Amz-Copy-Source", True),
+                    ("header", "x-amz-copy-source-if-match", False),
+                    ("header", "x-amz-acl", False),
+                    ("uri", "Key", True),
+                ],
+                {},
+            ),
+            UploadPart=(
+                "PUT",
+                key,
+                [("querystring", "uploadId", True), ("querystring", "partNumber", False)],
+                {},
+            ),
+        )
+        self.assertEqual(
+            found,
+            {
+                "PutObject": None,
+                "CopyObject": ":x-amz-copy-source! :x-amz-copy-source-if-match",
+                "UploadPart": "?partNumber ?uploadId!",
+            },
+        )
+
+    def test_says_which_operations_of_s3_have_a_new_name_or_another_host(self):
+        control = {"staticContextParams": {"UseS3ExpressControlEndpoint": {"value": True}}}
+        session = {"staticContextParams": {"DisableS3ExpressSessionAuth": {"value": True}}}
+        bucket = [("uri", "Bucket", True)]
+        found = self.generate_s3(
+            GetRules=("GET", "/{Bucket}?rules", bucket, control),
+            GetOldRules=("GET", "/{Bucket}?rules", bucket, {"deprecated": True}),
+            ListBuckets=("GET", "/", [], {}),
+            ListDirectoryBuckets=("GET", "/", [], control),
+            CreateSession=("GET", "/{Bucket}?session", bucket, session),
+            CopyObject=("PUT", "/{Bucket}/{Key+}", [*bucket, ("uri", "Key", True)], session),
+            RenameObject=("PUT", "/{Bucket}/{Key+}?rename", bucket, {}),
+            WriteAnswer=("POST", "/WriteAnswer", [], {"endpoint": {"hostPrefix": "{Route}."}}),
+        )
+        self.assertEqual(
+            found,
+            {
+                "GetRules": None,
+                "GetOldRules": "=GetRules",
+                "ListBuckets": None,
+                "ListDirectoryBuckets": "@other-host",
+                "CreateSession": "@other-host",
+                "CopyObject": None,
+                "RenameObject": "@other-host",
+                "WriteAnswer": "@other-host",
+            },
+        )
+
+    def test_refuses_operations_of_s3_that_one_request_can_be(self):
+        def read(uri, *members):
+            return "GET", uri, [("querystring", name, required) for name, required in members], {}
+
+        for first, second in [
+            (read("/{Bucket}"), read("/{Name}")),
+            (read("/{Bucket}?a", ("b", False)), read("/{Bucket}?b", ("a", False))),
+            (read("/{Bucket}?a", ("b", False)), read("/{Bucket}?a")),
+            # The value that one says is there for the other too.
+            (read("/{Bucket}?a=2"), read("/{Bucket}", ("a", True))),
+            (read("/{Bucket}?a=2"), read("/{Bucket}", ("a", False))),
+            (read("/{Bucket}?a"), read("/{Bucket}", ("a", False))),
+            (read("/{Bucket}", ("a", False)), read("/{Bucket}", ("a", True))),
+        ]:
+            with self.subTest((first, second)):
+                with self.assertRaisesRegex(ValueError, "a request to S3 can be One and Two"):
+                    self.generate_s3(One=first, Two=second)
+        for first, second in [
+            (read("/{Bucket}"), read("/{Bucket}", ("a", True))),
+            (read("/{Bucket}"), read("/{Bucket}/{Key+}")),
+            (read("/{Bucket}?a=1"), read("/{Bucket}?a=2")),
+            # One has no value, and the other needs one.
+            (read("/{Bucket}?a"), read("/{Bucket}", ("a", True))),
+        ]:
+            with self.subTest((first, second)):
+                self.generate_s3(One=first, Two=second)
+
+    def test_refuses_a_deprecated_operation_of_s3_without_one_successor(self):
+        old = ("GET", "/{Bucket}?rules", [], {"deprecated": True})
+        with self.assertRaisesRegex(ValueError, "GetOldRules is deprecated, and 0 operations"):
+            self.generate_s3(GetOldRules=old)
 
     def test_refuses_services_of_one_prefix_that_are_not_signed_alike(self):
         models = {

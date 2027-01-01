@@ -27,9 +27,14 @@ const FLAG: &str = "--profile";
 const PLACEHOLDER: &str = "warden-placeholder";
 
 /// The classic client keeps every transfer in the process that the launcher supervises. A bucket in
-/// the host name would be another host for each bucket, which the broker does not call.
+/// the host name would be another host for each bucket, which the broker does not call. The
+/// threshold is one byte over the 5 GiB that S3 takes in one call, so that up to there nothing goes
+/// in parts: an upload that is too large for warden is refused before it starts, where one in parts
+/// would be left unfinished in the bucket. A part is as large as S3 takes, 5 GiB, so that a copy of
+/// a larger object is few calls to approve.
 const CONFIG: &str = "[default]\n\
-                      s3 =\n  preferred_transfer_client = classic\n  addressing_style = path\n";
+                      s3 =\n  preferred_transfer_client = classic\n  addressing_style = path\n  \
+                      multipart_threshold = 5368709121\n  multipart_chunksize = 5368709120\n";
 
 /// How the isolated child is told where the configuration is, and the default region.
 pub(super) const CONFIG_VAR: &str = "WARDEN_LAUNCH_AWS_CONFIG";
@@ -131,6 +136,27 @@ pub(super) fn check_folder(client: &Path, private: &[PathBuf]) -> Result<()> {
         "the folder of this tool holds more than the tool: install the AWS CLI in a folder of its \
          own"
     );
+    Ok(())
+}
+
+/// Refuse `args` that upload the standard input to S3: the tool has an empty one, and would make an
+/// empty object of it.
+///
+/// # Errors
+/// With [`EXIT_USAGE`] and what to do instead.
+pub(super) fn check_source(args: &[String]) -> Result<()> {
+    let mut rest = args.iter();
+    let is_copy = rest.any(|arg| arg == "s3") && rest.any(|arg| arg == "cp");
+    // The source comes first. After a bucket, `-` is the standard output.
+    let source = rest.find(|arg| *arg == "-" || arg.starts_with("s3://"));
+    if is_copy && source.is_some_and(|source| source == "-") {
+        return Err(Exit::new(
+            EXIT_USAGE,
+            "the standard input of this command is empty, so this would upload an empty object: \
+             name the file with --input before the command, and by its absolute path in it",
+        )
+        .into());
+    }
     Ok(())
 }
 

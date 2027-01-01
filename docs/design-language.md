@@ -184,8 +184,10 @@ WCAG AA contrast in both modes.
   a `POST /`, so the body is on the page under the call, and above it any header that tools do not send with every
   call. Both have the bar of a reason and a heading that ends "(from the agent)". A form is one `name = value` line
   per field, and any other text is as it was sent. A page shows 1,000 bytes of each, and where it cuts one it says in
-  bold how many of how many. A byte that is no text is `\xff`, with its own value. The line "This call has N
-  characters" is only for a call that a phone does not show whole, where a short line counts as a whole one. It is "This
+  bold how many of how many. The headers that decide most, such as who may read an object of S3, come before that and are never
+  left out: each has a bar of its own under the one heading "Headers (from the agent)", with up to 200 bytes of its value and
+  the same words under it if it is cut. What follows them is then "Other headers (from the agent)". A byte that is no text
+  is `\xff`, with its own value. The line "This call has N characters" is only for a call that a phone does not show whole, where a short line counts as a whole one. It is "This
   page shows N characters of this call and not all of it" when a part, such as the headers of every tool, is only in
   the details. A name that warden does not know is code, as the agent wrote it, also in a rule. The decision always
   follows everything else (`.unpinned`). Lists shorten a long name as they do a path.

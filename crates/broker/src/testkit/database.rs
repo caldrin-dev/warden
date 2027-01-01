@@ -1,4 +1,4 @@
-//! Use the same PostgreSQL initialization as a new broker.
+//! Private PostgreSQL databases and roles for tests.
 use sqlx::pool::PoolConnection;
 use sqlx::{PgPool, Postgres};
 use std::path::Path;
@@ -11,6 +11,17 @@ pub async fn new_database(path: &Path) -> PgPool {
     let pool = crate::store::fixture::initialize(path)
         .await
         .expect("initialize test database");
+    with_helpers(pool).await
+}
+
+pub(super) async fn fresh_broker(path: &Path) -> PgPool {
+    let pool = crate::store::fixture::fresh_broker(path)
+        .await
+        .expect("initialize broker database");
+    with_helpers(pool).await
+}
+
+async fn with_helpers(pool: PgPool) -> PgPool {
     sqlx::raw_sql("CREATE FUNCTION json_set(body text, path text, replacement text) RETURNS text LANGUAGE sql AS $$
         SELECT jsonb_set(body::jsonb,string_to_array(substr(path,3),'.'),to_jsonb(replacement))::text $$;
         CREATE FUNCTION json_set(body text, path text, replacement integer) RETURNS text LANGUAGE sql AS $$

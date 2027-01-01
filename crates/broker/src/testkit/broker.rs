@@ -13,7 +13,7 @@ use url::Url;
 
 use super::{
     CapturingNotifier, FakeBackend, ManualClock, RELAY_PUBLIC_HOST, RELAY_PUBLIC_PORT,
-    SoftAuthenticator, TEST_ORIGIN, TEST_OWNER, TEST_START, log_in_as, new_database,
+    SoftAuthenticator, TEST_ORIGIN, TEST_OWNER, TEST_START, log_in_as,
 };
 use crate::approval::passkeys::Passkeys;
 use crate::approver::ApproverState;
@@ -193,7 +193,7 @@ impl Files {
         let dir = tempfile::tempdir().expect("temp dir");
         let db_path = dir.path().join("warden.db");
         Self {
-            pool: new_database(&db_path).await,
+            pool: super::database::fresh_broker(&db_path).await,
 
             db_path,
             dir: Some(dir),

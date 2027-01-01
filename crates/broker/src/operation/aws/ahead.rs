@@ -6,12 +6,14 @@
 use http::uri::PathAndQuery;
 use http::{HeaderName, HeaderValue, Method, header};
 use serde::Deserialize;
-use warden_broker_proto::aws::catalog::{self, Operation, Protocol, Service};
+use warden_broker_proto::aws::catalog::{self, Keys, Operation, Protocol, Service};
 use warden_broker_proto::aws::{AskedCalls, DOMAIN, RoleArn};
 use warden_broker_proto::operation::{Provider, Request, Transport};
 use warden_broker_proto::permissions::OperationPermission;
 
-use super::{Classification, GLOBAL_REGION, Limits, SCOPE_REGION, SCOPE_SERVICE, shown, within};
+use super::{
+    Classification, GLOBAL_REGION, Limits, SCOPE_REGION, SCOPE_SERVICE, s3, shown, within,
+};
 use crate::operation::permission::{Action, Permission, Place};
 use crate::policy::AwsTarget;
 
@@ -97,8 +99,13 @@ fn derived(
     let service = service(&asked)?;
     let name = asked.operation.as_str();
     // Another spelling is another operation, which no call would ever be.
-    if catalog::operations(service, name).is_empty() && catalog::like(service, name).is_some() {
+    let entries = catalog::operations(service, name);
+    if entries.is_empty() && catalog::like(service, name).is_some() {
         return Err(unknown(service, name));
+    }
+    // With nothing of its own, a call of one can be that of another operation here.
+    if let Some(entry) = entries.iter().find(|entry| entry.keys.other_host) {
+        return Err(s3::not_called(entry));
     }
     let mut found: Vec<(Permission, Place)> = Vec::new();
     let mut refused = None;
@@ -207,12 +214,21 @@ fn service(asked: &AskedCalls) -> Result<&'static Service, String> {
     let has_it =
         |service: &&&'static Service| !catalog::operations(service, &asked.operation).is_empty();
     let has_like = |service: &&&'static Service| catalog::like(service, &asked.operation).is_some();
-    let with_it: Vec<_> = named.iter().filter(has_it).copied().collect();
-    let with_like: Vec<_> = named.iter().filter(has_like).copied().collect();
-    let meant = [&with_it, &with_like]
-        .into_iter()
-        .find(|one| !one.is_empty());
-    let meant = meant.unwrap_or(&named);
+    // S3 Control shares the name of S3, and warden calls none of its hosts.
+    let is_called = |service: &&&'static Service| {
+        !s3::is_other_host(&format!("{}.{GLOBAL_REGION}", service.prefix))
+    };
+    let called: Vec<_> = named.iter().filter(is_called).copied().collect();
+    let with_it = |of: &[&'static Service]| of.iter().filter(has_it).copied().collect();
+    let with_like = |of: &[&'static Service]| of.iter().filter(has_like).copied().collect();
+    let choices: [Vec<_>; 4] = [
+        with_it(&called),
+        with_like(&called),
+        with_it(&named),
+        with_like(&named),
+    ];
+    let meant = choices.iter().find(|one| !one.is_empty());
+    let meant = meant.unwrap_or(if called.is_empty() { &named } else { &called });
     if let [one] = meant.as_slice() {
         return Ok(one);
     }
@@ -222,6 +238,11 @@ fn service(asked: &AskedCalls) -> Result<&'static Service, String> {
         list(meant)
     ))
 }
+
+/// What a [`Sample`] has wherever a call has a value of its own. It can be the name of a bucket.
+const VALUE: &str = "x-1";
+/// The same for a header that says what a call to S3 is: it can be the source of a copy.
+const OBJECT: &str = "x-1/x-1";
 
 /// A call of an operation with nothing in it but what says which one it is.
 struct Sample {
@@ -252,6 +273,28 @@ impl Sample {
         Ok(self)
     }
 
+    /// A call of a route with a value in the place of each label, and for each of the `keys` that
+    /// every call of its operation has.
+    fn of_route(method: &str, template: &str, keys: Keys) -> Result<Self, String> {
+        let (path, query) = template.split_once('?').unwrap_or((template, ""));
+        let parts: Vec<_> = path
+            .split('/')
+            .map(|part| if part.starts_with('{') { VALUE } else { part })
+            .collect();
+        let needed = s3::required(keys.query).map(|key| format!("{}={VALUE}", key.name));
+        let literal = Some(query.to_owned()).filter(|query| !query.is_empty());
+        let fields: Vec<_> = literal.into_iter().chain(needed).collect();
+        let mut call = Self::at(method, &format!("{}?{}", parts.join("/"), fields.join("&")))?;
+        for key in s3::required(keys.headers) {
+            let name = key
+                .name
+                .parse()
+                .map_err(|_| "this is no header of a call")?;
+            call = call.with(name, OBJECT)?;
+        }
+        Ok(call)
+    }
+
     /// A call of the operation `name` of `service` in each form that it can have. None for one
     /// that the catalog lacks if `service` tells its operations only by their paths.
     fn each(service: &Service, name: &str) -> Result<Vec<Self>, String> {
@@ -259,10 +302,12 @@ impl Sample {
             return Ok(vec![Self::at(method, uri)?]);
         }
         let entries = catalog::operations(service, name);
-        let routes = entries.iter().flat_map(|entry| entry.routes);
-        let mut calls = routes
-            .map(|(method, template)| Self::at(method, &filled(template)))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut calls = Vec::new();
+        for entry in entries {
+            for (method, template) in entry.routes {
+                calls.push(Self::of_route(method, template, entry.keys)?);
+            }
+        }
         let speaks = |protocol| service.protocols.contains(&protocol);
         // One that the catalog lacks can be a new one of any protocol that names it.
         let any = |is_so: fn(&Operation) -> bool| entries.is_empty() || entries.iter().any(is_so);
@@ -320,14 +365,4 @@ impl Sample {
         };
         within(request, target)
     }
-}
-
-/// `template` of a route with a value in the place of each label.
-fn filled(template: &str) -> String {
-    let (path, query) = template.split_once('?').unwrap_or((template, ""));
-    let parts: Vec<_> = path
-        .split('/')
-        .map(|part| if part.starts_with('{') { "x-1" } else { part })
-        .collect();
-    format!("{}?{query}", parts.join("/"))
 }

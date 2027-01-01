@@ -17735,51 +17735,51 @@ runtime.sagemaker	sagemaker	sagemaker	rest-json	-	-	-	-
 	InvokeEndpointAsync	POST /endpoints/{EndpointName}/async-invocations	sagemaker:InvokeEndpointAsync
 	InvokeEndpointWithResponseStream	POST /endpoints/{EndpointName}/invocations-response-stream	sagemaker:CallWithBearerToken sagemaker:InvokeEndpoint	-	sensitive
 s3	s3	s3	rest-xml	-	-	s3.amazonaws.com	-
-	AbortMultipartUpload	DELETE /{Bucket}/{Key+}	s3-object-lambda:AbortMultipartUpload=w s3:AbortMultipartUpload=w
-	CompleteMultipartUpload	POST /{Bucket}/{Key+}	s3-object-lambda:PutObject=w s3:PutObject=w	-	sensitive
-	CopyObject	PUT /{Bucket}/{Key+}	s3-object-lambda:PutObject=w s3:GetObject s3:GetObjectVersion s3:PutObject=w s3:PutObjectAcl=wp s3:PutObjectLegalHold=w s3:PutObjectRetention=w s3:PutObjectTagging=wt	-	sensitive
+	AbortMultipartUpload	DELETE /{Bucket}/{Key+}	s3-object-lambda:AbortMultipartUpload=w s3:AbortMultipartUpload=w	-	-	?uploadId!
+	CompleteMultipartUpload	POST /{Bucket}/{Key+}	s3-object-lambda:PutObject=w s3:PutObject=w	-	sensitive	?uploadId!
+	CopyObject	PUT /{Bucket}/{Key+}	s3-object-lambda:PutObject=w s3:GetObject s3:GetObjectVersion s3:PutObject=w s3:PutObjectAcl=wp s3:PutObjectLegalHold=w s3:PutObjectRetention=w s3:PutObjectTagging=wt	-	sensitive	:x-amz-copy-source! :x-amz-copy-source-if-match :x-amz-copy-source-if-modified-since :x-amz-copy-source-if-none-match :x-amz-copy-source-if-unmodified-since :x-amz-copy-source-server-side-encryption-customer-algorithm :x-amz-copy-source-server-side-encryption-customer-key :x-amz-copy-source-server-side-encryption-customer-key-md5
 	CreateBucket	PUT /{Bucket}	s3:CreateBucket=w s3:PutBucketAcl=wp s3:PutBucketObjectLockConfiguration=w s3:PutBucketOwnershipControls=wp s3:PutBucketVersioning=w
 	CreateBucketMetadataConfiguration	POST /{Bucket}?metadataConfiguration	s3:CreateBucketMetadataTableConfiguration=w s3tables:CreateNamespace=w s3tables:CreateTable=w s3tables:CreateTableBucket=w s3tables:GetTable s3tables:PutTableEncryption=w s3tables:PutTablePolicy=wp
 	CreateBucketMetadataTableConfiguration	POST /{Bucket}?metadataTable	s3:CreateBucketMetadataTableConfiguration=w s3tables:CreateNamespace=w s3tables:CreateTable=w s3tables:GetTable s3tables:PutTablePolicy=wp
 	CreateMultipartUpload	POST /{Bucket}/{Key+}?uploads	s3-object-lambda:PutObject=w s3:PutObject=w s3:PutObjectAcl=wp s3:PutObjectLegalHold=w s3:PutObjectRetention=w s3:PutObjectTagging=wt	-	sensitive
-	CreateSession	GET /{Bucket}?session	-	-	sensitive
+	CreateSession	GET /{Bucket}?session	-	-	sensitive	@other-host
 	DeleteBucket	DELETE /{Bucket}	s3:DeleteBucket=w
-	DeleteBucketAnalyticsConfiguration	DELETE /{Bucket}?analytics	s3:PutAnalyticsConfiguration=w
+	DeleteBucketAnalyticsConfiguration	DELETE /{Bucket}?analytics	s3:PutAnalyticsConfiguration=w	-	-	?id!
 	DeleteBucketCors	DELETE /{Bucket}?cors	s3:PutBucketCORS=w
 	DeleteBucketEncryption	DELETE /{Bucket}?encryption	s3:PutEncryptionConfiguration=w
-	DeleteBucketIntelligentTieringConfiguration	DELETE /{Bucket}?intelligent-tiering	s3:PutIntelligentTieringConfiguration=w
-	DeleteBucketInventoryConfiguration	DELETE /{Bucket}?inventory	s3:PutInventoryConfiguration=w
+	DeleteBucketIntelligentTieringConfiguration	DELETE /{Bucket}?intelligent-tiering	s3:PutIntelligentTieringConfiguration=w	-	-	?id!
+	DeleteBucketInventoryConfiguration	DELETE /{Bucket}?inventory	s3:PutInventoryConfiguration=w	-	-	?id!
 	DeleteBucketLifecycle	DELETE /{Bucket}?lifecycle	s3:PutLifecycleConfiguration=w
 	DeleteBucketMetadataConfiguration	DELETE /{Bucket}?metadataConfiguration	s3:DeleteBucketMetadataTableConfiguration=w
 	DeleteBucketMetadataTableConfiguration	DELETE /{Bucket}?metadataTable	s3:DeleteBucketMetadataTableConfiguration=w
-	DeleteBucketMetricsConfiguration	DELETE /{Bucket}?metrics	s3:PutMetricsConfiguration=w
+	DeleteBucketMetricsConfiguration	DELETE /{Bucket}?metrics	s3:PutMetricsConfiguration=w	-	-	?id!
 	DeleteBucketOwnershipControls	DELETE /{Bucket}?ownershipControls	s3:PutBucketOwnershipControls=wp
 	DeleteBucketPolicy	DELETE /{Bucket}?policy	s3:DeleteBucketPolicy=wp
 	DeleteBucketReplication	DELETE /{Bucket}?replication	s3:PutReplicationConfiguration=w
 	DeleteBucketTagging	DELETE /{Bucket}?tagging	s3:PutBucketTagging=wt
 	DeleteBucketWebsite	DELETE /{Bucket}?website	s3:DeleteBucketWebsite=w
-	DeleteObject	DELETE /{Bucket}/{Key+}	s3-object-lambda:DeleteObject=w s3:BypassGovernanceRetention=wp s3:DeleteObject=w s3:DeleteObjectVersion=w
-	DeleteObjectAnnotation	DELETE /{Bucket}/{Key+}?annotation	-
-	DeleteObjectTagging	DELETE /{Bucket}/{Key+}?tagging	s3-object-lambda:DeleteObjectTagging=wt s3:DeleteObjectTagging=wt s3:DeleteObjectVersionTagging=wt
+	DeleteObject	DELETE /{Bucket}/{Key+}	s3-object-lambda:DeleteObject=w s3:BypassGovernanceRetention=wp s3:DeleteObject=w s3:DeleteObjectVersion=w	-	-	?versionId
+	DeleteObjectAnnotation	DELETE /{Bucket}/{Key+}?annotation	-	-	-	?annotationName! ?versionId
+	DeleteObjectTagging	DELETE /{Bucket}/{Key+}?tagging	s3-object-lambda:DeleteObjectTagging=wt s3:DeleteObjectTagging=wt s3:DeleteObjectVersionTagging=wt	-	-	?versionId
 	DeleteObjects	POST /{Bucket}?delete	s3:BypassGovernanceRetention=wp s3:DeleteObject=w s3:DeleteObjectVersion=w
 	DeletePublicAccessBlock	DELETE /{Bucket}?publicAccessBlock	s3:PutBucketPublicAccessBlock=wp
 	GetBucketAbac	GET /{Bucket}?abac	-
 	GetBucketAccelerateConfiguration	GET /{Bucket}?accelerate	s3:GetAccelerateConfiguration
 	GetBucketAcl	GET /{Bucket}?acl	s3:GetBucketAcl
-	GetBucketAnalyticsConfiguration	GET /{Bucket}?analytics	s3:GetAnalyticsConfiguration
+	GetBucketAnalyticsConfiguration	GET /{Bucket}?analytics	s3:GetAnalyticsConfiguration	-	-	?id!
 	GetBucketCors	GET /{Bucket}?cors	s3:GetBucketCORS
 	GetBucketDefaultStorageClass	GET /{Bucket}?default-storage-class	-
 	GetBucketEncryption	GET /{Bucket}?encryption	s3:GetEncryptionConfiguration	-	sensitive
-	GetBucketIntelligentTieringConfiguration	GET /{Bucket}?intelligent-tiering	s3:GetIntelligentTieringConfiguration
-	GetBucketInventoryConfiguration	GET /{Bucket}?inventory	s3:GetInventoryConfiguration	-	sensitive
-	GetBucketLifecycle	GET /{Bucket}?lifecycle	s3:GetLifecycleConfiguration
+	GetBucketIntelligentTieringConfiguration	GET /{Bucket}?intelligent-tiering	s3:GetIntelligentTieringConfiguration	-	-	?id!
+	GetBucketInventoryConfiguration	GET /{Bucket}?inventory	s3:GetInventoryConfiguration	-	sensitive	?id!
+	GetBucketLifecycle	GET /{Bucket}?lifecycle	s3:GetLifecycleConfiguration	-	-	=GetBucketLifecycleConfiguration
 	GetBucketLifecycleConfiguration	GET /{Bucket}?lifecycle	s3:GetLifecycleConfiguration s3express:GetLifecycleConfiguration
 	GetBucketLocation	GET /{Bucket}?location	s3:GetBucketLocation
 	GetBucketLogging	GET /{Bucket}?logging	s3:GetBucketLogging
 	GetBucketMetadataConfiguration	GET /{Bucket}?metadataConfiguration	s3:GetBucketMetadataTableConfiguration
 	GetBucketMetadataTableConfiguration	GET /{Bucket}?metadataTable	s3:GetBucketMetadataTableConfiguration
-	GetBucketMetricsConfiguration	GET /{Bucket}?metrics	s3:GetMetricsConfiguration
-	GetBucketNotification	GET /{Bucket}?notification	s3:GetBucketNotification
+	GetBucketMetricsConfiguration	GET /{Bucket}?metrics	s3:GetMetricsConfiguration	-	-	?id!
+	GetBucketNotification	GET /{Bucket}?notification	s3:GetBucketNotification	-	-	=GetBucketNotificationConfiguration
 	GetBucketNotificationConfiguration	GET /{Bucket}?notification	s3:GetBucketNotification
 	GetBucketOwnershipControls	GET /{Bucket}?ownershipControls	s3:GetBucketOwnershipControls
 	GetBucketPolicy	GET /{Bucket}?policy	s3:GetBucketPolicy
@@ -17789,45 +17789,45 @@ s3	s3	s3	rest-xml	-	-	s3.amazonaws.com	-
 	GetBucketTagging	GET /{Bucket}?tagging	s3:GetBucketTagging
 	GetBucketVersioning	GET /{Bucket}?versioning	s3:GetBucketVersioning
 	GetBucketWebsite	GET /{Bucket}?website	s3:GetBucketWebsite
-	GetObject	GET /{Bucket}/{Key+}	s3-object-lambda:GetObject s3:GetObject s3:GetObjectLegalHold s3:GetObjectRetention s3:GetObjectTagging s3:GetObjectVersion	-	sensitive
-	GetObjectAcl	GET /{Bucket}/{Key+}?acl	s3-object-lambda:GetObjectAcl s3:GetObjectAcl s3:GetObjectVersionAcl
-	GetObjectAnnotation	GET /{Bucket}/{Key+}?annotation	-
-	GetObjectAttributes	GET /{Bucket}/{Key+}?attributes	s3:GetObject s3:GetObjectVersion
-	GetObjectLegalHold	GET /{Bucket}/{Key+}?legal-hold	s3-object-lambda:GetObjectLegalHold s3:GetObjectLegalHold
+	GetObject	GET /{Bucket}/{Key+}	s3-object-lambda:GetObject s3:GetObject s3:GetObjectLegalHold s3:GetObjectRetention s3:GetObjectTagging s3:GetObjectVersion	-	sensitive	?partNumber ?response-cache-control ?response-content-disposition ?response-content-encoding ?response-content-language ?response-content-type ?response-expires ?versionId
+	GetObjectAcl	GET /{Bucket}/{Key+}?acl	s3-object-lambda:GetObjectAcl s3:GetObjectAcl s3:GetObjectVersionAcl	-	-	?versionId
+	GetObjectAnnotation	GET /{Bucket}/{Key+}?annotation	-	-	-	?annotationName! ?versionId
+	GetObjectAttributes	GET /{Bucket}/{Key+}?attributes	s3:GetObject s3:GetObjectAttributes s3:GetObjectVersion s3:GetObjectVersionAttributes	-	-	:x-amz-object-attributes! ?versionId
+	GetObjectLegalHold	GET /{Bucket}/{Key+}?legal-hold	s3-object-lambda:GetObjectLegalHold s3:GetObjectLegalHold	-	-	?versionId
 	GetObjectLockConfiguration	GET /{Bucket}?object-lock	s3:GetBucketObjectLockConfiguration
-	GetObjectRetention	GET /{Bucket}/{Key+}?retention	s3-object-lambda:GetObjectRetention s3:GetObjectRetention
-	GetObjectTagging	GET /{Bucket}/{Key+}?tagging	s3-object-lambda:GetObjectTagging s3:GetObjectTagging s3:GetObjectVersionTagging
+	GetObjectRetention	GET /{Bucket}/{Key+}?retention	s3-object-lambda:GetObjectRetention s3:GetObjectRetention	-	-	?versionId
+	GetObjectTagging	GET /{Bucket}/{Key+}?tagging	s3-object-lambda:GetObjectTagging s3:GetObjectTagging s3:GetObjectVersionTagging	-	-	?versionId
 	GetObjectTorrent	GET /{Bucket}/{Key+}?torrent	s3:GetObject
-	GetPart	GET /{Bucket}/{Key+}?part	-	-	sensitive
+	GetPart	GET /{Bucket}/{Key+}?part	-	-	sensitive	?partNumber! ?uploadId!
 	GetPublicAccessBlock	GET /{Bucket}?publicAccessBlock	s3:GetBucketPublicAccessBlock
 	HeadBucket	HEAD /{Bucket}	s3:ListBucket=l
-	HeadObject	HEAD /{Bucket}/{Key+}	s3-object-lambda:GetObject s3:GetObject s3:GetObjectLegalHold s3:GetObjectRetention	-	sensitive
-	ListBucketAnalyticsConfigurations	GET /{Bucket}?analytics	s3:GetAnalyticsConfiguration
-	ListBucketIntelligentTieringConfigurations	GET /{Bucket}?intelligent-tiering	s3:GetIntelligentTieringConfiguration
-	ListBucketInventoryConfigurations	GET /{Bucket}?inventory	s3:GetInventoryConfiguration	-	sensitive
-	ListBucketMetricsConfigurations	GET /{Bucket}?metrics	s3:GetMetricsConfiguration
-	ListBuckets	GET /	s3:ListAllMyBuckets=l
-	ListDirectoryBuckets	GET /	-
-	ListMultipartUploads	GET /{Bucket}?uploads	s3-object-lambda:ListBucketMultipartUploads=l s3:ListBucketMultipartUploads=l
-	ListObjectAnnotations	GET /{Bucket}/{Key+}?annotation	-
-	ListObjectVersions	GET /{Bucket}?versions	s3:ListBucketVersions=l
-	ListObjects	GET /{Bucket}	s3-object-lambda:ListBucket=l s3:GetObjectAcl s3:ListBucket=l
-	ListObjectsV2	GET /{Bucket}?list-type=2	s3-object-lambda:ListBucket=l s3:GetObjectAcl s3:ListBucket=l
-	ListParts	GET /{Bucket}/{Key+}	s3-object-lambda:ListMultipartUploadParts=l s3:ListMultipartUploadParts=l
+	HeadObject	HEAD /{Bucket}/{Key+}	s3-object-lambda:GetObject s3:GetObject s3:GetObjectLegalHold s3:GetObjectRetention	-	sensitive	?partNumber ?response-cache-control ?response-content-disposition ?response-content-encoding ?response-content-language ?response-content-type ?response-expires ?versionId
+	ListBucketAnalyticsConfigurations	GET /{Bucket}?analytics	s3:GetAnalyticsConfiguration	-	-	?continuation-token
+	ListBucketIntelligentTieringConfigurations	GET /{Bucket}?intelligent-tiering	s3:GetIntelligentTieringConfiguration	-	-	?continuation-token
+	ListBucketInventoryConfigurations	GET /{Bucket}?inventory	s3:GetInventoryConfiguration	-	sensitive	?continuation-token
+	ListBucketMetricsConfigurations	GET /{Bucket}?metrics	s3:GetMetricsConfiguration	-	-	?continuation-token
+	ListBuckets	GET /	s3:ListAllMyBuckets=l	-	-	?bucket-region ?continuation-token ?max-buckets ?prefix
+	ListDirectoryBuckets	GET /	-	-	-	?continuation-token ?max-directory-buckets @other-host
+	ListMultipartUploads	GET /{Bucket}?uploads	s3-object-lambda:ListBucketMultipartUploads=l s3:ListBucketMultipartUploads=l	-	-	?delimiter ?encoding-type ?key-marker ?max-uploads ?prefix ?upload-id-marker
+	ListObjectAnnotations	GET /{Bucket}/{Key+}?annotation	-	-	-	?annotation-prefix ?continuation-token ?max-annotation-results ?versionId
+	ListObjectVersions	GET /{Bucket}?versions	s3:ListBucketVersions=l	-	-	?delimiter ?encoding-type ?key-marker ?max-keys ?prefix ?version-id-marker
+	ListObjects	GET /{Bucket}	s3-object-lambda:ListBucket=l s3:GetObjectAcl s3:ListBucket=l	-	-	?delimiter ?encoding-type ?marker ?max-keys ?prefix
+	ListObjectsV2	GET /{Bucket}?list-type=2	s3-object-lambda:ListBucket=l s3:GetObjectAcl s3:ListBucket=l	-	-	?continuation-token ?delimiter ?encoding-type ?fetch-owner ?max-keys ?prefix ?start-after
+	ListParts	GET /{Bucket}/{Key+}	s3-object-lambda:ListMultipartUploadParts=l s3:ListMultipartUploadParts=l	-	-	?max-parts ?part-number-marker ?uploadId!
 	PutBucketAbac	PUT /{Bucket}?abac	-
 	PutBucketAccelerateConfiguration	PUT /{Bucket}?accelerate	s3:PutAccelerateConfiguration=w
 	PutBucketAcl	PUT /{Bucket}?acl	s3:PutBucketAcl=wp
-	PutBucketAnalyticsConfiguration	PUT /{Bucket}?analytics	s3:PutAnalyticsConfiguration=w
+	PutBucketAnalyticsConfiguration	PUT /{Bucket}?analytics	s3:PutAnalyticsConfiguration=w	-	-	?id!
 	PutBucketCors	PUT /{Bucket}?cors	s3:PutBucketCORS=w
 	PutBucketDefaultStorageClass	PUT /{Bucket}?default-storage-class	-
 	PutBucketEncryption	PUT /{Bucket}?encryption	s3:PutEncryptionConfiguration=w
-	PutBucketIntelligentTieringConfiguration	PUT /{Bucket}?intelligent-tiering	s3:PutIntelligentTieringConfiguration=w
-	PutBucketInventoryConfiguration	PUT /{Bucket}?inventory	s3:PutInventoryConfiguration=w
-	PutBucketLifecycle	PUT /{Bucket}?lifecycle	s3:PutLifecycleConfiguration=w
+	PutBucketIntelligentTieringConfiguration	PUT /{Bucket}?intelligent-tiering	s3:PutIntelligentTieringConfiguration=w	-	-	?id!
+	PutBucketInventoryConfiguration	PUT /{Bucket}?inventory	s3:PutInventoryConfiguration=w	-	-	?id!
+	PutBucketLifecycle	PUT /{Bucket}?lifecycle	s3:PutLifecycleConfiguration=w	-	-	=PutBucketLifecycleConfiguration
 	PutBucketLifecycleConfiguration	PUT /{Bucket}?lifecycle	s3:PutLifecycleConfiguration=w s3express:PutLifecycleConfiguration=w
 	PutBucketLogging	PUT /{Bucket}?logging	s3:PutBucketLogging=w
-	PutBucketMetricsConfiguration	PUT /{Bucket}?metrics	s3:PutMetricsConfiguration=w
-	PutBucketNotification	PUT /{Bucket}?notification	-
+	PutBucketMetricsConfiguration	PUT /{Bucket}?metrics	s3:PutMetricsConfiguration=w	-	-	?id!
+	PutBucketNotification	PUT /{Bucket}?notification	-	-	-	=PutBucketNotificationConfiguration
 	PutBucketNotificationConfiguration	PUT /{Bucket}?notification	s3:PutBucketNotification=w
 	PutBucketOwnershipControls	PUT /{Bucket}?ownershipControls	s3:PutBucketOwnershipControls=wp
 	PutBucketPolicy	PUT /{Bucket}?policy	s3:PutBucketPolicy=wp
@@ -17837,23 +17837,23 @@ s3	s3	s3	rest-xml	-	-	s3.amazonaws.com	-
 	PutBucketVersioning	PUT /{Bucket}?versioning	s3:PutBucketVersioning=w
 	PutBucketWebsite	PUT /{Bucket}?website	s3:PutBucketWebsite=w
 	PutObject	PUT /{Bucket}/{Key+}	s3-object-lambda:PutObject=w s3:PutObject=w s3:PutObjectAcl=wp s3:PutObjectLegalHold=w s3:PutObjectRetention=w s3:PutObjectTagging=wt	-	sensitive
-	PutObjectAcl	PUT /{Bucket}/{Key+}?acl	s3-object-lambda:PutObjectAcl=wp s3:PutObjectAcl=wp s3:PutObjectVersionAcl=wp
-	PutObjectAnnotation	PUT /{Bucket}/{Key+}?annotation	-
-	PutObjectLegalHold	PUT /{Bucket}/{Key+}?legal-hold	s3-object-lambda:PutObjectLegalHold=w s3:PutObjectLegalHold=w
+	PutObjectAcl	PUT /{Bucket}/{Key+}?acl	s3-object-lambda:PutObjectAcl=wp s3:PutObjectAcl=wp s3:PutObjectVersionAcl=wp	-	-	?versionId
+	PutObjectAnnotation	PUT /{Bucket}/{Key+}?annotation	-	-	-	?annotationName! ?versionId
+	PutObjectLegalHold	PUT /{Bucket}/{Key+}?legal-hold	s3-object-lambda:PutObjectLegalHold=w s3:PutObjectLegalHold=w	-	-	?versionId
 	PutObjectLockConfiguration	PUT /{Bucket}?object-lock	s3:PutBucketObjectLockConfiguration=w
-	PutObjectRetention	PUT /{Bucket}/{Key+}?retention	s3-object-lambda:PutObjectRetention=w s3:BypassGovernanceRetention=wp s3:PutObjectRetention=w
-	PutObjectTagging	PUT /{Bucket}/{Key+}?tagging	s3-object-lambda:PutObjectTagging=wt s3:PutObjectTagging=wt s3:PutObjectVersionTagging=wt
+	PutObjectRetention	PUT /{Bucket}/{Key+}?retention	s3-object-lambda:PutObjectRetention=w s3:BypassGovernanceRetention=wp s3:PutObjectRetention=w	-	-	?versionId
+	PutObjectTagging	PUT /{Bucket}/{Key+}?tagging	s3-object-lambda:PutObjectTagging=wt s3:PutObjectTagging=wt s3:PutObjectVersionTagging=wt	-	-	?versionId
 	PutPublicAccessBlock	PUT /{Bucket}?publicAccessBlock	s3:PutBucketPublicAccessBlock=wp
-	RenameObject	PUT /{Bucket}/{Key+}?renameObject	-
-	RestoreObject	POST /{Bucket}/{Key+}?restore	s3-object-lambda:RestoreObject=w s3:RestoreObject=w
+	RenameObject	PUT /{Bucket}/{Key+}?renameObject	-	-	-	:x-amz-rename-source! :x-amz-rename-source-if-match :x-amz-rename-source-if-modified-since :x-amz-rename-source-if-none-match :x-amz-rename-source-if-unmodified-since @other-host
+	RestoreObject	POST /{Bucket}/{Key+}?restore	s3-object-lambda:RestoreObject=w s3:RestoreObject=w	-	-	?versionId
 	SelectObjectContent	POST /{Bucket}/{Key+}?select&select-type=2	s3:GetObject
 	UpdateBucketMetadataAnnotationTableConfiguration	PUT /{Bucket}?metadataAnnotationTable	-
 	UpdateBucketMetadataInventoryTableConfiguration	PUT /{Bucket}?metadataInventoryTable	s3:UpdateBucketMetadataInventoryTableConfiguration=w s3tables:CreateNamespace=w s3tables:CreateTable=w s3tables:CreateTableBucket=w s3tables:GetTable s3tables:PutTableEncryption=w s3tables:PutTablePolicy=wp
 	UpdateBucketMetadataJournalTableConfiguration	PUT /{Bucket}?metadataJournalTable	s3:UpdateBucketMetadataJournalTableConfiguration=w
-	UpdateObjectEncryption	PUT /{Bucket}/{Key+}?encryption	-
-	UploadPart	PUT /{Bucket}/{Key+}	s3-object-lambda:PutObject=w s3:PutObject=w	-	sensitive
-	UploadPartCopy	PUT /{Bucket}/{Key+}	s3:GetObject s3:GetObjectVersion s3:PutObject=w	-	sensitive
-	WriteGetObjectResponse	POST /WriteGetObjectResponse	-
+	UpdateObjectEncryption	PUT /{Bucket}/{Key+}?encryption	-	-	-	?versionId
+	UploadPart	PUT /{Bucket}/{Key+}	s3-object-lambda:PutObject=w s3:PutObject=w	-	sensitive	?partNumber! ?uploadId!
+	UploadPartCopy	PUT /{Bucket}/{Key+}	s3:GetObject s3:GetObjectVersion s3:PutObject=w	-	sensitive	:x-amz-copy-source! :x-amz-copy-source-if-match :x-amz-copy-source-if-modified-since :x-amz-copy-source-if-none-match :x-amz-copy-source-if-unmodified-since :x-amz-copy-source-range :x-amz-copy-source-server-side-encryption-customer-algorithm :x-amz-copy-source-server-side-encryption-customer-key :x-amz-copy-source-server-side-encryption-customer-key-md5 ?partNumber! ?uploadId!
+	WriteGetObjectResponse	POST /WriteGetObjectResponse	-	-	-	:x-amz-request-route! :x-amz-request-token! @other-host
 s3-control	s3	s3	rest-xml	-	-	-	-
 	AssociateAccessGrantsIdentityCenter	POST /v20180820/accessgrantsinstance/identitycenter	s3:AssociateAccessGrantsIdentityCenter=wp sso:CreateApplication=w sso:PutApplicationAuthenticationMethod=w sso:PutApplicationGrant=w
 	CreateAccessGrant	POST /v20180820/accessgrantsinstance/grant	identitystore:DescribeUser s3:CreateAccessGrant=wp sso:DescribeApplication sso:DescribeInstance
