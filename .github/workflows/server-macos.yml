@@ -93,10 +93,6 @@ jobs:
         run: |
           brew install --quiet postgresql@16
           echo "$(brew --prefix postgresql@16)/bin" >> "$GITHUB_PATH"
-      # As it ships: the tests build it with the test helpers' feature, which would hide
-      # what compiles only with it.
-      - name: Check warden-server as it ships
-        run: cargo check --locked -p warden-broker
       # All of the tests, also those that this run leaves out.
       - name: Build warden-server and the broker's tests
         run: cargo nextest run -p warden-broker --all-features --locked --no-run
@@ -129,10 +125,45 @@ jobs:
           bash scripts/postgres-test.sh cargo nextest run -p warden-broker --all-features --locked \
             -E "$filter"
 
+  # In a job of its own, so that its time does not count against the limit of the tests.
+  server-macos-shipped:
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.scope != 'docs'
+    name: server as it ships (macos-arm64)
+    runs-on: macos-15
+    timeout-minutes: 6
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: |
+          command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
+          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
+      - name: Hash what the cache depends on
+        id: manifest
+        shell: bash
+        run: |
+          hash=$(sed -E 's/^(version = |warden-.*version = )"[^"]*"/\1/' Cargo.toml \
+            | cat - rust-toolchain.toml | sha256sum | cut -d ' ' -f 1)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: ${{ steps.manifest.outputs.hash }}
+      # As it ships: the tests build it with the test helpers' feature, which would hide
+      # what compiles only with it.
+      - name: Check warden-server as it ships
+        run: cargo check --locked -p warden-broker
+
   # Keep one issue open while this fails on main, apart from the one of ci.yml: main is
   # not red for it.
   report-failure:
-    needs: [server-macos]
+    needs: [server-macos, server-macos-shipped]
     if: >-
       always() && (github.event_name == 'push' || github.event_name == 'schedule')
       && github.ref == 'refs/heads/main'
