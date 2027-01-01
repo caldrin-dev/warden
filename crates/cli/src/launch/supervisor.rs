@@ -295,6 +295,7 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
 
 struct Generation<'a> {
     broker: &'a Broker,
+    wrangler: bool,
     step: Step<'a>,
     started: AtomicBool,
     sent: &'a Sent,
@@ -482,6 +483,8 @@ impl Session<'_> {
         let mut launch = self.spawn(args).await?;
         let generation = Generation {
             broker: self.broker,
+            // Only the enrolled Wrangler runtime gets a staged build directory.
+            wrangler: launch.workspace.is_some(),
             step,
             started: AtomicBool::new(false),
             sent: self.sent,

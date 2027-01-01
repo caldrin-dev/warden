@@ -6,8 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.47.1] - 2026-12-31
+
 ### Fixed
 
+- Wrangler can wait past five minutes for a Warden approval. The launcher
+  sends local HTTP 102 progress responses while the decision is pending.
 - A pending launcher call no longer offers to save a duplicate rule. If another
   request saved the rule while the page was open, **Always approve…** returns to
   the call so you can approve it once or deny it.
@@ -26,6 +30,8 @@ Upgrade the broker first, then the CLI for R2 response metadata.
 
 ### Fixed
 
+- History filtered by repository finds its requests through the index on the
+  repository name, instead of reading the names of all requests.
 - Cloudflare R2 S3 clients under `warden launch` receive object length on HEAD
   and byte range information on partial GET responses. The new response fields
   are part of the approval, so existing read rules may need review.
