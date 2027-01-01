@@ -663,6 +663,13 @@ pub mod fuzzing {
         })
     }
 
+    /// The key ID, the secret key and the token that warden takes from AWS's `answer` to its login
+    /// at `now`. `None` if it takes none.
+    #[must_use]
+    pub fn aws_login(answer: &[u8], now: i64) -> Option<[String; 3]> {
+        crate::upstream::aws::login::fuzz_session(answer, now)
+    }
+
     use axum::http::{HeaderMap, HeaderName, HeaderValue};
     use ssh_key::PublicKey;
     use warden_broker_proto::AgentName;

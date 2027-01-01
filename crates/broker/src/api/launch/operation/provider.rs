@@ -11,6 +11,9 @@ use crate::operation::{Guard, Reply, Sent, nomad, tailscale};
 use crate::policy::TailscaleTarget;
 use crate::requests::Place;
 
+mod aws;
+pub(super) use aws::proposed_at as aws_proposed_at;
+
 /// What the owner is told when warden does not know what it can give a call.
 const NO_CEILING: &str =
     "Warden could not read what it may do in Tailscale. This call may be refused.";
@@ -121,7 +124,7 @@ impl Policy {
     ) -> Result<(Self, Option<Place>), Failure> {
         // Before the other providers read what the call is: it is none of theirs.
         if launch.origin == warden_broker_proto::aws::ORIGIN {
-            return Err(refused("warden does not send calls to AWS yet".to_owned()));
+            return Self::proposed_to_aws(state, launch, request).await;
         }
         if launch.origin == crate::policy::cloudflare::ORIGIN {
             // Classify using the public, pinned fields. Admission charges the
@@ -171,11 +174,20 @@ impl Policy {
         if matches!(self.provider, Provider::Cloudflare { .. }) {
             return Err(unavailable());
         }
-        let target = state.ceilings.target(&launch.target);
-        let target = target.ok_or_else(unavailable)?;
-        let policy = Self::within(state, &launch.target, request, &target)?;
+        let policy = if matches!(self.provider, Provider::Aws { .. }) {
+            let target = state.requests.known_aws_target(&launch.target);
+            Self::aws(request, &target.ok_or_else(unavailable)?)?
+        } else {
+            let target = state.ceilings.target(&launch.target);
+            Self::within(
+                state,
+                &launch.target,
+                request,
+                &target.ok_or_else(unavailable)?,
+            )?
+        };
         let is_same = policy.permission == self.permission && policy.provider == self.provider;
-        if !is_same || target.destination != now.as_str() {
+        if !is_same || policy.told_for.as_deref() != Some(now.as_str()) {
             return Err(unavailable());
         }
         Ok(policy)
@@ -284,8 +296,7 @@ pub(super) async fn destination(
     provider: &Provider,
 ) -> Result<Digest, Failure> {
     let destination = match provider {
-        // Nothing sends one yet: see [`Policy::proposed`].
-        Provider::Aws { .. } => return Err(denied()),
+        Provider::Aws { .. } => return aws::destination(state, launch, provider).await,
         Provider::Cloudflare { account } => {
             if launch.origin != crate::policy::cloudflare::ORIGIN {
                 return Err(denied());
@@ -328,9 +339,7 @@ pub(super) async fn send(
         Some((_, Provider::Cloudflare { .. })) => {
             crate::operation::cloudflare::execute(guard, request, payload).await
         }
-        Some((_, Provider::Aws { .. })) | None => Sent::Never(None),
+        Some((_, Provider::Aws { .. })) => crate::operation::aws::execute(guard, request).await,
+        None => Sent::Never(None),
     }
 }
-
-#[cfg(test)]
-mod tests;

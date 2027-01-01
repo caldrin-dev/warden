@@ -64,6 +64,7 @@ mod app_call;
 mod approver_device;
 mod audit_notices;
 pub(crate) mod automatic;
+mod aws_targets;
 mod bus;
 mod call;
 mod call_approval;
@@ -413,6 +414,8 @@ pub struct Requests {
     ask_streams: Arc<crate::load::AskStreams>,
     /// What warden can give a call to each tailnet, which the sweep reads.
     ceilings: Arc<crate::tailscale::Ceilings>,
+    /// The AWS targets that calls were proposed to.
+    aws_targets: Arc<aws_targets::KnownTargets>,
     /// Failed rule checks for permissions without a GitHub refusal record.
     automatic_refusals: Arc<Throttle<AgentName, u64>>,
     /// What has been recorded of refusals to sign.
@@ -577,6 +580,7 @@ impl Requests {
             reviews: Arc::default(),
             ask_streams: Arc::default(),
             ceilings: Arc::default(),
+            aws_targets: Arc::default(),
             automatic_refusals,
             signing_refusals,
             github_refusals,

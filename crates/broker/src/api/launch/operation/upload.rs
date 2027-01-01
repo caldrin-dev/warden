@@ -1,7 +1,7 @@
 //! The launch credential authenticates the stream before we read its metadata.
 //! The approval binds every block hash. Never emit an unchecked block.
 use super::super::agent::LiveLaunch;
-use super::{AppState, Caller, Execute, Failure, Json, Reply, State, deliver, denied};
+use super::{AppState, Caller, Execute, Failure, Json, Refused, Reply, State, deliver, denied};
 use axum::{Extension, body::Body, http::HeaderMap};
 use futures_util::{TryStreamExt as _, stream};
 use sha2::{Digest as _, Sha256};
@@ -22,20 +22,20 @@ pub(in crate::api) async fn stream_upload(
     caller: Caller,
     headers: HeaderMap,
     body: Body,
-) -> Result<Json<Reply>, Failure> {
+) -> Result<Json<Reply>, Refused> {
     if headers
         .get("content-type")
         .is_none_or(|h| h != "application/octet-stream")
         || headers.contains_key("content-encoding")
     {
-        return Err(denied());
+        return Err(denied().into());
     }
     let length = headers
         .get("content-length")
         .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
         .ok_or_else(denied)?;
     if length > LIMIT + ENVELOPE as u64 + 4 {
-        return Err(denied());
+        return Err(denied().into());
     }
     let mut reader: Reader = Box::pin(StreamReader::new(
         body.into_data_stream().map_err(io::Error::other),
@@ -49,7 +49,7 @@ pub(in crate::api) async fn stream_upload(
         let mut raw = zeroize::Zeroizing::new(vec![0; n as usize]);
         reader.read_exact(&mut raw).await.map_err(|_| denied())?;
         let metadata: Execute = serde_json::from_slice(&raw).map_err(|_| denied())?;
-        Ok((metadata, size))
+        Ok::<_, Failure>((metadata, size))
     })
     .await
     .map_err(|_| denied())??;

@@ -70,6 +70,10 @@ and parameterized flags and withhold multiregion configuration.
 Single job reads with periodic, parameterized or
 multiregion configurations fail closed because hiding the configuration
 could misrepresent the job or suppress [stop confirmation](https://github.com/hashicorp/nomad/blob/v2.1.1/command/job_stop.go#L178).
+When Nomad answers such a read with 200, Warden records the completed read with
+that status and returns [`nomad_job_withheld`](agent-protocol.md#launcher-operations)
+without any of the job. The approval is spent. If Warden cannot confirm completion,
+the outcome stays uncertain.
 The broker rejects `Accept-Encoding` before approval. Clients must
 remove compression negotiation before binding the request. Use
 dedicated non-sensitive resource names. Do not rely on these views to
@@ -210,7 +214,8 @@ the owner.
   the kinds of warning that it had when you saved the rule. [What you are told of
   a call](aws.md#what-you-are-told-of-a-call) has the rest. `warden launch` cannot call AWS yet.
 - **When the target's address, credentials or TLS settings, or the launcher policy, change,** the
-  rule stops and shows **Needs review**, and the call asks the owner. It then counts as a request.
+  rule stops and shows **Needs review**, and the call asks the owner. It then counts as a request. A rule that
+  this version of warden cannot read covers nothing and needs review too. Warden finds it when it starts or at a call.
 - **These calls do not count against the agent's [request
   limits](configuration.md#request-limits),** because they ring nobody. One rule approves up to
   [100000 calls a day](configuration.md#calls-that-a-rule-approves). A deployment counts as one.
@@ -263,8 +268,9 @@ say it:
 
 `by` is `owner`, `agent`, `caller timeout`, `launch closed`, `launch not renewed`, `agent
 revoked`, `broker restarted`, `automatic approval rule stopped`, `agent key changed` or, for
-`never-sent`, `login refused`. For the call of a [launcher](launchers.md#watching-and-withdrawing-a-call)
-it can also be `approver removed` or, for `never-sent`, `not prepared`. A single call whose approval
+`never-sent`, `login refused`. For a call to AWS and for that of a
+[launcher](launchers.md#watching-and-withdrawing-a-call) it can also be `not prepared` for `never-sent`, and for that of
+a launcher `approver removed`. A single call whose approval
 was used never reads as revoked, whatever stopped it. One whose time is over ended by that, and
 nothing that happens later changes its record, except that the owner can still revoke one that was
 not sent while its launch is open. When a deployment is revoked, each step that was under way or allowed has an entry of
@@ -540,6 +546,43 @@ a query as `%27`, and no `.` or `..` as a part of the path.
 
 The page says when the session receives a new secret: that of an auth key, an OAuth client or a
 webhook. A federated identity has none.
+
+## AWS calls
+
+An operation can also be a call to AWS, if the launch is for an [AWS target](1password-items.md#aws-target). The broker
+sends such calls, but `warden launch` cannot make them yet. A launcher adds two headers of its own to each call:
+`x-warden-aws-region` and `x-warden-aws-service`, which say what the tool signed the call for. They are part of the
+[request hash](#request-and-operation-hashes), and are not shown to the owner or sent to AWS. A call that carries a
+signature or a credential, or a header value that is not printable ASCII, is refused before the owner is asked.
+
+For each approved call, also one that a rule approved, the broker then:
+
+1. reads the target again, and compares the account, the role, the regions and what the call is with what was approved;
+2. logs in to the role, in the region of the call, with a pass that it signs. The session policy allows [the actions that
+   the page named](aws.md#what-you-are-told-of-a-call) and denies all others. A call that needs the whole role has none;
+3. checks once more that the approval, the launch and the target still hold;
+4. signs the approved bytes with that credential and sends them, once.
+
+Warden neither logs in nor signs for an operation that AWS takes without a signature.
+
+If AWS refuses the login, the call is recorded as [never sent](#recovery-contract) with AWS's status. It is also recorded
+so when AWS does not answer the login, and as *not prepared* when AWS's answer has no credential that warden can use or
+warden cannot set the call up. Warden does not try again by itself. A failure from step 4 on leaves the outcome unknown. So
+does an approval or a launch that ends before it, although nothing was sent then.
+
+The session gets the status, the whole body, every header that starts with `x-amz`, and `accept-ranges`, `cache-control`,
+`content-disposition`, `content-encoding`, `content-range`, `content-type`, `etag`, `expires`, `last-modified`, `location`
+and `retry-after`. The answer to a `HEAD` also has the `content-length` that AWS gave. An error of the service is an answer
+like any other. A body over 1 MiB, or over `WARDEN_PROXY_MAX_RESPONSE_BYTES` if that is less, an encoded one, and an answer
+that has the session token, the secret key or the signature of the call in it are withheld. So is one with a header that is
+not UTF-8. The outcome of such a call reads as unknown, and the audit log has AWS's status and why the answer was withheld.
+The ID of the key alone opens nothing: it is replaced by `[REDACTED]`, and an answer that has it in the name of a header is
+withheld.
+
+**When the target changes, each rule for calls to it needs review**, also if it is changed back later. Warden finds the
+change at the next call to that target that an agent proposes, or when you resume a paused rule: that then needs review, and
+its page says that the target changed. A target that was changed and changed back in between is as it was when the rule was
+saved, and the rule stands.
 
 ## Broker obligations
 

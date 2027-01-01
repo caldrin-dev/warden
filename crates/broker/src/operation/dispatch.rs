@@ -4,6 +4,7 @@ use super::{EndedBy, Error, Ledger};
 use futures_util::future::BoxFuture;
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
+use warden_broker_proto::Id;
 use warden_broker_proto::operation::{Digest, Operation, Request, Scope};
 use zeroize::Zeroizing;
 
@@ -31,6 +32,18 @@ impl<'a> Guard<'a> {
     #[must_use]
     pub const fn live_until(&self) -> i64 {
         self.live_until
+    }
+
+    /// The request that the owner, or a rule, approved for this call. `None` also if it cannot be
+    /// read.
+    pub(crate) async fn request(&self) -> Option<Id> {
+        let found: Option<String> =
+            sqlx::query_scalar("SELECT request_id FROM proxy_operations WHERE operation=$1")
+                .bind(self.scope().operation.as_str())
+                .fetch_optional(&self.ledger.0.pool)
+                .await
+                .ok()?;
+        found?.parse().ok()
     }
 
     /// Recheck after credential exchange, immediately before sending.
@@ -98,6 +111,16 @@ pub(super) struct Answered {
     pub(super) is_signature: bool,
 }
 
+impl Answered {
+    fn of(answer: &impl Answer) -> Self {
+        Self {
+            http: answer.http_status(),
+            exit: answer.exit_status(),
+            is_signature: answer.is_signature(),
+        }
+    }
+}
+
 /// Only what an adapter discloses of an answer ever leaves the broker.
 pub struct Reply {
     pub status: u16,
@@ -123,11 +146,13 @@ impl Answer for u16 {
 pub enum Sent<T> {
     /// The provider answered the call itself.
     Answered(T),
+    /// Nomad answered a single-job read with HTTP 200, but the job cannot be disclosed.
+    JobWithheld,
     /// The call was never sent: warden's own login or setup failed. The status is that of the
     /// provider's refusal, if it gave one.
     Never(Option<u16>),
-    /// The call of a trusted app was never sent, and warden's own login did not fail: one of
-    /// warden's checks refused the call, or warden could not prepare it.
+    /// The call of a trusted app, or one to AWS, was never sent, and the provider did not refuse
+    /// warden's own login: one of warden's checks refused the call, or warden could not prepare it.
     NotPrepared,
     /// The call may have been sent.
     Unknown,
@@ -137,6 +162,8 @@ pub enum Sent<T> {
 pub(super) enum Unready {
     /// Warden's own login or setup failed, with the provider's status if it refused.
     Refused(Option<u16>),
+    /// As [`Sent::NotPrepared`].
+    NotPrepared,
     /// The call or its launch is over, or warden could not tell whether it is. The call is then
     /// recorded as one that may have been sent, as any other that ends under way.
     Over,
@@ -146,6 +173,7 @@ impl<T> From<Unready> for Sent<T> {
     fn from(why: Unready) -> Self {
         match why {
             Unready::Refused(status) => Self::Never(status),
+            Unready::NotPrepared => Self::NotPrepared,
             Unready::Over => Self::Unknown,
         }
     }
@@ -242,8 +270,9 @@ impl Dispatch<'_> {
             () = watch => return Err(Error::Uncertain),
             result = send(Guard { ledger: self.ledger, op: &self.op, live_until: self.live_until, live: &recheck }) => result,
         };
-        let value = match value {
-            Sent::Answered(value) => value,
+        let (answered, result) = match value {
+            Sent::Answered(value) => (Answered::of(&value), Ok(value)),
+            Sent::JobWithheld => (Answered::of(&200_u16), Err(Error::JobWithheld)),
             // Without the record, the call still reads as one that may have been sent.
             Sent::Never(status) => {
                 let recorded = self
@@ -263,15 +292,10 @@ impl Dispatch<'_> {
             .await
             .map_err(|_| Error::Uncertain)?
             .map_err(|_| Error::Uncertain)?;
-        let answered = Answered {
-            http: value.http_status(),
-            exit: value.exit_status(),
-            is_signature: value.is_signature(),
-        };
         self.ledger
             .complete(&self.op, answered)
             .await
             .map_err(|_| Error::Uncertain)?;
-        Ok(value)
+        result
     }
 }

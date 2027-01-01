@@ -975,8 +975,9 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   its `request` must also have `host`: the host that the tool called, under `amazonaws.com`,
   lower-case and without a port, which the [request hash](proxy-operation.md#request-and-operation-hashes) covers. The answer is `400`,
   and nothing is stored, when such a call has no valid `host`, or when a call of any other launch
-  has one, in `deploy` too. Leave the field out there. This version sends no call to AWS yet, and
-  answers one with `403`. A broker whose [`/v1/info`](#get-v1info) has no `launch_hosts` refuses every
+  has one, in `deploy` too. Leave the field out there. Such a call also needs the headers `x-warden-aws-region` and
+  `x-warden-aws-service`, [which the broker takes out](proxy-operation.md#aws-calls), and no signature of its own: the
+  answer is `403` otherwise. A broker whose [`/v1/info`](#get-v1info) has no `launch_hosts` refuses every
   call with a `host`: upgrade it.
   Omit `accept-encoding`, `sec-websocket-*`
   and [reserved headers](proxy-operation.md#request-and-operation-hashes).
@@ -1023,8 +1024,11 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   Never automatically resubmit. An answer other than 200 does not say that nothing was sent:
   ask `status`, which answers `never_sent` when nothing was. Then the message of the answer,
   503, begins `Not sent:`.
-  502 with a message of the broker means that the call was sent and answered, but the answer
-  ends the deployment, for example because the plan cannot place every group of the job.
+  A 502 from the broker can end a deployment, for example because the plan cannot place
+  every group of the job. For a single Nomad job read, 502 with `code` set to
+  `nomad_job_withheld` means Nomad answered 200 and the [response policy](proxy-operation.md#nomad-http-output)
+  withheld the job. The approval is spent. Confirm `completed` for the same operation
+  through `status` before clearing the warning about an uncertain outcome.
   The launcher allows 310 seconds for this
   exchange to cover the broker's operation window and response delivery.
   The [Nomad token deadline](proxy-operation.md#nomad-blocking-reads)
