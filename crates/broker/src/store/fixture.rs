@@ -35,6 +35,9 @@ pub(super) fn chosen() -> Option<PgConnectOptions> {
 /// # Errors
 /// As [`prepare`](super::standalone::prepare::prepare).
 pub async fn prepare_with_next(role: &RoleName, sql: &'static str) -> Result<Prepared> {
+    // A test stops its broker before it updates, so there is none to wait for.
+    #[cfg(feature = "testkit")]
+    let _sooner = crate::lease::SETTLE_MS.lower(0);
     let to = STATE_VERSION + 1;
     let mut migrations = MIGRATIONS.to_vec();
     migrations.push(Migration {

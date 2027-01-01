@@ -61,13 +61,20 @@ pub(crate) async fn prepare_with(
     let mut tx = conn
         .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE")
         .await?;
+    // First of all, so that no function or operator of anybody's stands in for PostgreSQL's
+    // own: what follows runs as the owner of the database.
+    super::search_no_schema_of_users(&mut tx).await?;
     // A session that holds a lock ends this run, and what the run reports as done is kept.
     sqlx::raw_sql("SET LOCAL lock_timeout = '10s'; SET LOCAL synchronous_commit = on")
         .execute(&mut *tx)
         .await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('warden_standalone', 0))")
         .execute(&mut *tx)
-        .await?;
+        .await
+        .context(
+            "nothing was changed, as another run of this command may hold the database: let it \
+             end, then run this again",
+        )?;
     check_server(&mut tx).await?;
     check_role(&mut tx, role).await?;
     let (deployment, prepared) = match found(&mut tx, to).await? {
@@ -191,6 +198,82 @@ async fn check_role(conn: &mut PgConnection, role: &RoleName) -> Result<()> {
     )
 }
 
+/// What stands in the way of an update of warden's schemas `$1`: first each object that
+/// another role than the one that runs this owns, and each trigger that runs such a role's
+/// function, then each right with which another role could add one while the update runs.
+const OTHERS_CODE: &str = "WITH me AS (
+    SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user
+), places AS (
+    SELECT oid, nspname, nspowner, nspacl FROM pg_catalog.pg_namespace WHERE nspname = ANY($1)
+), objects(kind, place, name, owner) AS (
+    SELECT CASE relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view'
+            WHEN 'S' THEN 'sequence' WHEN 'i' THEN 'index' WHEN 'c' THEN 'type'
+            ELSE 'table' END, relnamespace, quote_ident(relname), relowner
+        FROM pg_catalog.pg_class
+    UNION ALL SELECT 'function', pronamespace, quote_ident(proname), proowner
+        FROM pg_catalog.pg_proc
+    UNION ALL SELECT 'type', typnamespace, quote_ident(typname), typowner
+        FROM pg_catalog.pg_type
+    UNION ALL SELECT 'operator', oprnamespace, oprname::text, oprowner
+        FROM pg_catalog.pg_operator
+    UNION ALL SELECT 'operator class', opcnamespace, quote_ident(opcname), opcowner
+        FROM pg_catalog.pg_opclass
+    UNION ALL SELECT 'operator family', opfnamespace, quote_ident(opfname), opfowner
+        FROM pg_catalog.pg_opfamily
+    UNION ALL SELECT 'collation', collnamespace, quote_ident(collname), collowner
+        FROM pg_catalog.pg_collation
+    UNION ALL SELECT 'conversion', connamespace, quote_ident(conname), conowner
+        FROM pg_catalog.pg_conversion
+    UNION ALL SELECT 'statistics object', stxnamespace, quote_ident(stxname), stxowner
+        FROM pg_catalog.pg_statistic_ext
+    UNION ALL SELECT 'text search configuration', cfgnamespace, quote_ident(cfgname), cfgowner
+        FROM pg_catalog.pg_ts_config
+    UNION ALL SELECT 'text search dictionary', dictnamespace, quote_ident(dictname), dictowner
+        FROM pg_catalog.pg_ts_dict
+), found(rank, what) AS (
+    SELECT 1, format('the schema %I, which another role owns', p.nspname)
+        FROM places p, me WHERE p.nspowner <> me.oid
+    UNION ALL
+    SELECT 2, format('the %s %I.%s, which another role owns', o.kind, p.nspname, o.name)
+        FROM objects o JOIN places p ON p.oid = o.place, me WHERE o.owner <> me.oid
+    UNION ALL
+    SELECT 3, format('the trigger %I on %I.%I, which runs a function of another role',
+            t.tgname, p.nspname, c.relname)
+        FROM pg_catalog.pg_trigger t
+            JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+            JOIN places p ON p.oid = c.relnamespace
+            JOIN pg_catalog.pg_proc f ON f.oid = t.tgfoid, me
+        WHERE NOT t.tgisinternal AND f.proowner <> me.oid
+    UNION ALL
+    SELECT 4, format('the right CREATE on the schema %I, which another role holds', p.nspname)
+        FROM places p, aclexplode(p.nspacl) a, me
+        WHERE a.privilege_type = 'CREATE' AND a.grantee <> me.oid
+    UNION ALL
+    SELECT 5, format('the right TRIGGER on %I.%I, which another role holds',
+            p.nspname, c.relname)
+        FROM pg_catalog.pg_class c JOIN places p ON p.oid = c.relnamespace,
+            aclexplode(c.relacl) a, me
+        WHERE a.privilege_type = 'TRIGGER' AND a.grantee <> me.oid
+)
+SELECT what FROM found ORDER BY rank, what LIMIT 1";
+
+/// That nothing of another role's runs when an update writes to warden's schemas as the owner
+/// of the database, and that no other role can add such a thing meanwhile.
+async fn check_others_code(conn: &mut PgConnection, schemas: &[&str]) -> Result<()> {
+    let found: Option<String> = sqlx::query_scalar(OTHERS_CODE)
+        .bind(schemas)
+        .fetch_optional(conn)
+        .await?;
+    if let Some(what) = found {
+        bail!(
+            "nothing was changed, as the database needs an update, which could run the code of \
+             another role as its owner: there is {what}. Remove it, or take that right back, \
+             then run this again"
+        );
+    }
+    Ok(())
+}
+
 /// Give the database of `deployment`, which an earlier program made, what it lacks: the
 /// migrations up to the state version `to`, and the files of the policy catalog. No service may
 /// run on it meanwhile.
@@ -200,6 +283,9 @@ async fn update(
     migrations: &[Migration],
     to: i64,
 ) -> Result<Prepared> {
+    // Before the state schema is searched for anything.
+    check_others_code(&mut *conn, &schemas(deployment.schema())).await?;
+    // The migrations name their tables without a schema, and so does what takes the lease.
     use_schema(&mut *conn, deployment).await?;
     ensure!(
         claim_stopped(&mut *conn).await?,
@@ -213,6 +299,7 @@ async fn update(
     .fetch_one(&mut *conn)
     .await?;
     migrate(&mut *conn, migrations, from).await?;
+    super::search_no_schema_of_users(&mut *conn).await?;
     let applied = usize::try_from(catalog_files)?;
     for (number, file) in (1..).zip(CATALOG).skip(applied) {
         sqlx::raw_sql(file)
@@ -267,6 +354,11 @@ async fn make(conn: &mut PgConnection, migrations: &[Migration], to: i64) -> Res
     Ok(deployment)
 }
 
+/// Warden's three schemas, where `state` is that of the deployment.
+fn schemas(state: &str) -> [&str; 3] {
+    [state, "warden_catalog", "warden_standalone"]
+}
+
 /// Takes every right of `role` and of PUBLIC on warden's three schemas, on the database and on
 /// the schema `public`, then grants `role` the documented ones, and refuses if it can do more.
 async fn set_grants(
@@ -274,8 +366,11 @@ async fn set_grants(
     deployment: &Deployment,
     role: &RoleName,
 ) -> Result<()> {
+    // Making a state schema leaves it on the search path, and nothing that checks the rights
+    // may be looked up there.
+    super::search_no_schema_of_users(&mut *conn).await?;
     let schema = deployment.schema();
-    let schemas = [schema, "warden_catalog", "warden_standalone"];
+    let schemas = schemas(schema);
     // Quoted, so that no name is taken for a word such as `current_user`. A `RoleName` holds
     // no quote.
     let name = role;
@@ -427,8 +522,21 @@ mod tests {
         use crate::store::migrations::{MIGRATIONS, Migration, STATE_VERSION, make_state};
         use crate::store::{Deployment, connection_options};
 
+        // No broker runs on this schema, so a migration has none to wait for.
+        let migrations = MIGRATIONS.map(|migration| Migration {
+            sql: Box::leak(
+                migration
+                    .sql
+                    .replace(
+                        "PERFORM pg_sleep(5) FROM broker_identity;",
+                        "PERFORM pg_sleep(0) FROM broker_identity;",
+                    )
+                    .into_boxed_str(),
+            ),
+            ..migration
+        });
         let from = STATE_VERSION - 2;
-        let earlier: Vec<Migration> = MIGRATIONS
+        let earlier: Vec<Migration> = migrations
             .into_iter()
             .filter(|migration| migration.makes.is_none_or(|version| version <= from))
             .collect();
@@ -438,7 +546,7 @@ mod tests {
         make_state(&mut tx, &deployment, &earlier, from)
             .await
             .unwrap();
-        migrate(&mut tx, &MIGRATIONS, from).await.unwrap();
+        migrate(&mut tx, &migrations, from).await.unwrap();
         let version: i64 = sqlx::query_scalar("SELECT version FROM broker_identity")
             .fetch_one(&mut *tx)
             .await
