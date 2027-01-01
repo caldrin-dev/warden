@@ -152,12 +152,7 @@ async fn what_ends_right_before_the_call_stops_it() {
         upstream.script_route("/graphql", node("I_one", REPOSITORY).held_by(&gate));
         upstream.script_route("/graphql", Scripted::with_body(200, r#"{"data":{}}"#));
         let change = async {
-            within_hang("the question", async {
-                while calls(&upstream).is_empty() {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await;
+            within_hang("the question", upstream.wait_for_request(is_call)).await;
             // So that only the last look before the call can stop it, not the one that is made
             // five times a second.
             let still = StillClock::new();

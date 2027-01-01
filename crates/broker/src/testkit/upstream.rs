@@ -232,7 +232,7 @@ pub struct HttpsUpstream {
     routes: ScriptedRoutes,
     origin: Url,
     ca_pem: String,
-    received: Arc<Mutex<Vec<Received>>>,
+    received: Log,
     abandoned: Arc<watch::Sender<u64>>,
     released: Arc<watch::Sender<bool>>,
     scripts: Arc<Mutex<VecDeque<Scripted>>>,
@@ -249,7 +249,7 @@ impl Drop for HttpsUpstream {
     }
 }
 
-type Log = Arc<Mutex<Vec<Received>>>;
+type Log = watch::Sender<Vec<Received>>;
 type ScriptedRoutes = Arc<Mutex<VecDeque<(String, Scripted)>>>;
 
 /// What the handlers share.
@@ -334,7 +334,7 @@ impl HttpsUpstream {
             .await
             .expect("bind upstream listener");
         let address = listener.local_addr().expect("upstream address");
-        let received: Log = Arc::default();
+        let received = Log::new(Vec::new());
         let responses = ScriptedRoutes::default();
         let abandoned = Arc::new(watch::Sender::new(0));
         let released = Arc::new(watch::Sender::new(false));
@@ -411,12 +411,20 @@ impl HttpsUpstream {
     }
 
     /// Every request received so far, oldest first.
-    ///
-    /// # Panics
-    /// If the log lock is poisoned.
     #[must_use]
     pub fn received(&self) -> Vec<Received> {
-        self.received.lock().expect("upstream log poisoned").clone()
+        self.received.borrow().clone()
+    }
+
+    /// Wait until a matching request has arrived, even if it arrived before
+    /// the wait began. The caller bounds the wait.
+    pub async fn wait_for_request(&self, matches: impl Fn(&Received) -> bool) {
+        // The sender lives as long as this call.
+        let _ = self
+            .received
+            .subscribe()
+            .wait_for(|log| log.iter().any(&matches))
+            .await;
     }
 
     /// Wait until `count` calls to `/hang` or `/drip` have lost their caller,
@@ -589,16 +597,14 @@ async fn handle(State(shared): State<Shared>, req: Request) -> Response {
         .uri
         .path_and_query()
         .map_or_else(|| parts.uri.path().to_owned(), ToString::to_string);
-    shared
-        .log
-        .lock()
-        .expect("upstream log poisoned")
-        .push(Received {
+    shared.log.send_modify(|log| {
+        log.push(Received {
             method: parts.method.to_string(),
             path_and_query: path_and_query.clone(),
             headers: parts.headers.clone(),
             body: body.clone(),
         });
+    });
     if let Some(reply) = scripted_reply(&shared, &parts.method, &path_and_query, &body) {
         return websocket::answer(parts, reply, &shared.upgrades).await;
     }

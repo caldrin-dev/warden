@@ -10,6 +10,7 @@ use super::super::git::cut::ends_in_error;
 use super::super::git::limits::every_place_is_free;
 use super::super::git::{Held, START, started};
 use super::super::github::approver::{Approver, approved_call_on};
+use super::super::github::is_call;
 use super::super::launches::LEASE;
 use super::*;
 
@@ -73,17 +74,8 @@ async fn a_push_cut_in_the_middle_is_uncertain() {
 
 /// Return once git has what was sent to `path`.
 async fn until_sent(upstream: &HttpsUpstream, path: &str) {
-    within_hang("the request to git", async {
-        let is_sent = || {
-            calls(upstream)
-                .iter()
-                .any(|call| call.path_and_query == path)
-        };
-        while !is_sent() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
+    let sent = upstream.wait_for_request(|call| is_call(call) && call.path_and_query == path);
+    within_hang("the request to git", sent).await;
 }
 
 async fn is_cut(cut: Cut, at: At) {

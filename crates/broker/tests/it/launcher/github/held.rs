@@ -9,12 +9,7 @@ use super::*;
 
 /// Return once GitHub has the call itself.
 pub(in crate::launcher) async fn until_called(upstream: &HttpsUpstream) {
-    within_hang("the call", async {
-        while calls(upstream).is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
+    within_hang("the call", upstream.wait_for_request(is_call)).await;
 }
 
 /// Have GitHub hold its answer to the call that creates an issue until the gate opens.

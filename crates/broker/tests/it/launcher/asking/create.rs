@@ -73,11 +73,10 @@ fn waiting(answer: &TestResponse) -> (Id, RequestId, i64) {
 
 /// Wait until the owner's phone rang `count` times in all.
 async fn until_rung(broker: &TestBroker, count: usize) {
-    within_hang("the phone of the owner", async {
-        while broker.capture.rung().len() < count {
-            tokio::task::yield_now().await;
-        }
-    })
+    within_hang(
+        "the phone of the owner",
+        broker.capture.wait_for_rings(count),
+    )
     .await;
     assert_eq!(broker.capture.rung().len(), count);
 }

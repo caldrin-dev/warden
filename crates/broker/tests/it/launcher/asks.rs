@@ -61,11 +61,10 @@ async fn waits(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> 
         panic!("it does not wait: {}", answer.body);
     };
     ring_now(broker).await;
-    within_hang("the phone of the owner", async {
-        while broker.capture.rung().len() == before {
-            tokio::task::yield_now().await;
-        }
-    })
+    within_hang(
+        "the phone of the owner",
+        broker.capture.wait_for_rings(before + 1),
+    )
     .await;
     let link = CapturingNotifier::token(broker.capture.rung().last().unwrap());
     Asked {
