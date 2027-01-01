@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use http::uri::PathAndQuery;
 use http::{HeaderName, HeaderValue, Method};
-use warden_broker_proto::aws::catalog::Operation;
+use warden_broker_proto::aws::catalog::{Keys, Operation};
 use warden_broker_proto::operation::{Provider, Request, Transport};
 use zeroize::Zeroizing;
 
@@ -20,6 +20,7 @@ mod approval;
 mod curated;
 mod misread;
 mod narrowing;
+mod s3;
 mod sent;
 mod whole_catalog;
 mod words;
@@ -532,6 +533,7 @@ fn route(name: &'static str, template: &'static str) -> (&'static Operation, &'s
         form: false,
         sensitive_output: false,
         unsigned: false,
+        keys: Keys::default(),
     };
     (Box::leak(Box::new(operation)), template)
 }
@@ -539,7 +541,7 @@ fn route(name: &'static str, template: &'static str) -> (&'static Operation, &'s
 /// The operation of `uri` among `templates`, each named by itself.
 fn chosen(templates: &[&'static str], uri: &str) -> Result<Option<&'static str>, String> {
     let given = templates.iter().map(|template| route(template, template));
-    let found = routes::choose(given, &uri.parse().unwrap(), routes::Parts::Filled)?;
+    let found = routes::choose(given, &uri.parse().unwrap())?;
     Ok(found.map(|operation| operation.name))
 }
 
@@ -586,14 +588,6 @@ fn a_call_that_two_routes_match_equally_is_refused_naming_both() {
     // Which of the two values counts is for the server to say.
     let why = chosen(&["/a?k=v", "/a?k=w"], "/a?k=v&k=w").unwrap_err();
     assert!(why.contains("more than once"), "{why}");
-
-    // An object is deleted and an upload is ended by the same method and path.
-    let host = "s3.eu-west-1.amazonaws.com";
-    let why = call("DELETE", host, "/bucket/key", ("s3", "eu-west-1")).refused();
-    assert!(
-        why.contains("AbortMultipartUpload") && why.contains("DeleteObject"),
-        "{why}"
-    );
 }
 
 #[test]

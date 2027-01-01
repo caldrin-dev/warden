@@ -17,6 +17,7 @@ use crate::upstream::aws::only;
 
 mod danger;
 mod routes;
+mod s3;
 mod send;
 mod sent;
 #[cfg(test)]
@@ -357,6 +358,13 @@ fn place<'a>(host: &'a str, target: Limits<'_>) -> Result<(&'static Service, &'a
         return Err(format!(
             "warden does not call {host}, which has the bucket in its name: use the path form, \
              with the bucket in the path"
+        ));
+    }
+    if s3::is_other_host(name) {
+        return Err(format!(
+            "warden does not call {host}: of S3 it calls only s3.<region>.{DOMAIN}, with the bucket \
+             in the path, and not S3 Control, S3 Express, Object Lambda, access points or \
+             accelerated buckets"
         ));
     }
     let (prefix, region) = name.rsplit_once('.').ok_or_else(unknown)?;

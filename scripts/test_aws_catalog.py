@@ -479,6 +479,102 @@ class Catalog(unittest.TestCase):
                 found = aws.global_host("x", {"x": {"endpoints": known}})
                 self.assertEqual(found, ("x.amazonaws.com", is_global))
 
+    def generate_s3(self, **operations):
+        """The keys of each operation of an S3 that has these: a method, a URI, the members of
+        the input (a location, a name and whether it is required) and more of the model."""
+        service = model("s3", ["rest-xml"], [(name, *of[:2]) for name, of in operations.items()])
+        for name, (_, _, members, more) in operations.items():
+            service["shapes"][f"{name}Request"] = {
+                "type": "structure",
+                "required": [said for _, said, required in members if required],
+                "members": {
+                    said: {"shape": "S", "location": location, "locationName": said}
+                    for location, said, _ in members
+                },
+            }
+            service["operations"][name].update(input={"shape": f"{name}Request"}, **more)
+        text, _ = self.generate({"s3/2006-03-01": service}, {})
+        lines = [line.split("\t") for line in text.splitlines()[1:]]
+        return {fields[1]: fields[6] if len(fields) > 6 else None for fields in lines}
+
+    def test_writes_the_keys_that_tell_operations_of_s3_apart(self):
+        key = "/{Bucket}/{Key+}"
+        found = self.generate_s3(
+            PutObject=("PUT", key, [("header", "x-amz-acl", False)], {}),
+            CopyObject=(
+                "PUT",
+                key,
+                [
+                    ("header", "X-Amz-Copy-Source", True),
+                    ("header", "x-amz-copy-source-if-match", False),
+                    ("header", "x-amz-acl", False),
+                    ("uri", "Key", True),
+                ],
+                {},
+            ),
+            UploadPart=(
+                "PUT",
+                key,
+                [("querystring", "uploadId", True), ("querystring", "partNumber", False)],
+                {},
+            ),
+        )
+        self.assertEqual(
+            found,
+            {
+                "PutObject": None,
+                "CopyObject": ":x-amz-copy-source! :x-amz-copy-source-if-match",
+                "UploadPart": "?partNumber ?uploadId!",
+            },
+        )
+
+    def test_says_which_operations_of_s3_have_a_new_name_or_another_host(self):
+        control = {"staticContextParams": {"UseS3ExpressControlEndpoint": {"value": True}}}
+        session = {"staticContextParams": {"DisableS3ExpressSessionAuth": {"value": True}}}
+        bucket = [("uri", "Bucket", True)]
+        found = self.generate_s3(
+            GetRules=("GET", "/{Bucket}?rules", bucket, control),
+            GetOldRules=("GET", "/{Bucket}?rules", bucket, {"deprecated": True}),
+            ListBuckets=("GET", "/", [], {}),
+            ListDirectoryBuckets=("GET", "/", [], control),
+            CreateSession=("GET", "/{Bucket}?session", bucket, session),
+            CopyObject=("PUT", "/{Bucket}/{Key+}", [*bucket, ("uri", "Key", True)], session),
+            WriteAnswer=("POST", "/WriteAnswer", [], {"endpoint": {"hostPrefix": "{Route}."}}),
+        )
+        self.assertEqual(
+            found,
+            {
+                "GetRules": None,
+                "GetOldRules": "=GetRules",
+                "ListBuckets": None,
+                "ListDirectoryBuckets": "@other-host",
+                "CreateSession": "@other-host",
+                "CopyObject": None,
+                "WriteAnswer": "@other-host",
+            },
+        )
+
+    def test_refuses_operations_of_s3_that_one_request_can_be(self):
+        def read(uri, *members):
+            return "GET", uri, [("querystring", name, required) for name, required in members], {}
+
+        for first, second in [
+            (read("/{Bucket}"), read("/{Name}")),
+            (read("/{Bucket}?a", ("b", False)), read("/{Bucket}?b", ("a", False))),
+            (read("/{Bucket}", ("a", True)), read("/{Bucket}?a")),
+            (read("/{Bucket}", ("a", False)), read("/{Bucket}", ("a", True))),
+        ]:
+            with self.subTest((first, second)):
+                with self.assertRaisesRegex(ValueError, "a request to S3 can be One and Two"):
+                    self.generate_s3(One=first, Two=second)
+        self.generate_s3(One=read("/{Bucket}"), Two=read("/{Bucket}", ("a", True)))
+        self.generate_s3(One=read("/{Bucket}"), Two=read("/{Bucket}/{Key+}"))
+
+    def test_refuses_a_deprecated_operation_of_s3_without_one_successor(self):
+        old = ("GET", "/{Bucket}?rules", [], {"deprecated": True})
+        with self.assertRaisesRegex(ValueError, "GetOldRules is deprecated, and 0 operations"):
+            self.generate_s3(GetOldRules=old)
+
     def test_refuses_services_of_one_prefix_that_are_not_signed_alike(self):
         models = {
             "a/2020-01-01": model("x", ["query"], ["Get"]),

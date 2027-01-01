@@ -1,7 +1,5 @@
 //! Every operation of the generated file, in each way that a tool can call it.
 
-use std::collections::HashMap;
-
 use warden_broker_proto::aws::catalog::{self, Service};
 
 use super::super::Whole;
@@ -58,8 +56,6 @@ fn calls<'a>(service: &Service, name: &str, routes: &'a str) -> Vec<(Option<&'a 
 fn every_operation_of_the_catalog_is_found_as_itself() {
     let target = target_in("eu-west-1", "");
     let mut lines = Vec::new();
-    // How many operations of a service have each route.
-    let mut shared = HashMap::new();
     let mut service = None;
     for line in CATALOG.lines() {
         let fields: Vec<_> = line.split('\t').collect();
@@ -67,26 +63,25 @@ fn every_operation_of_the_catalog_is_found_as_itself() {
             service = catalog::service(fields[0]);
             continue;
         }
-        let service = service.unwrap();
-        for route in fields[2].split('|') {
-            *shared.entry((service.prefix, route)).or_insert(0) += 1;
-        }
-        lines.push((service, fields[1], fields[2]));
+        lines.push((service.unwrap(), fields[1], fields[2]));
     }
-    let (mut known, mut ambiguous) = (0, 0);
+    let mut known = 0;
     for (service, name, routes) in lines {
-        for (route, call) in calls(service, name, routes) {
+        // Its operations need more than their routes: see the tests of S3.
+        if service.prefix == "s3" {
+            continue;
+        }
+        for (_, call) in calls(service, name, routes) {
             let found = call.at_target(&target);
             let prefix = service.prefix;
             if service.bearer {
                 assert!(found.err().unwrap().contains("bearer token"), "{prefix}");
                 continue;
             }
-            // Some operations of S3 differ by more than their routes.
-            if prefix == "s3" && route.is_some_and(|route| shared[&(prefix, route)] > 1) {
+            // Tools call it at a host with the number of an account, and warden at none.
+            if prefix == "s3-control" {
                 let why = found.err().unwrap();
-                assert!(why.contains("cannot tell whether this call is"), "{why}");
-                ambiguous += 1;
+                assert!(why.contains("not S3 Control"), "{why}");
                 continue;
             }
             let found = found.unwrap_or_else(|why| panic!("{prefix}:{name}: {why}"));
@@ -101,5 +96,4 @@ fn every_operation_of_the_catalog_is_found_as_itself() {
         }
     }
     assert!(known > 19_000, "{known}");
-    assert_eq!(ambiguous, 28);
 }

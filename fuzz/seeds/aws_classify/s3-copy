@@ -1,0 +1,5 @@
+PUT s3.eu-west-1.amazonaws.com /build-artifacts/a%2F..%2Fb//c+d
+x-warden-aws-service: s3
+x-warden-aws-region: eu-west-1
+x-amz-copy-source: build-artifacts/a
+

@@ -11,6 +11,10 @@ All notable changes to this project are recorded here. The format follows
 - The broker can [send approved calls of a launch to
   AWS](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#aws-calls). Each logs in for itself with a
   credential that is limited to the actions the owner approved. `warden launch` cannot make such calls yet.
+- The broker tells the [calls to S3](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#s3) apart that share a
+  method and path, such as `GetObject` and `GetObjectAcl`, and refuses one that is not exactly one operation. The bucket must
+  be in the path, and a call sends at most 1 MiB.
+
 ### Fixed
 
 - `warden launch` now explains when Warden withholds a Nomad job read instead of reporting that launch state is unavailable.

@@ -895,9 +895,27 @@ s3-control:CreateAccessPointForObjectLambda	code	It sets a function that runs wh
 s3-control:CreateJob	code	It changes many objects at once and can run a function on each.
 s3-control:GetDataAccess	secret	It returns credentials for objects.
 s3-control:PutAccessPointConfigurationForObjectLambda	code	It sets a function that runs when objects are read.
+s3:CopyObject	permissions	It can set who may read the new object, which can be everyone.
+s3:CreateBucket	permissions	It can set who may use the new bucket, which can be everyone.
+s3:CreateMultipartUpload	permissions	It can set who may read the new object, which can be everyone.
 s3:CreateSession	secret	It returns credentials for objects.
+s3:DeleteBucketPolicy	permissions	It takes away the policy of a bucket, with all that the policy denies.
+s3:DeleteObject	permissions	It can delete an object that a retention setting protects, if the role may.
+s3:DeleteObjects	permissions	It can delete objects that a retention setting protects, if the role may.
+s3:DeletePublicAccessBlock	permissions	It takes away what keeps a bucket from being open to everyone.
+s3:GetObject	secret	It returns the content of an object, which can hold a secret.
+s3:GetPart	secret	It returns the content of an object, which can hold a secret.
+s3:PutBucketAbac	permissions	It can let tags decide who may use a bucket.
+s3:PutBucketAcl	permissions	It sets who may use a bucket, which can be everyone.
 s3:PutBucketNotification	code	It can make a change in a bucket run a function.
 s3:PutBucketNotificationConfiguration	code	It can make a change in a bucket run a function.
+s3:PutBucketOwnershipControls	permissions	It sets whether access lists count, which can open objects to others.
+s3:PutBucketPolicy	permissions	It sets who may use a bucket, which can be everyone.
+s3:PutBucketReplication	permissions	It can copy every new object to another bucket, also of another account.
+s3:PutObject	permissions	It can set who may read the object, which can be everyone.
+s3:PutObjectAcl	permissions	It sets who may use an object, which can be everyone.
+s3:PutPublicAccessBlock	permissions	It can take away what keeps a bucket from being open to everyone.
+s3:SelectObjectContent	secret	It returns the content of an object, which can hold a secret.
 s3files:CreateMountSession	secret	It can return a login to a file system.
 s3vectors:PutVectorBucketPolicy	permissions	It sets who may use a resource.
 scheduler:CreateSchedule	code	It sets what an event or a schedule runs.

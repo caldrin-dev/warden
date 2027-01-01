@@ -127,7 +127,7 @@ call allows. Above all that, it says what the call can do. Each line that applie
 - **The allowed actions apply to anything that the role can reach.** The session policy names no instance or bucket. What the
   call names is in its body or path, and an approval once is for exactly those bytes.
 - **A call that warden does not know** has the name that the tool sent. Without one, it has the method, the path and the
-  names of the query's fields, such as `PUT /bucket/?acl`.
+  names of the query's fields, such as `PUT /2031-01-01/new?a&b`. A call to S3 that warden does not know is refused.
 
 **A rule** covers one operation, in one region, with one target, and so one account and role. For a global service it covers
 the whole account. It covers every such call, whatever else the call says: on any instance, with any values. Where a service
@@ -140,6 +140,43 @@ more about the operation or because you changed `whole_role`, the rule does not 
 
 A change of the target puts its rules in review, also paused ones. If you change a target and change it back before any call
 to it is proposed, warden does not notice, and its rules stand: the target is then what you approved.
+
+## S3
+
+In S3, one method and path can be several operations: `GET /build-artifacts/key` reads an object and
+`GET /build-artifacts/key?acl` reads who may use it. Warden tells them apart by the exact fields of the query and by headers
+such as `x-amz-copy-source`. **A call that is not exactly one operation that warden knows is refused** before you are asked,
+and never sent with the whole role instead. So is a query with a field that the operation does not have.
+
+**One command is often several calls**, and each needs your approval or a rule that covers it:
+
+| Command | Calls |
+| --- | --- |
+| `aws s3 ls` | `ListBuckets` |
+| `aws s3 ls s3://<bucket>` | `ListObjectsV2`, once for each page |
+| `aws s3 cp` of a file to a bucket | `PutObject` |
+| `aws s3 cp` from a bucket | `HeadObject`, then `GetObject`, once for each 8 MiB of a larger object |
+| `aws s3 cp` between buckets | `HeadObject`, then `CopyObject`. From 8 MiB on, `HeadObject`, `GetObjectTagging`, `CreateMultipartUpload`, `UploadPartCopy` for each 8 MiB and `CompleteMultipartUpload` |
+| `aws s3 mv` | Those of `cp`, then `DeleteObject` if it moves from a bucket |
+| `aws s3 rm` | `DeleteObject` |
+| `aws s3 sync`, and `cp`, `mv` or `rm` with `--recursive` | `ListObjectsV2` for each side that is a bucket, then the calls for each object, without `HeadObject` |
+| `aws s3 mb`, `aws s3 rb` | `CreateBucket`, `DeleteBucket`. With `--force`, `rb` deletes each object first |
+
+The commands of `aws s3api` are one call each, with the name of the command: `get-object-acl` is `GetObjectAcl`.
+
+- **A call sends and returns at most 1 MiB.** A larger upload is refused, and larger objects need another way for now. The CLI sends
+  a file under 8 MiB in one call, and a larger one in parts of 8 MiB. So for a larger one you are asked for
+  `CreateMultipartUpload`, then its parts are refused, and the CLI asks for `AbortMultipartUpload`. Copies between buckets
+  have no such limit, because the object does not pass through warden. An object over 1 MiB that you allow the CLI to read is
+  withheld after the call, unless `aws s3api get-object --range` asks for less of it.
+- **The bucket must be in the path**, as in `s3.eu-west-1.amazonaws.com/build-artifacts/key`. A host with the bucket in its name is refused.
+- **A key is everything after the bucket, as it is.** Only a key with the parts `.` or `..` between slashes is refused.
+- **Refused too:** presigned URLs, S3 Control, directory buckets (S3 Express), access points, Object Lambda and accelerated
+  buckets, and buckets with a name that S3 no longer allows, such as one with capital letters.
+- **Objects encrypted with a KMS key may need `whole_role`.** The credential allows only the actions that AWS lists for the operation,
+  and those of KMS are not among them. If AWS refuses such a call, list the operation there, such as `s3:GetObject`.
+- **An upload is shown in red** because the same call can also set who may read the object, which can be everyone. The request on
+  the page shows whether it does, in a header such as `x-amz-acl`.
 
 ## What CloudTrail shows
 

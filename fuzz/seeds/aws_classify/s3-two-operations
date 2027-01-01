@@ -1,0 +1,4 @@
+DELETE s3.eu-west-1.amazonaws.com /build-artifacts/key?uploadId=&versionId=v1
+x-warden-aws-service: s3
+x-warden-aws-region: eu-west-1
+
