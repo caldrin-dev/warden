@@ -1212,6 +1212,10 @@ the rule, and ends at once when the owner pauses, removes, edits or replaces the
 - `action`: what the calls do. A `400` for a name that the broker does not know lists those it knows.
   `{"nomad":{"unclassified":{"method":"…","path":"…"}}}` is any other call, by its exact method and path.
 - `resource`: the job, the node by its full ID or the variable by its path that the action names.
+  Nomad's `read_node_status` names a single lowercase UUID and applies
+  only to the bodyless `GET /v1/node/<uuid>?warden_status=1`.
+  It is separate from `read_nodes`. See the
+  [Nomad response policy](proxy-operation.md#nomad-http-output).
   Absent for an action that names none.
 - `logs` (optional): `true` for deployments that also return the log of a task. Only with `deploy_job`.
 

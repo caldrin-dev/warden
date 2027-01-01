@@ -504,6 +504,28 @@ the periodic and parameterized flags without reading each job separately.
 warden launch --goal 'Read job status from the list' -- nomad operator api /v1/jobs
 ```
 
+To check one worker without listing the cluster, use the full lowercase node
+UUID. This Warden shortcut requires a standalone enrollment for the Nomad
+CLI. It accepts no `--managed` controller channel or caller-supplied input.
+
+```sh
+warden launch --goal 'Check the build worker before maintenance' -- \
+  nomad worker status 00112233-4455-6677-8899-aabbccddeeff
+```
+
+The owner can approve `read_node_status` for that worker. A general
+`read_nodes` rule does not grant this view. The broker returns only the
+worker ID, status, eligibility, drain state and capacity. No worker list,
+addresses, labels or job details are included.
+
+For maintenance, replace `status` with `disable` or `enable` to change
+scheduling, or `drain` or `cancel-drain` to change the drain state.
+The existing `set_node_eligibility` and `drain_node` permissions apply to
+the named node. Disable scheduling before maintenance. A drain has no
+deadline. Cancelling it keeps the node ineligible. Check the status again
+after each change, particularly if the connection was interrupted.
+Enabling scheduling can start queued work immediately.
+
 For approval before launch, put the exact request in a JSON file. The
 headers are ordered pairs of lower-case names and standard base64 values.
 The launcher removes the host, content length, connection framing and

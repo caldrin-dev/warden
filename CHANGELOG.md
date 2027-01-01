@@ -11,9 +11,14 @@ All notable changes to this project are recorded here. The format follows
 - The broker can [send approved calls of a launch to
   AWS](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#aws-calls). Each logs in for itself with a
   credential that is limited to the actions the owner approved. `warden launch` cannot make such calls yet.
+- `warden launch` can check one Nomad worker by full ID and change its
+  scheduling or drain state with the corresponding approval. The new
+  `read_node_status` permission covers only the named worker.
+
 ### Fixed
 
 - `warden launch` now explains when Warden withholds a Nomad job read instead of reporting that launch state is unavailable.
+- Pending and approval pages stop showing the requested release count when a request ends elsewhere.
 
 ## [0.47.1] - 2026-12-31
 

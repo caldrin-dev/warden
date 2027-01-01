@@ -21,8 +21,8 @@ use crate::operation::permission::{Permission, summary, summary_ahead};
 use crate::requests::{Destination, LinkHosts, PendingEntry, PendingList, PendingSet, is_unusable};
 
 /// What `access` is for, in one line.
-fn subject(access: &Access) -> String {
-    match access {
+fn subject(access: &Access) -> Html {
+    let text = match access {
         Access::Ssh { target, user, .. } => format!("ssh {user}@{target}"),
         Access::Api { secret, .. } => format!("api {secret}"),
         Access::CommitSigning {} => "commit signing".to_owned(),
@@ -32,10 +32,17 @@ fn subject(access: &Access) -> String {
         } => format!("release {tag} of {repository}"),
         Access::Operation(call) => summary(call),
         Access::Call(call) => call_summary(call),
-        Access::ReleasePermission { repository, count } => count.next_of(repository),
+        Access::ReleasePermission { repository, count } => {
+            return html! {
+                span data-ended-words={ "the next releases of " (repository) } {
+                    (count.next_of(repository))
+                }
+            };
+        }
         Access::Permission(permission) => summary_ahead(permission),
         Access::TrustedApp(asked) => asked.summary(),
-    }
+    };
+    html! { (text) }
 }
 
 /// What `entry` asks for when its current policy could not be read. It claims
@@ -293,7 +300,8 @@ fn set_card(
                 // The agent stated them once for all.
                 (stated_fields(&first.request, hosts))
                 @for entry in &set.entries {
-                    div.one-asked role="group" aria-labelledby={ "member-" (entry.id) } {
+                    div.one-asked role="group" aria-labelledby={ "member-" (entry.id) }
+                        data-details-for=(entry.id) {
                         (access(entry, now))
                         div.field {
                             span.detail { "Asks for " (window_words(entry.request.window)) }

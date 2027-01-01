@@ -37,6 +37,7 @@ pub enum Action {
     RevertJob,
     EvaluateJob,
     ReadNodes,
+    ReadNodeStatus,
     SearchNodes,
     DrainNode,
     SetNodeEligibility,
@@ -149,6 +150,13 @@ fn known<'a>(request: Request<'a>, job: Option<&'a str>) -> Option<(Action, Opti
         return None;
     }
     if request.method == Method::GET {
+        if let ["node", id] = parts.as_slice()
+            && node_id(id)
+            && request.body.is_empty()
+            && request.path_and_query.query() == Some("warden_status=1")
+        {
+            return Some((Action::ReadNodeStatus, Some(*id)));
+        }
         // Nomad takes the first `filter`, if it is not empty. Any at all makes it a search.
         if names(request, |name| name.eq_ignore_ascii_case("filter"))
             && let Some(search) = search(&parts)

@@ -171,8 +171,26 @@ pub(crate) const KNOWN: &[(&str, &str, Action, Option<&str>)] = &[
     ("GET /v1/nodes", "", Action::ReadNodes, None),
     ("GET /v1/node/{id}", "", Action::ReadNodes, None),
     (
+        "GET /v1/node/{id}?warden_status=1",
+        "",
+        Action::ReadNodeStatus,
+        Some(NODE),
+    ),
+    (
         "PUT /v1/node/{id}/drain",
         r#"{"DrainSpec":{}}"#,
+        Action::DrainNode,
+        Some(NODE),
+    ),
+    (
+        "PUT /v1/node/{id}/drain",
+        r#"{"DrainSpec":{"Deadline":0}}"#,
+        Action::DrainNode,
+        Some(NODE),
+    ),
+    (
+        "PUT /v1/node/{id}/drain",
+        r#"{"DrainSpec":null,"MarkEligible":false}"#,
         Action::DrainNode,
         Some(NODE),
     ),
@@ -258,6 +276,36 @@ fn a_call_needs_the_permission_for_its_action_and_what_it_names() {
         let expected = Some((action.clone(), resource.map(str::to_owned)));
         assert_eq!(known(&line, body), expected, "{line} {body}");
     }
+}
+
+// warden-z6jh: a generic node read, a different node or an ambiguous query
+// never grants access to this node's filtered status.
+#[test]
+fn named_node_status_requires_the_exact_read_and_a_distinct_grant() {
+    let path = format!("/v1/node/{NODE}");
+    let read = format!("GET {path}?warden_status=1");
+    let named = call(&read, "").unwrap();
+    for (line, body) in [
+        (format!("GET {path}"), ""),
+        ("GET /v1/nodes?warden_status=1".to_owned(), ""),
+        (format!("GET {path}/allocations?warden_status=1"), ""),
+        (format!("{read}&warden_status=1"), ""),
+        (format!("{read}&namespace=default"), ""),
+        (format!("GET {path}?warden%5fstatus=1"), ""),
+        (format!("GET {path}?warden_status=0"), ""),
+        ("GET /v1/node/01234567?warden_status=1".to_owned(), ""),
+        (read.replace(NODE, &NODE.to_ascii_uppercase()), ""),
+        (format!("POST {path}?warden_status=1"), ""),
+        (read.clone(), "{}"),
+    ] {
+        let other = call(&line, body).unwrap();
+        assert_ne!(other.permission.action, named.permission.action, "{line}");
+        assert_ne!(other.authority, named.authority, "{line}");
+        assert_ne!(other.output, named.output, "{line}");
+    }
+    let second = call(&read.replace("01234567", "11234567"), "").unwrap();
+    assert_ne!(second.authority, named.authority);
+    assert_ne!(second.permission.resource, named.permission.resource);
 }
 
 /// The names of all actions, as the error for an unknown one lists them.

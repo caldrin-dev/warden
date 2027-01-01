@@ -302,6 +302,12 @@ async fn approved(
     generation: &Generation<'_>,
     progress: Option<progress::Writer<impl tokio::io::AsyncWrite + Unpin>>,
 ) -> Result<Reference> {
+    if let Step::Node(node) = &generation.step {
+        ensure!(
+            !previous && node.accepts(request),
+            "changed or repeated worker request"
+        );
+    }
     if let Step::Ordinary(Some(approved)) | Step::Plan(approved) = &generation.step {
         ensure!(!previous, "upfront operation already used");
         return Ok(approved.clone());
@@ -577,8 +583,11 @@ async fn dispatch(
     Ok(reply.map(|body| Full::new(body).boxed_unsync()))
 }
 
-/// Refuse to go on with a deployment whose call `target` did not succeed.
+/// Verify the reply even if the tool exits successfully on an HTTP error.
 fn observe_step(generation: &Generation<'_>, target: &str, reply: &Response<Bytes>) -> Result<()> {
+    if let Step::Node(node) = &generation.step {
+        return node.observe(reply.status().as_u16(), reply.body());
+    }
     if matches!(generation.step, Step::Ordinary(_)) {
         return Ok(());
     }

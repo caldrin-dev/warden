@@ -35,6 +35,7 @@ use super::{
 pub(super) mod controller;
 mod deploy;
 mod http;
+mod nomad_node;
 #[cfg(test)]
 mod tests;
 
@@ -64,7 +65,8 @@ pub(crate) struct Options {
     /// Private Wrangler project snapshot, with arguments relative to this directory.
     #[arg(long, conflicts_with = "input")]
     input_dir: Option<PathBuf>,
-    /// Enrolled tool name followed by its ordinary arguments.
+    /// Enrolled tool name followed by its ordinary arguments. For one Nomad worker,
+    /// use `nomad worker <status|enable|disable|drain|cancel-drain> <full-uuid>`.
     #[arg(last = true, required = true, num_args = 1..)]
     command: Vec<String>,
 }
@@ -211,6 +213,7 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
     let target = profile.target(options.target.as_ref())?;
     let (tool, args) = options.command.split_first().context("missing tool")?;
     let (client, input) = profile.paths(tool, options.input.as_deref())?;
+    let node = nomad_node::Command::parse(tool, args, &options, operation.is_some())?;
     let project = options
         .input_dir
         .as_deref()
@@ -265,7 +268,7 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
         _ = termination.recv() => Err(anyhow::anyhow!("launch terminated")),
         _ = hangup.recv() => Err(anyhow::anyhow!("launch disconnected")),
         _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("launch interrupted")),
-        result = supervise(&broker, Tool { client,input,project,args,interactive:options.stdin,nomad:tool=="nomad" }, upfront, &sent,deployment) => result,
+        result = supervise(&broker, Tool { client,input,project,args,node,interactive:options.stdin,nomad:tool=="nomad" }, upfront, &sent,deployment) => result,
     };
     let closed = timeout(Duration::from_secs(5), broker.close())
         .await
@@ -357,6 +360,7 @@ impl Generation<'_> {
 
 enum Step<'a> {
     Ordinary(Option<Reference>),
+    Node(&'a nomad_node::Command),
     Plan(Reference),
     Run(&'a deploy::Monitor),
     Logs(&'a warden_broker_proto::operation::Digest),
@@ -365,6 +369,7 @@ enum Step<'a> {
 
 struct Tool<'a> {
     nomad: bool,
+    node: Option<nomad_node::Command>,
     client: PathBuf,
     input: PathBuf,
     project: Option<PathBuf>,
@@ -387,6 +392,11 @@ async fn supervise(
     deployment: Option<deploy::Workflow>,
 ) -> Result<()> {
     let registration = broker.register().await?;
+    ensure!(
+        tool.node.is_none()
+            || (registration.tailnet.is_none() && registration.cloudflare_account.is_none()),
+        "a worker command requires a Nomad cluster"
+    );
     ensure!(
         registration.tailnet.is_none() || deployment.is_none(),
         "only a Nomad cluster takes a deployment, and this target is a tailnet"
@@ -414,6 +424,9 @@ async fn supervise(
         if let Some(workflow) = deployment {
             return workflow.run(&session).await;
         }
+        if let Some(node) = &session.tool.node {
+            return session.command(&node.arguments(), Step::Node(node)).await;
+        }
         let upfront = match upfront {
             Some(request) => Some(broker.approve(&request, None).await?),
             None => None,
@@ -432,7 +445,9 @@ impl Session<'_> {
         use std::{fs::File, process::Stdio};
         let mut argv = original.to_vec();
         let mut input = self.tool.input.as_path();
-        let stdin = if self.tool.nomad
+        let stdin = if let Some(node) = &self.tool.node {
+            node.stdin()?
+        } else if self.tool.nomad
             && input != Path::new("/dev/null")
             && matches!(argv.as_slice(),[group,action,..,file] if group=="job" && matches!(action.as_str(),"plan"|"run") && Path::new(file)==input)
         {

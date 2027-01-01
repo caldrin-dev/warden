@@ -48,6 +48,11 @@ Only these routes under `/v1/` can return a body, and only on HTTP 200.
 | GET `jobs`, `job/:id`, `job/:id/summary` | Workload, namespace, pool, group and datacenter names, type, status, counts, priority, timestamps and indexes |
 | GET `job/:id/evaluations`, `evaluation/:id`, `job/:id/deployment`, `deployment/:id` | Operational IDs, status, triggers, timing, group names, counts and indexes |
 | GET `allocations`, `job/:id/allocations`, `evaluation/:id/allocations`, `allocation/:id` | Operational IDs, group, state, timing and indexes. Single allocation lookup also returns task names and limited job identity |
+| GET `node/:uuid?warden_status=1` | Only the named worker's ID, health, drain state, scheduling eligibility and capacity |
+
+The worker view requires a separate `read_node_status` permission scoped to
+the exact UUID. The ordinary routing probe and the node list continue to
+return HTTP status only.
 
 GET requests must have no body. These routes can return numeric
 `X-Nomad-Index`, `X-Nomad-LastContact`, `Retry-After` and boolean

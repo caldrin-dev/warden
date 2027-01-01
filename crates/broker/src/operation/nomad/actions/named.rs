@@ -45,7 +45,7 @@ impl Action {
             | Self::ForcePeriodic
             | Self::RevertJob
             | Self::EvaluateJob => Named::Job,
-            Self::DrainNode | Self::SetNodeEligibility => Named::Node,
+            Self::ReadNodeStatus | Self::DrainNode | Self::SetNodeEligibility => Named::Node,
             Self::ReadVariable | Self::WriteVariable | Self::DeleteVariable => Named::Variable,
             Self::ListJobs
             | Self::SearchJobs
@@ -159,6 +159,11 @@ impl Action {
             Self::ForcePeriodic => on_job(Method::PUT, "/periodic/force"),
             Self::RevertJob => on_job(Method::PUT, "/revert"),
             Self::EvaluateJob => on_job(Method::PUT, "/evaluate"),
+            Self::ReadNodeStatus => (
+                Method::GET,
+                format!("/v1/node/{resource}?warden_status=1"),
+                String::new(),
+            ),
             Self::DrainNode => on_node("drain"),
             Self::SetNodeEligibility => on_node("eligibility"),
             Self::ReadVariable => on_variable(Method::GET),
@@ -221,7 +226,12 @@ mod tests {
                     region: region.to_owned(),
                 };
                 let named = action.check(resource.as_deref(), &provider);
-                assert_eq!(named, Ok(()), "{line} in {namespace}");
+                // The named status route deliberately has one exact query.
+                if *action == Action::ReadNodeStatus && namespace != "default" {
+                    assert!(named.is_err(), "{line} in {namespace}");
+                } else {
+                    assert_eq!(named, Ok(()), "{line} in {namespace}");
+                }
             }
         }
     }
@@ -269,6 +279,9 @@ mod tests {
             (Action::Exec, None, "*", true),
             (Action::DrainNode, Some(NODE), "default", true),
             (Action::DrainNode, Some("node-1"), "default", false),
+            (Action::ReadNodeStatus, None, "default", false),
+            (Action::ReadNodeStatus, Some("node-1"), "default", false),
+            (Action::ReadNodeStatus, Some(NODE), "*", false),
             (Action::ReadVariable, Some("app/key"), "default", true),
             (Action::ReadVariable, Some("app/../key"), "default", false),
             (Action::ReadVariable, None, "default", false),

@@ -566,6 +566,13 @@ data. Use non-sensitive names, and trust the cluster to populate those
 fields honestly. A hostile cluster can encode secrets there. Warnings,
 specifications and free-form error messages are excluded.
 
+A separate `read_node_status` permission lets the caller observe the
+scheduling state, health and CPU and memory capacity of one worker. The
+cluster is trusted to report these values honestly. The generic routing
+probe and node list remain status-only. A successful scheduling write
+does not prove that workloads have stopped. Check allocations before
+maintenance and check eligibility again before returning a worker to use.
+
 For [allocation streams](proxy-operation.md#nomad-allocation-streams),
 approval explicitly includes task output. Logs, stdout and stderr can
 contain arbitrary secrets and terminal control sequences. Treat them as
