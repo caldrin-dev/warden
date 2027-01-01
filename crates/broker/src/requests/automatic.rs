@@ -99,6 +99,7 @@ pub(crate) use eligible::{ENROLL_COMMAND, Eligibility, SAVED_OPERATION};
 pub(crate) use file::FileEntry;
 mod end;
 mod listed;
+mod lost;
 mod on_offer;
 mod operation;
 mod overlap;
@@ -683,7 +684,7 @@ impl Requests {
         }
     }
 
-    /// Stop the rule `id` for review, if it is still enabled and of `generation`.
+    /// Stop the rule `id` for review, if it is still enabled or paused and of `generation`.
     async fn mark_rule_for_review(&self, id: Id, generation: i64) -> Result<(), RequestError> {
         let this = self.clone();
         let applied = detached(&self.background, async move {

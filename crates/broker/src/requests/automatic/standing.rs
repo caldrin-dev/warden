@@ -96,7 +96,7 @@ impl Requests {
     /// # Errors
     /// [`RequestError::Rejected`] if no such call can be made;
     /// [`RequestError::Limited`] if its rules were used as often as they can be today;
-    /// storage failures, and a rule that cannot be read.
+    /// storage failures.
     pub(in crate::requests) async fn calls_ahead(
         &self,
         agent: &AgentName,

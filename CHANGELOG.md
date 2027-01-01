@@ -22,10 +22,15 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
-- An automatic approval rule for calls that this version cannot read is put in review, and the call asks the owner.
-  Until now every call that it could cover failed.
+- An automatic approval rule for calls of `warden launch` that this version cannot read is put in review, and its calls
+  ask the owner. Until now it kept the broker from starting, and every call that it could cover failed.
+
+## [0.47.1] - 2026-12-31
+
 ### Fixed
 
+- Wrangler can wait past five minutes for a Warden approval. The launcher
+  sends local HTTP 102 progress responses while the decision is pending.
 - A pending launcher call no longer offers to save a duplicate rule. If another
   request saved the rule while the page was open, **Always approve…** returns to
   the call so you can approve it once or deny it.

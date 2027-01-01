@@ -2,6 +2,7 @@
 //! it. Issuance compares the approved destination to a fresh policy snapshot.
 
 use serde::{Deserialize, Serialize};
+use sqlx::postgres::PgRow;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::GrantRepository;
 use warden_broker_proto::release::{ReleaseSteps, RepoName};
@@ -458,6 +459,21 @@ impl Requests {
         index: (String, String),
         states: &[&'static str],
     ) -> Result<Option<Rule>, RequestError> {
+        let row = self.row_in_state(agent, &index, states).await?;
+        row.map(|row| Rule::in_slot(&row, agent, &index))
+            .transpose()
+    }
+
+    /// The row of [`Self::rule_in_state`], which [`Rule::in_slot`] reads.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(super) async fn row_in_state(
+        &self,
+        agent: &AgentName,
+        index: &(String, String),
+        states: &[&'static str],
+    ) -> Result<Option<PgRow>, RequestError> {
         let row = sqlx::query(rules_where!(
             "agent = $1 AND repository = $2 AND extras = $3 AND state = ANY($4)"
         ))
@@ -467,14 +483,27 @@ impl Requests {
         .bind(states)
         .fetch_optional(&self.pool)
         .await?;
-        let Some(row) = row else { return Ok(None) };
-        let rule = Rule::from_row(&row)?;
-        if &rule.scope.agent != agent || rule.scope.target.slot()? != index {
+        Ok(row)
+    }
+}
+
+impl Rule {
+    /// The rule of `row`, which was found for `agent` in the slot `index`.
+    ///
+    /// # Errors
+    /// It cannot be read, or belongs in another slot.
+    pub(super) fn in_slot(
+        row: &PgRow,
+        agent: &AgentName,
+        index: &(String, String),
+    ) -> Result<Self, RequestError> {
+        let rule = Self::from_row(row)?;
+        if &rule.scope.agent != agent || rule.scope.target.slot()? != *index {
             return Err(RequestError::Corrupt(
                 "automatic rule does not match its index".to_owned(),
             ));
         }
-        Ok(Some(rule))
+        Ok(rule)
     }
 }
 

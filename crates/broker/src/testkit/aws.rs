@@ -17,11 +17,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderName, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use http_body_util::BodyExt as _;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde_json::Value;
+use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
@@ -97,6 +98,7 @@ struct Inner {
     roles: Vec<(String, String)>,
     refused: Option<u16>,
     logins: VecDeque<String>,
+    held: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     answers: VecDeque<Answer>,
     sessions: Vec<Session>,
     calls: Vec<Seen>,
@@ -122,18 +124,43 @@ impl Answer {
         }
     }
 
-    /// With what the test cannot know of `session` in the place of its markers.
-    fn of(mut self, session: &Session) -> Self {
+    /// With what the test cannot know of `session` and of its `call` in the place of its markers.
+    fn of(mut self, session: &Session, call: &Seen) -> Self {
+        let signed = call.headers.get(header::AUTHORIZATION);
+        let signed = signed.and_then(|value| value.to_str().ok());
+        let signature = signed.and_then(|value| value.split_once("Signature="));
+        let signature = signature.map_or("", |(_, signature)| signature);
         let filled = |text: &str| {
             text.replace("<token>", &session.token)
                 .replace("<key id>", &session.access_key_id)
                 .replace("<secret>", &secret())
+                .replace("<signature>", signature)
         };
         self.body = filled(&self.body);
-        for (_, value) in &mut self.headers {
+        for (name, value) in &mut self.headers {
+            *name = filled(name);
             *value = filled(value);
         }
         self
+    }
+}
+
+/// A login that the fake got and has not answered.
+pub struct HeldLogin {
+    arrived: oneshot::Receiver<()>,
+    answer: oneshot::Sender<()>,
+}
+
+impl HeldLogin {
+    /// Once the login arrived, run `meanwhile` and then have it answered.
+    ///
+    /// # Panics
+    /// If the fake ends first.
+    pub async fn during(self, meanwhile: impl Future<Output = ()>) {
+        self.arrived.await.expect("a login");
+        meanwhile.await;
+        // The broker may have given the login up by now.
+        let _ = self.answer.send(());
     }
 }
 
@@ -201,6 +228,7 @@ impl FakeAws {
             roles: Vec::new(),
             refused: None,
             logins: VecDeque::new(),
+            held: None,
             answers: VecDeque::new(),
             sessions: Vec::new(),
             calls: Vec::new(),
@@ -281,13 +309,24 @@ impl FakeAws {
         self.inner().logins.push_back(body.to_owned());
     }
 
+    /// Leave the next login without an answer until the test lets it go.
+    #[must_use]
+    pub fn hold_login(&self) -> HeldLogin {
+        let (tell, arrived) = oneshot::channel();
+        let (answer, wait) = oneshot::channel();
+        self.inner().held = Some((tell, wait));
+        HeldLogin { arrived, answer }
+    }
+
     /// Answer the next call to a service that has a live session with `status` and `body`, in
-    /// which `<token>`, `<secret>` and `<key id>` become those of the session.
+    /// which `<token>`, `<secret>` and `<key id>` become those of the session, and `<signature>`
+    /// that of the call.
     pub fn answer_next(&self, status: u16, body: &str) {
         self.answer_with(status, &[], body);
     }
 
-    /// [`Self::answer_next`], with `headers`, in which the same is replaced.
+    /// [`Self::answer_next`], with `headers`, in whose names and values the same is replaced. Each
+    /// character of a value is sent as one byte, as Latin-1.
     pub fn answer_with(&self, status: u16, headers: &[(&str, &str)], body: &str) {
         let owned = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
         self.inner().answers.push_back(Answer {
@@ -363,7 +402,7 @@ impl Inner {
         let session = session.clone();
         let next = self.answers.pop_front();
         next.unwrap_or_else(|| Answer::new(200, "{}".to_owned()))
-            .of(&session)
+            .of(&session, call)
     }
 
     /// The live session that signed `call` for the region of its host.
@@ -454,6 +493,16 @@ async fn handle(State(shared): State<Shared>, request: Request) -> Response {
         body: body.map_or_default(|b| b.to_bytes().to_vec()),
         policy: None,
     };
+    let held = if call.form("WebIdentityToken").is_some() {
+        shared.lock().expect("fake AWS poisoned").held.take()
+    } else {
+        None
+    };
+    if let Some((tell, wait)) = held {
+        // The test may have ended.
+        let _ = tell.send(());
+        let _ = wait.await;
+    }
     let mut inner = shared.lock().expect("fake AWS poisoned");
     let answer = inner.answer(&mut call);
     inner.calls.push(call);
@@ -467,7 +516,9 @@ async fn handle(State(shared): State<Shared>, request: Request) -> Response {
     let mut response = (status, answer.body).into_response();
     for (name, value) in answer.headers {
         let name: HeaderName = name.parse().expect("the name of a header");
-        let value = value.parse().expect("the value of a header");
+        let bytes: Result<Vec<u8>, _> = value.chars().map(u8::try_from).collect();
+        let value = HeaderValue::from_bytes(&bytes.expect("Latin-1"));
+        let value = value.expect("the value of a header");
         response.headers_mut().insert(name, value);
     }
     response

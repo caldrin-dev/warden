@@ -211,8 +211,8 @@ the owner.
   a call](aws.md#what-you-are-told-of-a-call) has the rest. If the agent [asked
   ahead](aws.md#ask-for-calls-ahead), it sent names only, and the broker found out the same of the operation.
 - **When the target's address, credentials or TLS settings, or the launcher policy, change,** the
-  rule stops and shows **Needs review**, and the call asks the owner. It then counts as a request. So does a rule that
-  this version of warden cannot read: it covers nothing.
+  rule stops and shows **Needs review**, and the call asks the owner. It then counts as a request. A rule that
+  this version of warden cannot read covers nothing and needs review too. Warden finds it when it starts or at a call.
 - **These calls do not count against the agent's [request
   limits](configuration.md#request-limits),** because they ring nobody. One rule approves up to
   [100000 calls a day](configuration.md#calls-that-a-rule-approves). A deployment counts as one.
@@ -571,12 +571,15 @@ The session gets the status, the whole body, every header that starts with `x-am
 `content-disposition`, `content-encoding`, `content-range`, `content-type`, `etag`, `expires`, `last-modified`, `location`
 and `retry-after`. The answer to a `HEAD` also has the `content-length` that AWS gave. An error of the service is an answer
 like any other. A body over 1 MiB, or over `WARDEN_PROXY_MAX_RESPONSE_BYTES` if that is less, an encoded one, and an answer
-that has the session token, the secret key or the signature of the call in it are withheld. The ID of the key alone opens
-nothing: it is replaced by `[REDACTED]`.
+that has the session token, the secret key or the signature of the call in it are withheld. So is one with a header that is
+not UTF-8. The outcome of such a call reads as unknown, and the audit log has AWS's status and why the answer was withheld.
+The ID of the key alone opens nothing: it is replaced by `[REDACTED]`, and an answer that has it in the name of a header is
+withheld.
 
 **When the target changes, each rule for calls to it needs review**, also if it is changed back later. Warden finds the
-change at the next call to that target that an agent proposes. A target that was changed and changed back between two such
-calls is as it was when the rule was saved, and the rule stands.
+change at the next call to that target that an agent proposes, or when you resume a paused rule: that then needs review, and
+its page says that the target changed. A target that was changed and changed back in between is as it was when the rule was
+saved, and the rule stands.
 
 ## Broker obligations
 

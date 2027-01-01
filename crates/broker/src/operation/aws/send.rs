@@ -1,7 +1,8 @@
 //! Sends an approved call to AWS, signed with a credential that is made for it alone.
 //!
-//! The credential is in the memory of one [`execute`] and nowhere else, and is wiped when that ends
-//! or is dropped. AWS keeps it valid for up to 15 minutes.
+//! The credential is in the memory of one [`execute`] and nowhere else, which wipes its own copy when
+//! it ends or is dropped. The headers of the call also have the token and the signature, and the HTTP
+//! client frees those without wiping them. AWS keeps the credential valid for up to 15 minutes.
 
 use std::time::Duration;
 
@@ -14,11 +15,12 @@ use warden_broker_proto::operation::{Operation, Request};
 use zeroize::Zeroizing;
 
 use super::{Classification, Group, classify, policy, sent_headers};
-use crate::github_http;
+use crate::audit::AuditEvent;
+use crate::github_http::{self, Failure};
 use crate::operation::dispatch::Unready;
 use crate::operation::{Guard, Reply, Sent, address};
 use crate::policy::AwsTarget;
-use crate::proxy::{Needles, redact};
+use crate::proxy::redact::{Needles, redact, redact_name};
 use crate::upstream::aws::login::{LoginError, Names, Session, login};
 use crate::upstream::aws::signed;
 
@@ -47,7 +49,28 @@ struct Prepared {
     client: reqwest::Client,
     call: reqwest::Request,
     /// What the call is signed with. `None` if AWS takes it without a signature.
-    session: Option<Session>,
+    /// Boxed, as it is large and stays in the future of the send.
+    secrets: Option<Box<Secrets>>,
+}
+
+/// Why an answer that arrived is not passed on.
+#[derive(Clone, Copy)]
+enum Withheld {
+    RepeatsCredential,
+    TooLong,
+    Encoded,
+    NotText,
+}
+
+impl Withheld {
+    const fn why(self) -> &'static str {
+        match self {
+            Self::RepeatsCredential => "it repeats the credential of the call",
+            Self::TooLong => "it is too long",
+            Self::Encoded => "its body is encoded",
+            Self::NotText => "one of its headers is not UTF-8",
+        }
+    }
 }
 
 /// Classify the actual bytes for the target as it is now, log in for them, and send them once. If
@@ -93,15 +116,18 @@ async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Un
     if read().await?.destination != target.destination {
         return Err(SETUP);
     }
-    if let Some(session) = &session {
+    let secrets = if let Some(session) = session {
         let (region, service) = (found.region.as_str(), found.service.signing_name);
         let now = state.clock.now();
         call = signed(call, region, service, session.credentials(), now).map_err(|_| SETUP)?;
-    }
+        Some(Box::new(Secrets::of(&session, &call).ok_or(SETUP)?))
+    } else {
+        None
+    };
     Ok(Prepared {
         client: target.client,
         call,
-        session,
+        secrets,
     })
 }
 
@@ -143,30 +169,50 @@ async fn send(guard: Guard<'_>, prepared: Prepared) -> Option<Reply> {
     let state = guard.state();
     let live_until = guard.live_until();
     let limit = state.config.proxy.max_response_bytes.min(MAX_ANSWER);
+    let operation = guard.scope().operation.clone();
     let Prepared {
         client,
         mut call,
-        session,
+        secrets,
     } = prepared;
-    let secrets = session.map(|session| Secrets::of(&session, &call));
     let is_head = call.method() == http::Method::HEAD;
     guard.before_send().await.ok()?;
     let left = u64::try_from(live_until - state.clock.now()).ok()?;
     *call.timeout_mut() = Some(Duration::from_secs(left));
     let response = client.execute(call).await.ok()?;
-    let answer = read(response, limit, is_head).await?;
-    match secrets {
+    let status = response.status().as_u16();
+    let answer = match (read(response, limit, is_head).await?, secrets) {
         // It is a megabyte at most, searched for many forms of each.
-        Some(secrets) => tokio::task::spawn_blocking(move || secrets.without(answer))
-            .await
-            .ok()?,
-        None => Some(answer),
+        (Ok(answer), Some(secrets)) => {
+            let search = move || secrets.without(answer).ok_or(Withheld::RepeatsCredential);
+            tokio::task::spawn_blocking(search).await.ok()?
+        }
+        (answer, _) => answer,
+    };
+    match answer {
+        Ok(answer) => Some(answer),
+        Err(why) => {
+            // The outcome reads as unknown, so only this says that AWS answered, and what.
+            let event = AuditEvent::Error {
+                context: "call to AWS".to_owned(),
+                message: format!(
+                    "the answer to operation {operation}, with status {status}, was withheld: {}",
+                    why.why()
+                ),
+            };
+            state.audit.append_late(event).await;
+            None
+        }
     }
 }
 
 /// The body of `response` and the headers that belong to its result, unless it is encoded or longer
-/// than `limit`.
-async fn read(response: reqwest::Response, limit: usize, is_head: bool) -> Option<Reply> {
+/// than `limit`. `None` if it ended early.
+async fn read(
+    response: reqwest::Response,
+    limit: usize,
+    is_head: bool,
+) -> Option<Result<Reply, Withheld>> {
     let status = response.status().as_u16();
     let mut headers = Vec::new();
     for (name, value) in response.headers() {
@@ -174,7 +220,9 @@ async fn read(response: reqwest::Response, limit: usize, is_head: bool) -> Optio
             || PASSED_ON.contains(name)
             || (is_head && name == CONTENT_LENGTH)
         {
-            let value = std::str::from_utf8(value.as_bytes()).ok()?;
+            let Ok(value) = std::str::from_utf8(value.as_bytes()) else {
+                return Some(Err(Withheld::NotText));
+            };
             headers.push((name.to_string(), value.to_owned()));
         }
     }
@@ -182,47 +230,68 @@ async fn read(response: reqwest::Response, limit: usize, is_head: bool) -> Optio
         // Its headers are about a body that is not there.
         Zeroizing::default()
     } else {
-        github_http::read_answer(response, limit).await.ok()?
+        match github_http::read_answer(response, limit).await {
+            Ok(body) => body,
+            Err(Failure::TooLarge) => return Some(Err(Withheld::TooLong)),
+            Err(Failure::Encoded) => return Some(Err(Withheld::Encoded)),
+            Err(Failure::Unreachable | Failure::Key) => return None,
+        }
     };
-    Some(Reply {
+    Some(Ok(Reply {
         status,
         headers,
         body,
-    })
+    }))
 }
 
 /// What an answer must not repeat of the credential of its call.
 struct Secrets {
     /// The token and the signature. An answer that has one of them, or the key, is withheld.
     token: Needles,
+    /// The signature in upper case: it is hex, so it is the same one in any case.
+    upper_signature: Needles,
     key: Needles,
     /// The ID of the key, which opens nothing alone. AWS names it in some of its errors.
     id: Needles,
 }
 
+/// Whether `text` has one of `needles`, whatever became of its case.
+fn holds_in_any_case(text: &[u8], needles: &Needles) -> bool {
+    // The second finds what changed its case, and the first an escape, which keeps it.
+    redact(text, needles).1 != 0 || redact_name(text, needles).1 != 0
+}
+
 impl Secrets {
-    fn of(session: &Session, call: &reqwest::Request) -> Self {
-        let signature = call.headers().get(http::header::AUTHORIZATION);
-        let signature = signature.and_then(|value| value.to_str().ok());
-        Self {
-            token: Needles::new(&session.token, signature.unwrap_or_default()),
+    /// Those of `session` and of `call`, which it signed. `None` if `call` has no signature.
+    fn of(session: &Session, call: &reqwest::Request) -> Option<Self> {
+        let header = call.headers().get(http::header::AUTHORIZATION)?;
+        let (_, signature) = header.to_str().ok()?.rsplit_once("Signature=")?;
+        // Alone, as it is also part of whatever repeats the whole header.
+        (!signature.is_empty()).then(|| Self {
+            token: Needles::new(&session.token, signature),
+            upper_signature: Needles::new(&signature.to_ascii_uppercase(), ""),
             key: Needles::new(&session.secret_access_key, ""),
             id: Needles::new(&session.access_key_id, ""),
-        }
+        })
     }
 
     /// `text` without the ID of the key, or `None` if it repeats a secret.
     fn cleaned(&self, text: &[u8]) -> Option<Vec<u8>> {
         let repeats = |needles| redact(text, needles).1 != 0;
-        (!repeats(&self.token) && !repeats(&self.key)).then(|| redact(text, &self.id).0)
+        let is_secret = repeats(&self.token)
+            || repeats(&self.key)
+            || holds_in_any_case(text, &self.upper_signature);
+        (!is_secret).then(|| redact(text, &self.id).0)
     }
 
-    /// `answer` without the ID of the key, or `None` if it repeats a secret.
+    /// `answer` without the ID of the key, or `None` if it repeats a secret, or has any of them in the
+    /// name of a header.
     fn without(&self, answer: Reply) -> Option<Reply> {
         let clean = |(name, value): (String, String)| {
-            // The name is the service's too.
-            self.cleaned(name.as_bytes())
-                .filter(|n| *n == name.as_bytes())?;
+            let mut all = [&self.token, &self.upper_signature, &self.key, &self.id].into_iter();
+            if all.any(|needles| holds_in_any_case(name.as_bytes(), needles)) {
+                return None;
+            }
             let value = String::from_utf8(self.cleaned(value.as_bytes())?).ok()?;
             Some((name, value))
         };
@@ -237,3 +306,6 @@ impl Secrets {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

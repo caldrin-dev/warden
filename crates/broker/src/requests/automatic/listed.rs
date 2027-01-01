@@ -5,6 +5,7 @@ use sqlx::postgres::PgRow;
 use warden_broker_proto::launch::read::RuleState;
 use warden_broker_proto::{AgentName, Id};
 
+use super::lost::LostRule;
 use super::{
     CallReach, CallScope, ENABLED, NEEDS_REVIEW, PAUSED, RequestError, Requests, Rule, RuleScope,
     RuleTarget, over_by, parse,
@@ -17,6 +18,9 @@ pub(crate) struct RuleList {
     pub readable: Vec<Rule>,
     /// The others. None of them approves a request, as reading it fails there too.
     pub unreadable: Vec<UnreadableRule>,
+    /// Those for the calls of `warden launch` that cannot be read, if the list is for a decision that
+    /// needs every rule of agents: they are nothing to such a decision, and to be put in review.
+    pub(super) lost: Vec<LostRule>,
 }
 
 /// A rule that cannot be read. It holds what can still be told and is needed to remove
@@ -245,23 +249,38 @@ impl Requests {
     }
 
     /// The rules of agents that are not deleted. Those for the calls of an app are left out:
-    /// nothing that needs every rule of agents needs them, so a damaged one stops none of it.
+    /// nothing that needs every rule of agents needs them, so a damaged one stops none of it. Those
+    /// for the calls of `warden launch` are apart if they cannot be read, for the same reason.
     ///
     /// # Errors
     /// Storage failures.
     pub(super) async fn listed_agent_rules(&self) -> Result<RuleList, RequestError> {
-        self.rules_from(rules_where!(
+        let rows = sqlx::query(rules_where!(
             "state != 'deleted' AND launcher_app IS NULL ORDER BY agent, repository, extras"
-        ))
-        .await
+        ));
+        let mut rules = RuleList::default();
+        for row in &rows.fetch_all(&self.pool).await? {
+            if let Ok(rule) = Rule::from_row(row) {
+                rules.readable.push(rule);
+            } else if let Some(lost) = LostRule::of(row) {
+                rules.lost.push(lost);
+            } else {
+                rules.unreadable.push(UnreadableRule::of(row));
+            }
+        }
+        Ok(rules)
     }
 
-    /// The rules for a decision that needs every one of agents.
+    /// The rules for a decision that needs every one of agents. One for the calls of `warden launch`
+    /// that cannot be read is put in review instead.
     ///
     /// # Errors
-    /// Storage failures or such a rule that cannot be read, unless its agent is revoked.
+    /// Storage failures or another rule that cannot be read, unless its agent is revoked.
     pub(super) async fn automatic_rules(&self) -> Result<Vec<Rule>, RequestError> {
-        let rules = self.listed_agent_rules().await?;
+        let mut rules = self.listed_agent_rules().await?;
+        for lost in std::mem::take(&mut rules.lost) {
+            self.stop_lost_rule(lost).await?;
+        }
         rules.failure().map_or(Ok(rules.readable), Err)
     }
 
