@@ -706,7 +706,9 @@ commit lets the role in.
 3. Move the audit log into it: the entries, the last entry recorded, the entries that wait, and
    the tables that an earlier `audit accept` kept.
 4. Add the entry `started_over` with the old ID and the counts.
-5. Drop the old schema and the old catalog, mark the old deployment, and set the grants.
+5. Drop the old schema and the old catalog, mark the old deployment, and set the grants. Whatever is built
+   on their tables goes with them, in any schema, such as a materialized view with its data; the audit log
+   and its archives do not, as their tables are moved first, and a view over those alone stays.
 
 **A failure in the second transaction** leaves the old deployment in use, with its data, its log and its
 keys, and the service's role kept out: a service that is started waits with `database_unreachable`. Two
