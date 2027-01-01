@@ -220,6 +220,39 @@ async fn signed_launch() -> (TestBroker, HttpsUpstream, PrivateKey, Id) {
     (broker, api, key, generation)
 }
 
+// warden-wvll.4: the scripted upstream has the token immediately. Wait for
+// the broker to store it before advancing just the propagation timer.
+async fn after_propagation(
+    broker: &TestBroker,
+    request: impl Future<Output = TestResponse>,
+) -> TestResponse {
+    use std::time::Duration;
+
+    let issued = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let stored: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM cloudflare_tokens WHERE token_id = $1)",
+            )
+            .bind(TOKEN)
+            .fetch_one(&broker.state().pool)
+            .await
+            .unwrap();
+            if stored {
+                break;
+            }
+        }
+    };
+    tokio::pin!(request);
+    tokio::select! {
+        biased;
+        answer = &mut request => return answer,
+        () = issued => {}
+    }
+    warden_broker::test_wait::pass(Duration::from_secs(5)).await;
+    request.await
+}
+
 // warden-iqus: a previous CLI can still use R2 without accepting new headers.
 #[tokio::test]
 async fn r2_metadata_is_bound_at_approval_and_omitted_for_legacy_launchers() {
@@ -262,7 +295,8 @@ async fn r2_metadata_is_bound_at_approval_and_omitted_for_legacy_launchers() {
         );
         api.script_route("/bucket/test", scripted);
         api.script_route(&format!("{tokens}/{TOKEN}"), answer(json!({"id":TOKEN})));
-        let sent = post("use", json!({"operation_b64":encoded,"request":raw})).await;
+        let call = post("use", json!({"operation_b64":encoded,"request":raw}));
+        let sent = after_propagation(&broker, call).await;
         assert_eq!(sent.status, expected, "{}", sent.body);
         if expected == StatusCode::OK {
             assert!(
@@ -325,7 +359,8 @@ async fn only_the_approved_zone_gets_a_dns_read_token_and_it_is_deleted() {
         "policies":[{"effect":"allow","resources":{"com.cloudflare.api.account.zone.22222222222222222222222222222222":"*"},"permission_groups":[group]}]})));
     api.script_route(raw["path_and_query"].as_str().unwrap(), answer(json!([])));
     api.script_route(&format!("{tokens}/{TOKEN}"), answer(json!({"id":TOKEN})));
-    let sent = post("use", json!({"operation_b64":encoded,"request":raw})).await;
+    let call = post("use", json!({"operation_b64":encoded,"request":raw}));
+    let sent = after_propagation(&broker, call).await;
     assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
     assert_eq!(sent.json()["status"], 200);
     let calls = api.received();
