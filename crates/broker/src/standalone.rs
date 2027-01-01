@@ -1,6 +1,10 @@
 //! The standalone mode: `warden-server` with no owner, no secret store and no notifier yet.
 
 pub mod administrator;
+mod control;
+pub(crate) mod socket;
+pub mod start;
+mod state;
 
 /// Refuses where this build does not offer the mode yet: in every release, until it is
 /// complete.
@@ -20,7 +24,7 @@ fn offered(is_for_tests: bool) -> Result<(), NotOffered> {
 }
 
 /// This build does not have the standalone mode.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("this version does not have the standalone mode yet")]
 pub struct NotOffered;
 
