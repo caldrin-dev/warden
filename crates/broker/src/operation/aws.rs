@@ -2,6 +2,7 @@
 //! names, which IAM actions its credential is narrowed to, and how dangerous it is. All of it comes
 //! from an untrusted request, so what cannot be told for sure is refused.
 
+use http::{HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::aws::catalog::{self, Service};
 use warden_broker_proto::aws::{DOMAIN, RoleArn};
@@ -9,19 +10,21 @@ use warden_broker_proto::aws_policy::PolicyDocument;
 use warden_broker_proto::operation::{Digest, Provider, Request, Transport};
 use warden_broker_proto::{TargetName, is_hidden_char};
 
-use super::permission::{Action, Permission};
+use super::permission::{Action, Permission, Place};
 use super::{address, digest};
 use crate::policy::AwsTarget;
 use crate::upstream::aws::only;
 
 mod danger;
 mod routes;
+mod send;
 mod sent;
 #[cfg(test)]
 pub(crate) mod tests;
 mod wire;
 mod words;
 pub use danger::{Group, Warning};
+pub(crate) use send::execute;
 pub(crate) use sent::{Body, Excerpt, Sent};
 pub use words::{Call, Limit};
 
@@ -261,6 +264,60 @@ fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, St
     })
 }
 
+/// The headers of `request` that go to AWS: all but the two that only [`classify`] reads.
+pub(crate) fn sent_headers(
+    request: Request<'_>,
+) -> impl Iterator<Item = (&HeaderName, &HeaderValue)> {
+    let headers = request.headers.iter().copied();
+    headers.filter(|(name, _)| !matches!(name.as_str(), SCOPE_REGION | SCOPE_SERVICE))
+}
+
+/// Refuse a call that no target can have, so that nothing is read for it: one whose signature could
+/// not cover its headers, that has a header which is not for AWS, or that does not say which region
+/// and service it is for.
+pub(crate) fn check(request: Request<'_>) -> Result<(), String> {
+    let mut headers = request.headers.iter();
+    if let Some((name, _)) = headers.find(|(_, value)| value.to_str().is_err()) {
+        return Err(format!(
+            "warden cannot sign the header {name}: its value is not printable ASCII"
+        ));
+    }
+    check_headers(request)?;
+    scope(request).map(drop)
+}
+
+/// Whether `target`, as it is now, can have a call that is `call` in `place`: as its role, in one
+/// of its regions, and with the same limit and kinds of warning.
+pub(crate) fn has_call(target: &AwsTarget, place: &Place, call: &Call) -> bool {
+    let Some(service) = catalog::service(&call.service) else {
+        return false;
+    };
+    let is_in = |region: &str| {
+        (service.global && region == GLOBAL_REGION)
+            || target.regions.iter().any(|allowed| allowed == region)
+    };
+    if place.account.as_deref() != Some(target.role.account())
+        || place.role.as_deref() != Some(target.role.name())
+        || !place.region.as_deref().is_some_and(is_in)
+    {
+        return false;
+    }
+    let is_same = |narrowing: &Narrowing| {
+        let whole = matches!(narrowing, Narrowing::WholeRole(_));
+        let danger = danger::of(service.prefix, &call.operation, whole);
+        let limit = Limit::from(narrowing);
+        Call::new(service.prefix, call.operation.clone(), limit, &danger) == *call
+    };
+    if !call.is_known() {
+        return is_same(&Narrowing::WholeRole(Whole::Unknown));
+    }
+    let mut entries = catalog::operations(service, &call.operation).iter();
+    if is_listed(&target.whole_role, service, &call.operation) {
+        return entries.next().is_some() && is_same(&Narrowing::WholeRole(Whole::Listed));
+    }
+    entries.any(|entry| narrowed(entry.actions).is_ok_and(|found| is_same(&found)))
+}
+
 /// The service that `host` is of, and the region that a call there is signed for.
 fn place<'a>(host: &'a str, target: Limits<'_>) -> Result<(&'static Service, &'a str), String> {
     let allowed = |region: &str| {
@@ -390,6 +447,15 @@ fn signs_itself() -> String {
         .to_owned()
 }
 
+/// The region and the service that the tool signed `request` for, as its launcher says.
+fn scope(request: Request<'_>) -> Result<(&str, &str), String> {
+    let region = header(request, SCOPE_REGION)?;
+    let service = header(request, SCOPE_SERVICE)?;
+    region.zip(service).ok_or_else(|| {
+        "the call does not say which region and service the tool signed it for".to_owned()
+    })
+}
+
 /// Refuse a call that the tool signed for another region or service than its host is for.
 fn check_scope(
     request: Request<'_>,
@@ -397,12 +463,7 @@ fn check_scope(
     service: &Service,
     region: &str,
 ) -> Result<(), String> {
-    let (Some(said_region), Some(said_service)) = (
-        header(request, SCOPE_REGION)?,
-        header(request, SCOPE_SERVICE)?,
-    ) else {
-        return Err("the call does not say which region and service the tool signed it for".into());
-    };
+    let (said_region, said_service) = scope(request)?;
     if said_region == region && said_service == service.signing_name {
         return Ok(());
     }

@@ -227,7 +227,7 @@ impl Requests {
                     .await?
                 else {
                     if !installation {
-                        self.mark_rule_for_review(rule).await?;
+                        self.mark_rule_for_review(rule.id, rule.generation).await?;
                     }
                     return Ok(None);
                 };
@@ -242,7 +242,7 @@ impl Requests {
                         exact
                     }
                     Fit::Changed => {
-                        self.mark_rule_for_review(rule).await?;
+                        self.mark_rule_for_review(rule.id, rule.generation).await?;
                         return Ok(None);
                     }
                     Fit::Outside => return Ok(None),

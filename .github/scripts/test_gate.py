@@ -210,6 +210,20 @@ class GateTest(unittest.TestCase):
                     self.assertEqual(calls, commands[: index + 1])
                     self.assertIn(f"FAILED: {name}\n", errors)
 
+    def test_failed_tests_show_which_connections_the_server_ended(self) -> None:
+        """The server's log goes with the cluster, and a test sees only a broken pipe."""
+        ended = "FATAL:  terminating connection due to idle-in-transaction timeout"
+        lines = f"1 [2] {ended}\\n1 [2] STATEMENT:  SELECT 1\\n"
+        # Called as: pg_ctl -D <data> -l <log> ...
+        self.tool("bin/pg_ctl", f'call="${{0##*/}}"\nprintf \'{lines}\' > "$4"\n')
+        status, _, errors = self.gate("nextest", FAIL_ON="cargo nextest")
+        self.assertNotEqual(status, 0)
+        self.assertIn(ended, errors)
+        self.assertNotIn("STATEMENT", errors)
+        status, _, errors = self.gate("nextest")
+        self.assertEqual(status, 0)
+        self.assertNotIn(ended, errors)
+
     def test_refuses_what_it_does_not_know(self) -> None:
         """A mistyped check, or a missing base, runs nothing."""
         for args in (("lint", "clipy"), ("--base",), ("--base", ""), ("",)):

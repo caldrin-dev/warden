@@ -302,6 +302,12 @@ async fn approved(
     generation: &Generation<'_>,
     progress: Option<progress::Writer<impl tokio::io::AsyncWrite + Unpin>>,
 ) -> Result<Reference> {
+    if let Step::Node(node) = &generation.step {
+        ensure!(
+            !previous && node.accepts(request),
+            "changed or repeated worker request"
+        );
+    }
     if let Step::Ordinary(Some(approved)) | Step::Plan(approved) = &generation.step {
         ensure!(!previous, "upfront operation already used");
         return Ok(approved.clone());
@@ -383,7 +389,7 @@ async fn call(
     let answer = match answer {
         // Only the broker's own answer can say that nothing was sent.
         Err(why) if why.is::<Refused>() => {
-            return Err(explained(why, reference, target, caller, generation).await);
+            return Err(explained(why, reference, request, caller, generation).await);
         }
         answer => answer?,
     };
@@ -406,20 +412,35 @@ async fn call(
     Ok(reply)
 }
 
-/// `why` the send of `reference` failed, or that the broker never sent it. The tool is told
-/// the second, and the launch then has no call whose outcome is unknown.
+/// Only clear this call when the broker confirms what happened to it.
 async fn explained(
     why: anyhow::Error,
     reference: &Reference,
-    target: &str,
+    request: &launch::Request,
     caller: &Arc<Caller>,
     generation: &Generation<'_>,
 ) -> anyhow::Error {
-    let Some(never_sent) = generation.broker.never_sent(reference, target).await else {
-        return why;
-    };
-    generation.sent.never_sent(caller);
-    never_sent
+    use warden_broker_proto::operation::Provider;
+    let target = &request.path_and_query;
+    match generation.broker.recorded(reference).await {
+        Some((launch::Status::NeverSent { status }, provider)) => {
+            generation.sent.never_sent(caller);
+            let words = launch::not_sent_call(&provider, target, status);
+            Refused::new(StatusCode::SERVICE_UNAVAILABLE, Some(words), None).into()
+        }
+        Some((launch::Status::Completed, Provider::Nomad { .. }))
+            if request.method == "GET"
+                && target.starts_with("/v1/job/")
+                && why
+                    .downcast_ref::<Refused>()
+                    .is_some_and(|e| e.job_withheld) =>
+        {
+            let _ = caller.answered.set(200);
+            generation.sent.finish(caller);
+            anyhow::anyhow!(launch::JOB_WITHHELD_REASON)
+        }
+        _ => why,
+    }
 }
 
 /// Whether `req` asks for a token that the launcher itself answers, however its path is spelled.
@@ -549,8 +570,7 @@ async fn dispatch(
                 opened = transfer::open(generation, &body, opening, upgrade, input, sender) => {
                     match opened {
                         Err(why) => {
-                            let target = &body.request.path_and_query;
-                            Err(explained(why, &reference, target, caller, generation).await)
+                            Err(explained(why, &reference, &body.request, caller, generation).await)
                         }
                         opened => opened,
                     }
@@ -563,8 +583,11 @@ async fn dispatch(
     Ok(reply.map(|body| Full::new(body).boxed_unsync()))
 }
 
-/// Refuse to go on with a deployment whose call `target` did not succeed.
+/// Verify the reply even if the tool exits successfully on an HTTP error.
 fn observe_step(generation: &Generation<'_>, target: &str, reply: &Response<Bytes>) -> Result<()> {
+    if let Step::Node(node) = &generation.step {
+        return node.observe(reply.status().as_u16(), reply.body());
+    }
     if matches!(generation.step, Step::Ordinary(_)) {
         return Ok(());
     }

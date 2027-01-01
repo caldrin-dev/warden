@@ -6,6 +6,31 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.48.0] - 2027-01-01
+
+[Upgrade the broker first, then the CLI](https://github.com/caldrin-dev/warden/blob/v0.48.0/docs/upgrading.md#upgrading-from-0471).
+No migration is needed from 0.47.1. Check the broker before saving new
+rules. An older broker can fail to start with a rule it cannot read.
+
+### Added
+
+- The broker can [send approved launch calls to AWS](https://github.com/caldrin-dev/warden/blob/v0.48.0/docs/proxy-operation.md#aws-calls).
+  Each call that needs a login gets its own credential limited to the actions
+  the owner approved. `warden launch` cannot make such calls yet.
+- [`warden launch`](https://github.com/caldrin-dev/warden/blob/v0.48.0/docs/agent-usage.md#standalone-launcher)
+  can check one Nomad worker by full ID and change its
+  scheduling or drain state with the corresponding approval. The new
+  `read_node_status` permission covers only the named worker.
+
+### Fixed
+
+- Filtering history by repository now uses the index on the repository name.
+- If the broker cannot read an automatic approval rule for launch calls,
+  it puts the rule in review and asks the owner about the calls. An
+  unreadable rule could previously prevent the broker from starting.
+- `warden launch` now explains when Warden withholds a Nomad job read instead of reporting that launch state is unavailable.
+- Pending and approval pages stop showing the requested release count when a request ends elsewhere.
+
 ## [0.47.1] - 2026-12-31
 
 ### Fixed
@@ -30,8 +55,6 @@ Upgrade the broker first, then the CLI for R2 response metadata.
 
 ### Fixed
 
-- History filtered by repository finds its requests through the index on the
-  repository name, instead of reading the names of all requests.
 - Cloudflare R2 S3 clients under `warden launch` receive object length on HEAD
   and byte range information on partial GET responses. The new response fields
   are part of the approval, so existing read rules may need review.

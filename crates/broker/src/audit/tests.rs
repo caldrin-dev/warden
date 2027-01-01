@@ -145,7 +145,8 @@ async fn an_entry_longer_than_the_log_can_read_back_is_refused_unwritten() {
 
 /// Append `event` as [`AuditLog::append`] does, but in a transaction without its limits: 2 s for
 /// each statement, and 10 s between two. A test build on a busy machine can take longer than
-/// that to work out a line of 16 MiB, nearly all of it to serialize it.
+/// that to work out a line of 16 MiB, or to check one, as the append after it does: the
+/// database then ends the connection, and the append fails with a broken pipe.
 async fn append_unhurried(pool: &PgPool, log: &AuditLog, event: &AuditEvent) {
     let mut tx = crate::testkit::hold_write_lock(pool).await;
     let appended = log.append_in(&mut tx, event).await.unwrap();
@@ -166,7 +167,7 @@ async fn an_entry_exactly_as_long_as_the_bound_is_written_and_reads_back() {
         .await
         .unwrap();
     assert_eq!(usize::try_from(stored).unwrap(), MAX_LINE_BYTES);
-    log.append(denied()).await.unwrap();
+    append_unhurried(&pool, &log, &denied()).await;
     let end = verify(&pool).await.unwrap();
     assert_eq!(end.seq, 2);
 

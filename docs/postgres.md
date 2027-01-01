@@ -727,7 +727,8 @@ row containing the enrolled agent name, the view's `key_fingerprint`,
 project ID, lowercase repository, target name and canonical HTTPS origin
 without a trailing slash. For example, a repository can be `example/service`
 and its origin `https://cluster.example:4646`. The origin of a [Tailscale
-target](1password-items.md#tailscale-target) is `https://api.tailscale.com`. Use the same project ID
+target](1password-items.md#tailscale-target) is `https://api.tailscale.com`, and that of an [AWS
+target](1password-items.md#aws-target) `https://amazonaws.com`. Use the same project ID
 and repository in the host launcher's checkout policy. A checkout that launches to several
 targets needs a row for each. Use `https://api.cloudflare.com` for a [Cloudflare account](cloudflare.md).
 

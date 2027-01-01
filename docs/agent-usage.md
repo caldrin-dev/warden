@@ -97,7 +97,7 @@ Set `version` to the release you picked. `platform` is `linux-amd64`, `linux-arm
 need `publisher=pecheriere`.
 
 ```sh
-version=0.47.1
+version=0.48.0
 publisher=caldrin-dev
 platform=linux-amd64
 file="warden-$version-$platform.tar.gz"
@@ -124,7 +124,7 @@ repository, so install the next release's package yourself. The file is
 Releases up to 0.22.0 need `publisher=pecheriere`.
 
 ```sh
-version=0.47.1
+version=0.48.0
 publisher=caldrin-dev
 file="warden_${version}_amd64.deb"
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
@@ -140,7 +140,7 @@ The packages hold only the CLI. They are not signed with a package key, so
 On another platform, build the CLI from source with Rust 1.100 or later:
 
 ```sh
-cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.47.1 warden-broker-cli
+cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.48.0 warden-broker-cli
 ```
 
 For an older release without binaries, substitute that release's tag.
@@ -494,6 +494,37 @@ creating a temporary copy. The controller channel stays private.
 ```sh
 warden launch --goal 'Check the current jobs' -- nomad job status -json
 ```
+
+Warden withholds a single job with a periodic, parameterized or multiregion
+configuration because leaving the configuration out could make the job look
+ordinary. If you only need status, an approved list read shows job status and
+the periodic and parameterized flags without reading each job separately.
+
+```sh
+warden launch --goal 'Read job status from the list' -- nomad operator api /v1/jobs
+```
+
+To check one worker without listing the cluster, use the full lowercase node
+UUID. This Warden shortcut requires a standalone enrollment for the Nomad
+CLI. It accepts no `--managed` controller channel or caller-supplied input.
+
+```sh
+warden launch --goal 'Check the build worker before maintenance' -- \
+  nomad worker status 00112233-4455-6677-8899-aabbccddeeff
+```
+
+The owner can approve `read_node_status` for that worker. A general
+`read_nodes` rule does not grant this view. The broker returns only the
+worker ID, status, eligibility, drain state and capacity. No worker list,
+addresses, labels or job details are included.
+
+For maintenance, replace `status` with `disable` or `enable` to change
+scheduling, or `drain` or `cancel-drain` to change the drain state.
+The existing `set_node_eligibility` and `drain_node` permissions apply to
+the named node. Disable scheduling before maintenance. A drain has no
+deadline. Cancelling it keeps the node ineligible. Check the status again
+after each change, particularly if the connection was interrupted.
+Enabling scheduling can start queued work immediately.
 
 For approval before launch, put the exact request in a JSON file. The
 headers are ordered pairs of lower-case names and standard base64 values.

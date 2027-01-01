@@ -1,5 +1,41 @@
 # Security assessment
 
+**2027-01-01, release 0.48.0.** The broker checks that the worker ID
+in Nomad's answer matches the approved UUID before returning any fields.
+Existing `read_nodes` rules grant no access to that view. Check running
+allocations separately before maintenance. A scheduling change alone
+cannot tell you that the worker is idle.
+
+For AWS, the broker checks the target again after login. The approved
+call can still return a secret to the session. Grant only the operations
+whose answers the session may see. An unreadable launch rule now goes
+into review and approves nothing. An earlier broker may refuse to start
+with such a rule, which limits rollback after saving new rules.
+No risk ratings changed.
+
+**2026-12-31, the broker sends approved calls of a launch to AWS.** Each call logs in for itself with the session policy
+that the owner read, is signed by warden as the bytes that were approved, and is sent once. Reviewed: that the call is
+classified again from its bytes and the target is read again right before the login and before the call is sent; that a
+caller's own signature or credential is refused; that an operation that AWS takes unsigned gets no login; that the
+credential is in the memory of that one call, and is in no log, error or audit entry; that an answer that
+repeats the token, the secret key or the signature is withheld and noted in the audit log, and that the ID of the key is
+replaced; that a rule is used only while the target is as it was when the rule was saved, and stays in review once warden saw
+it change, also if it was paused; and that a rule for calls that cannot be read approves nothing and keeps nothing else from
+working. New points: **a session gets AWS's whole answer, with any secret in it**; the
+credential works at AWS for 15 minutes, also after its call was revoked; the adapter wipes its copy of the credential, but
+the HTTP client frees the headers that hold the token and the signature without wiping them; and warden sees a change of a
+target only at the next proposed call or when a paused rule is resumed. A change and a change back that no call saw is
+accepted for now, as the target is then what the owner approved. No launcher can make such a call yet. Signatures were compared with AWS's published example and with
+botocore's. The broker's code was tested against a fake and has made no call at AWS. No rating changes.
+
+**2026-12-31, named Nomad worker.** A caller with
+`read_node_status` for one UUID can learn when that worker accepts work,
+its reported health and its CPU and memory capacity. Changes over time can
+reveal maintenance windows. Grant the view only for the required worker
+and interval. It does not include addresses or arbitrary metadata.
+Enabling scheduling can start pending workloads. A drain can interrupt
+work, and cancelling a drain leaves the worker ineligible.
+
 **2026-12-31, release 0.47.0, per-agent request limits.** Only the schema owner changes the
 stored policy. The higher default increases the possible notification load
 and secret backend work, especially when agents cancel and reissue sets.
@@ -710,7 +746,7 @@ This requires the pinned deployment and unchanged prior entries.
 Freeze Connect edits during maintenance. Database locks cannot prevent
 external credential rotation after the final version check.
 
-A saved Nomad node check can reveal whether
+A saved Nomad routing probe can reveal whether
 the server knows a specific node ID during the rule's lifetime. The check
 does not establish whether the node is reachable. Only a bodyless GET
 for that exact UUID with no query qualifies. The broker discloses no node

@@ -509,6 +509,16 @@ to a credential-producing operation can confer independent authority.
 Trust the controller to inspect the exact operation and the operator to
 restrict the underlying role.
 
+A [call of a launch](proxy-operation.md#aws-calls) is signed only as the bytes that were approved, and logs in for itself
+alone. The session gets AWS's whole answer, with any secret that AWS puts in it: the page warns of those that warden knows.
+An answer that repeats the session token, the secret key or the signature of the call is withheld, and the audit log says so.
+Warden looks for their usual encodings, so a service that returned one changed in another way could pass it on, and the
+credential works for 15 minutes at most. A rule for such calls stands only for the target as the owner saw it. Warden compares
+at each proposed call and when the owner resumes a paused rule, so it does not see a target that was changed and changed back
+between two of those. Warden does not fetch the issuer's public files for a call. If they differ from the broker's key, AWS
+refuses the login, so nothing is sent, the session is told that AWS refused warden's login, and `warden-server doctor` names
+the cause.
+
 For [Nomad](native-controller.md#nomad), trust the operator controlling the
 cluster, auth method, bindings, server CA and job definitions. The
 broker checks the exact returned policy and role names. Cluster operators
@@ -555,6 +565,13 @@ selected workload metadata. Resource names and identifiers are cluster
 data. Use non-sensitive names, and trust the cluster to populate those
 fields honestly. A hostile cluster can encode secrets there. Warnings,
 specifications and free-form error messages are excluded.
+
+A separate `read_node_status` permission lets the caller observe the
+scheduling state, health and CPU and memory capacity of one worker. The
+cluster is trusted to report these values honestly. The generic routing
+probe and node list remain status-only. A successful scheduling write
+does not prove that workloads have stopped. Check allocations before
+maintenance and check eligibility again before returning a worker to use.
 
 For [allocation streams](proxy-operation.md#nomad-allocation-streams),
 approval explicitly includes task output. Logs, stdout and stderr can
