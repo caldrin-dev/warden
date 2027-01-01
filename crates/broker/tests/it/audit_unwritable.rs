@@ -45,7 +45,9 @@ const HANG_INSERTS: &str = "CREATE FUNCTION hang_entry() RETURNS trigger LANGUAG
 const TAKE_INSERTS: &str = "DROP TRIGGER entry ON audit_entries";
 
 async fn rung_after_check(broker: &TestBroker) -> usize {
+    let at = Instant::now();
     broker.state().requests.check_audit_log().await;
+    eprintln!("PROBE check took {:?}", at.elapsed());
     broker.capture.rung().len()
 }
 
@@ -204,9 +206,13 @@ async fn an_append_that_hangs_is_found_by_the_check() {
         }
     })
     .await;
+    let wait = |n: &str| Duration::from_millis(std::env::var(n).map_or(0, |v| v.parse().unwrap()));
+    tokio::time::sleep(wait("D1")).await;
 
     assert_eq!(rung_after_check(&broker).await, 0);
     broker.clock.advance(PATIENCE);
+    tokio::time::sleep(wait("D2")).await;
+    eprintln!("PROBE hung finished: {}", hung.is_finished());
     assert_eq!(rung_after_check(&broker).await, 1);
     let bell = &broker.capture.rung()[0];
     assert!(bell.title.contains("audit log unavailable"), "{bell:?}");

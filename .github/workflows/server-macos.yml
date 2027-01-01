@@ -127,7 +127,8 @@ jobs:
           filter="not (binary(it) & test(/^($slow)::/)) | (binary(it) & test(/^($host)::/))"
           [[ $FULL == true ]] && filter='all()'
           bash scripts/postgres-test.sh cargo nextest run -p warden-broker --all-features --locked \
-            -E "$filter"
+            --stress-duration 25m --no-fail-fast --status-level fail --final-status-level fail \
+            -E 'test(/^audit_(unwritable|refused|stall)::/) | test(/^catalog_extend::/)'
 
   # Keep one issue open while this fails on main, apart from the one of ci.yml: main is
   # not red for it.
