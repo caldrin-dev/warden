@@ -80,4 +80,69 @@ fi
     -f crates/broker/postgres/0013_federation_kinds.sql \
     -c "INSERT INTO warden_catalog.entries VALUES ('ca1','vault0000000000000000000a1','warden:ssh-ca','warden-ssh-ca','{}');
         INSERT INTO warden_catalog.bindings VALUES ('ca1','private_key','private_key','CONCEALED');"
+# Build the final schema once, before any test can change the private cluster.
+# The dump contains only this new schema. Nothing is reused across runs.
+snapshot_dump() {
+    "$bindir/pg_dump" --no-owner --inserts --schema="$1" |
+        awk -v name="$1" '
+            /^\\(un)?restrict [A-Za-z0-9]+$/ { next }
+            /^\\/ { exit 1 }
+            $0 == "CREATE SCHEMA " name ";" { found = 1 }
+            !found || /^SET default_(tablespace|table_access_method) = / { next }
+            { print }
+            END { if (!found) exit 1 }
+        '
+}
+
+prepare_snapshot() {
+    local seed clone file ddl actual
+    local db=("$bindir/psql" -XqAt -v ON_ERROR_STOP=1)
+    local next=()
+    # The random name occurs only as a schema, including in function search paths.
+    seed=$("${db[@]}" -c "SELECT 'warden_' || replace(gen_random_uuid()::text, '-', '')")
+    clone=$("${db[@]}" -c "SELECT 'warden_' || replace(gen_random_uuid()::text, '-', '')")
+    [[ $seed =~ ^warden_[a-f0-9]{32}$ && $clone =~ ^warden_[a-f0-9]{32}$ ]]
+    for file in crates/broker/postgres/[0-9][0-9][0-9][0-9]_*.sql; do
+        case ${file##*/} in
+            0001_state.sql|0002_catalog.sql|0024_cloudflare_catalog.sql) continue ;;
+        esac
+        next+=(-f "$file")
+    done
+    # Match store::migrations::make_state up to its per-deployment inserts.
+    awk -v name="$seed" '{gsub(/pg_catalog, warden, pg_temp/, "pg_catalog, " name ", pg_temp"); print}' \
+        crates/broker/postgres/0001_state.sql |
+        "${db[@]}" -1 -c "CREATE SCHEMA $seed; SET LOCAL search_path = $seed, pg_catalog, pg_temp" \
+            -f - "${next[@]}"
+    ddl=$(snapshot_dump "$seed")
+    # Use the dump only inside an invoker-rights function with a fixed search
+    # path. As in pg_dump, defer checking function bodies until all exist.
+    [[ $ddl != *"\$factory\$"* && $ddl != *"\$snapshot\$"* ]]
+    printf '%s\n' "CREATE SCHEMA testkit_snapshot;
+        REVOKE ALL ON SCHEMA testkit_snapshot FROM PUBLIC;
+        CREATE FUNCTION testkit_snapshot.make_state(destination text) RETURNS void
+        LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp SET check_function_bodies = off
+        AS \$factory\$
+        BEGIN
+            IF destination IS NULL OR destination !~ '^warden_[a-f0-9]{32}$' THEN
+                RAISE EXCEPTION 'invalid test schema';
+            END IF;
+            EXECUTE replace(\$snapshot\$$ddl\$snapshot\$, '$seed', destination);
+        END;
+        \$factory\$;" | "${db[@]}" -1 -f -
+    # Compare the complete generated SQL, including grants, trigger paths,
+    # identity sequences and initial rows. Refuse drift before running any test.
+    "${db[@]}" -c "SELECT testkit_snapshot.make_state('$clone')"
+    actual=$(snapshot_dump "$clone" |
+        awk -v name="$clone" -v original="$seed" '{gsub(name, original); print}')
+    if [[ $actual != "$ddl" ]]; then
+        echo "The test snapshot differs from the migrated schema" >&2
+        return 1
+    fi
+    "${db[@]}" -c "SET client_min_messages = warning; DROP SCHEMA $clone, $seed CASCADE"
+}
+unset TESTKIT_SCHEMA_SNAPSHOT
+if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run && -x "$bindir/pg_dump" ]]; then
+    prepare_snapshot
+    export TESTKIT_SCHEMA_SNAPSHOT=1
+fi
 "$@"

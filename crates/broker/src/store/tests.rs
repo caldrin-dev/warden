@@ -9,6 +9,46 @@ use super::{claim_stopped, connection_options, fixture, is_catalog_pinned, pin_c
 
 mod limits;
 
+/// warden-5fr2. Both fixture paths must produce the same initial state and
+/// independent deployments, even when two brokers are created concurrently.
+#[tokio::test]
+async fn fresh_brokers_have_isolated_state_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let baseline = dir.path().join("baseline");
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    let (real, one, two) = tokio::try_join!(
+        fixture::initialize(&baseline),
+        fixture::fresh_broker(&first),
+        fixture::fresh_broker(&second)
+    )
+    .unwrap();
+    let initial = async |pool: &sqlx::PgPool| {
+        sqlx::query_as::<_, (i64, i64, String, Option<String>)>(
+            "SELECT i.version, r.secs, row_to_json(l)::text, i.catalog
+             FROM broker_identity i CROSS JOIN broker_run_time r CROSS JOIN request_limits l",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    };
+    let expected = initial(&real).await;
+    assert_eq!(expected.len(), 1);
+    assert_eq!(initial(&one).await, expected);
+    assert_eq!(initial(&two).await, expected);
+    assert_ne!(fixture::deployment(&first), fixture::deployment(&second));
+    let audience = super::audience(&one).await.unwrap();
+    assert_ne!(audience, super::audience(&two).await.unwrap());
+    pin_catalog(&one, "local").await.unwrap();
+    one.close().await;
+    let reopened = super::open_existing(&fixture::deployment(&first))
+        .await
+        .unwrap();
+    assert_eq!(audience, super::audience(&reopened).await.unwrap());
+    assert!(is_catalog_pinned(&reopened, "local").await.unwrap());
+    assert_eq!(initial(&two).await, expected);
+}
+
 /// The importer stores the approved catalog with the rest. Without one, the import was not
 /// finished, and a first start must not approve whatever is configured.
 #[tokio::test]
