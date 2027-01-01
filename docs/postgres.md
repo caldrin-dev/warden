@@ -810,19 +810,25 @@ A replacement field or item requires explicit rebinding.
 ### Adding to a pinned catalog
 
 `--extend` adds entries and leaves everything that you approved in force: grants, saved rules and
-pending requests keep their scopes and expiration times. It takes these kinds, one or several at once:
+pending requests for access keep their scopes and expiration times. A call of `warden launch` that waits for your
+approval when you stop the broker is not kept: the next start cancels it, as after any restart, and the launch can ask
+again. `--extend` takes these kinds, one or several at once:
 
 - Nomad management targets: `warden:nomad` entries with `mode` set to `management`, each with dedicated
   keys, authentication method and audience. This creates no cluster binding.
 - [warden's own issuer](1password-items.md#issuer), if the catalog has none.
 - [Tailscale targets](1password-items.md#tailscale-target), if the catalog has an issuer or the same
   document adds it.
+- [AWS targets](1password-items.md#aws-target) that no native controller can use, on the same condition: with
+  `role_arn`, `regions` and `max_window`, and if you want `whole_role`, `sensitive`, `list` and `description`. One that
+  has `service`, `custom`, `policy` or `return_body` is refused.
 
 Everything else needs [`--replace`](#replacing-policy), and so does an issuer for a catalog that has a
 Tailscale target already: what was approved for that target and needs a token from warden could not be
 carried out, and would start to work. In this version, the same holds for an issuer when the catalog has an
-[AWS target](1password-items.md#aws-target). 0.45.0 does not have this limit and adds the issuer with `--extend`, as
-[the upgrade from it](upgrading.md#upgrading-from-0450) does. `--extend` adds no AWS target. [The threat
+AWS target. 0.45.0 does not have this limit and adds the issuer with `--extend`, as
+[the upgrade from it](upgrading.md#upgrading-from-0450) does. A catalog that has one of these targets and no issuer
+gets no other target that needs one either. [The threat
 model](threat-model.md#adding-to-the-catalog) says why the kinds above are safe to add.
 
 The broker must have started at least once: its first start approves the deployment for its catalog, and
@@ -891,9 +897,10 @@ and pin, and:
 
 - For a Nomad management target, remove the management binding in Nomad.
 - For a tailnet, remove the parent identity at Tailscale.
+- For an AWS target, remove the trust policy's statement for it from the role, or delete the role.
 - For the issuer, remove the trust in it at each service, which for Tailscale is the parent identity of each
-  tailnet. Then take the published files down. That alone is not enough at once: a service can keep the old files for
-  a while, often a day.
+  tailnet, and for AWS the identity provider of each account. Then take the published files down. That alone is
+  not enough at once: a service can keep the old files for a while, often a day.
 
 ### Removing from a pinned catalog
 

@@ -197,9 +197,9 @@ async fn e2e_relay_revoke_ends_access() {
     let (s, _onward) = key_setup().await;
     let grant = request_and_approve(&s).await;
 
-    // A live session: it prints a line, then runs for three times the test's
-    // wait, so only the relay's cut can end it in time.
-    let command = format!("echo started; exec sleep {}", HANG.as_secs() * 3);
+    // The target stays alive until fixture teardown, so only the relay
+    // can cut the session before we check the revocation.
+    let command = format!("echo started; {}", s.sshd.hold_command());
     let mut session = s
         .cli
         .command()

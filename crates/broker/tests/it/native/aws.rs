@@ -60,6 +60,31 @@ async fn sensitive_role_requires_a_launch_and_keeps_results_private_by_default()
     );
 }
 
+/// `stage-catalog --extend` adds only such targets. What a controller may do can name one before it
+/// is there.
+#[tokio::test]
+async fn a_target_without_a_service_is_of_no_use_to_a_controller() {
+    let aws = fake().await;
+    let action = json!({"kind":"aws","request":{"target":"build","resource":"*","actions":["ec2:DescribeInstances"],"method":"POST","path":"/"}});
+    let payload = json!({"query":[],"content_type":null,"body_b64":""}).to_string();
+    // The same limit is enough for a target that has a service.
+    for (fields, status) in [("none", 403), ("custom", 403), ("custom, service", 200)] {
+        let (_server, backend) = if status == 200 {
+            crate::policy::aws::regional(&aws, false).await
+        } else {
+            crate::policy::aws::without_service(&aws, fields == "custom").await
+        };
+        let b = TestBroker::with_secret_backend(Arc::new(backend)).await;
+        let key = b.add_delegate("controller").await;
+        let i = intent(&b, 1, action.clone(), payload.as_bytes());
+        let entry = json!({"session":i["session"],"generation":i["generation"],"project":PROJECT,"repository":REPO,"permission":{"kind":"aws","target":"build","resource":"*","action":"ec2:DescribeInstances"}});
+        configure(&b, json!([entry])).await;
+        let asked = b.api_post_json(&key, CREATE, &i).await;
+        assert_eq!(asked.status, status, "fields for a controller: {fields}");
+    }
+    assert!(aws.calls().is_empty());
+}
+
 #[tokio::test]
 async fn only_the_scoped_aws_session_reaches_the_service() {
     let aws = fake().await;

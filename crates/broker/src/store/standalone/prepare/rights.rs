@@ -13,7 +13,10 @@ use crate::store::Deployment;
 const GRANTS: &str = include_str!("../../../../postgres/standalone/grants.sql");
 
 /// That `role` may log in and is nothing more.
-pub(super) async fn check_role(conn: &mut PgConnection, role: &RoleName) -> Result<()> {
+pub(in crate::store::standalone) async fn check_role(
+    conn: &mut PgConnection,
+    role: &RoleName,
+) -> Result<()> {
     let attributes: Option<(bool, bool, bool, bool, bool, bool, bool)> = sqlx::query_as(
         "SELECT r.rolname = current_user OR r.oid = (SELECT datdba FROM pg_catalog.pg_database \
                  WHERE datname = current_database()), \
@@ -144,7 +147,7 @@ async fn database(conn: &mut PgConnection) -> Result<String, sqlx::Error> {
 }
 
 /// Takes the rights of `role` and of PUBLIC, then grants `role` the documented ones.
-pub(super) async fn set_grants(
+pub(in crate::store::standalone) async fn set_grants(
     conn: &mut PgConnection,
     deployment: &Deployment,
     role: &RoleName,
@@ -191,7 +194,7 @@ pub(super) async fn set_grants(
 
 /// The look at what `role` is and can do that decides whether the command succeeded, once
 /// nothing that it does not see can change that.
-pub(super) async fn check_settled(
+pub(in crate::store::standalone) async fn check_settled(
     conn: &mut PgConnection,
     deployment: &Deployment,
     role: &RoleName,

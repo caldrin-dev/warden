@@ -11,6 +11,7 @@ use warden_broker_proto::Id;
 use super::{Deployment, HAS_IDENTITY, STATE_VERSION, connection_options};
 
 pub mod prepare;
+pub mod start_over;
 
 /// The version of the schema `warden_standalone`.
 const LAYOUT_VERSION: i32 = 1;
