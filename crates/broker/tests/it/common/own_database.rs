@@ -72,8 +72,12 @@ impl OwnDatabase {
         name.parse().unwrap()
     }
 
-    pub(crate) async fn change(&self, sql: &'static str) {
-        sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
+    /// Run `sql`, which a test writes with names of its own, as who the other tests are.
+    pub(crate) async fn change(&self, sql: impl Into<String>) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.into()))
+            .execute(&self.pool)
+            .await
+            .unwrap();
     }
 
     /// Run `warden-server` with `args` on this database as `role`, with no other setting.

@@ -45,6 +45,14 @@ async fn prepare_database(role: &RoleName) -> Result<()> {
         Prepared::UpToDate => {
             format!("up to date: the database has deployment {id}, and its grants are set")
         }
+        Prepared::Migrated { from, to } if from == to => format!(
+            "updated: the policy catalog of the database with deployment {id}, which is at \
+             version {to}, and its grants are set"
+        ),
+        Prepared::Migrated { from, to } => format!(
+            "updated: the database with deployment {id} went from version {from} to {to}, and \
+             its grants are set"
+        ),
     };
     output::result(format_args!("{line}")).context("writing the result")
 }
