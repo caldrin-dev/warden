@@ -436,14 +436,16 @@ async fn a_changed_target_after_the_approval_stops_the_command() {
 
     let mut other_key = host.here();
     other_key.host_keys = vec![random_key().public_key().clone()];
+    // warden-q9fg: macOS guests can run the test itself as admin.
+    let different_login = if user == "admin" { "deploy" } else { "admin" };
     let mut other_user = host.here();
-    other_user.users = vec!["admin".parse().unwrap()];
+    other_user.users = vec![different_login.parse().unwrap()];
     for changed in [other_key, host.at(9), other_user] {
         host.logs_in(&broker, changed);
         refused(&using().await, StatusCode::CONFLICT, "changed");
     }
     host.logs_in(&broker, host.here());
-    launcher.enrol(&json!([may_run("admin")])).await;
+    launcher.enrol(&json!([may_run(different_login)])).await;
     refused(&using().await, StatusCode::FORBIDDEN, "not_enrolled");
     assert!(!host.sshd.log().contains("Accepted"));
 
