@@ -27,6 +27,7 @@ mod launch_links;
 mod list;
 mod login;
 mod needs;
+mod pin;
 mod prime;
 mod recover;
 mod release;
@@ -247,18 +248,21 @@ async fn run(cmd: Cmd) -> Result<()> {
         Cmd::Login {
             server,
             agent,
+            server_key,
             device: true,
             ..
-        } => login::device(server, agent).await,
+        } => login::device(server, agent, server_key).await,
         Cmd::Login {
             server,
             agent,
+            server_key,
             ssh_key: None,
             ..
-        } => login(server, agent),
+        } => login(server, agent, server_key),
         Cmd::Login {
             server,
             agent,
+            server_key,
             device: false,
             ssh_key: Some(ssh_key),
             ssh_agent_socket,
@@ -270,6 +274,7 @@ async fn run(cmd: Cmd) -> Result<()> {
                 public_key: ssh_key,
                 agent_socket: ssh_agent_socket,
                 audience,
+                server_key,
             };
             login_with_key(login).await
         }

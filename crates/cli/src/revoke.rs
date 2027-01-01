@@ -265,7 +265,7 @@ mod tests {
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let mut client = Blocking::start(move || {
             let auth = Auth::Bearer(Zeroizing::new("wdn_x".to_owned()));
-            Client::new(&url::Url::parse(&url)?, auth)
+            Client::new(&url::Url::parse(&url)?, auth, None)
         });
         client.wait().await.unwrap();
         let (answer, accepted) = tokio::join!(
@@ -285,7 +285,7 @@ mod tests {
         let mut client = Blocking::start(move || {
             allowed.recv()?;
             let auth = Auth::Bearer(Zeroizing::new("wdn_x".to_owned()));
-            Client::new(&url::Url::parse("http://127.0.0.1:1/")?, auth)
+            Client::new(&url::Url::parse("http://127.0.0.1:1/")?, auth, None)
         });
         let answer = live_grants(&mut client, Duration::from_millis(10)).await;
         let message = answer.unwrap_err().to_string();

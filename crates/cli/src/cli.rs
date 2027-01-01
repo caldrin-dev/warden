@@ -14,6 +14,7 @@ use crate::needs::{
     ApiNeed, AwsNeed, CloudflareNeed, GithubNeed, NomadNeed, ReleaseNeed, SigningNeed, SshNeed,
     TailscaleNeed,
 };
+use crate::pin::ServerKey;
 use crate::request::{AppNeed, SetArgs};
 use crate::request_context::RequestContext;
 use crate::{http, ssh_config};
@@ -44,6 +45,11 @@ pub(crate) enum Cmd {
         /// Agent name.
         #[arg(long)]
         agent: AgentName,
+        /// Accept exactly this key of the server, 64 lowercase hex characters:
+        /// the SHA-256 of its public key, as the owner gave it. Needs https. A
+        /// later login to the same server keeps it.
+        #[arg(long, value_name = "HEX")]
+        server_key: Option<ServerKey>,
         /// Use this device's Tailscale Serve capability. No local agent key.
         #[arg(long, conflicts_with = "ssh_key")]
         device: bool,

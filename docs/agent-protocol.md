@@ -566,6 +566,12 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 - **Base URL.** All paths are relative to the broker's root, for example
   `https://warden.example.ts.net/v1/grants`. HTTPS only (Tailscale Serve
   terminates TLS with the node's `ts.net` certificate).
+- **Pinned server key.** A client can be given the SHA-256 of the DER
+  `SubjectPublicKeyInfo` of the server's key, as 64 lowercase hex characters
+  (`warden login --server-key`). It then accepts a server with exactly that key,
+  over TLS 1.3: it checks the handshake's signature against the certificate's
+  key, and neither the certificate's name, dates nor issuer. It refuses the
+  connection otherwise, without falling back to public authorities.
 - **JSON.** Request and response bodies are JSON (UTF-8). Send
   `Content-Type: application/json` with every JSON body; without it the
   broker answers 415. Unknown fields in a request body are ignored.
@@ -2701,7 +2707,8 @@ What it does not protect:
   `SSH_AUTH_SOCK` socket (it is the key).
 - **Responses are not signed.** Their integrity and confidentiality rely on
   TLS, which Tailscale Serve terminates with the broker node's certificate.
-  Do not disable certificate verification.
+  Do not disable certificate verification. A [pinned server key](#5-api-conventions)
+  replaces the public authorities as what is verified.
 - **Headers other than the four `Warden-*` ones are not signed.** The
   broker does not act on them (`Content-Type` only gates JSON parsing).
 - **Network access.** Signed agents do not need the owner's Tailscale

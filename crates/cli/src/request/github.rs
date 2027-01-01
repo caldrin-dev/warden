@@ -29,9 +29,9 @@ const ANOTHER_KIND: &str = "the broker returned another kind of grant for a gith
 /// As [`super::setup::prepare`], for GitHub tokens.
 pub(super) async fn prepare(config: &Config, asked: &GithubTokenAccess) -> Result<()> {
     if asked.extra_permissions.is_some() {
-        require_permissions(&config.server).await?;
+        require_permissions(&config.server, config.server_key.as_ref()).await?;
     } else {
-        require_scoped(&config.server).await?;
+        require_scoped(&config.server, config.server_key.as_ref()).await?;
     }
     if let Some(notice) = several_notice(asked.repositories.len()) {
         eprintln!("{notice}");
@@ -103,7 +103,7 @@ pub(crate) async fn request_github_for_tool(
     repository: &RepoName,
     dir: Option<&Path>,
 ) -> Result<()> {
-    let info = fetch_info(&config.server).await;
+    let info = fetch_info(&config.server, config.server_key.as_ref()).await;
     let max = info
         .as_ref()
         .ok()

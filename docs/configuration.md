@@ -583,6 +583,7 @@ requires a reachable broker and a live grant.
 | `warden login --device --server <url> --agent <name>` | Verify [Serve enrolment](trusted-devices.md) and save the public name and broker URL. |
 | `warden login --server <url> --agent <name> --ssh-key <path.pub> [--ssh-agent-socket <path>] [--audience <id>]` | Sets up a key-signed agent: pins the broker's audience, checks that the `ssh-agent` holds the key and that the broker accepts a signed call. Stores nothing secret. |
 | `warden login --server <url> --agent <name>` | Sets up a bearer-key agent: reads the key from stdin and stores it in the macOS Keychain. macOS only. |
+| `warden login … --server-key <hex>` | With any of the three forms: [pins the server's key](agent-usage.md#pinning-the-servers-key), kept as `server_key` in the configuration. |
 | `warden request ssh <target> --user <user> [--for <window>] --goal "<goal>" [--session <label>] [--link <url>]` | Asks for SSH access and waits for the decision. Defaults to 15 minutes. `--session` defaults to `WARDEN_SESSION`; see [Telling sessions apart](agent-usage.md#telling-sessions-apart). |
 | `warden request api <secret> [--methods <M,…>] [--path <prefix>] [--for <window>] --goal "<goal>" [--session <label>] [--link <url>]` | Asks for brokered API calls and waits. Defaults to 15 minutes. Read-only (`GET`, `HEAD`) without `--methods`. |
 | `warden request signing [--for <window>] --goal "<goal>" [--session <label>] [--link <url>]` | Asks for commit signing, 30 days by default, and waits. See [Signing commits](agent-usage.md#signing-commits). |
