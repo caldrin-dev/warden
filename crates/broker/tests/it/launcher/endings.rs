@@ -772,11 +772,15 @@ async fn stored(broker: &TestBroker, operation: &Id) -> (String, Option<String>)
 /// That as many calls of `launch` can wait as if there never was another: what ended took no place
 /// with it, and gave back no more than its own.
 async fn has_every_place(broker: &TestBroker, launch: &TestLaunch) {
-    let ask = async || {
-        let asked = launch.asking(broker, &issue("another one")).await;
-        launch
+    // The payload and launch stay the same. Describe them once and give each
+    // independent capacity check its own nonce.
+    let mut asked = launch.asking(broker, &issue("another one")).await;
+    let mut ask = async || {
+        let answer = launch
             .post(broker, "/v1/launch/create", &json!(asked))
-            .await
+            .await;
+        asked.nonce = Id::random();
+        answer
     };
     for _ in 0..WAITING {
         let answer = ask().await;
