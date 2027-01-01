@@ -45,6 +45,7 @@ fn empty() -> Offers {
         releases: Availability { available: false },
         tailscale: Vec::new(),
         cloudflare: Vec::new(),
+        aws: Vec::new(),
         unavailable: Vec::new(),
     }
 }
@@ -378,6 +379,23 @@ fn cloudflare_section_tracks_discovery() {
     offers.unavailable = vec![OfferPart::Cloudflare];
     assert_eq!(brief_offers(&offers), "Cloudflare: could not be read");
     assert!(kept(&offers).contains(&Section::Cloudflare));
+}
+
+#[test]
+fn the_aws_section_shows_with_a_target() {
+    let mut offers = empty();
+    offers.aws = vec![warden_broker_proto::offers::AwsOffer {
+        name: "build".parse().unwrap(),
+        account: "123456789012".to_owned(),
+        role: "warden-build".to_owned(),
+        regions: vec!["eu-west-1".to_owned()],
+    }];
+    assert_eq!(brief_offers(&offers), "AWS: build");
+    assert_eq!(kept(&offers), HashSet::from([Section::Aws]));
+    offers.aws.clear();
+    offers.unavailable = vec![OfferPart::Aws];
+    assert_eq!(brief_offers(&offers), "AWS: could not be read");
+    assert!(kept(&offers).contains(&Section::Aws));
 }
 
 #[test]

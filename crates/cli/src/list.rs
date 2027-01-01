@@ -165,6 +165,19 @@ fn render_providers(out: &mut String, offers: &Offers, now: i64) {
             let _ = writeln!(out, "Tailscale: {}", tailscale_line(tailnet, now));
         }
     }
+    if unreadable(OfferPart::Aws) {
+        out.push_str("AWS: could not be read\n");
+    } else {
+        for target in &offers.aws {
+            let (name, account) = (&target.name, sanitize(&target.account));
+            let (role, regions) = (sanitize(&target.role), sanitize(&target.regions.join(", ")));
+            let _ = writeln!(
+                out,
+                "AWS: {name}: account {account}, role {role}, regions {regions} (the first is the \
+                 default)\n  call: warden launch --goal '...' -- aws --profile {name} ..."
+            );
+        }
+    }
 }
 
 /// [`render`], at the time `now`.

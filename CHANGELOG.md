@@ -10,7 +10,12 @@ All notable changes to this project are recorded here. The format follows
 
 - The broker can [send approved calls of a launch to
   AWS](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#aws-calls). Each logs in for itself with a
-  credential that is limited to the actions the owner approved. `warden launch` cannot make such calls yet.
+  credential that is limited to the actions the owner approved.
+- `warden launch` [runs the stock AWS CLI](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#use-the-aws-cli)
+  without an AWS key. `--profile` or `AWS_PROFILE` names the target. `warden list` and `warden prime` show the targets.
+- `warden setup launch-links <folder>` links the tools of `launch.toml` to warden on macOS, so that an agent can type
+  plain `aws`. `WARDEN_GOAL` gives the goal.
+- A tool in `launch.toml` can have arguments that always come first.
 
 ### Fixed
 

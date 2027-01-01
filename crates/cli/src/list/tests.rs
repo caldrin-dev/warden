@@ -4,8 +4,8 @@ use std::process::Command;
 use warden_broker_proto::Window;
 use warden_broker_proto::github_permissions::GrantedPermissions;
 use warden_broker_proto::offers::{
-    ApiSecretOffer, Availability, Destination, GithubOffer, GithubTokenStatus, OfferPart, Offers,
-    ReleaseStatus, RepositoryOffer, SshModeName, SshTargetOffer, TailscaleOffer,
+    ApiSecretOffer, Availability, AwsOffer, Destination, GithubOffer, GithubTokenStatus, OfferPart,
+    Offers, ReleaseStatus, RepositoryOffer, SshModeName, SshTargetOffer, TailscaleOffer,
 };
 use zeroize::Zeroizing;
 
@@ -51,6 +51,7 @@ fn empty() -> Offers {
         releases: Availability { available: false },
         tailscale: Vec::new(),
         cloudflare: Vec::new(),
+        aws: Vec::new(),
         unavailable: Vec::new(),
     }
 }
@@ -215,6 +216,26 @@ fn render_says_when_an_old_ceiling_was_read() {
     let old = render_at(&offers, None, read_at + 1201);
     let when = crate::local_time(read_at);
     assert_eq!(old, format!("{fresh}, as last read at {when}\n"));
+}
+
+#[test]
+fn render_shows_an_aws_target_with_its_regions_and_how_to_call_it() {
+    let mut offers = empty();
+    offers.aws = vec![AwsOffer {
+        name: "build".parse().unwrap(),
+        account: "123456789012".to_owned(),
+        role: "warden-build".to_owned(),
+        regions: vec!["eu-west-1".to_owned(), "us-east-1".to_owned()],
+    }];
+    let text = render(&offers, None);
+    for part in [
+        "AWS: build: account 123456789012, role warden-build, regions eu-west-1, us-east-1",
+        "aws --profile build",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    offers.unavailable = vec![OfferPart::Aws];
+    assert_eq!(render(&offers, None), "AWS: could not be read\n");
 }
 
 #[test]

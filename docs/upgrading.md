@@ -216,8 +216,8 @@ the way back in the steps for that version instead.
 The new broker serves `warden launch` of 0.45.0 as before: the calls for Nomad, Tailscale and Cloudflare are written and
 hashed as they were. `warden launch` of the new release needs a broker of the new release: with an older one it stops at
 registration and says to upgrade the broker first. A call can now also name its host, which only a launch to AWS does.
-No launch to AWS can be set up yet. One needs both the broker and the launcher to be newer than 0.45.0: otherwise it is
-refused and nothing is sent. An older launcher refuses the tool's connection itself, with `unauthorized tunnel`, and the
+[A launch to AWS](aws.md#use-the-aws-cli) needs both the broker and the launcher to be of the release after 0.47.0 or
+newer: otherwise it is refused and nothing is sent. An older launcher refuses the tool's connection itself, with `unauthorized tunnel`, and the
 call never reaches the broker.
 
 ## Upgrading from 0.44.0

@@ -333,6 +333,15 @@ pub(crate) enum SetupWhat {
         #[arg(long)]
         github: bool,
     },
+    /// Have the enrolled tools of this checkout start through `warden launch`: puts a
+    /// link to this program in a folder for each, under the tool's name. A session
+    /// that has the folder first in its PATH and a goal in `WARDEN_GOAL` then types
+    /// plain `aws ...`. Leaves alone what is not such a link, and says so.
+    #[cfg(target_os = "macos")]
+    LaunchLinks {
+        /// The folder, which exists.
+        folder: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]

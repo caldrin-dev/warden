@@ -1,5 +1,17 @@
 # Security assessment
 
+**2026-12-31, `warden launch` runs the stock AWS CLI.** The tool gets a placeholder for a key, so its own signature opens
+nothing. Reviewed: that the launcher reads only the region and the service from that signature, removes it with its date,
+token and hash, and refuses a call without one or one with a signature in the query; that the framing of an upload is
+undone or the call refused, never passed on; that the broker decides from the bytes it is given and trusts neither; that
+the sandbox adds only reads: of the folder of the AWS CLI, of one configuration file without a secret, and of the metadata of
+the folders above; that a folder that holds the checkout or the home folder is refused; that a call with an unknown
+outcome is not sent again; and that starting warden by the name of a tool runs only a tool that the operator enrolled.
+New points: **the session names the account's role by a profile, so a wrong profile asks for another enrolled role**, which the
+approval page shows; and whoever can write to the AWS CLI's folder controls what the tool asks for, not what is approved. The
+parser of what the tool sends has a fuzz target. Tested against a fake of AWS, and no call was made at AWS. No rating
+changes.
+
 **2026-12-31, the broker sends approved calls of a launch to AWS.** Each call logs in for itself with the session policy
 that the owner read, is signed by warden as the bytes that were approved, and is sent once. Reviewed: that the call is
 classified again from its bytes and the target is read again right before the login and before the call is sent; that a
@@ -9,7 +21,7 @@ repeats the token, the secret key or the signature is withheld, and that the ID 
 used only while the target is as it was when the rule was saved, and stays in review once warden saw it change; and that a
 rule that cannot be read approves nothing. New points: **a session gets AWS's whole answer, with any secret in it**; the
 credential works at AWS for 15 minutes, also after its call was revoked; and warden sees a change of a target only at the
-next proposed call. No launcher can make such a call yet. Signatures were compared with AWS's published example and with
+next proposed call. Signatures were compared with AWS's published example and with
 botocore's. The broker's code was tested against a fake and has made no call at AWS. No rating changes.
 
 **2026-12-31, release 0.47.0, per-agent request limits.** Only the schema owner changes the

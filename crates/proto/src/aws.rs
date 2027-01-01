@@ -6,6 +6,7 @@ use std::str::FromStr;
 pub mod catalog;
 #[cfg(test)]
 mod tests;
+pub mod tool;
 
 /// The domain of every host that a launch to AWS can call.
 pub const DOMAIN: &str = "amazonaws.com";
@@ -13,6 +14,12 @@ pub const DOMAIN: &str = "amazonaws.com";
 /// The origin of every launch to AWS, by which the broker and the launcher know one. Nothing is
 /// sent there: each call names its own host under [`DOMAIN`].
 pub const ORIGIN: &str = "https://amazonaws.com";
+
+/// The header in which the launcher says the region that the tool signed for. Like
+/// [`SCOPE_SERVICE`], it is only for the broker's classifier and must never be forwarded.
+pub const SCOPE_REGION: &str = "x-warden-aws-region";
+/// The header in which the launcher says the service that the tool signed for.
+pub const SCOPE_SERVICE: &str = "x-warden-aws-service";
 
 /// An IAM role in the commercial AWS partition.
 #[derive(Clone, PartialEq, Eq, Debug)]

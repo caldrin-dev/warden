@@ -26,13 +26,8 @@ mod words;
 pub use danger::{Group, Warning};
 pub(crate) use send::execute;
 pub(crate) use sent::{Body, Excerpt, Sent};
+pub use warden_broker_proto::aws::{SCOPE_REGION, SCOPE_SERVICE};
 pub use words::{Call, Limit};
-
-/// The header in which the launcher says the region that the tool signed for. Like
-/// [`SCOPE_SERVICE`], it is only for [`classify`] and must never be forwarded.
-pub const SCOPE_REGION: &str = "x-warden-aws-region";
-/// The header in which the launcher says the service that the tool signed for.
-pub const SCOPE_SERVICE: &str = "x-warden-aws-service";
 
 /// The region that the calls to a global host are signed for.
 const GLOBAL_REGION: &str = "us-east-1";

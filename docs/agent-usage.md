@@ -558,6 +558,16 @@ the `RootCAs` of its TLS configuration.
 The `tailscale` command does not use this API and does not pass through warden: it acts on the machine that it
 runs on.
 
+### The AWS CLI
+
+`warden launch` runs the stock AWS CLI, with no AWS key on the machine. [Use the AWS CLI](aws.md#use-the-aws-cli) has the
+setup, the command forms and the limits.
+
+```sh
+warden launch --goal 'Find the stopped instances' -- \
+  aws --profile build ec2 describe-instances --region eu-west-1
+```
+
 ### Nomad deployment
 
 Use a standalone macOS launcher with a broker that supports deployments.

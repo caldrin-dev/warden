@@ -1,3 +1,4 @@
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use warden_broker_proto::launch::{Request, Transport};
 
 use super::{Call, NAME};
@@ -24,6 +25,69 @@ fn a_name_has_no_query_and_is_bounded() {
     );
     assert_eq!(long.name.chars().count(), NAME + 1);
     assert!(long.name.ends_with('…'), "{}", long.name);
+}
+
+#[test]
+fn a_call_to_aws_is_named_by_its_operation() {
+    const FORM: (&str, &str) = ("content-type", "application/x-www-form-urlencoded");
+    for (host, method, target, header, body, name, can_change) in [
+        (
+            "ec2.eu-west-1.amazonaws.com",
+            "POST",
+            "/",
+            FORM,
+            "Action=DescribeInstances&Token=secret",
+            "DescribeInstances",
+            false,
+        ),
+        (
+            "ec2.eu-west-1.amazonaws.com",
+            "POST",
+            "/",
+            FORM,
+            "Action=TerminateInstances",
+            "TerminateInstances",
+            true,
+        ),
+        (
+            "iam.amazonaws.com",
+            "GET",
+            "/?Action=ListUsers",
+            ("accept", "*/*"),
+            "",
+            "ListUsers",
+            false,
+        ),
+        (
+            "dynamodb.eu-west-1.amazonaws.com",
+            "POST",
+            "/",
+            ("x-amz-target", "DynamoDB_20120810.Unknown"),
+            "{}",
+            "Unknown",
+            true,
+        ),
+        (
+            "s3.eu-west-1.amazonaws.com",
+            "PUT",
+            "/bucket/key?secret",
+            ("accept", "*/*"),
+            "Action=ListUsers",
+            "PUT /bucket/key",
+            true,
+        ),
+    ] {
+        let called = Call::of(&Request {
+            transport: Transport::Http,
+            method: method.to_owned(),
+            host: Some(host.to_owned()),
+            path_and_query: target.to_owned(),
+            headers: vec![(header.0.to_owned(), STANDARD.encode(header.1))],
+            body_b64: STANDARD.encode(body),
+        });
+        assert_eq!(called.name, format!("{name} at AWS ({host})"));
+        assert_eq!(called.can_change, can_change, "{name}");
+    }
 }
 
 #[test]

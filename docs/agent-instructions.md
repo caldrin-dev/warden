@@ -113,6 +113,27 @@ with the target and Worker names replaced. Warden supplies credentials and asks 
 Use `warden check cloudflare --help` for preflight checks. Never export a Cloudflare token.
 <!-- warden:end -->
 
+<!-- warden:section aws -->
+AWS, on macOS, with the stock AWS CLI, in the root of the checkout that is enrolled for
+`warden launch`. `<target>` is an AWS role that `warden list` shows, with its regions:
+
+```sh
+warden launch --goal "<what and why>" -- \
+  aws --profile <target> ec2 describe-instances --region eu-west-1
+```
+
+If plain `aws` is a link to warden here, `WARDEN_GOAL="<what and why>" aws --profile <target> ...`
+does the same. The profile or `AWS_PROFILE` is the name of the target, and can be left out if there
+is one. No AWS key is needed: warden signs each call with a credential that only it has. Never look
+for another one.
+
+Each call waits for the person, unless they allowed that kind of call before, and one command can
+make several: `aws s3 cp` of a large file makes one per part. A call sends and returns at most 1 MiB. The
+command cannot write files: print the result, and redirect it. If warden says that the outcome of a
+call is unknown, check what it did before you run the command again. Calls to AWS cannot be asked for
+ahead yet: make the ones that long work needs while the person is there.
+<!-- warden:end -->
+
 <!-- warden:section tailscale -->
 Tailscale's API, on macOS, in the root of the checkout that is enrolled for `warden
 launch`. `<target>` is a tailnet that `warden list` shows:

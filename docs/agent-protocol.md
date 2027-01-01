@@ -1710,6 +1710,9 @@ is. There is no limit on how often an agent asks, so this call is never answered
     {"name":"tailnet-01","tailnet":"example.ts.net","scopes":["devices:core","dns:read"],
      "tags":["tag:ci"],"read_at":1798362000}
   ],
+  "aws": [
+    {"name":"build","account":"123456789012","role":"warden-build","regions":["eu-west-1"]}
+  ],
   "unavailable": ["api_secrets"]
 }
 ```
@@ -1723,6 +1726,9 @@ is. There is no limit on how often an agent asks, so this call is never answered
   An older `read_at` means that warden cannot read them any more, and they may have changed. While
   `read_at` is `null` it has not read them yet, and both lists are empty, which means unknown.
   The field is left out when there is no such target, and by older brokers. A call to one is a [launch operation](proxy-operation.md#tailscale-calls).
+- `aws` lists each [AWS target](1password-items.md#aws-target) that is not hidden: its account, the name of its role
+  and its regions, of which the first is the default. warden does not log in to say it. The field is left out when there
+  is none, and by older brokers. A call to one is a [launch operation](proxy-operation.md#aws-calls).
 - A target or secret the owner marked `list=name` appears with `destination` or
   `origin` set to `null`; one marked `list=hidden`, or with an invalid `list` value, is
   absent. Hiding changes only what
@@ -1752,7 +1758,7 @@ is. There is no limit on how often an agent asks, so this call is never answered
 - `releases.available` is true when a release signing key and a release GitHub App
   both exist. No repository is named.
 - `unavailable` names the parts that could not be read (`ssh_targets`, `api_secrets`,
-  `github`, `commit_signing`, `releases`, `tailscale`). The other parts are complete, and a part
+  `github`, `commit_signing`, `releases`, `tailscale`, `aws`). The other parts are complete, and a part
   named there is empty or `false`, which means unknown, not absent.
 - `503` `{"error":"secret backend unavailable"}` when SSH targets, API secrets and
   commit signing all failed, and section 5.

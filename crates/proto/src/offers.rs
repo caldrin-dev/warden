@@ -34,6 +34,9 @@ pub struct Offers {
     /// Catalog-bound Cloudflare accounts, independent of issuer health.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cloudflare: Vec<CloudflareOffer>,
+    /// The AWS roles that warden can make calls with. A broker without one leaves this out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aws: Vec<AwsOffer>,
     /// The parts that could not be read; the rest of the answer is complete.
     pub unavailable: Vec<OfferPart>,
 }
@@ -159,6 +162,19 @@ pub struct CloudflareOffer {
     pub account: String,
 }
 
+/// One AWS role, by what an agent needs to choose it and to ask for a call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwsOffer {
+    /// The target's name, which a tool gives as its profile.
+    pub name: TargetName,
+    /// The number of the account.
+    pub account: String,
+    /// The role's name.
+    pub role: String,
+    /// The regions that a call may go to. The first is the default.
+    pub regions: Vec<String>,
+}
+
 /// A part of [`Offers`] that can fail to be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -177,6 +193,8 @@ pub enum OfferPart {
     Tailscale,
     /// `cloudflare`.
     Cloudflare,
+    /// `aws`.
+    Aws,
     /// A value this version does not know, from a newer broker.
     #[serde(other)]
     Unknown,

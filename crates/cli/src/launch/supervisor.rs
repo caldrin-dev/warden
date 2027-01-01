@@ -25,7 +25,7 @@ use warden_broker_proto::{
 use crate::{config, needs::Launches, unix_now};
 
 use super::{
-    Launch,
+    Launch, To, aws,
     broker::{Broker, USE},
     caller::{Caller, Gone, Sent},
     lease::{self, Periods},
@@ -81,7 +81,7 @@ struct Profile {
     /// Those that a launch can name instead of `target`.
     #[serde(default)]
     targets: Vec<TargetName>,
-    tools: std::collections::BTreeMap<String, PathBuf>,
+    tools: std::collections::BTreeMap<String, aws::Tool>,
 }
 
 fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
@@ -150,11 +150,10 @@ impl Profile {
     /// One that this checkout is not enrolled for.
     fn target(&self, asked: Option<&TargetName>) -> Result<TargetName> {
         let asked = asked.unwrap_or(&self.target);
-        let enrolled = || std::iter::once(&self.target).chain(&self.targets);
         ensure!(
-            enrolled().any(|target| target == asked),
+            self.enrolled().any(|target| target == asked),
             "this checkout is not enrolled for the target {asked}. It is for: {}",
-            enrolled()
+            self.enrolled()
                 .map(TargetName::as_str)
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -162,8 +161,14 @@ impl Profile {
         Ok(asked.clone())
     }
 
-    fn paths(&self, tool: &str, input: Option<&Path>) -> Result<(PathBuf, PathBuf)> {
-        let executable = self.tools.get(tool).context("tool not enrolled")?;
+    fn enrolled(&self) -> impl Iterator<Item = &TargetName> {
+        std::iter::once(&self.target).chain(&self.targets)
+    }
+
+    /// The executable of `tool`, the arguments that it always has, and the input file.
+    fn paths(&self, tool: &str, input: Option<&Path>) -> Result<(PathBuf, &[String], PathBuf)> {
+        let tool = self.tools.get(tool).context("tool not enrolled")?;
+        let executable = tool.path();
         ensure!(
             executable.is_absolute()
                 && executable.is_file()
@@ -182,7 +187,7 @@ impl Profile {
         } else {
             PathBuf::from("/dev/null")
         };
-        Ok((executable.clone(), input))
+        Ok((executable.to_owned(), tool.args(), input))
     }
 }
 
@@ -206,11 +211,69 @@ pub(crate) fn enrolled() -> Result<Launches> {
     })
 }
 
+/// The names of the tools that the current directory is enrolled for.
+///
+/// # Errors
+/// If it is not the root of an enrolled checkout.
+pub(crate) fn enrolled_tools() -> Result<Vec<String>> {
+    Ok(Profile::load()?.tools.into_keys().collect())
+}
+
+/// The certificates in the file at `path`, which is not in `checkout`.
+fn broker_ca(path: Option<&Path>, checkout: &Path) -> Result<Option<Vec<u8>>> {
+    path.map(|path| {
+        ensure!(
+            path.is_absolute() && !path.canonicalize()?.starts_with(checkout),
+            "invalid broker CA path"
+        );
+        read(path, 16384)
+    })
+    .transpose()
+}
+
+/// Have `broker` register the target that the AWS CLI with `args` names, and give the arguments that
+/// it gets. `target` is that of the launch, if it names one.
+async fn aim(
+    broker: &mut Broker,
+    target: Option<&TargetName>,
+    enrolled: &[TargetName],
+    args: &[String],
+) -> Result<Vec<String>> {
+    let session = std::env::var("AWS_PROFILE").ok();
+    let choice = aws::Choice {
+        target,
+        profile: session.as_deref(),
+        enrolled: &enrolled.iter().collect::<Vec<_>>(),
+        offered: &broker.aws_offers().await?,
+    };
+    let (chosen, rest) = choice.of(args)?;
+    if let Some(chosen) = chosen {
+        broker.registration.target = chosen;
+    }
+    Ok(rest)
+}
+
+/// What a launch of `tool` to AWS knows of its target, or `None` if it goes elsewhere.
+async fn at_aws(broker: &Broker, tool: &Tool<'_>) -> Result<Option<aws::Session>> {
+    if !broker.is_aws() {
+        return Ok(None);
+    }
+    let home = std::env::home_dir();
+    aws::check_folder(&tool.client, &tool.checkout, home.as_deref())?;
+    let target = &broker.registration.target;
+    let offers = broker.aws_offers().await?;
+    let offer = offers.into_iter().find(|offer| offer.name == *target);
+    let region = offer.and_then(|offer| offer.regions.into_iter().next());
+    Ok(Some(aws::Session { region }))
+}
+
 pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<()> {
     let profile = Profile::load()?;
     let target = profile.target(options.target.as_ref())?;
     let (tool, args) = options.command.split_first().context("missing tool")?;
-    let (client, input) = profile.paths(tool, options.input.as_deref())?;
+    let (client, fixed, input) = profile.paths(tool, options.input.as_deref())?;
+    let fixed = fixed.to_vec();
+    let enrolled: Vec<TargetName> = profile.enrolled().cloned().collect();
     let project = options
         .input_dir
         .as_deref()
@@ -243,18 +306,23 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
         target,
         goal: options.goal,
     };
-    let ca = profile
-        .broker_ca
-        .as_ref()
-        .map(|path| {
-            ensure!(
-                path.is_absolute() && !path.canonicalize()?.starts_with(&profile.checkout),
-                "invalid broker CA path"
-            );
-            read(path, 16384)
-        })
-        .transpose()?;
-    let broker = Broker::new(&config::load()?, registration, ca.as_deref(), control).await?;
+    let ca = broker_ca(profile.broker_ca.as_deref(), &profile.checkout)?;
+    let mut broker = Broker::new(&config::load()?, registration, ca.as_deref(), control).await?;
+    let args = if tool == aws::TOOL {
+        aim(&mut broker, options.target.as_ref(), &enrolled, args).await?
+    } else {
+        args.to_vec()
+    };
+    let tool = Tool {
+        client,
+        checkout: profile.checkout,
+        fixed,
+        input,
+        project,
+        args: &args,
+        interactive: options.stdin,
+        nomad: tool == "nomad",
+    };
     let mut termination =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
@@ -265,7 +333,7 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
         _ = termination.recv() => Err(anyhow::anyhow!("launch terminated")),
         _ = hangup.recv() => Err(anyhow::anyhow!("launch disconnected")),
         _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("launch interrupted")),
-        result = supervise(&broker, Tool { client,input,project,args,interactive:options.stdin,nomad:tool=="nomad" }, upfront, &sent,deployment) => result,
+        result = supervise(&broker, tool, upfront, &sent, deployment) => result,
     };
     let closed = timeout(Duration::from_secs(5), broker.close())
         .await
@@ -365,6 +433,9 @@ enum Step<'a> {
 struct Tool<'a> {
     nomad: bool,
     client: PathBuf,
+    checkout: PathBuf,
+    /// The arguments that come before those of the session.
+    fixed: Vec<String>,
     input: PathBuf,
     project: Option<PathBuf>,
     args: &'a [String],
@@ -375,6 +446,7 @@ struct Session<'a> {
     broker: &'a Broker,
     tool: Tool<'a>,
     origin: url::Url,
+    aws: Option<aws::Session>,
     sent: &'a Sent,
 }
 
@@ -399,6 +471,11 @@ async fn supervise(
         registration.cloudflare_account.is_none() || (deployment.is_none() && !tool.interactive),
         "Cloudflare does not take Nomad deployment or exec flags"
     );
+    ensure!(
+        !broker.is_aws() || (deployment.is_none() && !tool.interactive),
+        "AWS does not take Nomad deployment or exec flags"
+    );
+    let aws = at_aws(broker, &tool).await?;
     let origin = registration.origin.parse()?;
     let end = registration.end_before;
     let lease = end.saturating_sub(unix_now());
@@ -408,6 +485,7 @@ async fn supervise(
             broker,
             tool,
             origin,
+            aws,
             sent,
         };
         if let Some(workflow) = deployment {
@@ -462,11 +540,14 @@ impl Session<'_> {
         } else {
             Stdio::null()
         };
-        let to = (
-            &self.origin,
-            self.broker.tailnet(),
-            self.broker.cloudflare_account(),
-        );
+        // Last, so that the job of a Nomad command is still found by its own arguments.
+        argv.splice(..0, self.tool.fixed.iter().cloned());
+        let to = To {
+            origin: &self.origin,
+            tailnet: self.broker.tailnet(),
+            account: self.broker.cloudflare_account(),
+            aws: self.aws.as_ref(),
+        };
         Launch::spawn(
             &self.tool.client,
             to,

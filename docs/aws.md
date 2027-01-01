@@ -6,7 +6,8 @@ Token Service (STS) for a credential that lasts 15 minutes. The credential is li
 role and a session policy for the operation both allow. It stays in the broker's memory and is
 dropped after the operation.
 
-Only [native controllers](native-controller.md#aws) can use AWS so far. `warden launch` cannot.
+An agent uses it with [the stock AWS CLI under `warden launch`](#use-the-aws-cli), and a [native
+controller](native-controller.md#aws) with operations of its own.
 
 You set up two things in the AWS account, once: an identity provider, and a role for each target.
 The examples use the issuer `https://issuer.example.org`, the account `123456789012`, the target
@@ -94,9 +95,59 @@ For any other failure, the check says which step it was and the status that AWS 
 to the login without a usable credential, or a refusal to say whose session it is. If the targets cannot be read, it
 names the item to correct, which can be another one with a key: the issuer's key is compared with those.
 
-## What you are told of a call
+## Use the AWS CLI
 
-This is what an approval page and a rule will say once `warden launch` can call AWS.
+This works on macOS, like every `warden launch`. [Enroll the launcher](postgres.md#trusted-launchers) for the target `build`
+with the origin `https://amazonaws.com`, and add the target and the tool to [`launch.toml`](agent-usage.md#standalone-launcher):
+
+```toml
+target = "build"
+
+[tools]
+aws = { path = "/opt/aws-cli/aws", args = ["--cli-read-timeout", "0"] }
+```
+
+A tool is a path, or a path with `args` that always come first. **`--cli-read-timeout 0` lets the CLI wait for your
+approval**: without it, it gives up after 60 seconds. The path is the program itself, not a link to it. The tool can read the
+whole folder of that program, so keep only the AWS CLI there, where the agent cannot write. A folder that holds the checkout or
+your home folder is refused.
+
+An agent then runs, in the root of the checkout:
+
+```sh
+warden launch --goal 'Find the stopped instances' -- \
+  aws --profile build ec2 describe-instances --region eu-west-1
+```
+
+**The profile is the name of the target.** It comes from `--profile` or `AWS_PROFILE`, and no profile of the AWS CLI is read.
+With one enrolled AWS target it can be left out. With several and no name, or with a name that is none of them, the
+command exits 64 and lists them. Without `--region`, a call goes to the first region of the target.
+
+**For plain `aws`**, make a folder and have `warden setup launch-links <folder>` put a link to warden in it for each tool of
+`launch.toml`. Put the folder first on the agent's `PATH`, and set `WARDEN_GOAL` to what the session is for:
+
+```sh
+export WARDEN_GOAL='Find the stopped instances'
+aws ec2 describe-instances --region eu-west-1
+```
+
+Without `WARDEN_GOAL` the command exits 64. The setup replaces only links to warden: anything else of that name in the folder
+stays, and the setup fails.
+
+What to know about it:
+
+- **The tool gets no credential.** It signs with the placeholder `warden-placeholder`. The launcher reads the region and the
+  service from that signature and removes it. A call without a signature is refused, and so is a presigned URL.
+- **One command can be several calls**, and each needs an approval or a rule. `aws s3 cp` of a large file is one call for
+  each part.
+- **A call sends and returns at most 1 MiB.** A larger upload is refused before you are asked.
+- **The command can write no file.** One that saves to a path fails, after its call was sent. Print the output and redirect it.
+- **S3 uploads with `PutObject` are refused for now**, because warden cannot tell them from `CopyObject` yet.
+- **Nothing is sent twice.** The CLI's own retries are off. If the outcome of a call is unknown, the command says so and fails:
+  check at AWS before you run it again.
+- **Calls cannot be asked for ahead yet.** `warden check` and `warden request` have no form for AWS.
+
+## What you are told of a call
 
 **The page of a call** names the operation, such as `ec2:StopInstances`, the account, the role and the
 region, or "every region" for a global service such as IAM. It shows the request and the actions that the credential for the

@@ -22,6 +22,8 @@ mod interruption;
 mod keychain;
 #[cfg(target_os = "macos")]
 mod launch;
+#[cfg(target_os = "macos")]
+mod launch_links;
 mod list;
 mod login;
 mod needs;
@@ -151,6 +153,14 @@ async fn start() -> ExitCode {
     if git_credential::is_program_call(&args) {
         return git_credential::run(&args).await;
     }
+    // Called by a session as the tool that it runs through `warden launch`.
+    #[cfg(target_os = "macos")]
+    if let Some(tool) = launch_links::tool(std::env::args_os().next().as_deref()) {
+        return match launch_links::launch(&tool, args) {
+            Ok(launch) => finish(run(launch).await),
+            Err(e) => finish(Err(e)),
+        };
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => return parse_failure_exit(&e),
@@ -158,7 +168,12 @@ async fn start() -> ExitCode {
     if runs_housekeeping(&cli.command) {
         cleanup_state(unix_now());
     }
-    match run(cli.command).await {
+    finish(run(cli.command).await)
+}
+
+/// The exit code of a command that ended with `result`, whose error is printed.
+fn finish(result: Result<()>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::from(output::exit_code(0)),
         Err(e) => {
             let code = e
@@ -336,6 +351,8 @@ async fn run_setup(what: SetupWhat) -> Result<()> {
             (false, false) => setup_github::run(),
         },
         SetupWhat::Claude { dry_run, github } => setup_claude::run(dry_run, github),
+        #[cfg(target_os = "macos")]
+        SetupWhat::LaunchLinks { folder } => launch_links::run(&folder),
     }
 }
 

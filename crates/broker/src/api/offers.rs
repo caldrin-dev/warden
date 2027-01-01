@@ -20,16 +20,16 @@ use axum::Json;
 use axum::extract::State;
 use warden_broker_proto::TargetName;
 use warden_broker_proto::offers::{
-    ApiSecretOffer, Availability, Destination, GithubOffer, OfferPart, Offers, SshModeName,
-    SshTargetOffer, TailscaleOffer,
+    ApiSecretOffer, Availability, AwsOffer, Destination, GithubOffer, OfferPart, Offers,
+    SshModeName, SshTargetOffer, TailscaleOffer,
 };
 
 use super::Failure;
 use crate::AppState;
 use crate::identity::AuthedAgent;
 use crate::policy::{
-    ApiSecretPolicy, GithubPermissionPolicy, PolicyError, SecretBackend, SshMode, SshTarget,
-    TailscaleTarget,
+    ApiSecretPolicy, AwsTarget, GithubPermissionPolicy, PolicyError, SecretBackend, SshMode,
+    SshTarget, TailscaleTarget,
 };
 use crate::requests::{RequestError, detached};
 use crate::tailscale::Ceilings;
@@ -73,6 +73,7 @@ async fn read(backend: &dyn SecretBackend, ceilings: &Ceilings) -> Result<Offers
         release_signing,
         release_app,
         tailnets,
+        aws,
     ) = tokio::join!(
         backend.list_ssh_targets(),
         backend.list_api_secrets(),
@@ -82,6 +83,7 @@ async fn read(backend: &dyn SecretBackend, ceilings: &Ceilings) -> Result<Offers
         backend.has_release_signing(),
         backend.has_release_app(),
         backend.list_tailscale(),
+        backend.list_aws(),
     );
     let mut read = Reads::default();
     let ssh_targets = read.of(OfferPart::SshTargets, targets.map(|t| ssh_offers(&t)));
@@ -100,6 +102,7 @@ async fn read(backend: &dyn SecretBackend, ceilings: &Ceilings) -> Result<Offers
     );
     let tailscale = tailnets.map(|tailnets| tailscale_offers(tailnets, ceilings));
     let tailscale = read.of(OfferPart::Tailscale, tailscale);
+    let aws = read.of(OfferPart::Aws, aws.map(aws_offers));
     let mut cloudflare = read
         .of(OfferPart::Cloudflare, backend.list_cloudflare())
         .unwrap_or_default();
@@ -137,6 +140,7 @@ async fn read(backend: &dyn SecretBackend, ceilings: &Ceilings) -> Result<Offers
         },
         tailscale: tailscale.unwrap_or_default(),
         cloudflare,
+        aws: aws.unwrap_or_default(),
         unavailable,
     })
 }
@@ -256,6 +260,22 @@ fn tailscale_offers(
             }
         })
         .collect()
+}
+
+/// The listed ones, by name.
+fn aws_offers(targets: Vec<(TargetName, AwsTarget)>) -> Vec<AwsOffer> {
+    let mut offers: Vec<AwsOffer> = targets
+        .into_iter()
+        .filter(|(_, target)| target.listing.is_listed())
+        .map(|(name, target)| AwsOffer {
+            name,
+            account: target.role.account().to_owned(),
+            role: target.role.name().to_owned(),
+            regions: target.regions,
+        })
+        .collect();
+    offers.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
+    offers
 }
 
 pub(super) mod repository;
