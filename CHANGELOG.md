@@ -24,11 +24,11 @@ rules. An older broker can fail to start with a rule it cannot read.
 
 ### Fixed
 
+- Filtering history by repository now uses the index on the repository name.
 - If the broker cannot read an automatic approval rule for launch calls,
   it puts the rule in review and asks the owner about the calls. An
   unreadable rule could previously prevent the broker from starting.
 - `warden launch` now explains when Warden withholds a Nomad job read instead of reporting that launch state is unavailable.
-- Filtering history by repository now uses the index on the repository name.
 
 ## [0.47.1] - 2026-12-31
 
