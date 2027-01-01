@@ -7,6 +7,8 @@ use crate::common::own_database::OwnDatabase;
 #[cfg(test)]
 mod hosted;
 #[cfg(test)]
+mod last_look;
+#[cfg(test)]
 mod others;
 #[cfg(test)]
 mod prepare;

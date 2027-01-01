@@ -12,7 +12,7 @@ use super::update::{FAILS, NEXT, OLD_CATALOG, plant, prepared, refuses_the_updat
 use super::{run_prepare, snapshot};
 use crate::common::own_database::OwnDatabase;
 
-async fn log_in(database: &OwnDatabase, role: &RoleName) -> PgConnection {
+pub(super) async fn log_in(database: &OwnDatabase, role: &RoleName) -> PgConnection {
     database
         .options(Some(&role.to_string()))
         .connect()
@@ -20,7 +20,7 @@ async fn log_in(database: &OwnDatabase, role: &RoleName) -> PgConnection {
         .unwrap()
 }
 
-async fn run(conn: &mut PgConnection, sql: impl Into<String>) {
+pub(super) async fn run(conn: &mut PgConnection, sql: impl Into<String>) {
     sqlx::raw_sql(sqlx::AssertSqlSafe(sql.into()))
         .execute(conn)
         .await
@@ -37,11 +37,65 @@ async fn refused_at_once(database: &OwnDatabase, role: &RoleName) -> String {
     format!("{error:#}")
 }
 
-async fn updates(database: &OwnDatabase, role: &RoleName, deployment: &Deployment) {
+pub(super) async fn updates(database: &OwnDatabase, role: &RoleName, deployment: &Deployment) {
     let from = version(database, deployment).await;
     let done = fixture::prepare_with_next(role, NEXT).await.unwrap();
     assert_eq!(done, Prepared::Migrated { from, to: from + 1 });
     log_in(database, role).await.close().await.unwrap();
+}
+
+/// Wait until the query `condition` says that it holds.
+pub(super) async fn until(database: &OwnDatabase, condition: &str) {
+    within_hang(condition, async {
+        loop {
+            let holds: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(condition.to_owned()))
+                .fetch_one(&database.pool)
+                .await
+                .unwrap();
+            if holds {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
+pub(super) async fn command_waits_for_a_lock(database: &OwnDatabase) {
+    until(
+        database,
+        "SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_stat_activity a USING (pid) \
+         WHERE NOT l.granted AND a.datname = current_database())",
+    )
+    .await;
+}
+
+/// The first of the two transactions of an update is committed.
+pub(super) async fn the_role_is_kept_out(database: &OwnDatabase, role: &RoleName) {
+    let condition =
+        format!("SELECT NOT has_database_privilege('{role}', current_database(), 'CONNECT')");
+    until(database, &condition).await;
+}
+
+/// A database that this program prepared as an owner that is no superuser, which comes last,
+/// and to which this process connects as that owner.
+pub(super) async fn prepared_by_a_plain_owner() -> (OwnDatabase, RoleName, Deployment, RoleName) {
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await;
+    let owner = database.service_role().await;
+    let name: String = sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    database
+        .change(format!("ALTER DATABASE {name} OWNER TO {owner}"))
+        .await;
+    fixture::connect_with(database.options(Some(&owner.to_string())));
+    assert_eq!(prepare(&role).await.unwrap(), Prepared::Made);
+    let Found::Current(deployment) = look().await.unwrap() else {
+        panic!("not prepared");
+    };
+    (database, role, deployment, owner)
 }
 
 /// Up to PostgreSQL 17 the trigger of the referring table runs as who updates the other one.
@@ -134,34 +188,18 @@ async fn comes_before_the_rights_are_gone(stays: bool) {
 
     let at_once = stays.then(fixture::wait_for_no_session);
     let come = async {
-        within_hang("the command waits", async {
-            loop {
-                let waits: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_stat_activity a USING (pid) \
-                     WHERE NOT l.granted AND a.datname = current_database())",
-                )
-                .fetch_one(&database.pool)
-                .await
-                .unwrap();
-                if waits {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await;
+        command_waits_for_a_lock(&database).await;
         let mut conn = log_in(&database, &role).await;
         let function = trap(&format!("{schema}.pg_sleep"), "integer", "void");
         run(&mut conn, format!("BEGIN; {function}")).await;
-        let conn = if stays {
-            Some(conn)
-        } else {
-            run(&mut conn, "COMMIT").await;
-            conn.close().await.unwrap();
-            None
-        };
         run(&mut holder, "ROLLBACK").await;
-        conn
+        if stays {
+            return Some(conn);
+        }
+        the_role_is_kept_out(&database, &role).await;
+        run(&mut conn, "COMMIT").await;
+        conn.close().await.unwrap();
+        None
     };
     let (done, conn) = tokio::join!(fixture::prepare_with_next(&role, NEXT), come);
     drop(at_once);
@@ -414,9 +452,21 @@ async fn a_right_that_an_open_transaction_gives_is_not_overlooked() {
         "{said}"
     );
 
+    // The next run sees it, and takes it back.
     run(&mut conn, "COMMIT").await;
-    let error = prepare(&role).await.unwrap_err();
-    assert!(format!("{error:#}").contains(&log), "{error:#}");
+    let may_update = "SELECT has_any_column_privilege($1, $2, 'UPDATE')";
+    for (held, then) in [(true, Some(Prepared::UpToDate)), (false, None)] {
+        let holds: bool = sqlx::query_scalar(may_update)
+            .bind(role.to_string())
+            .bind(&log)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        assert_eq!(holds, held);
+        if let Some(done) = then {
+            assert_eq!(prepare(&role).await.unwrap(), done);
+        }
+    }
 }
 
 /// The role's sessions that are in no transaction do not stop a run that only sets the grants.
@@ -431,22 +481,7 @@ async fn an_idle_session_does_not_stop_the_grants() {
 /// The owner of the database is no superuser: it sees what it must, and its updates end.
 #[tokio::test]
 async fn an_owner_that_is_no_superuser_updates_and_is_refused_as_any() {
-    let database = OwnDatabase::new().await;
-    let role = database.service_role().await;
-    let owner = database.service_role().await.to_string();
-    let name: String = sqlx::query_scalar("SELECT current_database()::text")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    database
-        .change(format!("ALTER DATABASE {name} OWNER TO {owner}"))
-        .await;
-    fixture::connect_with(database.options(Some(&owner)));
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::Made);
-    let Found::Current(deployment) = look().await.unwrap() else {
-        panic!("not prepared");
-    };
-
+    let (database, role, deployment, _) = prepared_by_a_plain_owner().await;
     let mut conn = log_in(&database, &role).await;
     run(&mut conn, "BEGIN; SELECT 1").await;
     let said = refused_at_once(&database, &role).await;
@@ -481,18 +516,7 @@ async fn an_owner_that_is_no_superuser_updates_and_is_refused_as_any() {
 /// To read a table of another role's runs the policies that this role gave it.
 #[tokio::test]
 async fn a_policy_of_the_roles_is_never_run() {
-    let database = OwnDatabase::new().await;
-    let role = database.service_role().await;
-    let owner = database.service_role().await.to_string();
-    let name: String = sqlx::query_scalar("SELECT current_database()::text")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    database
-        .change(format!("ALTER DATABASE {name} OWNER TO {owner}"))
-        .await;
-    fixture::connect_with(database.options(Some(&owner)));
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::Made);
+    let (database, role, _, owner) = prepared_by_a_plain_owner().await;
     plant(
         &database,
         &role,
@@ -523,6 +547,29 @@ async fn a_policy_of_the_roles_is_never_run() {
         said.contains("the table warden_standalone.layout"),
         "{said}"
     );
+    // Nor is a table of warden's one to remove.
+    assert!(
+        said.contains("restore the database from a backup"),
+        "{said}"
+    );
+}
+
+/// The command would run what the role made, were it the owner's.
+#[tokio::test]
+async fn a_refusal_never_says_to_give_what_the_role_made_to_the_owner() {
+    let (database, role, deployment) = prepared().await;
+    let schema = deployment.schema();
+    for (place, name) in [
+        (schema, format!("{schema}.spy")),
+        ("public", "public.spy".to_owned()),
+    ] {
+        plant(&database, &role, place, trap(&name, "", "void")).await;
+        let said = refused_at_once(&database, &role).await;
+        assert!(said.contains(&format!("the function {name}(")), "{said}");
+        assert!(said.contains("remove that"), "{said}");
+        assert!(!said.contains("give it"), "{said}");
+        database.change(format!("DROP FUNCTION {name}()")).await;
+    }
 }
 
 /// An operator in `public` that takes two names is closer to what `look` compares.

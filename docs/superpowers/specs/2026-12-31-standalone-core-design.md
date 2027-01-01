@@ -381,15 +381,47 @@ gives them back. So the database is on the old version or the new one, and in be
 6. Take the rights of `PUBLIC` and of the service role on the database and on the schema `public`, and
    give the role `CONNECT` on the database, which it would otherwise lose with them. Then look at what
    is left. If `PUBLIC` still has a right on any of these, another role than the one that runs the
-   command granted the service role one, or the role owns one, refuse and change nothing: a `REVOKE`
-   leaves what another role granted, the object's owner too. Last, ask the server what the role can
-   do on the audit log and on the tables that an earlier `audit accept` kept, whatever gave it the
-   right: if it can `UPDATE`, `DELETE`, `TRUNCATE` or add a trigger, refuse and change nothing.
-7. Where the service may run beside the command, on a new database or for the grants alone, wait up to
-   10 seconds for each transaction of another role that began before the grants were committed, and
-   look at the rights once more. Nobody sees a right that an open transaction gives. If one does not
-   end, or gave such a right, fail and say so: the grants are set, but are not all there is.
+   command granted the service role one, another role may pass on a right that it has, or the service
+   role owns one, refuse and change nothing: a `REVOKE` leaves what another role granted, the object's
+   owner too. What the service role itself gave to others is taken back, even if it has lost its own
+   right since. Last, ask the server what the role can do
+   [on the audit log](#what-the-command-says-about-the-audit-log), and refuse if it can change it.
+7. **The last look decides.** Wait up to 10 seconds until no transaction that began before can still
+   commit a change, then look at the role and at its rights once more. Every path ends in this: an
+   update before it commits, the other two right after they commit the grants, as the service may run
+   beside them. If it fails there, the error says that the grants are set, but that the role may be able
+   to do more.
 8. Print what was done: made, brought from one version to another, or nothing to do.
+
+##### What the command says about the audit log
+
+It reports success only if the service's role cannot `UPDATE`, `DELETE`, `TRUNCATE` or add a trigger on
+the audit log or on the tables that an earlier `audit accept` kept, whatever gave it the right. It
+also refuses, and names, any relation in any schema that leads to them and that the role may write to:
+a view, a materialized view or a rule that uses them, at any depth, a parent table, or a table that a
+foreign key of theirs follows with `CASCADE`, `SET NULL` or `SET DEFAULT`. A write there
+reaches the log with the rights of somebody else. A view of the log in one of warden's own schemas is
+always refused, as the grants cover every table there.
+
+**Why nothing older can undo that.** Nobody sees a right that an open transaction gives. So, right
+before the last look, the command waits for every transaction that was open then, of any role that is no
+superuser, the owner's other sessions too, and for every prepared transaction of such a role, whenever
+it was prepared: that one is in no session and can be committed at any time. What begins later has only
+the rights that are committed, and by then no role but the owner may pass one on. If a transaction does
+not end, the command fails and names it. Every user sees the lists of sessions, locks and prepared
+transactions on PostgreSQL 16, 17 and 18, and if that was taken away the command fails.
+
+**What it does not say:**
+
+- **The owner and the superusers are trusted.** The owner is the person or installer that runs the
+  command, and whoever can act as it needs no way around the command. Either can give the service's
+  role any right after the command has ended, and so can a role that has the owner's rights. So the
+  command looks for no transaction or object of a superuser's.
+- A function that runs with its owner's rights (`SECURITY DEFINER`) can hold any statement, and the
+  server does not list what it touches. If the owner writes one that changes the log and lets the
+  service's role call it, the command does not see that.
+- Another role that the owner let change the log can do that, and can lend it with a view of its own
+  made later. The command looks at what the service's role can do at that time.
 
 ##### What an update keeps out
 
@@ -399,25 +431,43 @@ statement touches: a trigger, a policy, a check, a foreign key from a table else
 role gets no right to make any of these, but a right given by hand once is enough. So, in the first
 transaction, which changes nothing if it refuses:
 
-1. Refuse if another role that is no superuser owns anything in the database, in any schema. All code
+1. Refuse while the service holds the lease, and, after up to 10 seconds, while another role that is no
+   superuser has a session on the database, starting ones included, while the owner has an older
+   transaction open in another session, or while either has a prepared transaction.
+2. Take every right of the service's role and of `PUBLIC`, `CONNECT` included, and what the role gave to
+   others.
+3. Refuse if another role holds `CREATE`, `TRIGGER` or `REFERENCES` on warden's schemas, or a right there
+   that it may pass on, or if the service's role could still connect.
+4. Refuse if another role that is no superuser owns anything in the database, in any schema. All code
    but a trigger has an owner, and the server lists the owners of every kind of object in one place.
-   Large objects and default rights do not count: they hold no code, and any role can make them.
-2. Refuse if a table of warden's has a trigger that is not one of those that warden's files make,
+   Large objects and default rights do not count: they hold no code, and any role can make them. One
+   owner is not in that list: a role that PostgreSQL itself comes with, such as `pg_read_all_data`.
+   Only a role that a superuser made a member of it can give it an object, and the service's role may be
+   a member of none.
+5. Refuse if a table of warden's has a trigger that is not one of those that warden's files make,
    compared whole. A trigger has no owner, and its condition can hold any expression.
-3. Refuse while the service holds the lease, and, after up to 10 seconds, while another role that is no
-   superuser has a session on the database, starting ones included, or a prepared transaction. The
-   owner of the database may not end another role's session, so the command names it.
-4. Take every right of the service's role and of `PUBLIC`, `CONNECT` included. Refuse if the role could
-   still connect, or if another role holds `CREATE`, `TRIGGER` or `REFERENCES` on warden's schemas.
-   Commit.
+6. Refuse if the role could still change the audit log in a way that is not in warden's schemas. Commit.
 
-The second transaction does 3 and then 1 and 2 again, as the role could connect until the first was
-committed. From there on no role can add anything, so what it finds is all there is. It takes the
-lease, migrates, sets the grants, looks at what the role can do, and only then commits, `CONNECT`
-included.
+The second transaction begins with all that other roles could have changed until the first was
+committed: 1, 3, 4 and 5, in one function that both run. It takes no right, but refuses one that it
+finds, as another role could use it until this transaction is committed. From there on no role can add
+anything, so what it finds is all there is. It takes the lease, migrates, sets the grants, takes the
+last look, and only then commits, `CONNECT` included.
+
+A refusal says to remove what another role made, never to keep it under another owner: warden would then
+run its code. Where it took the place of something of warden's own, such as a table of the log, the
+error says to restore a backup.
 
 The owner of the database needs no more than being that: it owns the schemas, and any role may read the
 lists of sessions, locks and owners. This was checked on PostgreSQL 16, 17 and 18.
+
+**A role can delay an update, or stop it.** Any role that may connect, the service's too, can keep a
+session or a transaction open, and the command does not go on beside it. That is accepted: the
+alternative is to run its code. After 10 seconds the owner sees the role and the process number, and
+that nothing was changed, or, if the session came while the rights were being taken, that the service's
+role is kept out until an update succeeds. The owner of the database may not end another role's session.
+That role can, by ending its program, and so can a superuser, with `pg_terminate_backend`, or with
+`ROLLBACK PREPARED` for a prepared transaction.
 
 `--administrator` says who may start over and link a first phone: see
 [The administrator](#the-administrator). It is required the first time and stored. Later it may be

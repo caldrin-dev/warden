@@ -24,6 +24,12 @@ pub(crate) static SESSIONS_END_MS: Limit = Limit::new(10_000);
 /// How often their end is looked for.
 const LOOK_EVERY: Duration = Duration::from_millis(50);
 
+/// What to do about an object that another role could have made. Never to keep it under another
+/// owner: its code would then run as that owner.
+const NOT_MADE: &str = "Warden does not run or take over what it did not make: remove that, \
+    then run this again. Where it is or replaced something of warden's own, restore the \
+    database from a backup instead";
+
 /// What another role owns in the database, with `$1`, or only in schemas that are named as
 /// warden's. The server records the owner of every kind of object in one place. Large objects
 /// and default rights hold no code, and any role that may connect can make them.
@@ -45,8 +51,7 @@ pub(super) async fn check_warden_is_the_owners(conn: &mut PgConnection) -> Resul
     let owned = named(conn, OWNED, false).await?;
     ensure!(
         owned.is_empty(),
-        "what warden keeps must belong to the owner of the database, and there is {}. Remove \
-         it, or give it to that owner, then run this again",
+        "what warden keeps must belong to the owner of the database, and there is {}. {NOT_MADE}",
         owned.join(", ")
     );
     Ok(())
@@ -103,14 +108,14 @@ pub(super) async fn check_code(conn: &mut PgConnection, schemas: &[&str; 3]) -> 
     ensure!(
         found.is_empty(),
         "an update could run the code of another role as the owner of the database: there is \
-         {}. Remove it, then run this again",
+         {}. {NOT_MADE}",
         found.join(", ")
     );
     Ok(())
 }
 
 /// The rights of other roles, or of PUBLIC, to add something to the schemas `$1`: an object, a
-/// trigger on a table, or a foreign key to one.
+/// trigger on a table, or a foreign key to one. And any right there that they may pass on.
 const RIGHTS_TO_ADD: &str = "WITH rights(what, acl) AS (
     SELECT format('the schema %I', nspname), nspacl FROM pg_catalog.pg_namespace
         WHERE nspname = ANY($1)
@@ -127,11 +132,11 @@ const RIGHTS_TO_ADD: &str = "WITH rights(what, acl) AS (
 SELECT DISTINCT format('%s on %s, which %s holds', a.privilege_type, p.what,
     CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE format('the role %I', r.rolname) END)
 FROM rights p, aclexplode(p.acl) a LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
-WHERE a.privilege_type IN ('CREATE', 'TRIGGER', 'REFERENCES')
+WHERE (a.privilege_type IN ('CREATE', 'TRIGGER', 'REFERENCES') OR a.is_grantable)
     AND (r.oid IS NULL OR r.rolname <> current_user AND NOT r.rolsuper)
 ORDER BY 1";
 
-/// That no other role may add anything to `schemas`.
+/// That no other role may add anything to `schemas`, or pass on a right there.
 pub(super) async fn check_rights_to_add(
     conn: &mut PgConnection,
     schemas: &[&str; 3],
@@ -142,16 +147,18 @@ pub(super) async fn check_rights_to_add(
         .await?;
     ensure!(
         held.is_empty(),
-        "another role could add code that an update runs as the owner of the database, with the \
-         right {}. Take that back as who granted it, then run this again",
+        "another role could add code that an update runs as the owner of the database, or pass \
+         on a right, with {}. Take that back as who granted it, then run this again",
         held.join(", ")
     );
     Ok(())
 }
 
-/// A session of another role on the database, or what one left.
+/// A session on the database of a role that is no superuser, but for this one.
 struct Session {
     what: String,
+    /// It is not the owner's, or not known to be.
+    is_anothers: bool,
     /// The transaction that it is in, by a name that no later one gets.
     transaction: Option<String>,
 }
@@ -167,17 +174,19 @@ WHERE l.locktype = 'object' AND l.classid = 'pg_catalog.pg_database'::regclass
 /// Any user sees whose each session is, and its locks. Each transaction holds one on its own
 /// number.
 const LISTED: &str = "SELECT format('a session of the role %s (process %s)',
-        coalesce(quote_ident(r.rolname), 'with the number ' || a.usesysid), a.pid), l.virtualxid
+        coalesce(quote_ident(r.rolname), 'with the number ' || a.usesysid), a.pid),
+    r.rolname IS DISTINCT FROM current_user, l.virtualxid
 FROM pg_catalog.pg_stat_activity a LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.usesysid
     LEFT JOIN pg_catalog.pg_locks l ON l.pid = a.pid AND l.locktype = 'virtualxid'
         AND l.virtualxid = l.virtualtransaction
-WHERE a.datname = current_database() AND a.usesysid IS NOT NULL
-    AND (r.oid IS NULL OR r.rolname <> current_user AND NOT r.rolsuper)
-UNION ALL
-SELECT format('the prepared transaction %L of the role %I', p.gid, p.owner), p.gid
+WHERE a.datname = current_database() AND a.usesysid IS NOT NULL AND a.pid <> pg_backend_pid()
+    AND (r.oid IS NULL OR NOT r.rolsuper)";
+
+/// The prepared transactions of every role that is no superuser, the owner too. They are in no
+/// session, and can be committed at any time. Any user sees them.
+const PREPARED: &str = "SELECT format('the prepared transaction %L of the role %I', p.gid, p.owner)
 FROM pg_catalog.pg_prepared_xacts p LEFT JOIN pg_catalog.pg_roles r ON r.rolname = p.owner
-WHERE p.database = current_database()
-    AND (r.oid IS NULL OR r.rolname <> current_user AND NOT r.rolsuper)";
+WHERE p.database = current_database() AND (r.oid IS NULL OR NOT r.rolsuper)";
 
 async fn sessions(conn: &mut PgConnection) -> Result<Vec<Session>, sqlx::Error> {
     // First, so that a session that starts is in one or the other.
@@ -186,23 +195,45 @@ async fn sessions(conn: &mut PgConnection) -> Result<Vec<Session>, sqlx::Error> 
     sqlx::query("SELECT pg_stat_clear_snapshot()")
         .execute(&mut *conn)
         .await?;
-    let listed: Vec<(String, Option<String>)> = sqlx::query_as(LISTED).fetch_all(conn).await?;
-    let starting = starting.into_iter().map(|what| (what, None));
+    let listed: Vec<(String, bool, Option<String>)> =
+        sqlx::query_as(LISTED).fetch_all(conn).await?;
+    let starting = starting.into_iter().map(|what| (what, true, None));
     Ok(starting
         .chain(listed)
-        .map(|(what, transaction)| Session { what, transaction })
+        .map(|(what, is_anothers, transaction)| Session {
+            what,
+            is_anothers,
+            transaction,
+        })
         .collect())
 }
 
-/// Wait until no other role has a session on the database, nor a prepared transaction. The owner
-/// of the database may not end another role's session.
+/// Wait until no other role has a session on the database, and nobody a prepared transaction.
+/// The owner of the database may not end another role's session.
 pub(super) async fn wait_for_sessions(conn: &mut PgConnection) -> Result<()> {
-    wait(conn, |_| true).await
+    wait(conn, |session| session.is_anothers).await
 }
 
-/// Wait until every transaction of another role that is open now has ended. What begins later
-/// has the rights that are committed now.
-pub(super) async fn wait_for_transactions(conn: &mut PgConnection) -> Result<()> {
+/// Wait until no transaction that began before this was called can still commit a change of
+/// rights or objects in the database: those that were open have ended, and none is prepared.
+///
+/// Called right before the look at the rights that decides what the command reports, this
+/// is enough for that look to hold, whoever is connected:
+///
+/// - A change is made by a transaction. One that began before and has ended is seen by the look.
+///   One that was open is waited for. If it is prepared instead of ended, it leaves its session
+///   but is listed, whoever prepared it and whenever.
+/// - One that begins later has only the rights that are committed by then. The command takes
+///   the service's role every right to pass on before it calls this, and has that committed or,
+///   in an update, has the role locked out. The look itself refuses a right that any other role
+///   may pass on, and anything that the service's role owns.
+/// - So only the owner, whoever has its rights, and the superusers can still change what the
+///   service's role may do. What they begin after this is their decision, as it is once the
+///   command has ended. Superusers are trusted throughout, so theirs is never waited for.
+///
+/// Every user sees all sessions, their locks and the prepared transactions, on PostgreSQL 16,
+/// 17 and 18. If a superuser took that away, the queries fail, and the command with them.
+pub(super) async fn wait_until_nothing_older_can_commit(conn: &mut PgConnection) -> Result<()> {
     let open: Vec<String> = sessions(&mut *conn)
         .await?
         .into_iter()
@@ -217,20 +248,29 @@ pub(super) async fn wait_for_transactions(conn: &mut PgConnection) -> Result<()>
     .await
 }
 
+/// Wait until there is no session that `counts`, and no prepared transaction.
 async fn wait(conn: &mut PgConnection, counts: impl Fn(&Session) -> bool) -> Result<()> {
-    let end = Instant::now() + Duration::from_millis(SESSIONS_END_MS.get());
+    let start = Instant::now();
     loop {
-        let left: Vec<String> = sessions(&mut *conn)
+        let mut left: Vec<String> = sessions(&mut *conn)
             .await?
             .into_iter()
             .filter(&counts)
             .map(|session| session.what)
             .collect();
+        // After the sessions, so that a transaction that is being prepared is in one or the
+        // other.
+        let prepared: Vec<String> = sqlx::query_scalar(PREPARED).fetch_all(&mut *conn).await?;
+        left.extend(prepared);
         if left.is_empty() {
             return Ok(());
         }
-        if Instant::now() >= end {
-            bail!("there is {}. End it, then run this again", left.join(", "));
+        if start.elapsed() >= Duration::from_millis(SESSIONS_END_MS.get()) {
+            bail!(
+                "there is {}. End the session or roll the transaction back, as that role or as a \
+                 superuser, then run this again",
+                left.join(", ")
+            );
         }
         tokio::time::sleep(LOOK_EVERY).await;
     }
