@@ -42,6 +42,7 @@ enum Case {
 #[derive(Default)]
 struct Broker {
     case: Case,
+    node: Option<launch::Request>,
     input: PathBuf,
     registration: Option<Register>,
     parent: Option<operation::Digest>,
@@ -125,6 +126,18 @@ impl Broker {
             }
             "/v1/launch/use" => {
                 let body: Execute = serde_json::from_slice(body).unwrap();
+                if body.request.path_and_query.starts_with("/v1/node/") {
+                    let response = json!({"ID": FIRST, "Status":"ready","Drain":false,
+                        "SchedulingEligibility":"eligible",
+                        "NodeResources":{"Cpu":{"CpuShares":2000},"Memory":{"MemoryMB":4096}}});
+                    let status = if body.request.path_and_query.contains(EVAL) {
+                        409
+                    } else {
+                        200
+                    };
+                    assert!(self.node.replace(body.request).is_none());
+                    return json!({"status":status,"headers":[],"body_b64":STANDARD.encode(response.to_string())});
+                }
                 let target = body.request.path_and_query;
                 self.calls.push(target.clone());
                 let mut status = 200;
@@ -230,9 +243,7 @@ async fn handle(
     )))
 }
 
-#[tokio::test]
-async fn one_approved_deployment_binds_plan_run_and_monitor_in_order() {
-    let tmp = tempfile::tempdir().unwrap();
+fn client(tmp: &tempfile::TempDir) -> PathBuf {
     let binary = tmp.path().join("client");
     assert!(
         std::process::Command::new("/usr/bin/cc")
@@ -246,6 +257,13 @@ async fn one_approved_deployment_binds_plan_run_and_monitor_in_order() {
             .unwrap()
             .success()
     );
+    binary
+}
+
+#[tokio::test]
+async fn one_approved_deployment_binds_plan_run_and_monitor_in_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let binary = client(&tmp);
     for case in [
         Case::Unsorted,
         Case::Follow,
@@ -392,6 +410,142 @@ async fn a_tailnet_takes_no_deployment() {
     let calls = broker.received();
     let paths: Vec<_> = calls.iter().map(|call| &*call.path_and_query).collect();
     assert_eq!(paths, ["/v1/launch/register", "/v1/launch/close"]);
+}
+
+// warden-z6jh. The ordinary Nomad CLI requests the withheld inventory first.
+#[tokio::test]
+async fn one_named_worker_call_needs_no_inventory() {
+    const CHANGED: &str = "33333333-3333-4333-8333-333333333333";
+    let tmp = tempfile::tempdir().unwrap();
+    let binary = client(&tmp).canonicalize().unwrap();
+    for (action, id, method, suffix, expected) in [
+        ("status", FIRST, "GET", "?warden_status=1", ""),
+        ("status", NEXT, "GET", "?warden_status=1", ""),
+        (
+            "enable",
+            EVAL,
+            "PUT",
+            "/eligibility",
+            r#"{"Eligibility":"eligible"}"#,
+        ),
+        ("enable", CHANGED, "PUT", "/eligibility", ""),
+        (
+            "enable",
+            FIRST,
+            "PUT",
+            "/eligibility",
+            r#"{"Eligibility":"eligible"}"#,
+        ),
+        (
+            "disable",
+            FIRST,
+            "PUT",
+            "/eligibility",
+            r#"{"Eligibility":"ineligible"}"#,
+        ),
+        (
+            "drain",
+            FIRST,
+            "PUT",
+            "/drain",
+            r#"{"DrainSpec":{"Deadline":0}}"#,
+        ),
+        (
+            "cancel-drain",
+            FIRST,
+            "PUT",
+            "/drain",
+            r#"{"DrainSpec":null,"MarkEligible":false}"#,
+        ),
+    ] {
+        let state = Arc::new(Mutex::new(Broker::default()));
+        let shared = state.clone();
+        let (serve, cli, dir) = stream::server(move |req| handle(shared.clone(), req)).await;
+        let profile = cli.config_path().with_file_name("launch.toml");
+        let original = fs::read_to_string(&profile).unwrap();
+        fs::write(
+            profile,
+            format!("{original}nomad = '{}'\n", binary.display()),
+        )
+        .unwrap();
+        let result = tokio::time::timeout(
+            HANG,
+            tokio::process::Command::from(cli.command())
+                .current_dir(dir)
+                .kill_on_drop(true)
+                .args([
+                    "launch",
+                    "--goal",
+                    "maintain worker",
+                    "--",
+                    "nomad",
+                    "worker",
+                    action,
+                    id,
+                ])
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        serve.abort();
+        let _ = serve.await;
+        let state = state.lock().unwrap();
+        assert_eq!(result.status.success(), id == FIRST, "{action}: {result:?}");
+        assert!(state.calls.is_empty());
+        assert_eq!(state.closed, 1);
+        if id == CHANGED {
+            assert!(state.node.is_none());
+            continue;
+        }
+        let request = state.node.as_ref().unwrap();
+        assert_eq!(request.method, method);
+        assert_eq!(request.path_and_query, format!("/v1/node/{id}{suffix}"));
+        assert_eq!(
+            STANDARD.decode(&request.body_b64).unwrap(),
+            expected.as_bytes()
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_node_commands_are_refused_before_registration() {
+    let broker = super::HttpsUpstream::start().await;
+    let cli = super::SignedCli::new(&warden_broker::test_keys::random_key(
+        ssh_key::Algorithm::Ed25519,
+    ));
+    let checkout = super::setup(&cli, &broker);
+    fs::write(checkout.join("input"), "{}").unwrap();
+    let profile = cli.config_path().with_file_name("launch.toml");
+    let original = fs::read_to_string(&profile).unwrap();
+    fs::write(profile, format!("{original}nomad = '/usr/bin/true'\n")).unwrap();
+    for (flags, args) in [
+        (vec![], vec!["disable", "99999999"]),
+        (
+            vec![],
+            vec!["drain", "99999999-9999-4999-8999-99999999999A"],
+        ),
+        (
+            vec![],
+            vec!["enable", "99999999-9999-4999-8999-9999999999/?"],
+        ),
+        (vec![], vec!["status", FIRST, "-verbose"]),
+        (vec![], vec!["purge", FIRST]),
+        (vec!["--stdin"], vec!["disable", FIRST]),
+        (vec!["--input", "input"], vec!["drain", FIRST]),
+    ] {
+        let result = tokio::process::Command::from(cli.command())
+            .current_dir(&checkout)
+            .args(["launch", "--goal", "maintain worker"])
+            .args(flags)
+            .args(["--", "nomad", "worker"])
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(broker.received().is_empty());
+    }
 }
 
 #[tokio::test]

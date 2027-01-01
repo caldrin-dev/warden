@@ -35,6 +35,11 @@ const fn job_words(
     }
 }
 
+const NODE_STATUS: Words = words(
+    "read one node’s status, scheduling state and capacity",
+    ("read status, scheduling state and capacity for node", ""),
+);
+
 impl Action {
     /// See [`crate::operation::permission::Action::words`].
     pub(in crate::operation) const fn words(&self) -> Words {
@@ -86,6 +91,7 @@ impl Action {
                 "read nodes and the allocations on them",
                 ("read every node and the allocations on it", ""),
             ),
+            Self::ReadNodeStatus => NODE_STATUS,
             Self::SearchNodes => both("search the nodes by their stored values"),
             Self::DrainNode => words(
                 "start or stop draining a node",
@@ -143,6 +149,7 @@ impl Action {
             Self::ListJobs
             | Self::ReadJob
             | Self::ReadNodes
+            | Self::ReadNodeStatus
             | Self::ListAllocations
             | Self::ReadAllocation
             | Self::ListEvaluations
@@ -220,9 +227,11 @@ impl Action {
             | Self::ReadEvaluation
             | Self::ReadDeployment
             | Self::ChangeDeployment => Reach::ById,
-            Self::ReadNodes | Self::SearchNodes | Self::DrainNode | Self::SetNodeEligibility => {
-                Reach::Cluster
-            }
+            Self::ReadNodes
+            | Self::ReadNodeStatus
+            | Self::SearchNodes
+            | Self::DrainNode
+            | Self::SetNodeEligibility => Reach::Cluster,
             Self::StopJobEverywhere | Self::PurgeJobEverywhere => Reach::EveryRegion,
             Self::Unclassified { .. } => Reach::Unknown,
             _ => Reach::Namespace,

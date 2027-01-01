@@ -97,8 +97,16 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
     if is_stream(request) {
         return streams::classify(request, Provider::Nomad { namespace, region });
     }
-    let projection = Projection::for_request(request);
     let permission = actions::permission(request, &namespace, &region, body.job.as_deref());
+    // Only the dedicated permission can disclose a named node. A stock probe
+    // and an unknown call with the same path still receive HTTP status alone.
+    let projection =
+        if permission.action == super::permission::Action::Nomad(Action::ReadNodeStatus) {
+            let node = permission.resource.as_deref().ok_or(Error::Refused)?;
+            Projection::NamedNode(node.as_bytes().try_into().map_err(|_| Error::Refused)?)
+        } else {
+            Projection::for_request(request)
+        };
     let effects = body.note;
     let does = serde_json::to_string(&permission).map_err(|_| Error::Refused)?;
     let disclosure = projection.description();

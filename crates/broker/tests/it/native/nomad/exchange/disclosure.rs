@@ -3,7 +3,14 @@ use super::{
     json, setup, token,
 };
 use serde_json::Value;
-use warden_broker::operation::Reply;
+use warden_broker::{
+    operation::Reply,
+    testkit::{HttpsUpstream, TestBroker},
+};
+use warden_broker_proto::{
+    Id,
+    operation::{Provider, Scope},
+};
 
 const UNPLACED: &str = "why a group could not be placed";
 
@@ -25,14 +32,24 @@ async fn send(method: &Method, route: &str, data: Value) -> Option<Reply> {
         ..jobs(&path)
     };
     let (_server, upstream, broker, scope, _) = setup(request).await;
+    send_request(request, data, &broker, &upstream, scope).await
+}
+
+async fn send_request(
+    request: Request<'_>,
+    data: Value,
+    broker: &TestBroker,
+    upstream: &HttpsUpstream,
+    scope: Scope,
+) -> Option<Reply> {
     let ledger = Ledger::new(broker.state());
-    let op = approved(&broker, &scope, request).await;
+    let op = approved(broker, &scope, request).await;
     upstream.script_route(
         "/v1/acl/login",
         Scripted::with_body(200, token().to_string()),
     );
     upstream.script_route(
-        path.as_str(),
+        request.path_and_query.as_str(),
         Scripted::with_body(200, data.to_string())
             .header("x-nomad-lastcontact", "1")
             .header("x-nomad-knownleader", "true")
@@ -48,6 +65,102 @@ async fn send(method: &Method, route: &str, data: Value) -> Option<Reply> {
         )
         .await
         .ok()
+}
+
+// warden-z6jh. A named grant discloses only this node's scheduling status.
+#[tokio::test]
+async fn an_older_node_policy_cannot_authorize_status_disclosure() {
+    let path =
+        PathAndQuery::from_static("/v1/node/01234567-89ab-cdef-0123-456789abcdef?warden_status=1");
+    let request = jobs(&path);
+    let (_server, remote, broker, base, _) = setup(request).await;
+    // The same route previously needed the generic nodes permission and returned
+    // HTTP status only. A body instead makes it an unclassified request.
+    for legacy in [
+        classify(jobs(&PathAndQuery::from_static("/v1/nodes"))).unwrap(),
+        classify(Request {
+            body: b"{}",
+            ..request
+        })
+        .unwrap(),
+    ] {
+        for (authority, output) in [
+            (legacy.authority, base.output.clone()),
+            (base.authority.clone(), legacy.output),
+        ] {
+            let scope = Scope {
+                operation: Id::random(),
+                nonce: Id::random(),
+                provider: Some(legacy.provider.clone()),
+                authority,
+                output,
+                ..base.clone()
+            };
+            assert!(
+                send_request(request, json!({}), &broker, &remote, scope)
+                    .await
+                    .is_none()
+            );
+            assert!(remote.received().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn one_node_status_never_returns_the_inventory_or_node_secrets() {
+    let id = "01234567-89ab-cdef-0123-456789abcdef";
+    let path = format!("/v1/node/{id}?warden_status=1").parse().unwrap();
+    let (_server, remote, broker, base, _) = setup(jobs(&path)).await;
+    let send_node = async |route: &PathAndQuery, data: Value| {
+        let policy = classify(jobs(route)).unwrap();
+        let scope = Scope {
+            operation: Id::random(),
+            nonce: Id::random(),
+            authority: policy.authority,
+            output: policy.output,
+            provider: Some(Provider::Nomad {
+                namespace: "default".into(),
+                region: "global".into(),
+            }),
+            ..base.clone()
+        };
+        send_request(jobs(route), data, &broker, &remote, scope).await
+    };
+    let expected = json!({
+        "ID":id, "Drain":false, "Status":"ready", "SchedulingEligibility":"eligible",
+        "NodeResources":{"Cpu":{"CpuShares":2000},"Memory":{"MemoryMB":7168}}
+    });
+    let mut upstream = expected.clone();
+    upstream["SecretID"] = json!(TOKEN);
+    upstream["StatusDescription"] = json!(TOKEN);
+    upstream["HTTPAddr"] = json!("192.0.2.1:4646");
+    upstream["NodeResources"]["Cpu"]["Other"] = json!(TOKEN);
+    upstream["NodeResources"]["Networks"] = json!([{"Device":TOKEN}]);
+    let reply = send_node(&path, upstream.clone()).await.unwrap();
+    assert!(reply.headers.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reply.body).unwrap(),
+        expected
+    );
+
+    for (pointer, bad) in [
+        ("/ID", json!("11234567-89ab-cdef-0123-456789abcdef")),
+        ("/Status", json!("unexpected")),
+        ("/Drain", json!(1)),
+        ("/SchedulingEligibility", json!("other")),
+        ("/NodeResources/Cpu", json!([2000])),
+        ("/NodeResources/Cpu/CpuShares", json!(-1)),
+        ("/NodeResources/Memory/MemoryMB", json!("1024")),
+    ] {
+        let mut malformed = upstream.clone();
+        *malformed.pointer_mut(pointer).unwrap() = bad;
+        assert!(send_node(&path, malformed).await.is_none(), "{pointer}");
+    }
+    for route in ["/v1/nodes".to_owned(), format!("/v1/node/{id}")] {
+        let path = route.parse().unwrap();
+        let reply = send_node(&path, upstream.clone()).await.unwrap();
+        assert!(reply.body.is_empty() && reply.headers.is_empty());
+    }
 }
 
 /// The owner approves knowing which reasons the agent does not get.
