@@ -14,4 +14,7 @@ pub struct StartedOver {
     pub deployment: Id,
     /// What it held.
     pub forgotten: Forgotten,
+    /// The root helper signed for it. Otherwise the database was prepared without one, and
+    /// whoever could become the owner of the database started over.
+    pub by_helper: bool,
 }

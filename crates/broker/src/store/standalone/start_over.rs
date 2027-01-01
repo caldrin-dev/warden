@@ -13,12 +13,18 @@ use serde::{Deserialize, Serialize};
 use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
 use warden_broker_proto::Id;
 
+use super::next_run::{self, SaysAll, ways_back};
 use super::prepare::{
-    Look, be_the_only_run, begin, check_others, check_server, keep_out, others, rights, unchanged,
+    Look, UNCHANGED, begin, check_others, check_server, connect_as_the_only_run, keep_out, others,
+    rights,
 };
-use super::{Found, RoleName, found, search_no_schema_of_users};
+use super::{
+    AdministratorChanged, Found, RoleName, check_same_administrator, found,
+    search_no_schema_of_users,
+};
 use crate::audit::{Appended, AuditError, AuditEvent, StartedOver, check_log, move_log};
-use crate::requests::{Clock as _, SystemClock, lock_writes};
+use crate::requests::{Clock, SystemClock, lock_writes};
+use crate::standalone::administrator::{Administrator, Operation, Word};
 use crate::store::migrations::{CATALOG, MIGRATIONS, STATE_VERSION, make_state, use_schema};
 use crate::store::{Deployment, claim_stopped, connection_options, open_existing};
 
@@ -53,62 +59,97 @@ impl fmt::Display for Forgotten {
     }
 }
 
-/// The deployment in use, and what [`start_over`] would forget of it. Changes nothing, and may
-/// run beside the service.
+/// The deployment in use, what [`start_over`] would forget of it, and who the database says may
+/// do that. Changes nothing, and may run beside the service.
 ///
 /// # Errors
 /// This is not run by the owner of the database, the database is not one of this mode and version,
 /// another role owns something of warden's there, or it cannot be read.
-pub async fn what_is_forgotten() -> Result<(Deployment, Forgotten)> {
+pub async fn what_is_forgotten() -> Result<(Deployment, Forgotten, Administrator)> {
+    read_what_is_forgotten()
+        .await
+        .map_err(|error| next_run::of_start_over(&error, None))
+}
+
+/// The administrator is the last that it reads, so an error comes before that.
+async fn read_what_is_forgotten() -> Result<(Deployment, Forgotten, Administrator)> {
     let mut conn = connection_options().await?.connect().await?;
     let mut tx = begin(&mut conn).await?;
     check_server(&mut tx).await?;
     others::check_warden_is_the_owners(&mut tx).await?;
     let deployment = in_use(&mut tx).await?;
     let forgotten = count(&mut tx, &deployment).await?;
+    let administrator = super::administrator(&mut tx).await?;
     tx.rollback().await?;
     conn.close().await?;
-    Ok((deployment, forgotten))
+    Ok((deployment, forgotten, administrator))
 }
 
 /// Delete the deployment `confirmed`, which must be the one in use, and begin a new one with its
-/// audit log. `role` gets its rights on the new one. Returns the new deployment, and what the old
-/// one held.
+/// audit log. `role` gets its rights on the new one. `word` is that of the root helper, where the
+/// database was prepared with the key of one. Returns the new deployment, and what the old one
+/// held.
 ///
 /// # Errors
-/// Nothing was changed: another deployment is in use, the service or another role uses the
-/// database, another role left code there or can add any, `role` could change the audit log, or
-/// the log does not verify. Or, where the error says so, nothing was deleted, but `role` has no
-/// right left and may not connect until this or `prepare-database` succeeds. Or the last commit
-/// was not confirmed, and the error says that it is not known what became of it.
-pub async fn start_over(confirmed: &Id, role: &RoleName) -> Result<(Deployment, Forgotten)> {
-    let mut conn = connection_options().await?.connect().await?;
-    be_the_only_run(&mut conn).await?;
-    let ways_back = format!(
-        "Two commands let the role in again: `warden-server standalone start-over --service-role \
-         {role} --confirm {confirmed}` starts over, and `warden-server standalone \
-         prepare-database --service-role {role}` keeps the deployment as it was"
-    );
+/// Nothing was changed: another deployment is in use, `word` does not allow it, the service or
+/// another role uses the database, another role left code there or can add any, `role` could
+/// change the audit log or the stored administrator, or the log does not verify. Or, where the error says so, nothing was
+/// deleted, but `role` has no right left and may not connect until this or `prepare-database`
+/// succeeds. The error proposes neither where the stored administrator changed meanwhile. Or the
+/// last commit was not confirmed, and the error says that it is not known what became of it.
+pub async fn start_over(
+    confirmed: &Id,
+    role: &RoleName,
+    word: Option<&Word>,
+) -> Result<(Deployment, Forgotten)> {
+    start_over_with(confirmed, role, word, &SystemClock).await
+}
 
-    let mut tx = begin(&mut conn).await.map_err(|error| unchanged(&error))?;
-    let old = shut_out(&mut tx, confirmed, role)
+/// [`start_over`], where `clock` says how old the word is.
+pub(crate) async fn start_over_with(
+    confirmed: &Id,
+    role: &RoleName,
+    word: Option<&Word>,
+    clock: &impl Clock,
+) -> Result<(Deployment, Forgotten)> {
+    let not_read = |error: anyhow::Error| next_run::of_start_over(&error, None);
+    let mut conn = connect_as_the_only_run().await.map_err(not_read)?;
+    let mut tx = begin(&mut conn)
         .await
-        .map_err(|error| unchanged(&error))?;
+        .context(UNCHANGED)
+        .map_err(not_read)?;
+    let mut seen = None;
+    let shut = shut_out(&mut tx, confirmed, role, word, clock, &mut seen)
+        .await
+        .context(UNCHANGED);
+    let (old, administrator) =
+        shut.map_err(|error| next_run::of_start_over(&error, seen.as_ref()))?;
+    let ways_back =
+        |error: Option<&anyhow::Error>| ways_back(error, confirmed, role, &administrator);
     tx.commit().await.map_err(|error| {
         anyhow!(
             "the database did not confirm that it took the rights of the role {role}: {error}. \
-             Nothing was deleted, but the role may be kept out of the database. {ways_back}"
+             Nothing was deleted, but the role may be kept out of the database. {}",
+            ways_back(None)
         )
     })?;
 
     let kept_out = |error: anyhow::Error| {
-        anyhow!(
+        let said = anyhow!(
             "{error:#}. Nothing was deleted: the deployment {confirmed} is still in use, but the \
-             role {role} is kept out of the database. {ways_back}"
-        )
+             role {role} is kept out of the database"
+        );
+        if error.is::<AdministratorChanged>() {
+            // Either command would go on with who is stored now.
+            said
+        } else {
+            anyhow!("{said}. {}", ways_back(Some(&error)))
+        }
     };
     let mut tx = begin(&mut conn).await.map_err(kept_out)?;
-    let (new, forgotten, appended) = replace(&mut tx, &old, role).await.map_err(kept_out)?;
+    let (new, forgotten, appended) = replace(&mut tx, &old, role, &administrator)
+        .await
+        .map_err(kept_out)?;
     tx.commit().await.map_err(|error| {
         anyhow!(
             "the database did not confirm the last step, so it is not known whether warden was \
@@ -116,7 +157,8 @@ pub async fn start_over(confirmed: &Id, role: &RoleName) -> Result<(Deployment, 
              without `--confirm`, shows the deployment in use. If it shows another one, warden \
              was started over: start the service now, as the old keys stay on the disk until it \
              runs, and revoke the 1Password token if there was one. If it shows {confirmed}, \
-             nothing was deleted, and the role {role} has no rights. {ways_back}"
+             nothing was deleted, and the role {role} has no rights. {}",
+            ways_back(None)
         )
     })?;
     appended.log();
@@ -133,7 +175,17 @@ pub async fn start_over(confirmed: &Id, role: &RoleName) -> Result<(Deployment, 
 /// Until then any role can still use a right that this takes, and add a function or an operator to
 /// the state schema. So no statement here looks a name up in it: this transaction never has it on
 /// its search path, and opens no pool, which would.
-async fn shut_out(conn: &mut PgConnection, confirmed: &Id, role: &RoleName) -> Result<Deployment> {
+///
+/// Returns the deployment, and the stored administrator, by whom `word` was good. That one is in
+/// `seen` as soon as it is read.
+async fn shut_out(
+    conn: &mut PgConnection,
+    confirmed: &Id,
+    role: &RoleName,
+    word: Option<&Word>,
+    clock: &impl Clock,
+    seen: &mut Option<Administrator>,
+) -> Result<(Deployment, Administrator)> {
     check_server(&mut *conn).await?;
     rights::check_role(&mut *conn, role).await?;
     others::check_warden_is_the_owners(&mut *conn).await?;
@@ -143,6 +195,10 @@ async fn shut_out(conn: &mut PgConnection, confirmed: &Id, role: &RoleName) -> R
         "the deployment in use is {}, and not {confirmed}",
         old.id()
     );
+    let administrator = super::administrator(&mut *conn).await?;
+    *seen = Some(administrator.clone());
+    let operation = Operation::StartOver(old.id().clone());
+    administrator.check(word, &operation, old.id(), clock.now())?;
     keep_out(&mut *conn, &old, role).await?;
     // As `lock_writes` does, which reads the schema off the search path.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -153,7 +209,7 @@ async fn shut_out(conn: &mut PgConnection, confirmed: &Id, role: &RoleName) -> R
     check_log(conn, &old)
         .await
         .map_err(|error| unchecked(&error))?;
-    Ok(old)
+    Ok((old, administrator))
 }
 
 /// Why starting over is refused where the check of the log ended with `error`.
@@ -173,18 +229,17 @@ fn unchecked(error: &AuditError) -> anyhow::Error {
 async fn in_use(conn: &mut PgConnection) -> Result<Deployment> {
     match found(conn, STATE_VERSION).await? {
         Found::Current(deployment) => Ok(deployment),
-        Found::Older(_) => bail!(
-            "an earlier version of warden made this database: update it with `warden-server \
-             standalone prepare-database` first"
-        ),
-        Found::Newer => bail!(
-            "a later version of warden made this database: run this with that version, or with a \
-             newer one"
-        ),
-        Found::NotPrepared => bail!(
+        Found::Older(_) => {
+            bail!("an earlier version of warden made this database, so it has to be updated first")
+        }
+        Found::Newer => {
+            bail!("a later version of warden made this database: use that version, or a newer one")
+        }
+        Found::NotPrepared => bail!(SaysAll(
             "the database is empty, so there is no deployment to start over: make one with \
-             `warden-server standalone prepare-database`"
-        ),
+             `warden-server standalone prepare-database`, where `--administrator` says who may \
+             start over later"
+        )),
         Found::Refused(why) => bail!("the database cannot be used: {why}"),
     }
 }
@@ -216,13 +271,18 @@ async fn count(conn: &mut PgConnection, deployment: &Deployment) -> Result<Forgo
 /// `role` in. Nothing may come between its end and the commit, which makes it so.
 ///
 /// No other role has a right to add anything by then, so once [`check_others`] found no code of
-/// one, the state schema may be on the search path.
+/// one, the state schema may be on the search path. Until then a role with a right given by hand
+/// could have changed who the administrator is. The word was good by `administrator`, so it still
+/// is if that one is still stored. Its age is not looked at again: the waits must not make a good
+/// word too old.
 async fn replace(
     conn: &mut PgConnection,
     old: &Deployment,
     role: &RoleName,
+    administrator: &Administrator,
 ) -> Result<(Deployment, Forgotten, Appended)> {
     check_others(&mut *conn, old, role, Look::Second).await?;
+    check_same_administrator(&mut *conn, administrator).await?;
     ensure!(
         found(&mut *conn, STATE_VERSION).await? == Found::Current(old.clone()),
         "the deployment in use is no longer as it was a moment ago"
@@ -254,6 +314,7 @@ async fn replace(
     let event = AuditEvent::StartedOver(StartedOver {
         deployment: old.id().clone(),
         forgotten,
+        by_helper: matches!(administrator, Administrator::Helper(_)),
     });
     let pool = open_existing(old).await?;
     let moved = move_log(&pool, &mut *conn, old, &new, &event).await;
@@ -285,7 +346,7 @@ async fn replace(
         "the new deployment is not found as it was made"
     );
     rights::set_grants(&mut *conn, &new, role).await?;
-    rights::check_settled(conn, &new, role).await?;
+    rights::check_settled(conn, &new, role, administrator).await?;
     Ok((new, forgotten, appended))
 }
 

@@ -5,7 +5,7 @@ use warden_broker::audit::{AuditEvent, AuditLog};
 use warden_broker::store::standalone::{Found, RoleName, look, prepare};
 use warden_broker::store::{self, Deployment, fixture};
 
-use super::{run_prepare, snapshot};
+use super::{ROOT, prepare_args, run_prepare, snapshot};
 use crate::common::own_database::{OwnDatabase, run_server};
 
 /// The deployment that the service role finds in `database`.
@@ -235,7 +235,7 @@ async fn a_database_of_another_encoding_or_collation_is_refused() {
 async fn a_host_that_is_not_a_socket_directory_is_refused() {
     let output = run_server(
         &[],
-        &["standalone", "prepare-database", "--service-role", "x"],
+        &prepare_args("x"),
         &[("PGHOST", "db.example.ts.net".into())],
     );
     assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -303,7 +303,7 @@ async fn the_search_path_of_the_connection_places_nothing() {
         .options(None)
         .options([("search_path", "elsewhere")]);
     fixture::connect_with(options);
-    prepare::prepare(&role).await.unwrap();
+    prepare::prepare(&role, ROOT).await.unwrap();
     let astray: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname IN ('elsewhere', 'public')) \
@@ -435,7 +435,7 @@ async fn a_right_on_a_table_of_another_role_is_refused() {
             .unwrap();
         run_sql(&database, format!("ALTER DATABASE {name} OWNER TO {owner}")).await;
         let service = role.to_string();
-        let args = ["standalone", "prepare-database", "--service-role", &service];
+        let args = prepare_args(&service);
         let output = database.run_as(&owner, &args);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         let state = found(&database, &role).await.schema().to_owned();
@@ -474,7 +474,7 @@ async fn only_the_owner_of_the_database_prepares_it() {
     )
     .await;
     let before = snapshot(&database.pool).await;
-    let args = ["standalone", "prepare-database", "--service-role", &role];
+    let args = prepare_args(&role);
 
     // A superuser, then a member of the owner.
     let (code, said) = run_prepare(&database, &role);

@@ -4,6 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use clap::Subcommand;
+use warden_broker::standalone::administrator::{Administrator, Word};
 use warden_broker::standalone::check_offered;
 use warden_broker::store::standalone::prepare::{Prepared, prepare};
 use warden_broker::store::standalone::start_over::{start_over, what_is_forgotten};
@@ -19,6 +20,11 @@ pub(crate) enum StandaloneCommand {
         /// The PostgreSQL role that the service logs in as. It must exist.
         #[arg(long, value_name = "ROLE")]
         service_role: RoleName,
+        /// Who may start over and link the first phone: `root`, or the public key of the root
+        /// helper that the Warden app installs. Needed when the database is made. It is stored
+        /// then, and no command changes it.
+        #[arg(long, value_name = "root|KEY")]
+        administrator: Option<Administrator>,
     },
     /// Delete the deployment and begin a new one in the same database. Every phone, agent, rule
     /// and grant is forgotten, and the audit log is kept. What else in the database depends on
@@ -32,6 +38,18 @@ pub(crate) enum StandaloneCommand {
         /// The ID of the deployment to delete, as this command shows it without this option.
         #[arg(long, value_name = "ID", value_parser = parse_id)]
         confirm: Option<Id>,
+        /// When the root helper signed for this, in Unix seconds. Only a database that was
+        /// prepared with the key of a helper needs this, and the helper gives it.
+        #[arg(long, value_name = "UNIX TIME", requires = "signature")]
+        signed_at: Option<i64>,
+        /// The signature of the root helper, in base64. It is good for 2 minutes.
+        #[arg(
+            long,
+            value_name = "BASE64",
+            requires = "signed_at",
+            requires = "confirm"
+        )]
+        signature: Option<String>,
     },
 }
 
@@ -47,22 +65,32 @@ pub(crate) async fn run(command: StandaloneCommand) -> Result<()> {
          command runs on the host of the database"
     );
     match command {
-        StandaloneCommand::PrepareDatabase { service_role } => {
-            prepare_database(&service_role).await
-        }
+        StandaloneCommand::PrepareDatabase {
+            service_role,
+            administrator,
+        } => prepare_database(&service_role, administrator.as_ref()).await,
         StandaloneCommand::StartOver {
             service_role,
             confirm: Some(id),
-        } => begin_again(&id, &service_role).await,
+            signed_at,
+            signature,
+        } => {
+            let word = signed_at.zip(signature).map(|(signed_at, signature)| Word {
+                signed_at,
+                signature,
+            });
+            begin_again(&id, &service_role, word.as_ref()).await
+        }
         StandaloneCommand::StartOver {
             service_role,
             confirm: None,
+            ..
         } => say_what_is_forgotten(&service_role).await,
     }
 }
 
-async fn begin_again(confirmed: &Id, role: &RoleName) -> Result<()> {
-    let (deployment, forgotten) = start_over(confirmed, role).await?;
+async fn begin_again(confirmed: &Id, role: &RoleName, word: Option<&Word>) -> Result<()> {
+    let (deployment, forgotten) = start_over(confirmed, role, word).await?;
     eprintln!(
         "start the service now: the old keys stay on the disk until it runs, and only then is \
          this done."
@@ -80,19 +108,37 @@ async fn begin_again(confirmed: &Id, role: &RoleName) -> Result<()> {
 }
 
 async fn say_what_is_forgotten(role: &RoleName) -> Result<()> {
-    let (deployment, forgotten) = what_is_forgotten().await?;
+    let (deployment, forgotten, administrator) = what_is_forgotten().await?;
     let id = deployment.id();
+    let how = match administrator {
+        Administrator::Root => format!(
+            "The database stores `--administrator root`. If it was prepared with the key of a \
+             helper, another role changed that since: do not go on with it, and restore the \
+             database from a backup. Otherwise, to do it, stop the service and run \
+             `warden-server standalone start-over --service-role {role} --confirm {id}`, which is \
+             refused if another administrator is stored by then"
+        ),
+        Administrator::Helper(_) => "It needs the word of the Mac's administrator: do it in the \
+             Warden app, where the system asks for a password or Touch ID"
+            .to_owned(),
+    };
     bail!(
         "nothing was changed. To start over deletes deployment {id}, with {forgotten}, and keeps \
          only its audit log. What else in the database depends on what is deleted, such as a \
-         view of yours over warden's requests, goes too. That cannot be undone. To do it, stop \
-         the service and run \
-         `warden-server standalone start-over --service-role {role} --confirm {id}`"
+         view of yours over warden's requests, goes too. That cannot be undone. {how}"
     )
 }
 
-async fn prepare_database(role: &RoleName) -> Result<()> {
-    let prepared = prepare(role).await?;
+async fn prepare_database(role: &RoleName, administrator: Option<&Administrator>) -> Result<()> {
+    let prepared = prepare(role, administrator).await?;
+    if administrator == Some(&Administrator::Root) {
+        eprintln!(
+            "with `--administrator root` no prompt is promised before warden is started over or \
+             a first phone is linked: whatever can use `sudo` without asking passes. That is \
+             acceptable on a host that is dedicated to warden, where no agent runs and nobody \
+             else has a login."
+        );
+    }
     let Found::Current(deployment) = look().await? else {
         bail!("the database was prepared, but it is not found as it was made");
     };

@@ -403,6 +403,9 @@ foreign key of theirs follows with `CASCADE`, `SET NULL` or `SET DEFAULT`. A wri
 reaches the log with the rights of somebody else. A view of the log in one of warden's own schemas is
 always refused, as the grants cover every table there.
 
+The same look covers `warden_standalone.layout`, which stores
+[who may start over](#the-administrator): there the role may not `INSERT` either.
+
 **Why nothing older can undo that.** Nobody sees a right that an open transaction gives. So, right
 before the last look, the command waits for every transaction that was open then in this database, of any
 role that is no superuser, the owner's other sessions too, and for every prepared transaction of such a
@@ -424,11 +427,16 @@ transactions again once nothing is prepared, and waits for those too.
   command, and whoever can act as it needs no way around the command. Either can give the service's
   role any right after the command has ended, and so can a role that has the owner's rights. So the
   command looks for no transaction or object of a superuser's, and does not wait for a superuser's
-  session that commits a prepared transaction.
+  session that commits a prepared transaction. If such a right lets the role write to the stored choice
+  of the administrator, the role can store `root`, and the next `start-over` then needs no word.
+- Another role than the service's that the owner or a superuser gave a right to write to the stored
+  choice can store `root` too, and the command does not look for such a right. The service's role cannot
+  reach it, unless that role lends it.
 - A function can hold any statement, and the server does not list what it touches. The command does not
-  see a function of the owner's that changes the log, if the service's role can have it run with the
-  owner's rights: one that is `SECURITY DEFINER`, or the function of a trigger that a cascading foreign
-  key reaches, as the cascade runs as the owner of the table.
+  see a function of the owner's, or of another role that may write there, that changes the log or the
+  stored choice, if the service's role can have it run with the rights of its owner: one that is
+  `SECURITY DEFINER`, or the function of a trigger that a cascading foreign key reaches, as the cascade
+  runs as the owner of the table.
 - Another role that the owner let change the log can do that, and can lend it: with a view of its own
   made later, by passing on a right that it may pass on, on a view of the log outside warden's schemas,
   or by making the service's role a member, if it may. The command looks at what the service's role can
@@ -458,7 +466,8 @@ transaction, which changes nothing if it refuses:
    a member of none.
 5. Refuse if a table of warden's has a trigger that is not one of those that warden's files make,
    compared whole. A trigger has no owner, and its condition can hold any expression.
-6. Refuse if the role could still change the audit log in a way that is not in warden's schemas. Commit.
+6. Refuse if the role could still change the audit log, or the stored choice of the administrator, in a
+   way that is not in warden's schemas. Commit.
 
 The second transaction begins with all that other roles could have changed until the first was
 committed: 1, 3, 4 and 5, in one function that both run. It takes no right, but refuses one that it
@@ -695,9 +704,9 @@ as the owner of the database, so it has the [protection of an update](#what-an-u
 transactions. **The first** changes nothing but rights. It does step 1, and takes every right of the
 service's role, `CONNECT` included. Until it is committed, a role can still use a right that it takes, so
 it finds no name in the state schema: it names each table with its schema. **The second** looks for
-other roles again, checks the lease, the version and the word again, and does steps 2 to 5. It takes the
-[last look](#what-the-command-says-about-the-audit-log) at what the role can do to the log, and only its
-commit lets the role in.
+other roles again, checks the lease, the version and that the same administrator is stored, and does
+steps 2 to 5. It takes the [last look](#what-the-command-says-about-the-audit-log) at what the role can
+do to the log, and only its commit lets the role in.
 
 1. Refuse if a service holds the lease, if the schema is not the program's version, if another role uses
    the database, left code in it or can add any, or if the audit log does not verify. For the last, it
@@ -838,7 +847,17 @@ app's part must prove all three on a real Mac before it relies on them.
 
 **The stored choice is not changed by a command.** `prepare-database` refuses another value, or a root
 shell could switch to `root` first. An installer that lost the helper's key must install anew. It
-exports the audit log first.
+exports the audit log first. Both commands read the choice before the rights of the service's role are
+taken, again once that is committed, where the role is kept out, and in the last look. If it changed in
+between, they refuse, and name no command that would go on with what is stored then.
+
+**No other refusal advises a run that accepts whoever is stored by then.** The next `prepare-database`
+names the administrator that this run read first, with `--administrator`. Where the run ended before it
+read one, or is refused for what another role can do or left there, which may have changed the choice
+before, the error says so and asks for the one that the owner chose. `start-over` has no such option: its
+word counts only with the key that signed it, and a run without a word only where `root` is stored. So
+where it read `root` and that is in doubt, or read nothing, it names `prepare-database` with
+`--administrator` as the step before.
 
 ### The control channel
 

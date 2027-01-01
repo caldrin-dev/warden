@@ -1,6 +1,6 @@
 //! `standalone prepare-database`, where its last look at the rights decides what it reports: no
 //! transaction that began before can still change them, and the service's role can write to the
-//! audit log in no way that the server can tell.
+//! audit log, and to the stored choice of the administrator, in no way that the server can tell.
 
 use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
 use warden_broker::store::standalone::RoleName;
@@ -8,14 +8,20 @@ use warden_broker::store::standalone::prepare::{Prepared, prepare};
 use warden_broker::store::{Deployment, fixture};
 
 use super::others::{log_in, prepared_by_a_plain_owner, run, the_role_is_kept_out, updates};
-use super::snapshot;
+use super::start_over::{fails, is_kept_out, lets_nobody_in, nothing_when_dropped, when_dropped};
 use super::update::{NEXT, prepared};
+use super::{ROOT, snapshot};
 use crate::common::own_database::OwnDatabase;
 
-/// Wait until the command has set the grants and has looked more than once at what is still open.
-async fn command_waits_for_transactions(database: &OwnDatabase, role: &RoleName, log: &str) {
+/// Wait until the command has set the grants, which do not let `role` change `table`, and has
+/// looked more than once at what is still open.
+pub(super) async fn command_waits_for_transactions(
+    database: &OwnDatabase,
+    role: &RoleName,
+    table: &str,
+) {
     let condition = format!(
-        "SELECT NOT has_table_privilege('{role}', '{log}', 'UPDATE') AND EXISTS ( \
+        "SELECT NOT has_table_privilege('{role}', '{table}', 'UPDATE') AND EXISTS ( \
              SELECT FROM pg_stat_activity WHERE datname = current_database() \
                  AND usename <> '{role}' AND pid <> pg_backend_pid() \
                  AND state_change > xact_start + interval '200 ms')"
@@ -60,7 +66,7 @@ async fn a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended()
         run(&mut conn, format!("PREPARE TRANSACTION '{role}'")).await;
         fixture::wait_for_no_session()
     };
-    let (done, at_once) = tokio::join!(prepare(&role), prepares);
+    let (done, at_once) = tokio::join!(prepare(&role, ROOT), prepares);
     drop(at_once);
     let said = format!("{:#}", done.unwrap_err());
     assert!(
@@ -71,7 +77,7 @@ async fn a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended()
     // What it gave is there then, and the next run takes it back.
     run(&mut conn, format!("COMMIT PREPARED '{role}'")).await;
     assert!(public_may_update(&database, &log).await);
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::UpToDate);
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
     assert!(!public_may_update(&database, &log).await);
 }
 
@@ -87,14 +93,14 @@ async fn a_prepared_transaction_stops_a_new_database() {
     )
     .await;
     let at_once = fixture::wait_for_no_session();
-    let said = format!("{:#}", prepare(&role).await.unwrap_err());
+    let said = format!("{:#}", prepare(&role, ROOT).await.unwrap_err());
     drop(at_once);
     assert!(
         said.contains(&format!("the prepared transaction '{role}'")),
         "{said}"
     );
     run(&mut conn, format!("ROLLBACK PREPARED '{role}'")).await;
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::UpToDate);
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
 }
 
 /// The owner is trusted, but what another session of its left open would undo what is reported.
@@ -118,12 +124,14 @@ async fn a_transaction_that_the_owner_left_open_or_prepared_is_not_overlooked() 
     ] {
         run(&mut conn, format!("{open}; {then}")).await;
         let at_once = fixture::wait_for_no_session();
-        let said = format!("{:#}", prepare(&role).await.unwrap_err());
+        let said = format!("{:#}", prepare(&role, ROOT).await.unwrap_err());
         assert!(said.contains(&what), "{said}");
         let before = snapshot(&database.pool).await;
         let said = format!(
             "{:#}",
-            fixture::prepare_with_next(&role, NEXT).await.unwrap_err()
+            fixture::prepare_with_next(&role, ROOT, NEXT)
+                .await
+                .unwrap_err()
         );
         assert!(said.contains(&what), "{said}");
         assert!(said.contains("nothing was changed"), "{said}");
@@ -170,7 +178,7 @@ async fn a_transaction_that_began_during_the_wait_is_waited_for_too() {
         database.until(&condition).await;
         run(&mut second, "COMMIT").await;
     };
-    let (done, ()) = tokio::join!(prepare(&role), gives);
+    let (done, ()) = tokio::join!(prepare(&role, ROOT), gives);
     let said = format!("{:#}", done.unwrap_err());
     assert!(said.contains("could still change"), "{said}");
     assert!(said.contains(&log), "{said}");
@@ -180,7 +188,11 @@ async fn a_transaction_that_began_during_the_wait_is_waited_for_too() {
 #[tokio::test]
 async fn runs_at_the_same_time_do_not_stop_each_other() {
     let (_database, role, _, _) = prepared_by_a_plain_owner().await;
-    let (one, two, three) = tokio::join!(prepare(&role), prepare(&role), prepare(&role));
+    let (one, two, three) = tokio::join!(
+        prepare(&role, ROOT),
+        prepare(&role, ROOT),
+        prepare(&role, ROOT)
+    );
     for done in [one, two, three] {
         assert_eq!(done.unwrap(), Prepared::UpToDate);
     }
@@ -212,7 +224,7 @@ async fn updates_while_the_role_grants(
         run(&mut conn, "COMMIT").await;
         conn.close().await.unwrap();
     };
-    tokio::join!(fixture::prepare_with_next(role, NEXT), grants).0
+    tokio::join!(fixture::prepare_with_next(role, ROOT, NEXT), grants).0
 }
 
 /// Between the two transactions of an update too: the second looks for all that the first does.
@@ -269,8 +281,8 @@ async fn a_third_role_that_may_pass_on_a_right_is_refused() {
             .await;
         let before = snapshot(&database.pool).await;
         for done in [
-            prepare(&role).await,
-            fixture::prepare_with_next(&role, NEXT).await,
+            prepare(&role, ROOT).await,
+            fixture::prepare_with_next(&role, ROOT, NEXT).await,
         ] {
             let said = format!("{:#}", done.unwrap_err());
             assert!(said.contains(&log), "{said}");
@@ -296,7 +308,7 @@ async fn a_role_that_became_a_member_of_another_during_the_wait_is_refused() {
         database.change(format!("GRANT {third} TO {role}")).await;
         run(&mut conn, "ROLLBACK").await;
     };
-    let (done, ()) = tokio::join!(prepare(&role), joins);
+    let (done, ()) = tokio::join!(prepare(&role, ROOT), joins);
     let said = format!("{:#}", done.unwrap_err());
     assert!(said.contains("it is a member of another role"), "{said}");
 }
@@ -373,8 +385,8 @@ async fn a_relation_that_leads_to_the_audit_log_stops_the_grants_and_an_update()
         database.change(grant).await;
         let before = snapshot(&database.pool).await;
         for done in [
-            prepare(&role).await,
-            fixture::prepare_with_next(&role, NEXT).await,
+            prepare(&role, ROOT).await,
+            fixture::prepare_with_next(&role, ROOT, NEXT).await,
         ] {
             let said = format!("{:#}", done.expect_err(name));
             assert!(said.contains(name), "{said}");
@@ -390,8 +402,202 @@ async fn a_relation_that_leads_to_the_audit_log_stops_the_grants_and_an_update()
             "CREATE VIEW reports.log AS SELECT * FROM {log}; GRANT SELECT ON reports.log TO {role}"
         ))
         .await;
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::UpToDate);
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
     updates(&database, &role, &deployment).await;
+}
+
+/// What `prepare`, an update and a start-over say when `role` can change the stored choice, which
+/// stops each of them before it changes anything.
+async fn refused_for_the_choice(
+    database: &OwnDatabase,
+    role: &RoleName,
+    deployment: &Deployment,
+) -> [String; 3] {
+    let before = snapshot(&database.pool).await;
+    let said = [
+        format!("{:#}", prepare(role, ROOT).await.unwrap_err()),
+        format!(
+            "{:#}",
+            fixture::prepare_with_next(role, ROOT, NEXT)
+                .await
+                .unwrap_err()
+        ),
+        fails(role, deployment).await,
+    ];
+    assert_eq!(snapshot(&database.pool).await, before);
+    said
+}
+
+/// Whoever can write to one of these can store `root`, and a later start-over then needs no word.
+#[tokio::test]
+async fn a_relation_that_leads_to_the_stored_choice_stops_every_command() {
+    let _sooner = fixture::wait_for_no_service();
+    let (database, role, deployment) = prepared().await;
+    let layout = "warden_standalone.layout";
+    database.change("CREATE SCHEMA reports").await;
+    for (make, right, name, undo) in [
+        (
+            format!("CREATE VIEW reports.choice AS SELECT * FROM {layout}"),
+            "INSERT",
+            "reports.choice",
+            "DROP VIEW reports.choice".to_owned(),
+        ),
+        (
+            format!("CREATE VIEW reports.choice AS SELECT * FROM {layout}"),
+            "UPDATE (administrator)",
+            "reports.choice",
+            "DROP VIEW reports.choice".to_owned(),
+        ),
+        (
+            format!(
+                "CREATE VIEW reports.choice AS SELECT * FROM {layout}; \
+                 CREATE VIEW reports.above AS SELECT * FROM reports.choice"
+            ),
+            "DELETE",
+            "reports.above",
+            "DROP VIEW reports.choice CASCADE".to_owned(),
+        ),
+        (
+            format!(
+                "CREATE TABLE reports.door (x int); CREATE RULE through AS ON INSERT \
+                 TO reports.door DO ALSO UPDATE {layout} SET administrator = 'root'"
+            ),
+            "INSERT",
+            "reports.door",
+            "DROP TABLE reports.door".to_owned(),
+        ),
+        (
+            format!(
+                "CREATE TABLE reports.parent (administrator text NOT NULL); \
+                 ALTER TABLE {layout} INHERIT reports.parent"
+            ),
+            "TRUNCATE",
+            "reports.parent",
+            format!("ALTER TABLE {layout} NO INHERIT reports.parent; DROP TABLE reports.parent"),
+        ),
+        (
+            format!(
+                "CREATE TABLE reports.key AS SELECT administrator FROM {layout}; \
+                 ALTER TABLE reports.key ADD PRIMARY KEY (administrator); \
+                 ALTER TABLE {layout} ADD FOREIGN KEY (administrator) REFERENCES reports.key \
+                 ON UPDATE CASCADE"
+            ),
+            "UPDATE",
+            "reports.key",
+            "DROP TABLE reports.key CASCADE".to_owned(),
+        ),
+    ] {
+        database.change(make).await;
+        for holder in [role.to_string(), "PUBLIC".to_owned()] {
+            database
+                .change(format!("GRANT {right} ON {name} TO {holder}"))
+                .await;
+            for said in refused_for_the_choice(&database, &role, &deployment).await {
+                assert!(said.contains(&format!("to write to {name}.")), "{said}");
+                assert!(said.contains("who may start over"), "{said}");
+                assert!(said.contains("nothing was changed"), "{said}");
+            }
+            database
+                .change(format!("REVOKE {right} ON {name} FROM {holder}"))
+                .await;
+        }
+        database.change(undo).await;
+    }
+
+    // To read it is no harm.
+    database
+        .change(format!(
+            "CREATE VIEW reports.choice AS SELECT * FROM {layout}; \
+             GRANT SELECT ON reports.choice TO {role}"
+        ))
+        .await;
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
+    updates(&database, &role, &deployment).await;
+}
+
+/// The command takes back what the owner gave. These it cannot take.
+#[tokio::test]
+async fn a_right_on_the_stored_choice_from_another_role_stops_every_command() {
+    let _sooner = fixture::wait_for_no_service();
+    let (database, role, deployment) = prepared().await;
+    let layout = "warden_standalone.layout";
+    let third = database.service_role().await;
+    for right in ["INSERT", "UPDATE (administrator)", "DELETE", "TRUNCATE"] {
+        database
+            .change(format!(
+                "GRANT {right} ON {layout} TO {third} WITH GRANT OPTION; \
+                 GRANT USAGE ON SCHEMA warden_standalone TO {third}; SET ROLE {third}; \
+                 GRANT {right} ON {layout} TO {role}; RESET ROLE"
+            ))
+            .await;
+        for said in refused_for_the_choice(&database, &role, &deployment).await {
+            assert!(said.contains(layout), "{said}");
+            assert!(said.contains("Take that"), "{said}");
+        }
+        // Now as a member of the one that has it.
+        database
+            .change(format!(
+                "REVOKE {right} ON {layout} FROM {third} CASCADE; \
+                 GRANT {right} ON {layout} TO {third}; GRANT {third} TO {role}"
+            ))
+            .await;
+        for said in refused_for_the_choice(&database, &role, &deployment).await {
+            assert!(said.contains("a member of another role"), "{said}");
+        }
+        database
+            .change(format!(
+                "REVOKE {third} FROM {role}; REVOKE {right} ON {layout} FROM {third}"
+            ))
+            .await;
+    }
+    updates(&database, &role, &deployment).await;
+}
+
+/// A right that only the last look can see, as it is given while the command runs.
+#[tokio::test]
+async fn a_way_to_the_stored_choice_that_opens_during_a_run_stops_it() {
+    const GIVES: &str = "GRANT UPDATE ON reports.choice TO PUBLIC;
+        ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check;
+        UPDATE broker_identity SET version = version + 1;";
+    let _sooner = fixture::wait_for_no_service();
+    let (database, role, deployment) = prepared().await;
+    let layout = "warden_standalone.layout";
+    database
+        .change(format!(
+            "CREATE SCHEMA reports; CREATE VIEW reports.choice AS SELECT * FROM {layout}"
+        ))
+        .await;
+    let error = fixture::prepare_with_next(&role, ROOT, GIVES)
+        .await
+        .unwrap_err();
+    let said = format!("{error:#}");
+    assert!(said.contains("to write to reports.choice."), "{said}");
+    lets_nobody_in(&database, &role, &deployment, &said).await;
+
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
+    let gives = format!("GRANT UPDATE ON reports.choice TO {role}");
+    when_dropped(&database, deployment.schema(), &gives).await;
+    let said = fails(&role, &deployment).await;
+    assert!(said.contains("to write to reports.choice."), "{said}");
+    is_kept_out(&database, &role, &deployment, &said).await;
+    nothing_when_dropped(&database).await;
+
+    // Beside the service, the grants are committed before the last look, which waits for `conn`.
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
+    database
+        .change(format!("GRANT UPDATE ON {layout} TO {role}"))
+        .await;
+    let mut conn = log_in(&database, &role).await;
+    run(&mut conn, "BEGIN; SELECT pg_current_xact_id()").await;
+    let opens = async {
+        command_waits_for_transactions(&database, &role, layout).await;
+        database.change(gives).await;
+        run(&mut conn, "ROLLBACK").await;
+    };
+    let (done, ()) = tokio::join!(prepare(&role, ROOT), opens);
+    let said = format!("{:#}", done.unwrap_err());
+    assert!(said.contains("the grants are set"), "{said}");
+    assert!(said.contains("to write to reports.choice."), "{said}");
 }
 
 /// The grants themselves would give the role rights on it.
@@ -406,8 +612,8 @@ async fn a_view_of_the_log_among_wardens_tables_stops_the_grants_and_an_update()
         ))
         .await;
     for done in [
-        prepare(&role).await,
-        fixture::prepare_with_next(&role, NEXT).await,
+        prepare(&role, ROOT).await,
+        fixture::prepare_with_next(&role, ROOT, NEXT).await,
     ] {
         let said = format!("{:#}", done.unwrap_err());
         assert!(said.contains(&view), "{said}");

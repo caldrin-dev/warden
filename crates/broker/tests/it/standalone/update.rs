@@ -7,7 +7,7 @@ use warden_broker::store::standalone::{Found, RoleName, look};
 use warden_broker::store::{self, Deployment, fixture};
 
 use super::others::closed;
-use super::{run_prepare, snapshot};
+use super::{ROOT, run_prepare, snapshot};
 use crate::common::own_database::OwnDatabase;
 
 /// The migration of a later program. It adds a table and makes the next version.
@@ -32,7 +32,7 @@ pub(super) async fn prepared() -> (OwnDatabase, RoleName, Deployment) {
     let database = OwnDatabase::new().await;
     let role = database.service_role().await;
     fixture::connect_with(database.options(None));
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::Made);
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::Made);
     let Found::Current(deployment) = look().await.unwrap() else {
         panic!("not prepared");
     };
@@ -63,7 +63,9 @@ async fn a_failed_migration_changes_nothing() {
     let from = version(&database, &deployment).await;
     let before = snapshot(&database.pool).await;
 
-    let error = fixture::prepare_with_next(&role, FAILS).await.unwrap_err();
+    let error = fixture::prepare_with_next(&role, ROOT, FAILS)
+        .await
+        .unwrap_err();
     let error = format!("{error:#}");
     assert!(error.contains("the_next_migration.sql"), "{error}");
     assert!(error.contains("it fails"), "{error}");
@@ -73,7 +75,7 @@ async fn a_failed_migration_changes_nothing() {
     // Only the role's rights are gone. The program that the database is still at gives them
     // back, and then all is as it was.
     assert_ne!(snapshot(&database.pool).await, before);
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::UpToDate);
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
     assert_eq!(snapshot(&database.pool).await, before);
 
     // What a hand gave is taken back by an update too.
@@ -85,7 +87,7 @@ async fn a_failed_migration_changes_nothing() {
         ))
         .await;
 
-    let done = fixture::prepare_with_next(&role, NEXT).await.unwrap();
+    let done = fixture::prepare_with_next(&role, ROOT, NEXT).await.unwrap();
     let to = from + 1;
     assert_eq!(done, Prepared::Migrated { from, to });
     assert_eq!(version(&database, &deployment).await, to);
@@ -235,7 +237,7 @@ async fn a_second_run_that_waits_too_long_says_why() {
         .execute(&mut *other)
         .await
         .unwrap();
-    let error = prepare(&role).await.unwrap_err();
+    let error = prepare(&role, ROOT).await.unwrap_err();
     assert!(error.to_string().contains("another run"), "{error:#}");
     other.rollback().await.unwrap();
 }
@@ -245,11 +247,11 @@ async fn a_second_run_that_waits_too_long_says_why() {
 async fn a_migration_that_does_not_make_its_version_changes_nothing() {
     let (database, role, _) = prepared().await;
     let before = snapshot(&database.pool).await;
-    let error = fixture::prepare_with_next(&role, "CREATE TABLE later (x INTEGER)")
+    let error = fixture::prepare_with_next(&role, ROOT, "CREATE TABLE later (x INTEGER)")
         .await
         .unwrap_err();
     assert!(error.to_string().contains("did not bring"), "{error:#}");
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::UpToDate);
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
     assert_eq!(snapshot(&database.pool).await, before);
 }
 
@@ -258,17 +260,19 @@ async fn a_running_service_stops_a_migration_and_not_the_grants() {
     let (database, role, deployment) = prepared().await;
     let pool = store::open_existing(&deployment).await.unwrap();
     let lease = BrokerLease::claim(&pool, || {}).await.unwrap();
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::UpToDate);
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
 
     let before = snapshot(&database.pool).await;
-    let error = fixture::prepare_with_next(&role, NEXT).await.unwrap_err();
+    let error = fixture::prepare_with_next(&role, ROOT, NEXT)
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("stop it"), "{error:#}");
     assert_eq!(snapshot(&database.pool).await, before);
 
     // The files of the catalog alone are an update too.
     database.change(OLD_CATALOG).await;
     let before = snapshot(&database.pool).await;
-    let error = prepare(&role).await.unwrap_err();
+    let error = prepare(&role, ROOT).await.unwrap_err();
     assert!(error.to_string().contains("stop it"), "{error:#}");
     assert_eq!(snapshot(&database.pool).await, before);
     drop(lease);
@@ -295,7 +299,7 @@ async fn a_catalog_that_lacks_a_file_gets_it() {
     .await
     .unwrap();
     assert_eq!((files, knows_cloudflare), (3, true));
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::UpToDate);
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
 }
 
 #[tokio::test]

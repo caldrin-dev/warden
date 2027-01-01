@@ -4,12 +4,15 @@
 use std::fmt;
 use std::str::FromStr;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result, bail, ensure};
 use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
 use warden_broker_proto::Id;
 
+use self::next_run::SaysAll;
 use super::{Deployment, HAS_IDENTITY, STATE_VERSION, connection_options};
+use crate::standalone::administrator::Administrator;
 
+mod next_run;
 pub mod prepare;
 pub mod start_over;
 
@@ -19,6 +22,9 @@ const LAYOUT_VERSION: i32 = 1;
 /// Why a database that says it is of this mode is refused for what is not there.
 const LACKS: &str =
     "it lacks a table of the schema warden_standalone, or the schema warden_catalog";
+
+/// PostgreSQL's code for a column that is not there.
+const NO_SUCH_COLUMN: &str = "42703";
 
 /// A role's name that needs no quoting: `^[a-z_][a-z0-9_]{0,62}$`.
 #[derive(Debug, Clone)]
@@ -204,6 +210,60 @@ async fn found(conn: &mut PgConnection, current: i64) -> Result<Found, sqlx::Err
             "the schema of its deployment holds another one, or no version of warden's",
         ),
     })
+}
+
+/// Who may start over and link a first phone, as stored when the database was prepared. To read
+/// the table can run code of its owner, so this comes after a check that it is nobody else's. It
+/// names the table with its schema, so the search path need not have it.
+async fn administrator(conn: &mut PgConnection) -> Result<Administrator> {
+    readable_administrator(conn).await?.context(
+        "the database does not say who its administrator is, or what it says is damaged: \
+         restore it from a backup",
+    )
+}
+
+/// What [`administrator`] gives, or none where that is not there once or is damaged.
+async fn readable_administrator(conn: &mut PgConnection) -> Result<Option<Administrator>> {
+    let read = sqlx::query_scalar("SELECT administrator FROM warden_standalone.layout")
+        .fetch_all(conn)
+        .await;
+    let stored: Vec<String> = match read {
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some(NO_SUCH_COLUMN) => {
+            bail!(SaysAll(
+                "an earlier build of warden, which was never released, made this database without \
+                 asking who its administrator is: make a new database, then prepare that with \
+                 `warden-server standalone prepare-database --administrator`"
+            ))
+        }
+        read => read?,
+    };
+    Ok(match stored.as_slice() {
+        [one] => one.parse().ok(),
+        _ => None,
+    })
+}
+
+/// The stored administrator is another than the one that the command found first. No command
+/// changes it, so another role did, and what is stored may ask for less than the owner chose.
+/// So this names no command that would go on with it.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the stored administrator changed while this ran. No command of warden's does that, so another \
+     role wrote to the table warden_standalone.layout, and nothing may rely on who is stored there \
+     now. Restore the database from a backup, or make a new database and prepare that with the \
+     administrator that you intend"
+)]
+struct AdministratorChanged;
+
+/// That the stored administrator is still `seen`. The transaction that takes the rights of the
+/// service's role reads it first, and until that is committed the role can change it with a right
+/// that was given by hand. So this is called once that is committed, and by the last look.
+async fn check_same_administrator(conn: &mut PgConnection, seen: &Administrator) -> Result<()> {
+    ensure!(
+        readable_administrator(conn).await?.as_ref() == Some(seen),
+        AdministratorChanged
+    );
+    Ok(())
 }
 
 #[cfg(test)]

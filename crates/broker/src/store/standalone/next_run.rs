@@ -1,0 +1,212 @@
+//! What a refusal of `prepare-database` or `start-over` says about the next run.
+//!
+//! Another role can change the stored administrator with a right that was given by hand, and a run
+//! that fails early does not see that. So no refusal advises a run that goes on with whoever is
+//! stored by then: the next one names the administrator, and is refused if another is stored. The
+//! texts of the single checks say only what is wrong and what to take away. What to run then is
+//! added here, once, as it depends on what the run knew when it failed.
+
+use anyhow::{Error, anyhow};
+use warden_broker_proto::Id;
+
+use super::{AdministratorChanged, RoleName};
+use crate::standalone::administrator::{Administrator, NotAllowed};
+
+/// A refusal that says itself what to run, or that nothing is to be run.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct SaysAll(pub(super) &'static str);
+
+/// A refusal for what another role can do, or left there. It may have changed the stored
+/// administrator before the run read it, so what the run read is not one to name.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct InDoubt(pub(super) String);
+
+/// The end of every advice to name the one that the owner chose.
+const CHOSEN: &str = "`--administrator` and the administrator that you chose: it is refused if \
+    another one is stored";
+
+fn says_all(error: &Error) -> bool {
+    error.is::<SaysAll>() || error.is::<AdministratorChanged>() || error.is::<NotAllowed>()
+}
+
+/// Why the next run cannot name the administrator that this one read, if it cannot.
+fn unknown(error: &Error, seen: Option<&Administrator>) -> Option<&'static str> {
+    if seen.is_none() {
+        Some("This ended before it read who the administrator is")
+    } else if error.is::<InDoubt>() {
+        Some(
+            "Another role could do more than warden lets it, so it may have changed who the \
+             administrator is before this read it",
+        )
+    } else {
+        None
+    }
+}
+
+/// `error` of `prepare-database`, which read `seen` as the stored administrator, if it got to
+/// that. `kept_out` is the service's role, if an update took its rights and did not end.
+pub(super) fn of_prepare(
+    error: &Error,
+    seen: Option<&Administrator>,
+    kept_out: Option<&RoleName>,
+) -> Error {
+    if says_all(error) {
+        return match kept_out {
+            Some(role) => anyhow!(
+                "{error:#}. The database was not updated, and the role {role} is kept out of it"
+            ),
+            None => anyhow!("{error:#}"),
+        };
+    }
+    let again = match (unknown(error, seen), seen) {
+        (None, Some(seen)) => format!(
+            "To go on, run this again with `--administrator {seen}`: it is refused if another one \
+             is stored by then"
+        ),
+        (why, _) => format!(
+            "{}. To go on, run this again with {CHOSEN}",
+            why.unwrap_or_default()
+        ),
+    };
+    match kept_out {
+        Some(role) => anyhow!(
+            "{error:#}. Until an update succeeds the role {role} is kept out of the database, \
+             which is otherwise as it was. {again}. To go back instead, run the earlier version \
+             of warden with the same option"
+        ),
+        None => anyhow!("{error:#}. {again}"),
+    }
+}
+
+/// `error` of `start-over` where it changed nothing. It read `seen` as the stored administrator,
+/// if it got to that. The command has no option to name one. But a word counts only by the key
+/// that it was signed with, and to give none only where `root` is stored.
+pub(super) fn of_start_over(error: &Error, seen: Option<&Administrator>) -> Error {
+    if says_all(error) {
+        return anyhow!("{error:#}");
+    }
+    match (seen, unknown(error, seen)) {
+        // The word was good by this key, so it is the one that the owner chose.
+        (Some(Administrator::Helper(_)), _) => anyhow!(
+            "{error:#}. To go on, run this again with a word of the administrator, and with a new \
+             one once this one is more than 2 minutes old"
+        ),
+        (Some(Administrator::Root), None) => anyhow!(
+            "{error:#}. To go on, run this again without a word of a helper, as the database \
+             stores `--administrator root`: it is refused if another one is stored by then"
+        ),
+        (_, why) => anyhow!(
+            "{error:#}. {}. So before you run this again, run `warden-server standalone \
+             prepare-database` with {CHOSEN}",
+            why.unwrap_or_default()
+        ),
+    }
+}
+
+/// What lets `role` in again after a `start-over` of `confirmed` that took its rights and did not
+/// end, with `error` if that is known. Each command is refused if another than `seen` is stored
+/// by then.
+pub(super) fn ways_back(
+    error: Option<&Error>,
+    confirmed: &Id,
+    role: &RoleName,
+    seen: &Administrator,
+) -> String {
+    let start_over =
+        format!("`warden-server standalone start-over --service-role {role} --confirm {confirmed}");
+    let prepare = format!("`warden-server standalone prepare-database --service-role {role}");
+    match seen {
+        Administrator::Helper(_) => format!(
+            "Two commands let the role in again: {start_over} --signed-at <time> --signature \
+             <signature>` starts over, and needs a new word of the administrator once this one is \
+             more than 2 minutes old, and {prepare} --administrator {seen}` keeps the deployment \
+             as it was"
+        ),
+        Administrator::Root => match error.and_then(|error| unknown(error, Some(seen))) {
+            Some(why) => format!(
+                "{why}. So first run {prepare}` with {CHOSEN}, and else it lets the role in again and \
+                 keeps the deployment as it was. Only after that, {start_over}` starts over"
+            ),
+            None => format!(
+                "Two commands let the role in again: {start_over}` starts over, and {prepare} \
+                 --administrator {seen}` keeps the deployment as it was"
+            ),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::{Context as _, Error, anyhow};
+    use warden_broker_proto::Id;
+
+    use super::{InDoubt, SaysAll, of_prepare, of_start_over, ways_back};
+    use crate::standalone::administrator::Administrator;
+
+    const KEY: &str =
+        "BLSVACID4KoqQef/UVI7m66RH4+2SxBg284fndTI/BsQJgg2d+hrmSTBLLVQkqk2/9dTz9BL9hVuvXgtcpJBsqA=";
+    const CHOSEN: &str = "`--administrator` and the administrator that you chose";
+
+    fn plain() -> Error {
+        anyhow!("there is a session")
+    }
+
+    /// As the commands give it, with what it changed in front.
+    fn in_doubt() -> Error {
+        Err::<(), _>(InDoubt("another role granted it".to_owned()))
+            .context("nothing was changed")
+            .context("outside")
+            .unwrap_err()
+    }
+
+    #[test]
+    fn the_next_run_names_who_was_read_unless_another_role_may_have_changed_that() {
+        let helper: Administrator = KEY.parse().unwrap();
+        let role = "warden_service".parse().unwrap();
+        for seen in [&helper, &Administrator::Root] {
+            let named = format!("`--administrator {seen}`");
+            for kept_out in [None, Some(&role)] {
+                let said = of_prepare(&plain(), Some(seen), kept_out).to_string();
+                assert!(said.contains(&named), "{said}");
+                let said = of_prepare(&in_doubt(), Some(seen), kept_out).to_string();
+                assert!(said.contains(CHOSEN), "{said}");
+                assert!(!said.contains(&named), "{said}");
+                let said = of_prepare(&plain(), None, kept_out).to_string();
+                assert!(said.contains("before it read"), "{said}");
+                assert!(said.contains(CHOSEN), "{said}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_start_over_without_a_word_names_who_was_chosen_where_that_is_in_doubt() {
+        let helper: Administrator = KEY.parse().unwrap();
+        let (role, id) = ("warden_service".parse().unwrap(), Id::random());
+        let root = Administrator::Root;
+        for said in [
+            of_start_over(&plain(), None).to_string(),
+            of_start_over(&in_doubt(), Some(&root)).to_string(),
+            ways_back(Some(&in_doubt()), &id, &role, &root),
+        ] {
+            assert!(said.contains(CHOSEN), "{said}");
+            assert!(!said.contains("`--administrator root`"), "{said}");
+        }
+        let said = of_start_over(&plain(), Some(&root)).to_string();
+        assert!(said.contains("`--administrator root`"), "{said}");
+        let said = of_start_over(&in_doubt(), Some(&helper)).to_string();
+        assert!(said.contains("with a word of the administrator"), "{said}");
+    }
+
+    #[test]
+    fn a_refusal_that_says_all_gets_no_advice() {
+        let error = || Error::new(SaysAll("make a new database")).context("nothing was changed");
+        for said in [
+            of_prepare(&error(), None, None),
+            of_start_over(&error(), None),
+        ] {
+            assert_eq!(said.to_string(), "nothing was changed: make a new database");
+        }
+    }
+}

@@ -7,11 +7,15 @@ use std::sync::{Mutex, PoisonError};
 use anyhow::Result;
 use sqlx::PgPool;
 use sqlx::postgres::PgConnectOptions;
+use warden_broker_proto::Id;
 
 use super::migrations::{MIGRATIONS, Migration, STATE_VERSION};
 use super::standalone::RoleName;
 use super::standalone::prepare::{Prepared, prepare_with};
+use super::standalone::start_over::{Forgotten, start_over_with};
 use super::{Deployment, open_existing};
+use crate::requests::Clock;
+use crate::standalone::administrator::{Administrator, Word};
 
 static CHOSEN: Mutex<Option<PgConnectOptions>> = Mutex::new(None);
 
@@ -34,7 +38,11 @@ pub(super) fn chosen() -> Option<PgConnectOptions> {
 ///
 /// # Errors
 /// As [`prepare`](super::standalone::prepare::prepare).
-pub async fn prepare_with_next(role: &RoleName, sql: &'static str) -> Result<Prepared> {
+pub async fn prepare_with_next(
+    role: &RoleName,
+    administrator: Option<&Administrator>,
+    sql: &'static str,
+) -> Result<Prepared> {
     // A test stops its broker before it updates, so there is none to wait for.
     #[cfg(feature = "testkit")]
     let _sooner = crate::lease::SETTLE_MS.lower(0);
@@ -45,7 +53,20 @@ pub async fn prepare_with_next(role: &RoleName, sql: &'static str) -> Result<Pre
         sql,
         makes: Some(to),
     });
-    prepare_with(role, &migrations, to).await
+    prepare_with(role, administrator, &migrations, to).await
+}
+
+/// `standalone start-over`, where the word of the administrator is checked by `clock`.
+///
+/// # Errors
+/// As [`start_over`](super::standalone::start_over::start_over).
+pub async fn start_over_by(
+    confirmed: &Id,
+    role: &RoleName,
+    word: Option<&Word>,
+    clock: &impl Clock,
+) -> Result<(Deployment, Forgotten)> {
+    start_over_with(confirmed, role, word, clock).await
 }
 
 /// Until the result is dropped, `standalone prepare-database` in this process refuses at once

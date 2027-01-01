@@ -2,12 +2,18 @@
 
 use sqlx::PgPool;
 
+use warden_broker::standalone::administrator::Administrator;
+
 use crate::common::own_database::OwnDatabase;
 
+#[cfg(test)]
+mod administrator;
 #[cfg(test)]
 mod hosted;
 #[cfg(test)]
 mod last_look;
+#[cfg(test)]
+mod next_run;
 #[cfg(test)]
 mod others;
 #[cfg(test)]
@@ -19,13 +25,25 @@ mod unconfirmed;
 #[cfg(test)]
 mod update;
 
+/// The choice of a database without a helper.
+const ROOT: Option<&Administrator> = Some(&Administrator::Root);
+
+/// The arguments of `prepare-database` for `role`, without a helper.
+fn prepare_args(role: &str) -> [&str; 6] {
+    [
+        "standalone",
+        "prepare-database",
+        "--service-role",
+        role,
+        "--administrator",
+        "root",
+    ]
+}
+
 /// Run `prepare-database` for `role` on `database`, with the real binary, and give its exit
 /// code and all that it said.
 fn run_prepare(database: &OwnDatabase, role: &str) -> (Option<i32>, String) {
-    let output = database.run(
-        &[],
-        &["standalone", "prepare-database", "--service-role", role],
-    );
+    let output = database.run(&[], &prepare_args(role));
     let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
     (output.status.code(), said)
 }
