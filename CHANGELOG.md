@@ -8,6 +8,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- Wrangler can wait past five minutes for a Warden approval. The launcher
+  sends local HTTP 102 progress responses while the decision is pending.
 - A pending launcher call no longer offers to save a duplicate rule. If another
   request saved the rule while the page was open, **Always approve…** returns to
   the call so you can approve it once or deny it.

@@ -82,6 +82,14 @@ goes to the client. Review the actual target, payload and scope before approving
   Run offline builds outside Warden. Even if an offline dry run builds successfully,
   the launcher reports failure when the tool never calls the broker.
   The runtime can read its modules and the selected input, not the rest of the checkout.
+* While a Wrangler API call waits for approval, the local launcher sends an
+  HTTP 102 Processing response each minute. This keeps Wrangler's HTTP/1.1
+  header timer from expiring. It neither sends the call to Cloudflare nor
+  extends the approval window. Cancelling the command still ends the wait.
+  A command with its own deadline can still time out. For unattended deploys,
+  ask ahead for the operations the project needs, including the subdomain
+  POST even when disabling workers.dev and the script-settings PATCH on updates.
+* Large uploads follow the same approval process.
   Cloudflare POST, PUT and PATCH show the complete body through 5 MiB including
   multipart framing. For larger uploads through 5 GiB the launcher first reads the
   body into an encrypted temporary file. Allow enough free disk space. Approval
