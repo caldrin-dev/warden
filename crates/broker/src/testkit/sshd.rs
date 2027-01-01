@@ -75,8 +75,6 @@ pub struct Sshd {
     log: PathBuf,
     /// The `AuthorizedKeysFile` of a key login.
     authorized_keys: Option<PathBuf>,
-    // Unlink the FIFO before closing the last writer. A late command
-    // must not open a FIFO that will never have a writer.
     dir: TempDir,
     hold: std::sync::OnceLock<fs::File>,
 }
@@ -192,28 +190,26 @@ impl Sshd {
     }
 
     /// A remote command that stays silent without consuming SSH input.
-    /// Disconnecting SSH can leave a non-PTY process alive. All readers
-    /// see EOF when this fixture drops or the test process exits.
+    /// Disconnecting SSH can leave a non-PTY process alive. The kernel
+    /// releases this lock even if the test process is killed. A command
+    /// starting after that can take the lock immediately or sees no file.
     ///
     /// # Panics
-    /// If the private FIFO cannot be created or opened.
+    /// If the private file cannot be created or locked.
     #[must_use]
     pub fn hold_command(&self) -> String {
-        let fifo = self.dir.path().join("hold");
+        let path = self.dir.path().join("hold");
         self.hold.get_or_init(|| {
-            let made = Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .expect("run mkfifo");
-            assert!(made.success(), "mkfifo: {made}");
-            fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&fifo)
-                .expect("hold SSH commands until teardown")
+            let file = fs::File::create_new(&path).expect("create SSH hold file");
+            file.lock().expect("hold SSH commands until teardown");
+            file
         });
-        // Only /tmp, the generated alphanumeric name and a literal file name.
-        format!("exec cat '{}'", fifo.display())
+        // Python exposes flock on both macOS and Linux. The path contains
+        // only /tmp, the generated alphanumeric name and a literal file name.
+        format!(
+            "exec /usr/bin/python3 -ISc 'import fcntl,sys; fcntl.flock(open(sys.argv[1]),fcntl.LOCK_SH)' '{}'",
+            path.display()
+        )
     }
 
     /// The loopback port it listens on.
