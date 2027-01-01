@@ -1,0 +1,1 @@
+AWS4-HMAC-SHA256 Credential=warden-placeholder/20261230/eu-west-1/ec2/aws4_request, SignedHeaders=host;x-amz-date, Signature=00

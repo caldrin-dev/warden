@@ -276,10 +276,10 @@ fn a_line_names_the_region_and_the_log_unless_they_are_the_usual() {
             region: region.to_owned(),
         };
         wanted.logs = logs;
-        permission::summary_ahead(&wanted)
+        permission::summary_ahead(&wanted, None)
     };
     let usual = line("global", false);
-    assert!(usual.ends_with(" web in namespace default"), "{usual}");
+    assert!(usual.ends_with(" web in namespace default"));
     let west = format!("{usual}, region west");
     assert_eq!(line("west", false), west);
     let log = ", and read one log of each deployment";

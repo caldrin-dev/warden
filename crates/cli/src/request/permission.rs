@@ -1,4 +1,4 @@
-//! `warden request nomad`, `cloudflare`, `tailscale` and `release --next`: ask the owner ahead
+//! `warden request nomad`, `aws`, `cloudflare`, `tailscale` and `release --next`: ask the owner ahead
 //! for the calls that `warden launch` will make, or for the next releases. An approval is a rule
 //! on the broker, so there is nothing to set up here.
 
@@ -11,7 +11,7 @@ use warden_broker_proto::{Access, CreateRequest, Goal, Id, Window};
 use super::{Approval, Pending, decision, resolve_context, subject};
 use crate::needs::{describe, one};
 use crate::request_context::RequestContext;
-use crate::{EXIT_ERROR, Exit, check, client, guidance, local_time};
+use crate::{EXIT_ERROR, EXIT_USAGE, Exit, check, client, guidance, local_time};
 
 /// Ask the owner for `access`, which [asks ahead](Access::asks_ahead), for `window`, unless it is
 /// allowed for all of it already.
@@ -26,12 +26,24 @@ pub(crate) async fn request_permission(
     let (session, link) = resolve_context(context)?;
     let needs = one(access.clone(), window)?;
     let (config, client) = client()?;
-    let Some((_, answers)) = check::ask(&client, &needs).await? else {
+    let Some((_, checked)) = check::ask(&client, &needs).await? else {
         bail!(Exit::new(EXIT_ERROR, check::TOO_OLD));
     };
     let what = describe(&access);
-    if let [Answer::Allowed { until }] = answers.as_slice() {
-        return tell(&format!("allowed already: {what}, {}", time(*until)));
+    match checked.answers.as_slice() {
+        [Answer::Allowed { until }] => {
+            return tell(&format!("allowed already: {what}, {}", time(*until)));
+        }
+        [
+            Answer::Impossible {
+                reason,
+                misnamed: true,
+            },
+        ] => bail!(Exit::new(
+            EXIT_USAGE,
+            sanitize(&format!("{reason}. Nothing was requested"))
+        )),
+        _ => check::tell_notes(&checked.notes),
     }
     let subject = subject(&access);
     let req = CreateRequest {

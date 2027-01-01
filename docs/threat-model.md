@@ -519,6 +519,19 @@ between two of those. Warden does not fetch the issuer's public files for a call
 refuses the login, so nothing is sent, the session is told that AWS refused warden's login, and `warden-server doctor` names
 the cause.
 
+[`warden launch` runs the AWS CLI](aws.md#use-the-aws-cli) in the sandbox of every tool, with three more things to read: the folder of
+the tool and all below it, one configuration file that warden writes and that has no secret, and the metadata, not the
+contents, of the folders above the tool. A tool whose folder holds the checkout, the configuration of warden or the home folder, as the
+session or the system names it, is refused. The tool's environment has a placeholder for a key, which opens nothing. Its
+signature says only which region and service the call is for: the launcher removes it, and the broker
+compares both with the target. The profile, which the session chooses, decides which enrolled target a call is for, and
+the page of the call names it. Whoever can write to the folder of the tool decides what it asks for, and not what is approved.
+
+Started under another name than its own, [warden runs the tool of that name](aws.md#use-the-aws-cli) through `warden launch`. It
+runs only a tool that the checkout is enrolled for, by exactly that name, and no name that starts with
+`warden` is one. This gives nothing that `warden launch` does not. Whoever can write to a folder on the agent's `PATH` can put
+another program there instead, as for every command.
+
 For [Nomad](native-controller.md#nomad), trust the operator controlling the
 cluster, auth method, bindings, server CA and job definitions. The
 broker checks the exact returned policy and role names. Cluster operators
@@ -1527,12 +1540,17 @@ These were recorded during implementation and are accepted for this release.
 - **An agent can ask what it is allowed, and learns only its own state.**
   `POST /v1/permissions/check` is signed like every agent route and answers from the
   authenticated agent's grants, pending requests, rules and launch enrolment, and a
-  device's enrolled reads. It reads no secret backend, so it says nothing about which
-  targets or secrets exist, and it notifies nobody, stores and counts nothing and
+  device's enrolled reads. It notifies nobody, stores and counts nothing and
   writes no audit entry. Like a new request, it says that an SSH key of another
   request is taken. Like the other calls that only read warden's state, it has no
-  limit on how often it is made. An answer of `allowed` gives nothing: the real
-  request or call is checked again.
+  limit on how often it is made. It reads the secret backend for one thing only: the policy of an
+  [AWS target](aws.md#ask-for-calls-ahead) that a launcher policy of the agent covers, to say
+  whether the calls can be asked for. So it says nothing about which other targets or secrets exist. An
+  agent that is enrolled for such a target can have warden read that item as often as it asks. A new request
+  that names such a target reads it too, before it takes a place in the request limits, so one that fails there is not
+  counted. An agent whose launcher policy is for a target of another provider with the same name is told the same as
+  for a name that does not exist.
+  An answer of `allowed` gives nothing: the real request or call is checked again.
 - **An agent can ask for up to 20 permissions with one notification.**
   `POST /v1/permissions/request` makes an ordinary request for each one that is missing.
   - They take one place in the request limits. So with the default of 5 places an agent can
@@ -1563,6 +1581,14 @@ These were recorded during implementation and are accepted for this release.
   owner set, unless they chose always. Nobody is rung for calls that no launcher policy of the
   agent covers or that a rule allows already. The audit log has `permission_approved`, which names the
   request and the version of the rule. The agent cannot end the rule: only the owner can.
+  - **For [AWS](aws.md#ask-for-calls-ahead) the agent sends only names:** the target, the region, the service and the
+    operation. Warden fills in the account and the role, and finds out what limits the calls and what they can do, from the
+    target and its own catalog. Before it saves the rule it does so again, and refuses an approval of anything else
+    than the page showed. An operation that the catalog lacks, or that the target lists as
+    `whole_role`, is approved with all that the role may do, which the page, the notification and the
+    lists say.
+  - `list=name` and `list=hidden` keep the account, the role and the regions of a target out of the offers. They are no secret
+    from an agent that is enrolled to launch there: the operation of each of its calls names the account and the role.
 - **A client dies with a request pending.** Once a client has waited for a request with a
     long poll, the broker cancels the request two minutes after the last such wait ended,
     and the approval page, Pending, the history and the audit log call it a caller timeout.

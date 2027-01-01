@@ -12,6 +12,7 @@ use super::{
     failed, nomad, provider, unavailable, upload,
 };
 use crate::launcher::words::CALL_NOT_PREPARED;
+use crate::operation::NoAnswer;
 
 pub(in crate::api) async fn execute<const UPLOAD: bool>(
     State(state): State<AppState>,
@@ -84,7 +85,7 @@ pub(super) async fn deliver(
                 launch::JOB_WITHHELD_REASON.into(),
             ));
         }
-        Err(_) => return Err(unavailable().into()),
+        Err(e) => return Err(without_answer(&review.op, &e).into()),
     };
     if reply.status == 200
         && let Some(workflow) = &review.workflow
@@ -104,6 +105,19 @@ pub(super) async fn deliver(
             .collect(),
         body_b64: STANDARD.encode(reply.body),
     }))
+}
+
+/// What the launcher is told of `op`, a call that was sent or may have been, and that has no answer
+/// for `why`. Only the adapter of AWS says more than that the state is unavailable.
+fn without_answer(op: &Operation, why: &Error) -> Failure {
+    let why = match (why, op.scope().on_target()) {
+        (Error::NoAnswer(why), _) => *why,
+        (Error::Uncertain, Some((_, Provider::Aws { .. }))) => NoAnswer::Over,
+        _ => return unavailable(),
+    };
+    let provider = op.scope().on_target();
+    let provider = provider.map_or("the provider", |(_, provider)| provider.name());
+    Failure::Client(StatusCode::SERVICE_UNAVAILABLE, why.words(provider))
 }
 
 /// What the launcher is told of `op`, a call to `path` that was not sent for `why`: the words of

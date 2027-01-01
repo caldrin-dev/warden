@@ -4,7 +4,9 @@
 
 use warden_broker_proto::permissions::{Answer, MAX_NEEDS, Need};
 use warden_broker_proto::request_set::{Requested, SetRequest, SetResponse};
-use warden_broker_proto::{Access, AgentName, CreateRequest, CreatedResponse, Id, fingerprint};
+use warden_broker_proto::{
+    Access, AgentName, CreateRequest, CreatedResponse, Fingerprint, Id, fingerprint,
+};
 
 use super::super::ahead::{Grants, is_same_key};
 use super::super::insert::{InSet, NewRow, check_key_unbound, created_event, store_row};
@@ -23,6 +25,8 @@ struct Missing {
     /// Its place among the needs.
     need: usize,
     request: CreateRequest,
+    /// Of the request as the agent sent it.
+    fingerprint: Fingerprint,
     checked: Checked,
 }
 
@@ -45,6 +49,7 @@ fn answer(created: CreatedResponse) -> Requested {
 fn impossible(error: RequestError) -> Result<Requested, RequestError> {
     match error {
         RequestError::Rejected(_)
+        | RequestError::Misnamed(_)
         | RequestError::UnknownTarget(_)
         | RequestError::UnknownSecret(_)
         | RequestError::TargetInvalid { .. }
@@ -126,24 +131,32 @@ impl Requests {
         if needs.any(|need| matches!(need.access, Access::TrustedApp(_))) {
             return Err(RequestError::Rejected(ON_ITS_OWN.to_owned()));
         }
-        let requests = asked
+        let mut requests = asked
             .requests()
             .map_err(|e| RequestError::Rejected(e.to_string()))?;
+        let as_sent: Vec<_> = requests.iter().map(|r| fingerprint(agent, r)).collect();
         let mut answers: Vec<Option<Requested>> = Vec::with_capacity(MAX_NEEDS);
         let grants = self.live_grants(agent, &asked.needs).await?;
-        for (at, need) in asked.needs.as_slice().iter().enumerate() {
-            let known = self.known(agent, key, need, &grants).await;
-            answers.push(known.map_err(|error| match error {
-                RequestError::Rejected(reason) => {
+        let once = self.reading_once();
+        for (at, (need, request)) in asked.needs.as_slice().iter().zip(&mut requests).enumerate() {
+            let numbered = |error| match error {
+                RequestError::Rejected(reason) | RequestError::Misnamed(reason) => {
                     RequestError::Rejected(format!("permission {}: {reason}", at + 1))
                 }
                 other => other,
-            })?);
+            };
+            let access = once.with_role(agent, Some(key), need.access.clone()).await;
+            request.access = access.map_err(numbered)?;
+            let need = Need {
+                access: request.access.clone(),
+                secs: need.secs,
+            };
+            let known = once.known(agent, key, &need, &grants).await;
+            answers.push(known.map_err(numbered)?);
         }
         let mut set = None;
         if answers.iter().any(Option::is_none) {
             let place = self.take_place(agent).await?;
-            let once = self.reading_once();
             once.answer_held_releases(agent, &requests, &mut answers, key)
                 .await?;
             if answers.iter().all(Option::is_some) {
@@ -151,6 +164,7 @@ impl Requests {
             } else {
                 // The policy is read for the others, so the place counts from here on, also if
                 // they turn out to wait already. Storing a set puts its rows in its stead.
+                let requests = requests.into_iter().zip(as_sent).collect();
                 let missing = self
                     .missing(&once, agent, requests, &mut answers, key, place.shared())
                     .await?;
@@ -231,18 +245,19 @@ impl Requests {
     }
 
     /// Check each of `requests` that has no answer yet against the policy that `once` reads, and
-    /// answer those that need no owner. Returns the others.
+    /// answer those that need no owner. Returns the others. Each comes with the fingerprint of what
+    /// the agent sent.
     async fn missing(
         &self,
         once: &Self,
         agent: &AgentName,
-        requests: Vec<CreateRequest>,
+        requests: Vec<(CreateRequest, Fingerprint)>,
         answers: &mut [Option<Requested>],
         key: &str,
         place: Place,
     ) -> Result<Vec<Missing>, RequestError> {
         let mut missing = Vec::new();
-        for (need, request) in requests.into_iter().enumerate() {
+        for (need, (request, fingerprint)) in requests.into_iter().enumerate() {
             if answers[need].is_some() {
                 continue;
             }
@@ -250,6 +265,7 @@ impl Requests {
                 Ok(checked) => missing.push(Missing {
                     need,
                     request,
+                    fingerprint,
                     checked,
                 }),
                 Err(error) => {
@@ -396,7 +412,7 @@ impl Requests {
         drop(conn);
         let rows: Vec<(Id, _)> = members
             .iter()
-            .map(|m| (Id::random(), fingerprint(agent, &m.request)))
+            .map(|m| (Id::random(), m.fingerprint.clone()))
             .collect();
         let events = members
             .iter()

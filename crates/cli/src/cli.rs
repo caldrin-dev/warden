@@ -11,7 +11,7 @@ use warden_broker_proto::signing::Audience;
 use warden_broker_proto::{AgentName, Goal, Id, SecretName, SessionLabel, TargetName};
 
 use crate::needs::{
-    ApiNeed, CloudflareNeed, GithubNeed, NomadNeed, ReleaseNeed, SigningNeed, SshNeed,
+    ApiNeed, AwsNeed, CloudflareNeed, GithubNeed, NomadNeed, ReleaseNeed, SigningNeed, SshNeed,
     TailscaleNeed,
 };
 use crate::request::{AppNeed, SetArgs};
@@ -333,6 +333,15 @@ pub(crate) enum SetupWhat {
         #[arg(long)]
         github: bool,
     },
+    /// Have the enrolled tools of this checkout start through `warden launch`: puts a
+    /// link to this program in a folder for each, under the tool's name. A session
+    /// that has the folder first in its PATH and a goal in `WARDEN_GOAL` then types
+    /// plain `aws ...`. Leaves alone what is not such a link, and says so.
+    #[cfg(target_os = "macos")]
+    LaunchLinks {
+        /// The folder, which exists.
+        folder: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -412,6 +421,19 @@ pub(crate) enum RequestKind {
     Nomad {
         #[command(flatten)]
         need: NomadNeed,
+        /// What the access is for, shown to the owner.
+        #[arg(long)]
+        goal: Goal,
+        #[command(flatten)]
+        context: RequestContext,
+    },
+    /// Calls to AWS that `warden launch` will make, asked for before it makes one, so that it does
+    /// not stop to wait for the owner. An approval covers any number of calls of one operation in
+    /// one region, whatever they send, until it ends. Run it in the root of the checkout that is
+    /// enrolled for `warden launch`, or name the project and the repository.
+    Aws {
+        #[command(flatten)]
+        need: AwsNeed,
         /// What the access is for, shown to the owner.
         #[arg(long)]
         goal: Goal,

@@ -15,6 +15,12 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading from 0.48.0
+
+No migration is needed. [A launch to AWS](aws.md#use-the-aws-cli) needs both the broker and the CLI on the launch host to be
+newer than 0.48.0: otherwise it is refused and nothing is sent. An older launcher refuses the tool's connection itself, with
+`unauthorized tunnel`, and the call never reaches the broker. Upgrade the broker first.
+
 ## Upgrading from 0.47.1
 
 No database migration is needed. Upgrade the broker first, then the CLI
@@ -231,10 +237,7 @@ the way back in the steps for that version instead.
 
 The new broker serves `warden launch` of 0.45.0 as before: the calls for Nomad, Tailscale and Cloudflare are written and
 hashed as they were. `warden launch` of the new release needs a broker of the new release: with an older one it stops at
-registration and says to upgrade the broker first. A call can now also name its host, which only a launch to AWS does.
-No launch to AWS can be set up yet. One needs both the broker and the launcher to be newer than 0.45.0: otherwise it is
-refused and nothing is sent. An older launcher refuses the tool's connection itself, with `unauthorized tunnel`, and the
-call never reaches the broker.
+registration and says to upgrade the broker first.
 
 ## Upgrading from 0.44.0
 

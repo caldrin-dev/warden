@@ -203,7 +203,7 @@ async fn check_agrees_with_the_real_request() {
         // Another agent learns nothing of the grant, or that its key is taken, as a request
         // with that key does.
         let theirs = asker.check_as_another(access, QUARTER - 60).await;
-        if let Answer::Impossible { reason } = &theirs {
+        if let Answer::Impossible { reason, .. } = &theirs {
             assert_eq!(kind, "ssh");
             let refused = submit(broker, &asker.key, &request).await;
             assert_eq!(refused.status, StatusCode::CONFLICT);
@@ -382,8 +382,11 @@ async fn a_rule_hands_out_the_same_used_up_signing_grant() {
     let today = broker.clock.now().div_euclid(DAY);
     sign_times(broker, today, 2).await;
     let (answer, created) = asker.check_then_ask(Window::D1).await;
-    let reason = DAILY_LIMIT.to_owned();
-    assert_eq!(answer, Answer::Impossible { reason });
+    let used_up = Answer::Impossible {
+        reason: DAILY_LIMIT.to_owned(),
+        misnamed: false,
+    };
+    assert_eq!(answer, used_up);
     assert_eq!(created.automatic, Some(AutomaticApproval::Reused));
 
     // Tomorrow it signs again, and once it has ended the rule gives another.

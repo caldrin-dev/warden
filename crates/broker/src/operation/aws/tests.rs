@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use http::uri::PathAndQuery;
 use http::{HeaderName, HeaderValue, Method};
-use warden_broker_proto::aws::catalog::Operation;
+use warden_broker_proto::aws::catalog::{self, Operation};
 use warden_broker_proto::operation::{Provider, Request, Transport};
 use zeroize::Zeroizing;
 
@@ -16,6 +16,7 @@ use crate::operation::permission::{Action, Permission};
 use crate::policy::AwsTarget;
 use crate::testkit::github_app::RSA2048_PKCS8;
 
+mod ahead;
 mod approval;
 mod curated;
 mod misread;
@@ -572,6 +573,80 @@ fn rest_prefers_the_longest_literal_match() {
     }
 }
 
+/// `docs/aws.md` and `warden prime` say which commands work.
+#[test]
+fn the_calls_of_s3_that_the_docs_name_are_told_apart_or_refused() {
+    for (method, uri, name) in [
+        ("GET", "/", None),
+        ("GET", "/bucket/key", None),
+        ("PUT", "/bucket/key", None),
+        ("DELETE", "/bucket/key", None),
+        ("GET", "/bucket?list-type=2&prefix=a", Some("ListObjectsV2")),
+        ("HEAD", "/bucket/key", Some("HeadObject")),
+        ("GET", "/bucket?acl", Some("GetBucketAcl")),
+        ("GET", "/bucket?tagging", Some("GetBucketTagging")),
+        ("GET", "/bucket/key?tagging", Some("GetObjectTagging")),
+        ("GET", "/bucket/key?acl", Some("GetObjectAcl")),
+        ("GET", "/bucket?policy", Some("GetBucketPolicy")),
+        ("GET", "/bucket?versioning", Some("GetBucketVersioning")),
+        ("GET", "/bucket?lifecycle", None),
+        ("PUT", "/bucket?lifecycle", None),
+        ("GET", "/bucket?notification", None),
+        ("PUT", "/bucket?notification", None),
+        ("GET", "/bucket?analytics&id=a", None),
+        ("GET", "/bucket?intelligent-tiering&id=a", None),
+        ("GET", "/bucket?inventory&id=a", None),
+        ("GET", "/bucket?metrics&id=a", None),
+        ("GET", "/bucket/key?annotation", None),
+        ("PUT", "/bucket/key?partNumber=1&uploadId=a", None),
+        ("GET", "/bucket/key?uploadId=a", None),
+        ("DELETE", "/bucket/key?uploadId=a", None),
+    ] {
+        let found = of_s3(method, uri);
+        let name = name.map(|name| format!("s3:{name}"));
+        assert_eq!(found, name, "{method} {uri}");
+    }
+
+    // The docs name every kind that is refused, so another one has to be added there.
+    for entry in catalog::routes(catalog::service("s3").unwrap()) {
+        let is_told_apart = entry.routes.iter().all(|(method, template)| {
+            let uri = template.replace("{Bucket}", "b").replace("{Key+}", "k");
+            of_s3(method, &uri).is_some()
+        });
+        let is_named = match entry.name {
+            "GetObject"
+            | "PutObject"
+            | "CopyObject"
+            | "DeleteObject"
+            | "ListBuckets"
+            | "ListDirectoryBuckets"
+            | "AbortMultipartUpload"
+            | "ListParts"
+            | "UploadPart"
+            | "UploadPartCopy" => true,
+            name => [
+                "Lifecycle",
+                "Notification",
+                "Analytics",
+                "IntelligentTiering",
+                "Inventory",
+                "Metrics",
+                "Annotation",
+            ]
+            .iter()
+            .any(|kind| name.contains(kind)),
+        };
+        assert!(is_told_apart || is_named, "{}", entry.name);
+    }
+}
+
+/// The operation that a call to S3 is told to be, or `None` if it is refused.
+fn of_s3(method: &str, uri: &str) -> Option<String> {
+    let host = "s3.eu-west-1.amazonaws.com";
+    let found = call(method, host, uri, ("s3", "eu-west-1")).at_target(&target());
+    found.map(|found| operation(&found)).ok()
+}
+
 #[test]
 fn a_call_that_two_routes_match_equally_is_refused_naming_both() {
     for (templates, uri) in [
@@ -703,33 +778,5 @@ fn an_unknown_operation_of_a_known_service_is_whole_role_unknown() {
         assert!(policy(&found.narrowing).is_none());
         let groups: Vec<_> = found.danger.iter().map(|warning| warning.group).collect();
         assert_eq!(groups, [Group::WholeRole, Group::Change { deletes: false }]);
-    }
-}
-
-#[test]
-fn no_permission_for_aws_can_be_asked_for_ahead() {
-    let wanted = |action: serde_json::Value| {
-        let wanted = serde_json::from_value(serde_json::json!({
-            "provider": {"aws": {
-                "account": "123456789012", "role": "warden-build", "region": "eu-west-1",
-            }},
-            "target": "build",
-            "repository": "example/build",
-            "project": "00000000000000000000000000000001",
-            "action": action,
-            "resource": null,
-            "logs": false,
-        }));
-        Permission::asked(&wanted.unwrap())
-    };
-    let describe = serde_json::json!({
-        "aws": {"service": "ec2", "operation": "DescribeInstances"}
-    });
-    assert!(wanted(serde_json::json!({"nomad": "list_jobs"})).is_err());
-    for action in [describe, serde_json::json!({"aws": "x"})] {
-        assert_eq!(
-            wanted(action).err(),
-            Some("warden takes no permission for calls to AWS yet")
-        );
     }
 }

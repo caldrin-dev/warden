@@ -24,6 +24,7 @@ use crate::operation::permission::{Action, summary};
 use crate::requests::automatic::{RuleTarget, page_fixture};
 use crate::requests::{ActiveOperations, Destination, OperationState, PendingView};
 
+pub(super) mod ahead;
 mod sent;
 
 const WHY: &str = "Find out why the nightly build stopped";

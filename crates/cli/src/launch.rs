@@ -17,6 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
+mod aws;
 mod broker;
 mod call;
 mod caller;
@@ -26,7 +27,7 @@ mod provider;
 mod supervisor;
 mod tls;
 mod upload;
-pub(super) use supervisor::{Options, enrolled, run};
+pub(super) use supervisor::{Options, enrolled, enrolled_tools, run};
 
 // Re-exec before the runtime opens descriptors. Running this entry point
 // directly confers no authority. Only the supervisor retains a Child handle.
@@ -92,9 +93,15 @@ fn bootstrap() -> Result<()> {
     for arg in std::env::args_os().skip(2) {
         args.push(CString::new(arg.as_bytes())?);
     }
-    let mut input = OsString::from("WARDEN_LAUNCH_INPUT=");
-    input.push(std::env::var_os("WARDEN_LAUNCH_INPUT").context("missing launch input")?);
-    let env = [CString::new(input.as_bytes())?];
+    std::env::var_os("WARDEN_LAUNCH_INPUT").context("missing launch input")?;
+    let mut env = Vec::new();
+    for name in ["WARDEN_LAUNCH_INPUT", aws::CONFIG_VAR, aws::REGION_VAR] {
+        if let Some(value) = std::env::var_os(name) {
+            let mut set = OsString::from(format!("{name}="));
+            set.push(value);
+            env.push(CString::new(set.as_bytes())?);
+        }
+    }
     posix_spawn(exe.as_path(), &actions, &attr, &args, &env)?;
     anyhow::bail!("client re-exec returned")
 }
@@ -126,18 +133,22 @@ fn isolate() -> Result<()> {
         node::runtime(&entry, &mut command, &mut profile)?
     };
     let executable = runtime.as_ref().unwrap_or(&entry);
+    let config = std::env::var_os(aws::CONFIG_VAR);
+    let environment = if let Some(config) = config {
+        let config = Path::new(&config).canonicalize()?;
+        aws::sandbox(&entry, &config, &mut command, &mut profile)?;
+        let region = std::env::var(aws::REGION_VAR).ok();
+        aws::environment(port, &trust, &config, region.as_deref())
+    } else if account.is_empty() {
+        provider::environment(tailnet, port, &trust)
+    } else {
+        provider::cloudflare(account, port, &trust)
+    };
     let mut binding = OsString::from("CLIENT=");
     binding.push(executable);
     setsid()?;
     check_descriptors()?;
-    command
-        .env_clear()
-        .envs(if account.is_empty() {
-            provider::environment(tailnet, port, &trust)
-        } else {
-            provider::cloudflare(account, port, &trust)
-        })
-        .current_dir("/");
+    command.env_clear().envs(environment).current_dir("/");
     if runtime.is_some() {
         node::build_directory(&entry, &mut command, &mut profile)?;
     }
@@ -186,14 +197,28 @@ pub(super) struct Launch {
     child: Child,
     tls: std::sync::Arc<tls::Endpoint>,
     workspace: Option<tempfile::TempDir>,
+    /// The configuration of a tool for AWS.
+    _config: Option<tempfile::NamedTempFile>,
+}
+
+/// Where the calls of a tool go: to a Nomad cluster, unless something else is said here.
+pub(super) struct To<'a> {
+    origin: &'a url::Url,
+    tailnet: Option<&'a str>,
+    account: Option<&'a str>,
+    aws: Option<&'a aws::Session>,
 }
 
 impl Launch {
-    /// Start `client`, whose calls go to `origin`: to `tailnet` there, or to a Nomad cluster
-    /// without one.
+    /// Start `client`, whose calls go to `to`.
     pub(super) async fn spawn(
         client: &Path,
-        (origin, tailnet, account): (&url::Url, Option<&str>, Option<&str>),
+        To {
+            origin,
+            tailnet,
+            account,
+            aws,
+        }: To<'_>,
         input: &Path,
         project: Option<&Path>,
         stdin: Stdio,
@@ -215,9 +240,13 @@ impl Launch {
             None
         };
         let input = staged.as_ref().map_or(input, |(_, path)| path.as_path());
+        let config = aws.map(|_| aws::config()).transpose()?;
+        let region = aws.and_then(|session| session.region.as_ref());
         let child = Command::new(std::env::current_exe()?)
             .env_clear()
             .env("WARDEN_LAUNCH_INPUT", input)
+            .envs(config.as_ref().map(|file| (aws::CONFIG_VAR, file.path())))
+            .envs(region.map(|region| (aws::REGION_VAR, region)))
             .current_dir("/")
             .arg(BOOTSTRAP)
             .arg(local.port().to_string())
@@ -236,6 +265,7 @@ impl Launch {
             child,
             tls: std::sync::Arc::new(tls),
             workspace: staged.map(|(dir, _)| dir),
+            _config: config,
         })
     }
 
@@ -393,7 +423,12 @@ async fn check_route(route: tls::Route) -> Result<()> {
         let origin = url::Url::parse("https://check.invalid/")?;
         let mut launch = Launch::spawn(
             Path::new("/usr/bin/curl"),
-            (&origin, None, None),
+            To {
+                origin: &origin,
+                tailnet: None,
+                account: None,
+                aws: None,
+            },
             Path::new("/dev/null"),
             None,
             Stdio::null(),
