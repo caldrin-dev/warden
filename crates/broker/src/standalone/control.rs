@@ -12,14 +12,20 @@ use warden_broker_proto::Id;
 
 use super::socket::{Caller, Peer};
 use super::state::ServiceState;
+use crate::audit::AuditLog;
 use crate::requests::{Clock as _, SystemClock};
 
-/// `/healthz` and `/v1/status`. The start sequence sends the state.
-pub(crate) fn router(service: watch::Receiver<ServiceState>) -> Router {
+/// `/healthz` and `/v1/status`. The start sequence sends the state, and the audit log while it is
+/// open.
+pub(crate) fn router(
+    service: watch::Receiver<ServiceState>,
+    audit: watch::Receiver<Option<AuditLog>>,
+) -> Router {
     let process = Process {
         instance: Id::random(),
         started_at: SystemClock.now(),
         service,
+        audit,
     };
     Router::new()
         .route("/healthz", get(async || "ok"))
@@ -50,6 +56,7 @@ struct Process {
     instance: Id,
     started_at: i64,
     service: watch::Receiver<ServiceState>,
+    audit: watch::Receiver<Option<AuditLog>>,
 }
 
 #[derive(Serialize)]
@@ -59,6 +66,8 @@ struct Status {
     instance: Id,
     started_at: i64,
     service: Service,
+    /// Whether the audit log is open and verified when that was last checked.
+    audit_log_takes_entries: bool,
     /// Who asks.
     you: Caller,
 }
@@ -96,12 +105,18 @@ impl From<ServiceState> for Service {
 
 async fn status(State(process): State<Process>, Extension(peer): Extension<Peer>) -> Json<Status> {
     let service = *process.service.borrow();
+    let audit_log_takes_entries = process
+        .audit
+        .borrow()
+        .as_ref()
+        .is_some_and(|log| log.refuse_if_broken().is_ok());
     Json(Status {
         mode: "standalone",
         version: env!("CARGO_PKG_VERSION"),
         instance: process.instance,
         started_at: process.started_at,
         service: service.into(),
+        audit_log_takes_entries,
         you: peer.caller(),
     })
 }

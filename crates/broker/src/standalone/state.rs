@@ -3,10 +3,6 @@
 /// Why the service does not run. The codes are fixed, and each has a sentence for people, which
 /// names no path, user or database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::enum_variant_names,
-    reason = "each is named as its code, and the steps after these have reasons of their own"
-)]
 pub(crate) enum Reason {
     /// Nothing answers on the database's socket, or the login is refused.
     DatabaseUnreachable,
@@ -16,8 +12,15 @@ pub(crate) enum Reason {
     DatabaseOlder,
     /// A later program made the database.
     DatabaseNewer,
-    /// Its directory is not safe, or what is in it is not a whole database of this mode.
+    /// Its directory is not safe, what is in it is not a whole database of this mode, or the
+    /// service's role has too many or too few rights there.
     DatabaseRefused,
+    /// Another process holds the lease.
+    AnotherService,
+    /// The audit log cannot be read.
+    AuditUnreadable,
+    /// The audit log does not verify, so it takes no entry.
+    AuditRefused,
 }
 
 impl Reason {
@@ -29,6 +32,9 @@ impl Reason {
             Self::DatabaseOlder => "database_older",
             Self::DatabaseNewer => "database_newer",
             Self::DatabaseRefused => "database_refused",
+            Self::AnotherService => "another_service",
+            Self::AuditUnreadable => "audit_unreadable",
+            Self::AuditRefused => "audit_refused",
         }
     }
 
@@ -36,7 +42,7 @@ impl Reason {
     pub(crate) const fn says(self) -> &'static str {
         match self {
             Self::DatabaseUnreachable => {
-                "Warden cannot reach its database, or may not log in to it. It keeps trying."
+                "Warden has not reached its database, or may not log in to it. It keeps trying."
             }
             Self::DatabaseNotPrepared => {
                 "The database has not been prepared for warden yet. Warden starts by itself once \
@@ -54,14 +60,28 @@ impl Reason {
                 "Warden does not trust the database that it found, or cannot use it. Its log says \
                  why. Once that is corrected, start warden again."
             }
+            Self::AnotherService => {
+                "Another warden service uses the database. This one starts by itself once the \
+                 other has stopped."
+            }
+            Self::AuditUnreadable => "Warden cannot read its audit log. It keeps trying.",
+            Self::AuditRefused => {
+                "The audit log does not verify: something in it was changed, removed or damaged. \
+                 Warden adds nothing to it and does not run. What the service logged says what is \
+                 wrong. Once that is corrected, start warden again."
+            }
         }
     }
 
     /// Whether it can pass without a new start, so that trying again helps.
     pub(crate) const fn can_pass(self) -> bool {
         match self {
-            Self::DatabaseUnreachable | Self::DatabaseNotPrepared | Self::DatabaseOlder => true,
-            Self::DatabaseNewer | Self::DatabaseRefused => false,
+            Self::DatabaseUnreachable
+            | Self::DatabaseNotPrepared
+            | Self::DatabaseOlder
+            | Self::AnotherService
+            | Self::AuditUnreadable => true,
+            Self::DatabaseNewer | Self::DatabaseRefused | Self::AuditRefused => false,
         }
     }
 }
@@ -94,12 +114,15 @@ mod tests {
 
     use super::{Reason, ServiceState};
 
-    const ALL: [Reason; 5] = [
+    const ALL: [Reason; 8] = [
         Reason::DatabaseUnreachable,
         Reason::DatabaseNotPrepared,
         Reason::DatabaseOlder,
         Reason::DatabaseNewer,
         Reason::DatabaseRefused,
+        Reason::AnotherService,
+        Reason::AuditUnreadable,
+        Reason::AuditRefused,
     ];
 
     #[test]
@@ -111,6 +134,9 @@ mod tests {
             ("database_older", true),
             ("database_newer", false),
             ("database_refused", false),
+            ("another_service", true),
+            ("audit_unreadable", true),
+            ("audit_refused", false),
         ];
         assert_eq!(ALL.map(|reason| (reason.code(), reason.can_pass())), table);
         let sentences: HashSet<_> = ALL.map(Reason::says).into();

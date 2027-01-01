@@ -1,0 +1,166 @@
+//! What the service of the standalone mode holds before it reports that it runs: the lease, and an
+//! audit log that verifies and that its role cannot change.
+
+use warden_broker::store::standalone::RoleName;
+
+use super::others::prepared_by_a_plain_owner;
+use super::serve::Service;
+use super::start_over::append;
+use super::update::prepared;
+use crate::common::own_database::OwnDatabase;
+
+/// Start the service on `database` as `role`, and see that it is refused with a line in its log
+/// that says `why`, and that it holds nothing then. Returns the line.
+async fn is_refused(database: &OwnDatabase, role: &RoleName, why: &str) -> String {
+    let mut service = Service::start(database, &role.to_string()).await;
+    let status = service.until("refused", Some("database_refused")).await;
+    assert_eq!(status["audit_log_takes_entries"], false, "{status}");
+    let line = service.logged("database_refused").await;
+    assert!(line.contains(why), "{why}: {line}");
+    database.until(NOBODY_HOLDS_THE_LEASE).await;
+    line
+}
+
+/// No session of this database has a lock that a program took by its number.
+const NOBODY_HOLDS_THE_LEASE: &str = "SELECT NOT EXISTS (SELECT FROM pg_locks l \
+    JOIN pg_database d ON d.oid = l.database \
+    WHERE l.locktype = 'advisory' AND d.datname = current_database())";
+
+#[tokio::test]
+async fn a_second_service_waits_for_the_first() {
+    let (database, role, _) = prepared().await;
+    let role = role.to_string();
+    let mut first = Service::start(&database, &role).await;
+    let status = first.until("running", None).await;
+    assert_eq!(status["audit_log_takes_entries"], true, "{status}");
+    let second = Service::start(&database, &role).await;
+    let status = second.until("waiting", Some("another_service")).await;
+    assert_eq!(status["audit_log_takes_entries"], false, "{status}");
+    first.stop().await;
+    let status = second.until("running", None).await;
+    assert_eq!(status["audit_log_takes_entries"], true, "{status}");
+}
+
+#[tokio::test]
+async fn a_role_with_another_right_than_it_needs_is_refused() {
+    for (sql, why) in [
+        (
+            "GRANT DELETE ON {s}.audit_entries TO {r}",
+            "has DELETE on audit_entries",
+        ),
+        (
+            "GRANT TRIGGER ON warden_standalone.deployments TO {r}",
+            "has TRIGGER on warden_standalone.deployments",
+        ),
+        (
+            "GRANT pg_write_server_files TO {r}",
+            "is a member of pg_write_server_files",
+        ),
+        (
+            "REVOKE INSERT ON {s}.audit_entries FROM {r}",
+            "lacks INSERT on audit_entries",
+        ),
+    ] {
+        let (database, role, deployment) = prepared().await;
+        let sql = sql
+            .replace("{s}", deployment.schema())
+            .replace("{r}", &role.to_string());
+        database.change(sql).await;
+        is_refused(&database, &role, why).await;
+    }
+}
+
+#[tokio::test]
+async fn the_owner_of_the_database_is_no_role_for_the_service() {
+    let (database, _, _, owner) = prepared_by_a_plain_owner().await;
+    is_refused(&database, &owner, "it owns").await;
+}
+
+/// What only leads to the log, to a part that `audit accept` kept, or to the stored administrator.
+#[tokio::test]
+async fn a_role_with_a_way_around_to_the_log_is_refused() {
+    for (sql, why) in [
+        (
+            "CREATE SCHEMA reports; CREATE VIEW reports.log AS SELECT * FROM {s}.audit_entries; \
+             GRANT UPDATE ON reports.log TO {r}",
+            "reports.log",
+        ),
+        (
+            "CREATE TABLE {s}.audit_entries_archive_1 (seq bigint); \
+             GRANT DELETE ON {s}.audit_entries_archive_1 TO {r}",
+            "audit_entries_archive_1",
+        ),
+        (
+            "CREATE SCHEMA reports; \
+             CREATE VIEW reports.choice AS SELECT * FROM warden_standalone.layout; \
+             GRANT UPDATE ON reports.choice TO {r}",
+            "reports.choice",
+        ),
+    ] {
+        let (database, role, deployment) = prepared().await;
+        let sql = sql
+            .replace("{s}", deployment.schema())
+            .replace("{r}", &role.to_string());
+        database.change(sql).await;
+        let line = is_refused(&database, &role, why).await;
+        for advice in ["prepare-database", "the administrator that you chose"] {
+            assert!(line.contains(advice), "{line}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_log_that_does_not_verify_is_not_ready() {
+    let (database, role, deployment) = prepared().await;
+    append(&deployment, 2).await;
+    let role = role.to_string();
+    let mut whole = Service::start(&database, &role).await;
+    whole.until("running", None).await;
+    whole.stop().await;
+
+    let schema = deployment.schema();
+    database
+        .change(format!("DELETE FROM {schema}.audit_entries WHERE seq = 1"))
+        .await;
+    let service = Service::start(&database, &role).await;
+    let status = service.until("refused", Some("audit_refused")).await;
+    assert_eq!(status["audit_log_takes_entries"], false, "{status}");
+}
+
+#[tokio::test]
+async fn a_log_that_cannot_be_read_is_waited_for() {
+    let (database, role, deployment) = prepared().await;
+    let (log, role) = (
+        format!("{}.audit_entries", deployment.schema()),
+        role.to_string(),
+    );
+    database
+        .change(format!("REVOKE SELECT ON {log} FROM {role}"))
+        .await;
+    let mut service = Service::start(&database, &role).await;
+    let line = service.logged("audit_unreadable").await;
+    assert!(!line.contains(&role) && !line.contains(&log), "{line}");
+    let status = service.until("waiting", Some("audit_unreadable")).await;
+    assert_eq!(status["audit_log_takes_entries"], false, "{status}");
+    database
+        .change(format!("GRANT SELECT ON {log} TO {role}"))
+        .await;
+    service.until("running", None).await;
+}
+
+#[tokio::test]
+async fn losing_the_lease_ends_the_service() {
+    let (database, role, _) = prepared().await;
+    let mut service = Service::start(&database, &role.to_string()).await;
+    service.until("running", None).await;
+    let ended: Vec<bool> = sqlx::query_scalar(
+        "SELECT pg_terminate_backend(l.pid) FROM pg_locks l \
+         JOIN pg_database d ON d.oid = l.database \
+         WHERE l.locktype = 'advisory' AND d.datname = current_database()",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(ended, [true]);
+    assert_eq!(service.ended().await, Some(1));
+}

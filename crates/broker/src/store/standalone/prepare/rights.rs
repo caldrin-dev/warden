@@ -336,7 +336,7 @@ pub(super) async fn check_what_is_kept(
             "the role {role} could still change or remove what is in the audit log, with a right \
              to write to {}. Take that right back as who gave it, or drop the view or table if \
              warden did not make it, without CASCADE. What warden did not make in its own schemas \
-             has to go, as this command grants rights on all that is there",
+             has to go, as `prepare-database` grants rights on all that is there",
             changeable.join(", ")
         ))
     );
@@ -347,7 +347,8 @@ pub(super) async fn check_what_is_kept(
             "the role {role} could still change who may start over, which the table \
              warden_standalone.layout stores, with a right to write to {}. Take that right back \
              as who gave it, or drop the view or table if warden did not make it, without \
-             CASCADE. What warden did not make in its own schemas has to go",
+             CASCADE. What warden did not make in its own schemas has to go, as \
+             `prepare-database` grants rights on all that is there",
             changeable.join(", ")
         ))
     );

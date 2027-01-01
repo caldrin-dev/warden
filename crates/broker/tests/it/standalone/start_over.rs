@@ -69,7 +69,7 @@ pub(super) async fn fill(database: &OwnDatabase, deployment: &Deployment) {
 }
 
 /// Add `count` entries to the log of `deployment`.
-async fn append(deployment: &Deployment, count: usize) {
+pub(super) async fn append(deployment: &Deployment, count: usize) {
     let pool = store::open_existing(deployment).await.unwrap();
     let log = AuditLog::open(&pool).await.unwrap();
     for _ in 0..count {

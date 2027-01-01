@@ -1,4 +1,5 @@
-//! What a refusal of `prepare-database` or `start-over` says about the next run.
+//! What a refusal of `prepare-database`, of `start-over` or of the service's start for the rights
+//! of its role says about the next run.
 //!
 //! Another role can change the stored administrator with a right that was given by hand, and a run
 //! that fails early does not see that. So no refusal advises a run that goes on with whoever is
@@ -105,6 +106,15 @@ pub(super) fn of_start_over(error: &Error, seen: Option<&Administrator>) -> Erro
     }
 }
 
+/// `error` of a start of the service, for what its role can do. The service read no administrator,
+/// and the role may have been able to change who is stored.
+pub(super) fn of_service(error: &Error) -> Error {
+    anyhow!(
+        "{error:#}. Then run `warden-server standalone prepare-database` with {CHOSEN}, before \
+         you start warden again"
+    )
+}
+
 /// What lets `role` in again after a `start-over` of `confirmed` that took its rights and did not
 /// end, with `error` if that is known. Each command is refused if another than `seen` is stored
 /// by then.
@@ -142,7 +152,7 @@ mod tests {
     use anyhow::{Context as _, Error, anyhow};
     use warden_broker_proto::Id;
 
-    use super::{InDoubt, SaysAll, of_prepare, of_start_over, ways_back};
+    use super::{InDoubt, SaysAll, of_prepare, of_service, of_start_over, ways_back};
     use crate::standalone::administrator::Administrator;
 
     const KEY: &str =
@@ -189,6 +199,7 @@ mod tests {
             of_start_over(&plain(), None).to_string(),
             of_start_over(&in_doubt(), Some(&root)).to_string(),
             ways_back(Some(&in_doubt()), &id, &role, &root),
+            of_service(&in_doubt()).to_string(),
         ] {
             assert!(said.contains(CHOSEN), "{said}");
             assert!(!said.contains("`--administrator root`"), "{said}");

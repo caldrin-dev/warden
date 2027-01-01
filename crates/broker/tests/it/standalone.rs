@@ -18,6 +18,8 @@ mod hosted;
 #[cfg(test)]
 mod last_look;
 #[cfg(test)]
+mod lease;
+#[cfg(test)]
 mod next_run;
 #[cfg(test)]
 mod others;

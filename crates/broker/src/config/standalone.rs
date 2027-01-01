@@ -20,6 +20,9 @@ pub(super) const DATABASE_UID: &str = "WARDEN_DATABASE_UID";
 /// The directory of the database's socket, as for every program of PostgreSQL.
 const DATABASE_DIRECTORY: &str = "PGHOST";
 
+/// PostgreSQL's variables that name a server in another way.
+const OTHER_WAYS_TO_A_DATABASE: [&str; 2] = ["PGHOSTADDR", "PGSERVICE"];
+
 /// Which service `WARDEN_MODE` asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -154,7 +157,25 @@ impl Standalone {
                 reason: "must be the number of the system user that runs PostgreSQL",
             })?;
         // The service reads it again when it connects, as each of its commands does.
-        local_path(DATABASE_DIRECTORY, &required(DATABASE_DIRECTORY)?)?;
+        let directory = required(DATABASE_DIRECTORY)?;
+        local_path(DATABASE_DIRECTORY, &directory)?;
+        // What no connection takes (`store::connection_options`): the service would report a
+        // database that it cannot reach, and never say why.
+        if directory.contains(',') {
+            return Err(ConfigError::Invalid {
+                var: DATABASE_DIRECTORY,
+                reason: "must name one directory, without a comma",
+            });
+        }
+        if let Some(var) = OTHER_WAYS_TO_A_DATABASE
+            .into_iter()
+            .find(|var| lookup(var).is_some())
+        {
+            return Err(ConfigError::Invalid {
+                var,
+                reason: "must not be set, not even blank: PGHOST names the database's socket",
+            });
+        }
         Ok(Self {
             control_socket,
             database_uid,

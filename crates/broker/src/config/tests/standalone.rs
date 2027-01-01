@@ -100,6 +100,20 @@ fn the_mode_needs_its_settings_and_a_socket_directory() {
     assert!(standalone(&[("WARDEN_CONTROL_SOCKET", &long[..103])]).is_ok());
 }
 
+/// What a connection to the database would refuse each time ends the start instead.
+#[test]
+fn a_setting_that_never_connects_is_refused() {
+    for name in ["PGHOSTADDR", "PGSERVICE"] {
+        for value in ["192.0.2.1", "", " "] {
+            assert_eq!(invalid(standalone(&[(name, value)])), name, "{value:?}");
+        }
+    }
+    assert_eq!(
+        invalid(standalone(&[("PGHOST", "/run/a,/run/b")])),
+        "PGHOST"
+    );
+}
+
 /// A program that reads the settings of the mode without having asked for it gets none.
 #[test]
 fn the_settings_of_the_mode_are_read_in_the_mode_only() {
