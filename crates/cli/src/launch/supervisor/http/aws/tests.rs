@@ -1,6 +1,13 @@
-use hyper::header::{HeaderMap, HeaderName, HeaderValue};
+use hyper::{
+    Response,
+    header::{HeaderMap, HeaderName, HeaderValue},
+    server::conn::http1,
+    service::service_fn,
+};
+use hyper_util::rt::TokioIo;
+use tokio::{io::AsyncWriteExt as _, sync::mpsc};
 
-use super::{Headers, unsigned, whole};
+use super::{Destination, Headers, capture, unsigned, whole};
 use crate::launch::provider::AWS;
 
 const SIGNATURE: &str = "AWS4-HMAC-SHA256 \
@@ -59,6 +66,38 @@ fn a_request_without_a_signature_is_refused_locally() {
         &[("authorization", SIGNATURE), ("warden-more", "x")],
     ] {
         assert!(unsigned(&headers(sent), None, &AWS).is_err(), "{sent:?}");
+    }
+}
+
+/// Nobody is asked about one that the broker would not take.
+#[tokio::test]
+async fn an_upload_over_1_mib_is_refused_locally() {
+    const HOST: &str = "s3.eu-west-1.amazonaws.com";
+    const MIB: usize = 1024 * 1024;
+    // The last is also more than is read of one with its frames.
+    for (size, is_taken) in [(MIB, true), (MIB + 1, false), (2 * MIB, false)] {
+        let (mut tool, launcher) = tokio::io::duplex(4 * MIB);
+        let head = format!(
+            "PUT /bucket/key?tagging HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: {SIGNATURE}\r\n\
+             Content-Length: {size}\r\n\r\n"
+        );
+        tool.write_all(head.as_bytes()).await.unwrap();
+        tool.write_all(&vec![b'a'; size]).await.unwrap();
+        let (tell, mut told) = mpsc::unbounded_channel();
+        let service = service_fn(async |req| {
+            let to = Destination {
+                expected: HOST,
+                host: Some(HOST),
+            };
+            tell.send(capture(req, to, &AWS).await).unwrap();
+            Err::<Response<String>, _>(std::io::Error::other("done"))
+        });
+        let served = http1::Builder::new().serve_connection(TokioIo::new(launcher), service);
+        assert!(served.await.is_err());
+        match told.recv().await.unwrap() {
+            Ok(request) => assert!(is_taken && request.method == "PUT", "{size}"),
+            Err(why) => assert!(!is_taken && why.to_string().contains("1 MiB"), "{why}"),
+        }
     }
 }
 

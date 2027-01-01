@@ -159,15 +159,7 @@ async fn send(guard: Guard<'_>, prepared: Prepared) -> Result<Reply, NoAnswer> {
     guard.before_send().await.map_err(|_| NoAnswer::Over)?;
     let left = u64::try_from(live_until - state.clock.now()).map_err(|_| NoAnswer::Over)?;
     *call.timeout_mut() = Some(Duration::from_secs(left));
-    let response = client.execute(call).await.map_err(|e| {
-        if e.is_connect() {
-            NoAnswer::Unreachable
-        } else if e.is_timeout() {
-            NoAnswer::TimedOut
-        } else {
-            NoAnswer::Lost
-        }
-    })?;
+    let response = client.execute(call).await.map_err(|e| unanswered(&e))?;
     let status = response.status().as_u16();
     let answer = match (read(response, limit, is_head).await, secrets) {
         // It is a megabyte at most, searched for many forms of each.
@@ -194,6 +186,17 @@ async fn send(guard: Guard<'_>, prepared: Prepared) -> Result<Reply, NoAnswer> {
     answer
 }
 
+/// Why a call that failed with `why` has no answer at all.
+fn unanswered(why: &reqwest::Error) -> NoAnswer {
+    if why.is_connect() {
+        NoAnswer::Unreachable
+    } else if why.is_timeout() {
+        NoAnswer::TimedOut
+    } else {
+        NoAnswer::Lost
+    }
+}
+
 /// The body of `response` and the headers that belong to its result, unless it ended early, is encoded
 /// or is longer than `limit`.
 async fn read(response: reqwest::Response, limit: usize, is_head: bool) -> Result<Reply, NoAnswer> {
@@ -216,7 +219,7 @@ async fn read(response: reqwest::Response, limit: usize, is_head: bool) -> Resul
         body.map_err(|why| match why {
             Failure::TooLarge => NoAnswer::TooLong(limit),
             Failure::Encoded => NoAnswer::Encoded,
-            Failure::Unreachable | Failure::Key => NoAnswer::Lost,
+            Failure::Unreachable | Failure::Key => NoAnswer::Cut,
         })?
     };
     Ok(Reply {

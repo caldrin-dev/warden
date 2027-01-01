@@ -152,9 +152,12 @@ pub enum Sent<T> {
 /// Why a call that was sent, or may have been, has no answer for its session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoAnswer {
+    // Before any answer. Warden does not know how much of the call left.
     Unreachable,
     TimedOut,
     Lost,
+    /// The connection ended within the answer.
+    Cut,
     /// The call or its launch ended meanwhile, or its record could not be written.
     Over,
     // Those that arrived, and that are withheld.
@@ -166,11 +169,11 @@ pub enum NoAnswer {
 }
 
 impl NoAnswer {
-    /// Whether the provider answered.
+    /// Whether the provider answered, and warden has all that it would pass on.
     pub(super) const fn is_withheld(self) -> bool {
         !matches!(
             self,
-            Self::Unreachable | Self::TimedOut | Self::Lost | Self::Over
+            Self::Unreachable | Self::TimedOut | Self::Lost | Self::Cut | Self::Over
         )
     }
 
@@ -179,7 +182,8 @@ impl NoAnswer {
         match self {
             Self::Unreachable => "warden could not connect".to_owned(),
             Self::TimedOut => "no answer came in time".to_owned(),
-            Self::Lost => "the connection was lost before the answer was complete".to_owned(),
+            Self::Lost => "the connection was lost before an answer came".to_owned(),
+            Self::Cut => "the connection was lost before the answer was complete".to_owned(),
             Self::Over => {
                 "the launch or its time ended, or warden could not record the result".to_owned()
             }
@@ -194,8 +198,10 @@ impl NoAnswer {
     /// answer, and what to do next. Warden does not say whether the call only reads.
     pub(crate) fn words(self, provider: &str) -> String {
         let (sent, became) = match self {
-            Self::Unreachable | Self::Over => (MAY_BE_SENT, "its outcome is unknown"),
-            Self::TimedOut | Self::Lost => (WAS_SENT, "its outcome is unknown"),
+            Self::Unreachable | Self::TimedOut | Self::Lost | Self::Over => {
+                (MAY_BE_SENT, "its outcome is unknown")
+            }
+            Self::Cut => (WAS_SENT, "its outcome is unknown"),
             _ => (WAS_SENT, "its answer was withheld"),
         };
         let read = match self {

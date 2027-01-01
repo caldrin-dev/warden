@@ -1539,7 +1539,10 @@ These were recorded during implementation and are accepted for this release.
   limit on how often it is made. It reads the secret backend for one thing only: the policy of an
   [AWS target](aws.md#ask-for-calls-ahead) that a launcher policy of the agent covers, to say
   whether the calls can be asked for. So it says nothing about which other targets or secrets exist. An
-  agent that is enrolled for such a target can have warden read that item as often as it asks.
+  agent that is enrolled for such a target can have warden read that item as often as it asks. A new request
+  that names such a target reads it too, before it takes a place in the request limits, so one that fails there is not
+  counted. An agent whose launcher policy is for a target of another provider with the same name is told the same as
+  for a name that does not exist.
   An answer of `allowed` gives nothing: the real request or call is checked again.
 - **An agent can ask for up to 20 permissions with one notification.**
   `POST /v1/permissions/request` makes an ordinary request for each one that is missing.

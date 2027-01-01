@@ -232,27 +232,37 @@ fn broker_ca(path: Option<&Path>, checkout: &Path) -> Result<Option<Vec<u8>>> {
     .transpose()
 }
 
+const UNREAD: &str = "the broker did not say which targets are of AWS, so the one that this command \
+                      means is not known: the launch did not start, and nothing was sent for it";
+
 /// Have `broker` register the target that the AWS CLI with `args` names, and give the arguments that
 /// it gets. `target` is that of the launch, if it names one. The CLI is `tool` if it is enrolled as
 /// that, and under any other name it is a tool whose launch goes to AWS and that names a profile.
+///
+/// With the arguments comes why that could not be told of a tool with another name. A launch that
+/// turns out to go to AWS fails for it.
+///
+/// # Errors
+/// If the command does not name one target, or the broker does not say which of them are of AWS and
+/// that decides.
 async fn aim(
     broker: &mut Broker,
     tool: &str,
     target: Option<&TargetName>,
     enrolled: &[TargetName],
     args: &[String],
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, Option<anyhow::Error>)> {
     let session = std::env::var("AWS_PROFILE").ok();
     let is_named = tool == aws::TOOL;
     if !is_named && !aws::names_profile(args, session.as_deref()) {
-        return Ok(args.to_vec());
+        return Ok((args.to_vec(), None));
     }
-    // The same tool calls R2, for which the broker need not answer this. A launch that turns out to
-    // go to AWS asks again, and fails then.
-    let offers = broker.offers().await.ok();
-    let at_aws = offers.map_or_default(|offers| offers.aws_launches);
+    let (at_aws, unread) = match broker.offers().await {
+        Ok(offers) => (offers.aws_launches, None),
+        Err(why) => (Vec::new(), Some(why.context(UNREAD))),
+    };
     if !is_named && !at_aws.contains(&broker.registration.target) {
-        return Ok(args.to_vec());
+        return Ok((args.to_vec(), unread));
     }
     let choice = aws::Choice {
         target,
@@ -260,11 +270,17 @@ async fn aim(
         enrolled: &enrolled.iter().collect::<Vec<_>>(),
         at_aws: &at_aws,
     };
+    // The same tool calls R2, for which the broker need not answer this.
+    if let Some(why) = unread
+        && !choice.is_certain(args)?
+    {
+        return Err(why);
+    }
     let (chosen, rest) = choice.of(args)?;
     if let Some(chosen) = chosen {
         broker.registration.target = chosen;
     }
-    Ok(rest)
+    Ok((rest, None))
 }
 
 /// What a launch of `tool` to AWS knows of its target, or `None` if it goes elsewhere.
@@ -328,7 +344,7 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
     };
     let ca = broker_ca(profile.broker_ca.as_deref(), &profile.checkout)?;
     let mut broker = Broker::new(&config::load()?, registration, ca.as_deref(), control).await?;
-    let args = aim(&mut broker, tool, options.target.as_ref(), &enrolled, args).await?;
+    let (args, unread) = aim(&mut broker, tool, options.target.as_ref(), &enrolled, args).await?;
     let tool = Tool {
         client,
         checkout: profile.checkout,
@@ -336,6 +352,7 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
         input,
         project,
         args: &args,
+        unread,
         interactive: options.stdin,
         nomad: tool == "nomad",
     };
@@ -456,6 +473,8 @@ struct Tool<'a> {
     input: PathBuf,
     project: Option<PathBuf>,
     args: &'a [String],
+    /// Why it is not known which target `args` mean, if they go to AWS.
+    unread: Option<anyhow::Error>,
     interactive: bool,
 }
 
@@ -469,7 +488,7 @@ struct Session<'a> {
 
 async fn supervise(
     broker: &Broker,
-    tool: Tool<'_>,
+    mut tool: Tool<'_>,
     upfront: Option<Request>,
     sent: &Sent,
     deployment: Option<deploy::Workflow>,
@@ -494,6 +513,9 @@ async fn supervise(
         !broker.is_aws() || (deployment.is_none() && !tool.interactive),
         "AWS does not take Nomad deployment or exec flags"
     );
+    if let Some(why) = tool.unread.take_if(|_| broker.is_aws()) {
+        return Err(why);
+    }
     let aws = at_aws(broker, &tool).await?;
     let origin = registration.origin.parse()?;
     let end = registration.end_before;

@@ -1,11 +1,16 @@
 //! What the adapter checks by itself, whatever the broker checks around it, and how it finds the
 //! credential of a call in an answer.
 
+use std::net::Ipv4Addr;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use http::uri::PathAndQuery;
 use http::{HeaderValue, Method};
+use tokio::io::AsyncReadExt as _;
+use tokio::net::TcpListener;
 use warden_broker_proto::Id;
+use warden_broker_proto::launch::{MAY_BE_SENT, WAS_SENT};
 use warden_broker_proto::operation::{Principal, Provider, Scope, Transport};
 
 use super::*;
@@ -185,6 +190,49 @@ async fn an_approval_that_ends_during_the_login_sends_no_call() {
         "{sent:?}"
     );
     assert_eq!(setup.seen().1, 0);
+}
+
+/// Warden does not know how much of such a call left, also if the connection breaks while the call is
+/// written.
+#[tokio::test]
+async fn a_call_without_any_answer_may_have_been_sent() {
+    let listen = async || TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let client = github_http::builder(None).unwrap().https_only(false);
+    let client = client.build().unwrap();
+    // More than fits in the buffers of a connection that nobody reads.
+    let post = |to: &TcpListener| {
+        let address = to.local_addr().unwrap();
+        client
+            .post(format!("http://{address}/"))
+            .body(vec![0; 32 << 20])
+    };
+
+    let gone = listen().await;
+    let refused = post(&gone);
+    drop(gone);
+    let refused = refused.send().await.unwrap_err();
+
+    let silent = listen().await;
+    let late = post(&silent).timeout(Duration::from_millis(20));
+    let late = late.send().await.unwrap_err();
+
+    let breaking = listen().await;
+    let (broken, ()) = tokio::join!(post(&breaking).send(), async {
+        let (mut socket, _) = breaking.accept().await.unwrap();
+        socket.read_exact(&mut [0]).await.unwrap();
+    });
+
+    for (why, expected) in [
+        (refused, NoAnswer::Unreachable),
+        (late, NoAnswer::TimedOut),
+        (broken.unwrap_err(), NoAnswer::Lost),
+    ] {
+        let found = unanswered(&why);
+        assert_eq!(found, expected, "{why:?}");
+        let said = found.words("AWS");
+        assert!(said.starts_with(MAY_BE_SENT), "{said}");
+    }
+    assert!(NoAnswer::Cut.words("AWS").starts_with(WAS_SENT));
 }
 
 /// `text` as a service may write it in a text, and with its case in the name of a header.

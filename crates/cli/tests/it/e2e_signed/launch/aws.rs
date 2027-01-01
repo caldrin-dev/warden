@@ -1,20 +1,34 @@
 //! Launches to AWS: real CLI, launcher and broker, and a fake of AWS. The tool is a sandboxed curl
 //! that sends what the AWS CLI was recorded to send.
 
-use std::fs;
+use std::{
+    convert::Infallible,
+    fs,
+    sync::{Arc, Mutex},
+};
 
-use tokio::process::Child;
+use http_body_util::Full;
+use hyper::{
+    Request, Response,
+    body::{Bytes, Incoming},
+};
+use serde_json::json;
+use tokio::process::{Child, Command};
 use warden_broker::policy::PolicyError;
 use warden_broker::testkit::{
     TestBroker,
     aws::{FakeAws, ROLE, Seen},
     tailscale::issuer,
+    wait::within_hang,
 };
 use warden_broker_proto::Window;
 
 use super::{
+    CREDENTIAL,
     agent::{Agent, EXIT_NO_GRANT, EXIT_USAGE, ended},
+    now,
     relay::Forward,
+    stream,
 };
 
 const EC2: &str = "https://ec2.eu-west-1.amazonaws.com/";
@@ -175,6 +189,70 @@ async fn the_target_decides_whether_a_launch_is_of_aws() {
         assert_eq!(said.contains("cannot read"), is_said, "{target}: {said}");
     }
     agent.end().await;
+}
+
+/// The broker fails to say which targets are of AWS, once. Nothing else tells that the command does
+/// not mean the target of a launch that names none, which would get its calls.
+#[tokio::test]
+async fn a_launch_whose_target_is_not_known_does_not_start() {
+    for (tool, profile, is_started) in [
+        ("aws", &[][..], false),
+        ("aws", &[("AWS_PROFILE", "other")], false),
+        // It names one that the checkout is enrolled for.
+        ("aws", &[("AWS_PROFILE", "build")], true),
+        // Under another name it can be a tool of anything, until the broker says where it goes.
+        ("cloud", &[("AWS_PROFILE", "other")], false),
+    ] {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let (serve, cli, dir) = stream::server(move |req: Request<Incoming>| {
+            let mut seen = seen.lock().unwrap();
+            let path = req.uri().path().to_owned();
+            let is_first = !seen.contains(&path);
+            let (status, told) = match path.as_str() {
+                "/v1/offers" if is_first => (503, json!({"error":"down"})),
+                "/v1/offers" => (200, json!({"aws_launches":["build", "cluster"]})),
+                "/v1/launch/register" => (
+                    200,
+                    json!({"origin":"https://amazonaws.com","end_before":now() + 300,
+                        "credential":CREDENTIAL.as_str()}),
+                ),
+                "/v1/launch/close" => (204, json!(null)),
+                _ => (404, json!({"error":"not found"})),
+            };
+            seen.push(path);
+            let body = if status == 204 {
+                String::new()
+            } else {
+                told.to_string()
+            };
+            let answer = Response::builder().status(status);
+            let answer = answer.body(Full::new(Bytes::from(body))).unwrap();
+            async { Ok::<_, Infallible>(answer) }
+        })
+        .await;
+        let config = cli.config_path().with_file_name("launch.toml");
+        let text = fs::read_to_string(&config).unwrap();
+        let text = text.replace("[tools]\n", "targets = ['build']\n[tools]\n");
+        fs::write(&config, format!("{text}{tool} = '/usr/bin/curl'\n")).unwrap();
+        let output = Command::from(cli.command())
+            .current_dir(dir)
+            .kill_on_drop(true)
+            .env_remove("AWS_PROFILE")
+            .envs(profile.iter().copied())
+            .args(["launch", "--goal", "Look", "--", tool, "--version"])
+            .output();
+        let output = within_hang("the launch", output).await.unwrap();
+        serve.abort();
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{said}");
+        let is_told = said.contains("did not say which targets are of AWS");
+        assert_eq!(is_told, !is_started, "{tool} {profile:?}: {said}");
+        let calls = calls.lock().unwrap();
+        // The other tool has to register to learn where it goes, and then makes no call.
+        let has_registered = calls.iter().any(|path| path == "/v1/launch/register");
+        assert_eq!(has_registered, is_started || tool == "cloud", "{calls:?}");
+    }
 }
 
 /// The tool may read all of its folder, so one beside the checkout is not started.

@@ -4,7 +4,9 @@
 //! destination that changed since the rule was saved is found out by the real request, which
 //! then asks the owner.
 
+use warden_broker_proto::aws::ORIGIN;
 use warden_broker_proto::commit_signing::DAILY_LIMIT;
+use warden_broker_proto::operation::Provider;
 use warden_broker_proto::permissions::{Answer, OperationPermission};
 use warden_broker_proto::{Access, AgentName, GrantAccess, GrantView};
 
@@ -106,8 +108,11 @@ impl Requests {
     ) -> Result<Answer, RequestError> {
         let mut conn = self.pool.acquire().await?;
         let to = (&wanted.project, &wanted.repository, &wanted.target);
+        let is_aws = matches!(wanted.provider, Provider::Aws { .. });
         let (policy_revision, origin) = launcher_policy(&mut conn, agent, key, to)
             .await?
+            // One for a target of another provider can have the name of one of AWS.
+            .filter(|(_, origin)| !is_aws || origin == ORIGIN)
             .ok_or_else(|| refused(NOT_ENROLLED))?;
         drop(conn);
         let (permission, place, destination) = self.asked_ahead(wanted).await?;

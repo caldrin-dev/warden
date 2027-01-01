@@ -13,10 +13,11 @@ All notable changes to this project are recorded here. The format follows
   credential that is limited to the actions the owner approved.
 - `warden launch` [runs the stock AWS CLI](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#use-the-aws-cli)
   without an AWS key. `--profile` or `AWS_PROFILE` names the target. `warden list` and `warden prime` show the targets
-  that the owner does not hide. Calls of S3 that need `GetObject`, `PutObject`, `DeleteObject` or `ListBuckets`, such as
-  `aws s3 cp`, do not work yet.
+  that the owner does not hide. [Some calls of
+  S3](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#use-the-aws-cli), such as those of `aws s3 cp`, do not
+  work yet.
 - If AWS's answer is withheld, such as one over 1 MiB, or its connection is lost, `warden launch` says that the call was
-  sent, why there is no answer and what to do next.
+  or may have been sent, why there is no answer and what to do next.
 - `warden setup launch-links <folder>` links the tools of `launch.toml` to warden on macOS, so that an agent can type
   plain `aws`. `WARDEN_GOAL` gives the goal.
 - A tool in `launch.toml` can have arguments that always come first.

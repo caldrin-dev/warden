@@ -117,7 +117,9 @@ impl Requests {
         let key = key.or(enrolled.as_deref());
         let key = key.ok_or(RequestError::AgentRevoked)?;
         let to = (&wanted.project, &wanted.repository, &wanted.target);
-        if launcher_policy(&mut conn, agent, key, to).await?.is_none() {
+        let policy = launcher_policy(&mut conn, agent, key, to).await?;
+        // One for a target of another provider can have the same name.
+        if policy.is_none_or(|(_, origin)| origin != ORIGIN) {
             return Err(refused(NOT_ENROLLED));
         }
         drop(conn);

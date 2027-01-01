@@ -137,8 +137,10 @@ smaller page with `--page-size`. If the outcome of a call is unknown, check the 
 repeat a call that can change something.
 
 These do not work yet, so do not try them: `aws s3 ls` without a bucket, `aws s3 cp`, `mv`, `rm` and
-`sync`, and whatever else needs `GetObject`, `PutObject`, `DeleteObject` or `ListBuckets` of S3. `aws s3 ls
-s3://<bucket>` works, and so do `aws s3api` calls such as `get-object-tagging` and `get-bucket-acl`.
+`sync`, and whatever else needs `GetObject`, `PutObject`, `CopyObject`, `DeleteObject`, `ListBuckets` or the parts of
+an upload of S3. Nor do `aws s3api` calls for a bucket's lifecycle, notification, analytics, intelligent tiering,
+inventory or metrics configuration, or for annotations. `aws s3 ls s3://<bucket>` works, and so do `aws s3api` calls such
+as `get-object-tagging` and `get-bucket-acl`.
 `aws --version`, `configure`, `help` and `s3 presign` make no call, and fail.
 
 Before long work, ask for each operation that it calls, in each region, or each one stops to ask:

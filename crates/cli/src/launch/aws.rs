@@ -177,6 +177,25 @@ pub(super) fn names_profile(args: &[String], session: Option<&str>) -> bool {
 }
 
 impl Choice<'_> {
+    /// The name of a target that a command says with its `flag`, or else the session.
+    fn profile<'a>(&'a self, flag: Option<&'a str>) -> Option<&'a str> {
+        flag.or(self.profile.filter(|name| !name.is_empty()))
+    }
+
+    /// Whether a command with `args` has the same target whichever of them are of AWS.
+    ///
+    /// # Errors
+    /// If the command names a profile wrongly.
+    pub(super) fn is_certain(&self, args: &[String]) -> Result<bool> {
+        let (flag, _) = without_profile(args)?;
+        Ok(match (self.target, self.profile(flag)) {
+            (Some(target), Some(profile)) => profile == target.as_str(),
+            (Some(_), None) => true,
+            (None, Some(profile)) => self.enrolled.iter().any(|one| one.as_str() == profile),
+            (None, None) => self.enrolled.len() == 1,
+        })
+    }
+
     /// The target of a command with `args`, or `None` for that of a launch which names none, and
     /// the arguments that the tool gets. A profile is the name of a target, and never reaches the
     /// tool. Without a target of AWS the command is left as it is: the same tool calls R2.
@@ -194,7 +213,7 @@ impl Choice<'_> {
         let names = names.join(", ");
         let usage = |message: String| Err(Exit::new(EXIT_USAGE, message).into());
         let (flag, rest) = without_profile(args)?;
-        let profile = flag.or(self.profile.filter(|name| !name.is_empty()));
+        let profile = self.profile(flag);
         // One left over from the shell of the user has nothing to do with warden.
         let or_unset = if flag.is_none() {
             ", or unset AWS_PROFILE"

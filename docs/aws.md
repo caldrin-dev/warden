@@ -124,8 +124,10 @@ warden launch --goal 'Find the stopped instances' -- \
 
 **The profile is the name of the target.** It comes from `--profile` or `AWS_PROFILE`, and no profile of the AWS CLI is read.
 With one enrolled AWS target it can be left out. With several and no name, or with a name that is none of them, the
-command exits 64 and lists them, also those with `list=hidden`. A tool that is not named `aws` in `launch.toml` goes to the
-target of the launch, and a profile that names another target is refused. Without `--region`, a call goes to the first region of the
+command exits 64 and lists them, also those with `list=hidden`. If the broker does not answer which targets are of AWS and the
+command does not name one of the checkout, nothing is started. A tool that is not named `aws` in `launch.toml` goes to the
+target of `--target`, or else to the `target` of `launch.toml`. If that one is of AWS, a profile names another for it in the same
+way, but beside `--target` a profile with another name is refused. Without `--region`, a call goes to the first region of the
 target if `warden list` shows its regions. If it does not, name the region.
 
 **For plain `aws`**, make a folder and have `warden setup launch-links <folder>` put a link to warden in it for each tool of
@@ -150,14 +152,16 @@ What to know about it:
 - **A call sends and returns at most 1 MiB.** A larger upload is refused before you are asked. A larger answer is withheld
   after the call was sent, and the command says so and fails: ask for less, such as a smaller page with `--page-size`.
 - **Most S3 commands for objects do not work yet.** Warden cannot tell some calls of S3 from others, and refuses them
-  before you are asked: `ListBuckets`, `GetObject`, `PutObject` and `DeleteObject`. So `aws s3 ls` without a bucket, `aws s3 cp`
+  before you are asked: `ListBuckets`, `GetObject`, `PutObject`, `CopyObject`, `DeleteObject` and those for the parts of an upload. So `aws s3 ls` without a bucket, `aws s3 cp`
   in either direction, `aws s3 mv`, `aws s3 rm` and `aws s3 sync` fail. `aws s3 cp` from a bucket can ask you for its
-  `HeadObject` first, and then fail. These work: `aws s3 ls s3://<bucket>`, `aws s3api list-objects-v2`,
-  `aws s3api head-object`, and the calls of `aws s3api` that have a marker in their query, such as those for `?tagging` and `?acl`.
+  `HeadObject` first, and then fail. Also refused are the calls of `aws s3api` for a bucket's lifecycle and notifications, for
+  annotations of objects, and those that read its analytics, intelligent tiering, inventory or metrics configuration. Other
+  commands work, such as `aws s3 ls s3://<bucket>` and, of `aws s3api`, `list-objects-v2`, `head-object`, `get-object-tagging`,
+  `get-bucket-acl`, `get-bucket-policy` and `get-bucket-versioning`.
 - **The command can write no file.** One that saves to a path fails, after its call was sent. Print the output and redirect it.
 - **A command that makes no call fails**, because the launch was not used: `aws --version`, `aws configure`, `aws help` and
   `aws s3 presign`, whose URL is signed with the placeholder and opens nothing. Run the first three with the AWS CLI itself.
-- **Nothing is sent twice.** The CLI's own retries are off. If a call was sent and its outcome is unknown or its answer was
+- **Nothing is sent twice.** The CLI's own retries are off. If a call was or may have been sent and its outcome is unknown, or its answer was
   withheld, the command says which and why, and fails: check at AWS before you repeat a call that changes something.
 - **Long work can ask first.** See [Ask for calls ahead](#ask-for-calls-ahead).
 
@@ -190,7 +194,8 @@ the body, which nobody knows yet.
   call when it is made.
 - **Nor can one that warden cannot tell from another**, such as `s3:GetObject`. Warden refuses the call itself too, for now.
 - **The line of the request**, in the notification, the pending list and History, says when calls would be sent with the whole role.
-  It says "up to the whole role" when warden cannot read the target.
+  It says "up to the whole role" when warden cannot read the target, and in History for a request that was not approved, as
+  warden keeps what limits the calls only with an approval.
 
 ## What you are told of a call
 

@@ -132,6 +132,49 @@ async fn the_name_of_the_target_is_enough() {
     }
 }
 
+/// The name of a target of AWS can also be that of a cluster, and an agent that may launch at the
+/// cluster alone is told what it is told of a name that is nowhere.
+#[tokio::test]
+async fn a_launch_elsewhere_by_the_same_name_says_nothing_of_the_target_at_aws() {
+    let calls = Box::pin(Calls::new(&[("list", "hidden")])).await;
+    sqlx::query(
+        "INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+        SELECT name,key_fingerprint,$1,'example/nomad','build','https://cluster.example:4646'
+        FROM agents WHERE name='launcher'",
+    )
+    .bind(calls.project.as_str())
+    .execute(calls.broker.operator())
+    .await
+    .unwrap();
+    let full = json!({"account":"123456789012","role":"warden-build","region":"eu-west-1"});
+    for (operation, provider) in [
+        ("PUT /2015-03-31/new?acl&b", json!({})),
+        ("ListFunctions", json!({"region":"us-west-2"})),
+        ("ListFunctions", full),
+    ] {
+        let asked = async |target: &str| {
+            let mut access = wanted(&calls, "lambda", operation, "eu-west-1");
+            access["provider"] = json!({"aws": provider});
+            access["repository"] = json!("example/nomad");
+            access["target"] = json!(target);
+            let set = json!({"goal":"Watch the functions at night","needs":[
+                {"access": access, "secs": 3600}]});
+            let mut said = Vec::new();
+            for answer in [
+                post(&calls, PATH, &need(&access, HOUR)).await,
+                ask(&calls, &access).await,
+                post(&calls, "/v1/permissions/request", &set).await,
+            ] {
+                assert!(answer.body.contains("not enrolled"), "{}", answer.body);
+                said.push((answer.status, answer.body));
+            }
+            said
+        };
+        assert_eq!(asked("build").await, asked("nowhere").await, "{provider}");
+    }
+    assert_eq!(calls.request_ids().await.len(), 0);
+}
+
 /// The same read as [`instances`], in the other region.
 fn elsewhere() -> Value {
     let to = ("POST", "ec2.eu-central-1.amazonaws.com", "/");

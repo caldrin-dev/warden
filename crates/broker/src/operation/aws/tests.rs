@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use http::uri::PathAndQuery;
 use http::{HeaderName, HeaderValue, Method};
-use warden_broker_proto::aws::catalog::Operation;
+use warden_broker_proto::aws::catalog::{self, Operation};
 use warden_broker_proto::operation::{Provider, Request, Transport};
 use zeroize::Zeroizing;
 
@@ -587,18 +587,64 @@ fn the_calls_of_s3_that_the_docs_name_are_told_apart_or_refused() {
         ("GET", "/bucket?tagging", Some("GetBucketTagging")),
         ("GET", "/bucket/key?tagging", Some("GetObjectTagging")),
         ("GET", "/bucket/key?acl", Some("GetObjectAcl")),
+        ("GET", "/bucket?policy", Some("GetBucketPolicy")),
+        ("GET", "/bucket?versioning", Some("GetBucketVersioning")),
+        ("GET", "/bucket?lifecycle", None),
+        ("PUT", "/bucket?lifecycle", None),
+        ("GET", "/bucket?notification", None),
+        ("PUT", "/bucket?notification", None),
+        ("GET", "/bucket?analytics&id=a", None),
+        ("GET", "/bucket?intelligent-tiering&id=a", None),
+        ("GET", "/bucket?inventory&id=a", None),
+        ("GET", "/bucket?metrics&id=a", None),
+        ("GET", "/bucket/key?annotation", None),
+        ("PUT", "/bucket/key?partNumber=1&uploadId=a", None),
+        ("GET", "/bucket/key?uploadId=a", None),
+        ("DELETE", "/bucket/key?uploadId=a", None),
     ] {
-        let call = call(
-            method,
-            "s3.eu-west-1.amazonaws.com",
-            uri,
-            ("s3", "eu-west-1"),
-        );
-        let found = call.at_target(&target());
-        let found = found.map(|found| operation(&found)).ok();
+        let found = of_s3(method, uri);
         let name = name.map(|name| format!("s3:{name}"));
         assert_eq!(found, name, "{method} {uri}");
     }
+
+    // The docs name every kind that is refused, so another one has to be added there.
+    for entry in catalog::routes(catalog::service("s3").unwrap()) {
+        let is_told_apart = entry.routes.iter().all(|(method, template)| {
+            let uri = template.replace("{Bucket}", "b").replace("{Key+}", "k");
+            of_s3(method, &uri).is_some()
+        });
+        let is_named = match entry.name {
+            "GetObject"
+            | "PutObject"
+            | "CopyObject"
+            | "DeleteObject"
+            | "ListBuckets"
+            | "ListDirectoryBuckets"
+            | "AbortMultipartUpload"
+            | "ListParts"
+            | "UploadPart"
+            | "UploadPartCopy" => true,
+            name => [
+                "Lifecycle",
+                "Notification",
+                "Analytics",
+                "IntelligentTiering",
+                "Inventory",
+                "Metrics",
+                "Annotation",
+            ]
+            .iter()
+            .any(|kind| name.contains(kind)),
+        };
+        assert!(is_told_apart || is_named, "{}", entry.name);
+    }
+}
+
+/// The operation that a call to S3 is told to be, or `None` if it is refused.
+fn of_s3(method: &str, uri: &str) -> Option<String> {
+    let host = "s3.eu-west-1.amazonaws.com";
+    let found = call(method, host, uri, ("s3", "eu-west-1")).at_target(&target());
+    found.map(|found| operation(&found)).ok()
 }
 
 #[test]

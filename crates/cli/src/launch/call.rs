@@ -21,8 +21,8 @@ pub(super) struct Call {
     pub(super) name: String,
     /// Whether it can change something. What is not known to only read counts as such.
     pub(super) can_change: bool,
-    /// The name by which such calls to AWS are asked for ahead, if this one says it and a rule can
-    /// cover them.
+    /// The arguments by which such calls to AWS are asked for ahead: their name, and the endpoint if
+    /// several services have it. Only if this one says it and a rule can cover them.
     pub(super) ahead: Option<String>,
 }
 
@@ -95,7 +95,21 @@ fn at_aws(request: &Request, host: &str) -> (String, Option<String>) {
             // Each of several APIs needs other permissions for it.
             _ => false,
         })
-        .map(|service| format!("{}:{operation}", service.prefix));
+        .map(|service| {
+            let prefix = service.prefix;
+            // IAM has one name for some services, which can also be the prefix of one of them. The
+            // broker then takes the one that alone has the operation.
+            let has_it = |service| !catalog::operations(service, &operation).is_empty();
+            let is_shared = catalog::services().iter().any(|other| {
+                other.iam == prefix && other.prefix != prefix && (has_it(other) || !has_it(service))
+            });
+            let endpoint = if is_shared {
+                format!(" --endpoint {prefix}")
+            } else {
+                String::new()
+            };
+            format!("{prefix}:{operation}{endpoint}")
+        });
     (format!("{operation} at AWS ({host})"), ahead)
 }
 

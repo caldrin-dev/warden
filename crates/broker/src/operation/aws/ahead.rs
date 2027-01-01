@@ -119,8 +119,9 @@ fn derived(
         (Some(one), None) => one,
         (Some(_), Some(_)) => {
             return Err(format!(
-                "several APIs of {} have {}, and need other permissions for it, so no rule can \
-                 cover it. {LATER}",
+                "several APIs of {} have {}, and need other permissions for it, so this name does \
+                 not say which calls you mean. Make the call when you need it: the owner is then \
+                 asked, and can save a rule for more of them",
                 service.prefix,
                 shown(name)
             ));

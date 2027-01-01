@@ -56,6 +56,14 @@ fn a_call_to_aws_is_named_by_its_operation() {
             "Unknown",
         ),
         (
+            "events.eu-west-1.amazonaws.com",
+            "POST",
+            "/",
+            ("x-amz-target", "AWSEvents.CreateEventBus"),
+            "{}",
+            "CreateEventBus",
+        ),
+        (
             "cognito-idp.eu-west-1.amazonaws.com",
             "POST",
             "/",
@@ -87,7 +95,10 @@ fn a_call_to_aws_is_named_by_its_operation() {
         let ahead = match name {
             "DescribeInstances" => Some("ec2:DescribeInstances"),
             "ListUsers" => Some("iam:ListUsers"),
-            "Unknown" => Some("dynamodb:Unknown"),
+            // No service has it, so the name of the service has to say which one is meant.
+            "Unknown" => Some("dynamodb:Unknown --endpoint dynamodb"),
+            // IAM has the same name for eventsv2, which has it too.
+            "CreateEventBus" => Some("events:CreateEventBus --endpoint events"),
             // A path is no name that it is asked for by, and AWS takes the other without a
             // credential, so no rule covers it.
             _ => None,
