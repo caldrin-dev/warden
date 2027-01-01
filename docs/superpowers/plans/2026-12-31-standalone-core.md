@@ -451,16 +451,22 @@ pub struct HelperKey(CheckedDeviceKey);
 #[derive(Debug, Clone)]
 pub struct Word { pub signed_at: i64, pub signature: String }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Operation { StartOver }          // the phone's part adds BeginFirstPhone, ConfirmFirstPhone
+/// An operation with what it is about, which it writes by itself: no text of a caller gets into the
+/// signed lines, and no operation can be checked with what another is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Operation {
+    /// About the deployment that is given up: this one, or the one of `--also-forget` (Task 8).
+    StartOver(Id),
+}
+// The phone's part adds BeginFirstPhone, ConfirmFirstPhone and BeginRecovery. `check` and `text` stay.
 
 impl Administrator {
-    /// Whether `word` allows `operation` on `deployment`, about `about`, at `now`. For `Root`: no
-    /// word may be there, and the system decided who can call.
-    pub(crate) fn check(&self, word: Option<&Word>, operation: Operation, deployment: &Id, about: &Id, now: i64) -> Result<(), NotAllowed>;
+    /// Whether `word` allows `operation` on `deployment` at `now`. For `Root`: no word may be there,
+    /// and the system decided who can call.
+    pub(crate) fn check(&self, word: Option<&Word>, operation: &Operation, deployment: &Id, now: i64) -> Result<(), NotAllowed>;
 }
 /// The text that is signed: the five lines of the spec. A helper builds the same.
-pub fn text(operation: Operation, deployment: &Id, about: &Id, signed_at: i64) -> String;
+pub fn text(operation: &Operation, deployment: &Id, signed_at: i64) -> String;
 
 pub async fn prepare(role: &RoleName, administrator: Option<&Administrator>) -> Result<Prepared>;
 pub async fn start_over(confirmed: &Id, role: &RoleName, word: Option<&Word>) -> Result<(Deployment, Forgotten)>;
@@ -486,9 +492,10 @@ The curve and the signature are `approver::device_key::{CheckedDeviceKey, signat
     // deployment is another. The key is still stored, and a new word works on the new deployment.
 }
 #[test] fn a_word_for_something_else_is_refused() {        // in administrator.rs: `check` is pub(crate)
-    // Another key; another deployment; another `about`; a changed time; 121 s old; 31 s ahead; an
-    // empty signature; 63 bytes. And the same text, signed by the right key, with its second line
-    // begin_first_phone or confirm_first_phone in place of start_over: the test replaces that line.
+    // Another key; another deployment; StartOver about another ID; a changed time; 121 s old; 31 s
+    // ahead; an empty signature; 63 bytes. And the same text, signed by the right key, with its second
+    // line begin_first_phone, confirm_first_phone or begin_recovery in place of start_over: the test
+    // replaces that line.
     // Each NotAllowed, with a text that has no signature in it.
 }
 #[tokio::test] async fn the_stored_choice_cannot_be_changed() {
@@ -547,10 +554,14 @@ pub async fn serve(name: &'static str, listener: impl Accept, router: Router, li
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Caller { Root, User }
-impl Caller { pub const fn of(uid: u32) -> Self; }   // 0 is Root
+/// Who is at the other end: the user ID that the kernel gave. The phone's part reads the ID itself,
+/// for the audit log, so handlers take this from the request's extensions and never a `Caller`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Peer { uid: u32 }
+impl Peer { pub fn caller(self) -> Caller; }          // 0 is Root
 pub struct ControlListener { /* UnixListener, path, identity of the file */ }
 impl ControlListener { pub fn bind(path: &Path) -> Result<Self, SocketError>; }
-impl Accept for ControlListener { type Peer = Caller; /* … */ }
+impl Accept for ControlListener { type Peer = Peer; /* … */ }
 
 // standalone/state.rs
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -610,7 +621,7 @@ pub(crate) fn check(path: &Path, owner: u32) -> Result<(), Refusal>;
 - [ ] **Step 2: Write the failing unit tests** (beside the code)
 
 ```rust
-#[test] fn only_uid_0_is_root() { /* of(0), of(1), of(501), of(u32::MAX) */ }
+#[test] fn only_uid_0_is_root() { /* in socket.rs: `caller` of a Peer with uid 0, 1, 501, u32::MAX */ }
 #[test] fn every_reason_has_a_code_and_a_sentence_without_a_name() {
     // Codes are among those of the spec's table, unique. No sentence has '/', "WARDEN_" or "PG".
 }
@@ -794,7 +805,7 @@ FormerSecretsRemoving(FormerSecretsRemoving)   // { deployment: Id }
 
 Read both files with `files::open_directory` and `open_regular`, and require this user and exactly `0600`. Do not use `ReceiptKey::load`: it follows links and takes `0640`. `ReceiptKey::new` takes the parsed key.
 
-`--also-forget <ID>` adds a row to `deployments` that is already started over. It is refused for an ID that is there. The word's `about` is that ID, and otherwise the deployment's own. `StartedOver` gains `also_forgotten: Option<Id>`.
+`--also-forget <ID>` adds a row to `deployments` that is already started over. It is refused for an ID that is there. The word is then for `Operation::StartOver` of that ID, and otherwise of the deployment's own. `StartedOver` gains `also_forgotten: Option<Id>`.
 
 - [ ] **Step 1: Write the failing tests** (each prepares a database of its own)
 
@@ -892,9 +903,10 @@ pub struct Facts { pub had_owner: bool, pub owner: bool, pub secret_store: bool,
 pub enum SetupState { NoOwner, OwnerLost, OwnerLinked, SecretStoreLinked, FirstAgent, Ready }
 impl Facts {
     pub const fn state(self) -> SetupState;
-    /// From `approver_devices`, `agent_identities` and `grants`. `secret_store` is false: nothing in
-    /// this version can link one.
-    pub async fn read(pool: &PgPool, receipt: &str) -> Result<Self, sqlx::Error>;
+    /// From `approver_devices`, `agent_identities` and `grants`. No table says whether there is a secret
+    /// store, so the caller does. Nothing in this version can link one: the status passes `false`, and
+    /// so does doctor (Task 10), each with that reason in a comment.
+    pub async fn read(pool: &PgPool, receipt: &str, has_store: bool) -> Result<Self, sqlx::Error>;
 }
 
 /// Prints the status. The code to exit with.
@@ -915,7 +927,7 @@ Clippy refuses a struct of more than three `bool`s: `Facts` has `#[expect(clippy
 2. Read the file `mark`, with the checks of a key file. Missing, damaged or not `0600`: `Refused`.
 3. Begin one transaction, `REPEATABLE READ READ ONLY`. Its first statement is `LOCK TABLE audit_entries, unwritten_audit IN ACCESS SHARE MODE`, so that no restore replaces either between the check and the reading. In it call `is_in` on the stored mark: false is `Restored`, and nothing is written. Then call `Position::read`, and end the transaction.
 4. If the position equals the stored mark, return `Ok`.
-5. In `spawn_blocking`: write `mark.new` (`create_new`, `0600`, after removing one that is left), sync it, rename it over `mark` and sync the directory.
+5. In `spawn_blocking`: write `mark.new` (`create_new`, `0600`, after removing one that is left), sync it, rename it over `mark` and sync the directory. Any error of this step is `Files`, which can pass, a refused permission included: only step 2 can give `Refused`.
 
 **In `start.rs`** the running service calls `advance` after each wait of the same `Limit` as between tries. `Database`, `Audit` and `Files` are logged when they begin, and tried again. `Restored` and `Refused` end the service: log an error, append `StartRefused` with the code `database_restored` or `keys_refused`, waiting for that at most 1 second and only logging a failure of it, then `run` returns an error at once, without waiting for calls under way, and the process ends with 1. Do not call `lost`, whose line names the lease. The next start reports `refused`.
 
@@ -973,7 +985,8 @@ Clippy refuses a struct of more than three `bool`s: `Facts` has `#[expect(clippy
     // DELETE on the table: permission denied, and still owner_lost. After start_over: no_owner.
 }
 #[tokio::test] async fn each_later_state_is_reported() {
-    // By SQL: an agent and a grant change their facts. The facts are read again at each question.
+    // By SQL: an agent and a grant change their facts. The facts are read again at each question. With
+    // a phone's row, Facts::read(…, true) gives in turn secret_store_linked, first_agent and ready.
 }
 #[tokio::test] async fn health_answers_while_setup_cannot() {
     // Another session holds ACCESS EXCLUSIVE on approver_devices: /healthz answers "ok" at once, and the
@@ -1101,9 +1114,9 @@ The other documents: `configuration.md` has the table of the spec, the refused s
 
 ## For the parts that follow
 
-- **The phone** adds rows to `approver_devices` and the first operation under `/v1/begin/`, with the code for the spec's eight rules, `Operation::BeginFirstPhone` and `Operation::ConfirmFirstPhone`, and the one-time ID. Its tests: a begin statement is refused as a confirm, a confirm for another phone's key is refused, each is refused the second time, and a copy of the database from before the link is `database_restored`. It reports a link complete only after `mark::advance` returned `Ok`. On any error it reports none, and the loop of `start.rs` ends the service if it must. It brings the first listener, so it follows the spec's section "What the first listener must bring": the gate, the identity source with `device_of` behind it, and their tests with the real binary. It uses `ListenerKey`.
-- **Secrets** puts its token in the deployment's directory, and gives `Facts::read` the fact `secret_store`.
-- **The Mac app** builds the root helper of the spec's section "With a helper", and proves on a Mac that a launch daemon can have the system ask, and that it asks each time. It follows "What the installer has to do", the rule for restoring a dump, whose steps no test here covers (Task 9 tests only that the service takes a dump that lacks nothing but `start_refused` entries), and the rules for the watcher. It owes the answer to a restore of the state directory and the database together, which the service cannot see. It releases `warden-server` for macOS.
+- **The phone** adds rows to `approver_devices` and the first operation under `/v1/begin/`, with the code for the spec's eight rules, `Operation::BeginFirstPhone`, `Operation::ConfirmFirstPhone` and `Operation::BeginRecovery`, and the one-time ID. Three items here already have the shape that it needs, and it does not change them: `Operation` carries what it is about (Task 5), `Peer` holds the user ID (Task 6), and `Facts::read` is told whether there is a store (Task 9). Its tests: a begin statement is refused as a confirm, a confirm for another phone's key is refused, each is refused the second time, and a copy of the database from before the link is `database_restored`. It reports a link complete only after `mark::advance` returned `Ok`. On any error it reports none, and the loop of `start.rs` ends the service if it must. It brings the first listener, so it follows the spec's section "What the first listener must bring": the gate, the identity source with `device_of` behind it, and their tests with the real binary. It uses `ListenerKey`.
+- **Secrets** puts its token in the deployment's directory, and tells `Facts::read` that there is a store.
+- **The Mac app** builds the root helper of the spec's section "With a helper", and proves on a Mac that a launch daemon can have the system ask, that it asks each time, and that the prompt of `confirm_first_phone` shows the added line with the check code. It follows "What the installer has to do", the rule for restoring a dump, whose steps no test here covers (Task 9 tests only that the service takes a dump that lacks nothing but `start_refused` entries), and the rules for the watcher. It owes the answer to a restore of the state directory and the database together, which the service cannot see. It releases `warden-server` for macOS.
 
 ## Open questions for the owner
 

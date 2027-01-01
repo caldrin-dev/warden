@@ -615,8 +615,10 @@ is gone with the database, unless it was exported.
 ### The administrator
 
 Two operations need no phone, and need the administrator instead: **starting over**, built here, and
-**linking the first phone**, in the next part. The overall design promises that the system asks for a
-password or Touch ID. That must be a fresh prompt each time. A program that is root only because the
+**linking the first phone**, in the next part. A third, **beginning a recovery**, needs the administrator
+as well as the recovery key, by the owner's decision of 2027-01-01: one more condition on a recovery, not a
+new power of the administrator. It is in the next part too. The overall design promises that the system
+asks for a password or Touch ID. That must be a fresh prompt each time. A program that is root only because the
 owner used `sudo` a minute ago must not pass.
 
 Which of two ways holds is stored in the database when it is first prepared, and never comes from the
@@ -626,12 +628,18 @@ environment of the caller.
 
 The Mac app's part installs a small helper that root owns and launchd starts. What it must do:
 
-- It has **three rights of warden's own** in the system's authorization database, one for each operation:
+- It has **four rights of warden's own** in the system's authorization database, one for each operation:
   class `user`, group `admin`, `authenticate-user` on, `timeout` 0, `shared` off, `allow-root` off. So
   no earlier login, no `sudo` and no other program's prompt counts, and being root does not count
-  either. The prompt's text is the right's own and names the operation.
-- For each statement it reads the right back, refuses if it is not exactly that, evaluates it with an
-  authorization that holds no right beforehand, and destroys the credential afterwards.
+  either. The right has a fixed text of its own, which names the operation.
+- For each statement it reads the right back, its text included, refuses if it is not exactly that,
+  evaluates it with an authorization that holds no right beforehand, and destroys the credential
+  afterwards.
+- **For `confirm_first_phone` alone it adds a line to the prompt**: the check code that the owner typed.
+  The code goes with that one evaluation (`kAuthorizationEnvironmentPrompt`, which the system's headers
+  call additional text of one invocation), and never into the right, so the check above stays as it is.
+  The helper takes a code only in the form of a check code, and adds no other text. That a prompt shows
+  such a line was not tried: see [below](#what-the-check-is-worth).
 - Only then it signs a statement with its key. The key is made at the install, in a file that only root
   can read or in the Mac's secure chip. `prepare-database --administrator <public key>` stores the
   public half.
@@ -642,7 +650,7 @@ The Mac app's part installs a small helper that root owns and launchd starts. Wh
 
 ```text
 warden-administrator-v1
-<operation: start_over, begin_first_phone or confirm_first_phone>
+<operation: start_over, begin_first_phone, confirm_first_phone or begin_recovery>
 <deployment id>
 <what it is about>
 <unix time>
@@ -663,10 +671,12 @@ it is about" makes each good for one use:
 - `confirm_first_phone`: that ID, a space, and the SHA-256 in hex of the public key of the phone whose
   check code the owner confirmed. So another phone's key does not pass. The pairing ends with it, done or
   refused.
+- `begin_recovery`: a one-time ID, as for `begin_first_phone`. Beginning uses it up, and it is then the ID
+  of the new phone's link. It lets a link begin. The recovery key must still sign that link.
 
-For the two about a phone the caller must also be root, and the statement goes over the control socket,
+For the three about a phone the caller must also be root, and the statement goes over the control socket,
 never as an argument of a command, which other users can read. This part builds `start_over` alone, and
-tests that a statement with either of the other two names is refused for it. The next part tests that a
+tests that a statement with any of the other three names is refused for it. The next part tests that a
 begin statement is refused as a confirm, that a confirm for another key is refused, and that each is
 refused the second time.
 
@@ -696,8 +706,9 @@ forbid it elsewhere: it says what it gives up.
 
 That macOS asks each time with such a right, and offers Touch ID for it, is documented behaviour that
 was not tried here. Nor was it tried that a launch daemon can show the prompt at all: it may have no
-session for it, and then the app passes an authorization to the helper. The Mac app's part must prove
-both before it relies on them.
+session for it, and then the app passes an authorization to the helper. Nor was it tried that the prompt
+shows the added line with the code, with a password and with Touch ID, when a launch daemon asks. The Mac
+app's part must prove all three on a real Mac before it relies on them.
 
 **The stored choice is not changed by a command.** `prepare-database` refuses another value, or a root
 shell could switch to `root` first. An installer that lost the helper's key must install anew. It
@@ -788,7 +799,8 @@ caller would be dead code. The rules are fixed here:
    makes it take effect. Linking the first phone is the one exception, by rule 2.
 2. **Linking the first phone is for the administrator**, by a statement `begin_first_phone` of the helper
    or as root, whichever this warden was prepared for. It exists only in the state `no_owner`, which is
-   read again in the transaction that adds the phone.
+   read again in the transaction that adds the phone. Beginning a recovery is for the administrator in the
+   same way, by `begin_recovery`, and takes effect only with the recovery key's signature.
 3. **What completes that link needs the administrator too**: the check code comes with a statement
    `confirm_first_phone`. The link is reported complete, to the phone and on the socket, only once the
    [mark](#a-database-that-was-restored) with its entry is on the disk. The same holds for every later
@@ -867,7 +879,7 @@ For the Mac app's part, and for the guide of a person on Linux:
    user, with the service's group). Every directory above them belongs to root, and nobody else can
    write to it.
 3. Make the cluster, its two roles, its database and the mapping. Run PostgreSQL.
-4. On a Mac: install the helper, its three rights and its key.
+4. On a Mac: install the helper, its four rights and its key.
 5. Run `prepare-database` as the database's user, at each install and update, after a dump. Follow the
    [rule for restoring it](#an-update).
 6. Start the service with `WARDEN_MODE`, `WARDEN_STATE_DIR`, `WARDEN_CONTROL_SOCKET`,

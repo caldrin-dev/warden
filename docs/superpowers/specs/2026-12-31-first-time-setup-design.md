@@ -215,8 +215,10 @@ its own before the owner does, and approve everything from then on.
 - **A check code typed on the Mac.** Linking reuses the exchange that approver devices have
   today: the phone commits to its key before the service reveals its own nonce, and the
   phone then shows a short code over both. The owner types that code on the Mac. The Mac
-  never shows it, so it cannot be confirmed without the phone in hand, and someone who
-  photographed the QR code cannot search for a key that gives the same code. Whoever scans
+  never shows it before it was typed, so it cannot be confirmed without the phone in hand, and
+  someone who photographed the QR code cannot search for a key that gives the same code. The
+  system prompt that confirms the link then repeats the typed code, for the owner to compare
+  with the phone (the owner's decision of 2027-01-01). Whoever scans
   first would otherwise own the service.
 - **Only the first phone is linked that way.** Once a phone is linked, a new code can only
   be made as a request that a linked phone approves.
