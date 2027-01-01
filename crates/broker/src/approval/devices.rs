@@ -11,8 +11,8 @@ use warden_broker_proto::{AppName, AppRole, Id};
 use webauthn_rs::prelude::{PublicKeyCredential, RequestChallengeResponse};
 
 use super::{
-    CeremonyStarted, Refusal, clock_wrong, done, internal, internal_page, json_error, pages,
-    passkey_error, request_error,
+    ApprovalState, CeremonyStarted, Refusal, clock_wrong, done, internal, internal_page,
+    json_error, pages, passkey_error, request_error,
 };
 use crate::AppState;
 use crate::approver;
@@ -67,7 +67,7 @@ async fn check_role(state: &AppState, waiting: &Waiting, now: i64) -> Result<(),
 }
 
 /// `POST /devices/enrol/begin`: the enrolment that has the typed code, and a ceremony for it.
-pub(super) async fn begin(State(state): State<AppState>, Json(body): Json<Begin>) -> Response {
+pub(super) async fn begin(State(state): State<ApprovalState>, Json(body): Json<Begin>) -> Response {
     let Some(now) = state.clock.usable_now() else {
         return clock_wrong();
     };
@@ -118,7 +118,10 @@ pub(super) struct Finish {
 }
 
 /// `POST /devices/enrol/finish`: trust the key that the ceremony was begun for.
-pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finish>) -> Response {
+pub(super) async fn finish(
+    State(state): State<ApprovalState>,
+    Json(body): Json<Finish>,
+) -> Response {
     let ceremony = match state.passkeys.take_device(&body.ceremony) {
         Ok(ceremony) => ceremony,
         Err(e) => return passkey_error(&e),

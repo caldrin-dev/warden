@@ -196,7 +196,7 @@ impl Found {
                     | CallAction::Ssh { .. }
                     | CallAction::Commit {} => return Err(NoDestination::NoService),
                 };
-                let most = state.config.proxy.max_request_bytes;
+                let most = state.limits.proxy.max_request_bytes;
                 service::check_taken(policy, done, sent, most).map_err(NoDestination::Refused)?;
                 let address = policy.origin.ascii_serialization();
                 (policy.destination_digest(), Some(address), None)

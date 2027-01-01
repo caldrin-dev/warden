@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind};
 use tokio::sync::watch;
+use warden_broker::approval::ApprovalState;
 use warden_broker::approval::passkeys::Passkeys;
 use warden_broker::approver::ApproverState;
 use warden_broker::audit::AuditLog;
@@ -26,7 +27,7 @@ use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
 use warden_broker::requests::{Requests, SystemClock, Teller};
 use warden_broker::serve::{self as listen, ServeLimits};
 use warden_broker::shutdown::serve_until;
-use warden_broker::{AppState, build_routers, server_cli, store};
+use warden_broker::{AppState, ServingLimits, build_routers, server_cli, store};
 use warden_broker_proto::signing::Audience;
 
 /// The log target of these events: the binary's name, not this module's path.
@@ -324,24 +325,28 @@ async fn build_app(config: &Arc<Config>, activation: Option<&Path>) -> Result<Ap
         clock.clone(),
     )
     .context("configuring WebAuthn for WARDEN_PUBLIC_URL")?;
-    let state = AppState {
+    let app = AppState {
         pool: pool.clone(),
-        config: config.clone(),
+        limits: Arc::new(ServingLimits::from(config.as_ref())),
+        owner_login: Some(config.owner_login.as_str().into()),
         identity: Arc::new(TailscaleServeIdentity),
         audit: audit.clone(),
         backend: backend.clone(),
         clock,
         requests: requests.clone(),
-        passkeys: Arc::new(passkeys),
         audience,
         github,
         repository_offers: Arc::new(RepositoryOfferCache::new()),
         ceilings: requests.ceilings(),
         approver,
     };
-    let ended = Ledger::new(&state).end_lost_calls().await;
+    let ended = Ledger::new(&app).end_lost_calls().await;
     ended.context("ending the `warden launch` calls of the last run")?;
-    let (api, approval) = build_routers(state);
+    let (api, approval) = build_routers(ApprovalState {
+        app,
+        config: config.clone(),
+        passkeys: Arc::new(passkeys),
+    });
     Ok(App {
         lease,
         api,

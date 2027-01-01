@@ -24,7 +24,7 @@ use super::{Failure, Identity, Launcher, auth, denied, failed, lease_end, unavai
 use crate::AppState;
 use crate::agents::DEVICE_IDENTITY_PREFIX;
 use crate::api::coded::Nothing;
-use crate::identity::{RuleIdentity, device_of};
+use crate::identity::RuleIdentity;
 use crate::operation::{Error, Ledger, is_closed, principal};
 use crate::requests::launches::Ending;
 use crate::requests::{RequestError, begin_recorded, commit_recorded, parse};
@@ -151,7 +151,7 @@ async fn held(by: &ByCredential, req: Request) -> Result<Request, Response> {
     };
     // The registration needed the device too, so the credential is worth nothing elsewhere, or once the
     // tailnet policy takes the capability away.
-    if by.needs != Needs::Nothing && !found.launch.comes_from_its_device(req.headers()) {
+    if by.needs != Needs::Nothing && !found.launch.comes_from_its_device(state, req.headers()) {
         tracing::warn!(agent = %found.launch.agent, "the credential of a device's launch was refused: the call is not of that device");
         return Err(denied().into_response());
     }
@@ -177,9 +177,9 @@ async fn held(by: &ByCredential, req: Request) -> Result<Request, Response> {
 
 impl HeldLaunch {
     /// Whether a request with `headers` comes from the device that registered it, if a device did.
-    fn comes_from_its_device(&self, headers: &HeaderMap) -> bool {
+    fn comes_from_its_device(&self, state: &AppState, headers: &HeaderMap) -> bool {
         !self.fingerprint.starts_with(DEVICE_IDENTITY_PREFIX)
-            || device_of(headers).as_ref() == Some(&self.agent)
+            || state.identity.device(headers).as_ref() == Some(&self.agent)
     }
 }
 

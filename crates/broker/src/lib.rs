@@ -6,14 +6,15 @@ use sqlx::PgPool;
 
 use warden_broker_proto::signing::Audience;
 
-use crate::approval::passkeys::Passkeys;
+use crate::approval::ApprovalState;
 use crate::audit::AuditLog;
-use crate::config::Config;
 use crate::github_app::GithubApi;
 use crate::identity::IdentitySource;
 use crate::offers_cache::RepositoryOfferCache;
 use crate::policy::SecretBackend;
+use crate::proxy::ProxyLimits;
 use crate::requests::{Clock, Requests};
+use crate::signed::BodyReadTimeout;
 
 pub mod agents;
 pub mod api;
@@ -116,8 +117,11 @@ fn pem_certificates(
 pub struct AppState {
     /// `SQLite` pool.
     pub pool: PgPool,
-    /// Server configuration.
-    pub config: Arc<Config>,
+    /// What both modes limit.
+    pub limits: Arc<ServingLimits>,
+    /// The login of the owner, by which [`identity::Owner`] and a bearer credential are
+    /// checked. `None` where there is none: then nobody is the owner.
+    pub owner_login: Option<Arc<str>>,
     /// Source of caller identity.
     pub identity: Arc<dyn IdentitySource>,
     /// Hash-chained audit log.
@@ -129,8 +133,6 @@ pub struct AppState {
     pub clock: Arc<dyn Clock>,
     /// Request lifecycle.
     pub requests: Requests,
-    /// Passkey enrollment and approval ceremonies.
-    pub passkeys: Arc<Passkeys>,
     /// This broker's audience, published at `GET /v1/info`.
     pub audience: Audience,
     /// Where GitHub's API is, for minting agent tokens.
@@ -145,11 +147,32 @@ pub struct AppState {
     pub approver: Arc<approver::ApproverState>,
 }
 
+/// What both modes limit.
+#[derive(Debug, Clone)]
+pub struct ServingLimits {
+    /// The size and time limits of proxied calls.
+    pub proxy: ProxyLimits,
+    /// The most relay sessions open at once.
+    pub relay_sessions: usize,
+    /// How long the body of a signed request may take to arrive.
+    pub body_read_timeout: BodyReadTimeout,
+}
+
+impl From<&config::Config> for ServingLimits {
+    fn from(config: &config::Config) -> Self {
+        Self {
+            proxy: config.proxy,
+            relay_sessions: config.relay.max_sessions,
+            body_read_timeout: config.body_read_timeout,
+        }
+    }
+}
+
 /// The two routers of the broker: the agent API and the approval UI, each
 /// with `state` applied. Serve them on separate listeners.
-pub fn build_routers(state: AppState) -> (axum::Router, axum::Router) {
+pub fn build_routers(state: ApprovalState) -> (axum::Router, axum::Router) {
     (
-        api::router(state.clone(), load::ApiLoad::default()),
+        api::router(state.app.clone(), load::ApiLoad::default()),
         approval::router(state),
     )
 }

@@ -348,9 +348,9 @@ async fn calls_that_cannot_be_asked_for_ahead_exit_64_saying_why() {
             "no rule can cover it",
         ),
         (
-            "s3:GetObject",
+            "s3:CreateSession",
             ["--region", "eu-west-1"],
-            "no rule can change that",
+            "does not call CreateSession",
         ),
         (
             "ec2:describe-instances",
@@ -393,6 +393,51 @@ async fn the_size_of_an_object_is_the_one_of_aws() {
     let head = head.to_ascii_lowercase();
     for line in ["content-length: 5000\r\n", "x-amz-meta-owner: ci\r\n"] {
         assert!(head.contains(line), "{head}");
+    }
+    agent.end().await;
+}
+
+/// The owner approves the upload when it is made, and the download ahead.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_object_is_uploaded_and_downloaded() {
+    let (agent, fake) = enrolled("s3").await;
+    fake.answer_next(200, "");
+    let asking = launch(&agent, &["-X", "PUT", "--data-binary", "hello", OBJECT]);
+    agent.approve(&agent.rung().await, Window::M15).await;
+    let (_, said) = ended(asking, 0).await;
+    assert!(said.contains("PUT /bucket/key at AWS"));
+
+    let ask = ["request", "aws", "build", "s3:GetObject", "--goal", "Look"];
+    let asking = agent.start(&[&ask[..], &["--for", "1h"]].concat());
+    agent.approve(&agent.rung().await, Window::H1).await;
+    ended(asking, 0).await;
+    fake.answer_next(200, "hello");
+    let (answer, _) = ended(launch(&agent, &[OBJECT]), 0).await;
+    assert_eq!(answer, "hello");
+    assert_eq!(agent.broker.capture.rung().len(), 2);
+
+    let calls = sent(&fake, "s3");
+    let [put, get] = calls.as_slice() else {
+        panic!("{} calls", calls.len());
+    };
+    assert_eq!(
+        (put.method.as_str(), put.body.as_slice()),
+        ("PUT", &b"hello"[..])
+    );
+    assert_eq!(
+        (get.method.as_str(), get.body.as_slice()),
+        ("GET", &b""[..])
+    );
+    for (call, allowed, other) in [
+        (put, "\"s3:PutObject\"", "\"s3:GetObject\""),
+        (get, "\"s3:GetObject\"", "\"s3:PutObject\""),
+    ] {
+        assert_eq!(call.path, "/bucket/key");
+        let policy = call.policy.as_deref().unwrap();
+        assert!(
+            policy.contains(allowed) && !policy.contains(other),
+            "{allowed}"
+        );
     }
     agent.end().await;
 }

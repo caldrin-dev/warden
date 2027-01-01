@@ -419,9 +419,11 @@ policy, and each says so in red on the page and in its rule:
   protocol of the request. Its permission and its rule name the service and the
   operation's name on the wire, where the protocol has one (`Action`, `X-Amz-Target`,
   the rpc-v2-cbor path). Otherwise they name the method, the exact path and the names
-  of the query's fields, sorted and without their values, such as `PUT /bucket/?acl`:
-  they can decide what the call does. Such a name longer than 1,024 bytes is refused,
-  and so is a request of a protocol with names that has none;
+  of the query's fields, sorted and without their values, such as
+  `PUT /2031-01-01/new?acl`: they can decide what the call does. Such a name longer than
+  1,024 bytes is refused, and so is a request of a protocol with names that has none. So
+  is a call to S3 that is not exactly one operation of the catalog, because there the
+  query and a few headers decide what the call does;
 - an operation whose actions the Service Reference does not give, or whose session
   policy would not fit 1,800 characters. The policy always keeps its `Deny`: it is
   never shortened to fit;

@@ -82,6 +82,7 @@ STATES = [
     ("approve-aws-global", "whole", [], True),
     ("approve-aws-cut-body", "whole", [], True),
     ("approve-aws-binary-body", "whole", [], True),
+    ("approve-aws-public-copy", "whole", [], True),
     ("pending-aws", "whole", [], True),
     ("grants-aws", "whole", [], True),
     ("history-aws", "whole", [], True),

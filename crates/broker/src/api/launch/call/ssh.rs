@@ -50,7 +50,7 @@ pub(super) async fn use_command(
         .try_acquire(&approved.launch.app().id)
         .ok_or_else(|| busy(NO_PLACE))?;
     let slots = state.requests.relay_slots(
-        state.config.relay.max_sessions,
+        state.limits.relay_sessions,
         RelayLimits::default().max_sessions_per_grant,
     );
     let holder = SlotHolder::Launch {
