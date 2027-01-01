@@ -213,7 +213,22 @@ async fn an_append_that_hangs_is_found_by_the_check() {
     broker.clock.advance(PATIENCE);
     tokio::time::sleep(wait("D2")).await;
     eprintln!("PROBE hung finished: {}", hung.is_finished());
-    assert_eq!(rung_after_check(&broker).await, 1);
+    let rung = rung_after_check(&broker).await;
+    if rung == 0 {
+        let state: String = sqlx::query_scalar(
+            "SELECT concat((SELECT count(*) FROM audit_entries), ' entries; triggers ',
+                (SELECT string_agg(concat(tgname, tgenabled), ',') FROM pg_trigger
+                 WHERE tgrelid = 'audit_entries'::regclass), '; has ',
+                (SELECT relhastriggers FROM pg_class WHERE oid = 'audit_entries'::regclass),
+                '; notices ', (SELECT string_agg(n::text, ',') FROM audit_notices n))",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        eprintln!("PROBE {state}; hung {:?}", hung.await);
+        panic!("PROBE none rung");
+    }
+    assert_eq!(rung, 1);
     let bell = &broker.capture.rung()[0];
     assert!(bell.title.contains("audit log unavailable"), "{bell:?}");
     hung.abort();
