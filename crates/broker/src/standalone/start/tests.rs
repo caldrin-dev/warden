@@ -324,7 +324,7 @@ async fn starting_over_just_before_the_lease_is_seen() {
     assert_eq!(kept.by, Reason::DatabaseUnreachable);
     assert!(kept.why.contains("another deployment"), "{}", kept.why);
     is_free(&mut conn, &deployment).await;
-    assert!(found(look()).await.ok().unwrap() != deployment);
+    assert_ne!(found(look()).await.ok().unwrap(), deployment);
 }
 
 /// A step failed, and the database is as it was: it is tried again, and the log says what failed.

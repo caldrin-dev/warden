@@ -117,7 +117,7 @@ async fn start(
     state: &watch::Sender<ServiceState>,
     audit: &watch::Sender<Option<AuditLog>>,
 ) -> Option<Held> {
-    let mut last = None;
+    let mut logged = None;
     loop {
         let kept = match go_through_steps(database_uid, lost, audit).await {
             Ok(held) => {
@@ -127,7 +127,7 @@ async fn start(
             }
             Err(kept) => kept,
         };
-        if changed(&mut last, kept.by) {
+        if changed(&mut logged, kept.by) {
             tracing::warn!(
                 reason = kept.by.code(),
                 why = kept.why,
