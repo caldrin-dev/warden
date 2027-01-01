@@ -1,5 +1,23 @@
 # Security assessment
 
+**2027-01-01, release 0.49.0.** `warden launch` runs the stock AWS CLI,
+which gets a placeholder and no AWS key. A profile names the target, so a
+wrong profile asks for another enrolled role, which the approval page shows.
+Whoever can write to the AWS CLI's folder controls what the tool asks for,
+not what is approved.
+
+S3 calls are told apart by their query and headers, and a call that is not
+exactly one known operation is refused. An upload is shown in red because it
+can also set who may read the object. The approval page shows the headers
+that decide most about an upload or a copy, such as its source and who may
+read the object, each on its own.
+
+Asking ahead saves a rule for every call of one operation in one region,
+whatever the calls send. A rule for an operation that the catalog lacks
+allows all that the role may do with it. Checking what can be asked for now
+reads the target's policy in the secret backend, with no limit on checks.
+No risk ratings changed.
+
 **2026-12-31, an agent asks ahead for calls to AWS.** An approval saves a rule for every call of one operation in one region,
 whatever the calls send. Reviewed: that the agent sends names only, and that warden finds the account, the role, what limits the
 calls and their warnings from the target and its catalog, as for a real call; that the approval is refused if the target
