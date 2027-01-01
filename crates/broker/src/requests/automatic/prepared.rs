@@ -58,7 +58,7 @@ pub(super) async fn check_plan(
         .fetch_one(&mut *conn)
         .await?;
         if other {
-            return Err(refused("a rule already covers that agent and access"));
+            return Err(refused(super::RULE_ALREADY_EXISTS));
         }
     }
     Ok(())
