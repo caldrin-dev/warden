@@ -3,7 +3,8 @@
 use std::fmt;
 
 use reqwest::{Response, StatusCode, header::RETRY_AFTER};
-use warden_broker_proto::{ApiError, launch::says_how_far};
+use serde::Deserialize;
+use warden_broker_proto::launch::says_how_far;
 
 use crate::launch::call::shorten;
 
@@ -13,6 +14,12 @@ const BODY: usize = 16 * 1024;
 /// The most characters of a reason.
 const REASON: usize = 600;
 
+#[derive(Deserialize)]
+struct Explanation {
+    error: String,
+    code: Option<String>,
+}
+
 #[derive(Debug)]
 pub(in crate::launch) struct Refused {
     pub(in crate::launch) status: StatusCode,
@@ -21,6 +28,8 @@ pub(in crate::launch) struct Refused {
     pub(in crate::launch) retry_after: Option<u64>,
     /// Whether the broker may have sent the call before it answered this.
     pub(in crate::launch) may_be_sent: bool,
+    /// Only a completed single-job read can give this answer.
+    pub(in crate::launch) job_withheld: bool,
 }
 
 impl Refused {
@@ -39,8 +48,14 @@ impl Refused {
             }
             body.extend_from_slice(&chunk);
         }
-        let said = serde_json::from_slice::<ApiError>(&body).ok();
-        Self::new(status, said.map(|said| said.error), retry_after)
+        let said = serde_json::from_slice::<Explanation>(&body).ok();
+        let job_withheld = status == StatusCode::BAD_GATEWAY
+            && said.as_ref().and_then(|s| s.code.as_deref())
+                == Some(warden_broker_proto::launch::JOB_WITHHELD);
+        Self {
+            job_withheld,
+            ..Self::new(status, said.map(|said| said.error), retry_after)
+        }
     }
 
     pub(in crate::launch) fn new(
@@ -55,6 +70,7 @@ impl Refused {
                 .filter(|reason| !reason.is_empty()),
             retry_after,
             may_be_sent: false,
+            job_withheld: false,
         }
     }
 

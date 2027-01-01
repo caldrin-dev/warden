@@ -28,8 +28,6 @@ async fn carried<'a>(broker: &'a TestBroker, upstream: &HttpsUpstream) -> Carrie
     let later = by_pass(broker, &launch, &again(&launch, &asked)).await;
     let (operation, _) = later.unwrap();
     assert_eq!(approved_operations(broker).await, 1);
-    // The entry for the ring is written after the answer, and would wait in line as well.
-    broker.wait_for_audit_kind("notified", 1).await;
     Carried {
         app,
         launch,
@@ -198,7 +196,6 @@ async fn a_revoke_and_a_retry_at_once_leave_nothing_to_send() {
         let (asked, _) = reading(&launch);
         let call = left(&broker, &launch, &asked).await;
         approve(&broker, &call.link).await;
-        broker.wait_for_audit_kind("notified", 1).await;
         let retry = again(&launch, &asked);
         let retrying = by_pass(&broker, &launch, &retry);
         let path = format!("/requests/{}/revoke", call.request);

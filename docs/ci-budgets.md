@@ -30,6 +30,26 @@ platform, toolchain, Dockerfile and packaging script. Cargo checks the locked
 graph and rebuilds changed dependencies. Only main saves the result after
 verification. Release builds never use this cache.
 
+`server tests (macos-arm64)` is not a required check. It has a workflow of its own,
+[`server-macos.yml`](../.github/workflows/server-macos.yml), so `critical-path` does not count
+it, and a failure or timeout on `main` does not make `main` red: it opens its own issue.
+Releases do not run it, as the broker is released for Linux only. On 2026-12-31, without a
+cache, the 3-core runner took 2.1 minutes to check the broker, 6.3 to build its tests and 23.5
+to run all 4279 of them: 32.4 for the job, and 31.9 the second time. The daily run does all of
+that, and so does one started by hand (`gh workflow run server-macos.yml --ref <branch>`).
+Every other run builds all the tests and leaves out most of the longest integration modules.
+The workflow names those, and the tests in them that depend on the machine, which every run
+has. Without a cache that job took 9.0, 13.7 and 12.7 minutes before those 61 tests were
+added, and 14.3, 14.0, 12.9, 15.1 and 14.7 with them. One more run, on a slower runner, was
+stopped at a limit of 19 minutes with 14 of 2558 tests left: its build alone took 9.7. The
+whole suite once took 41 minutes on a slow runner.
+
+So eight of the nine took longer than the 10 minutes in which a pull request should be green.
+On 2026-12-31 the owner agreed to that exception, for a check that is not required, has a
+timeout of 18 minutes and never blocks a merge by itself. The time with a cache is not
+measured yet, as only main saves one. After about 20 runs with a cache, measure the 95th
+percentile, and revisit this budget if it is still over 10 minutes.
+
 CodeQL runs all five analyses on PRs, on pushes to main and nightly. GitHub
 requires a report for each category on main. For prose-only PRs the Rust
 job can reuse extraction from the published database for the exact base
@@ -52,6 +72,8 @@ The new workflow keeps the same analysis categories and default queries.
 | ci | `test` (required) | 5 | not measured, it only reads the result of the parts |
 | ci | `image (*)` (required) | 9 | 5.4 |
 | ci | `cli (*)` (required), `server (*)` | 11 | 2.9, 5.6 |
+| server-macos | `server tests (macos-arm64)` | 18, an exception, and 55 for a run of the whole suite | not yet measured: 9.0 to over 19 in nine runs without a cache, and 31.9 to 41.0 in three of the whole suite, see above |
+| server-macos | `changes`, `report-failure` | 5 | not yet measured |
 | coverage | `coverage` (manual dispatch only) | 9 | 6.8 |
 | ci | `main-ci` (PR scope or tag lookup) | 5 | not yet measured |
 | ci | `deny`, `crate-age` (required) | 5 | 1.5, 0.2 |

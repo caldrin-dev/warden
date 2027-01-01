@@ -268,7 +268,6 @@ async fn a_failed_notice_keeps_the_rule_and_a_failed_audit_keeps_neither() {
     let of = (&request, "none", "session");
     let begun = begin_for(&broker, &app.app, &phone, of).await;
     rung_in_the_end(&broker).await;
-    broker.wait_for_audit_kind("notified", 1).await;
     let pool = &broker.state().pool;
     break_audit_log(pool).await;
     let answer = decide(&broker, &app.app, &phone, &begun).await;

@@ -101,6 +101,9 @@ pub enum Error {
     /// As [`Error::Uncertain`], with the reason.
     #[error("operation without an answer: {}", .0.why())]
     NoAnswer(NoAnswer),
+    /// Nomad answered the read, but omitting the configuration would misrepresent the job.
+    #[error("Nomad job response withheld")]
+    JobWithheld,
     /// The database did not confirm a change to the operation's record. Whether it was sent
     /// is another matter: that is [`Error::Uncertain`].
     #[error("{}", AuditError::CommitUnknown)]

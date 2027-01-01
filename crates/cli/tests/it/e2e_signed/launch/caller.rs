@@ -30,6 +30,7 @@ use zeroize::Zeroizing;
 use super::{HANG, SignedCli, profile, stream::connect, stream::serve};
 
 const JOBS: &str = "/v1/jobs?namespace=build&region=west";
+const JOB: &str = "/v1/job/demo";
 const FORCE: &str = "/v1/job/demo/periodic/force?namespace=build&region=west";
 const EXEC: &str = "/v1/client/allocation/11111111-1111-4111-8111-111111111111/exec?namespace=build&region=west&task=app&tty=false&command=%5B%22pwd%22%5D";
 
@@ -295,7 +296,7 @@ async fn tool(mode: &str) {
         connection.shutdown().await.unwrap();
     }
     println!("\nasked by {}", std::process::id());
-    if mode == "refused-fixture" {
+    if matches!(mode, "refused-fixture" | "job-fixture") {
         // The command fails once it has the answer, so that the launch says what to check.
         let mut answer = String::new();
         BufReader::new(connection)
@@ -356,6 +357,8 @@ async fn ask(mode: &str) -> TlsStream<TcpStream> {
         let upgrade = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
                        Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
         (EXEC, upgrade)
+    } else if mode == "job-fixture" {
+        (JOB, "")
     } else {
         (JOBS, "")
     };
@@ -609,6 +612,18 @@ fn is_call(received: &warden_broker::testkit::Received) -> bool {
 
 /// Have the scheduler answer a login, and the call once `gate` opens, unless the answer `is_lost`.
 fn script(upstream: &HttpsUpstream, gate: Option<&Gate>, is_lost: bool) {
+    login(upstream);
+    let mut answer = Scripted::with_body(200, "[]").header("x-nomad-index", "42");
+    if let Some(gate) = gate {
+        answer = answer.held_by(gate);
+    }
+    if is_lost {
+        answer = answer.cut();
+    }
+    upstream.script_route(JOBS, answer);
+}
+
+fn login(upstream: &HttpsUpstream) {
     let time = |offset| {
         let at = super::now() + offset;
         jiff::Timestamp::from_second(at).unwrap().to_string()
@@ -619,14 +634,32 @@ fn script(upstream: &HttpsUpstream, gate: Option<&Gate>, is_lost: bool) {
         "CreateTime":time(0),"ExpirationTime":time(120),
     });
     upstream.script_route("/v1/acl/login", Scripted::with_body(200, token.to_string()));
-    let mut answer = Scripted::with_body(200, "[]").header("x-nomad-index", "42");
-    if let Some(gate) = gate {
-        answer = answer.held_by(gate);
+}
+
+/// warden-l2gl: only a confirmed answer clears the dispatch warning.
+#[tokio::test]
+async fn a_withheld_job_needs_confirmation_to_rule_out_an_unknown_outcome() {
+    for missing_status in [false, true] {
+        let (f, _) = Fixture::start("job-fixture", false, None).await;
+        let token = f.token().await;
+        login(&f.upstream);
+        let job = json!({"ID":"demo","Periodic":{"Enabled":true}});
+        f.upstream
+            .script_route(JOB, Scripted::with_body(200, job.to_string()));
+        let hold = f.front.hold("use", true);
+        f.approve(&token).await;
+        within_hang("the withheld job", hold.reached.notified()).await;
+        if missing_status {
+            *f.front.missing.lock().unwrap() = Some("status");
+        }
+        hold.release.notify_one();
+        let (_, _, output) = f.ended().await;
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{said}");
+        assert!(said.contains("withheld"), "{said}");
+        assert_eq!(said.contains("outcome uncertain"), missing_status, "{said}");
+        assert!(!said.contains("was not sent"), "{said}");
     }
-    if is_lost {
-        answer = answer.cut();
-    }
-    upstream.script_route(JOBS, answer);
 }
 
 /// The broker knows that nothing was sent, so the launch asks for no check.

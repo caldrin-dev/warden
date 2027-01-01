@@ -21,7 +21,7 @@ What you already decided:
 - Home network, or Tailscale inside the app or the Mac's own, with guided sign-up (owner's decision).
 - A recovery key in the user's own 1Password vault, never the warden vault (owner's decision).
 - Warden's own iPhone app, and the app assumes a 1Password user (owner's decision).
-- A recovery that no linked phone answers takes effect after 24 hours (owner's decision).
+- A recovery that no linked phone answers takes effect after 24 counted hours (owner's decision).
 - The Mac's administrator can reset warden to empty, as the last resort (owner's decision).
 - Linking the first phone asks for the administrator's password or Touch ID (owner's decision).
 - The user installs 1Password's command-line tool from 1Password. The app guides them (owner's decision).

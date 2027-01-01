@@ -2,9 +2,9 @@
 //! that approves reads all of it again, so the rule then approves nothing.
 
 use sqlx::PgConnection;
-use warden_broker::testkit::{TestResponse, hold_write_lock};
+use warden_broker::testkit::TestResponse;
 
-use super::super::until_waiting;
+use super::super::{lock_when_idle, until_waiting};
 use super::*;
 
 /// A launch with a rule of the owner for calls such as `asked`.
@@ -75,7 +75,7 @@ impl Ruled<'_> {
     /// approves begins, which waits for the write lock until then.
     async fn before_approval(&self, change: impl AsyncFnOnce(&mut PgConnection)) -> TestResponse {
         let before = self.broker.backend.policy_reads();
-        let mut lock = hold_write_lock(self.broker.operator()).await;
+        let mut lock = lock_when_idle(self.broker).await;
         let changing = async {
             self.found(before).await;
             until_waiting(&mut lock, 1).await;

@@ -113,12 +113,28 @@ class ConcurrencyTest(unittest.TestCase):
                     block(text, "concurrency"),
                     f"  group: {path.stem}-${{{{ {number} }}}}\n  cancel-in-progress: {cancel}",
                 )
-        self.assertLessEqual({"ci", "dco", "dependency-review", "fuzz", "zizmor"}, checked)
+        self.assertLessEqual(
+            {"ci", "dco", "dependency-review", "fuzz", "server-macos", "zizmor"}, checked
+        )
 
     def test_a_release_run_is_in_no_group(self) -> None:
         """A release is never cancelled or queued, nor are the workflows it calls."""
         self.assertNotIn("concurrency:", (WORKFLOWS / "release.yml").read_text())
         self.assertNotIn("concurrency:", (WORKFLOWS / "build-archives.yml").read_text())
+
+    def test_a_macos_failure_does_not_make_main_red(self) -> None:
+        """A slow macOS runner is reported apart from main's CI, which merges wait for."""
+        ci = (WORKFLOWS / "ci.yml").read_text()
+        macos = (WORKFLOWS / "server-macos.yml").read_text()
+        self.assertNotIn("server-macos", ci)
+        self.assertNotIn("continue-on-error", macos)
+        report = macos.split("\n  report-failure:\n")[1]
+        self.assertIn(
+            "always() && (github.event_name == 'push' || github.event_name == 'schedule')\n"
+            "      && github.ref == 'refs/heads/main'\n",
+            report,
+        )
+        self.assertIn('title="macOS server tests failed on main"\n', report)
 
     def test_a_replaced_run_reports_nothing(self) -> None:
         """critical-path needs its jobs to succeed, and report-red-main needs main."""

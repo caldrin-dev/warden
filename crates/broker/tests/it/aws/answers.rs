@@ -24,8 +24,14 @@ async fn withheld(calls: &Calls, answers: &[Answer<'_>]) {
         calls.aws.answer_with(203, headers, answer.body);
         let sent = calls.run(&instances()).await;
         assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE, "{why}");
-        for part in ["session-token", "yyyy", "Signature", "Not sent"] {
-            assert!(!sent.body.contains(part), "answer {index}, {why}: {part}");
+        for (which, part) in ["session-token", "yyyy", "Signature", "Not sent"]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(
+                !sent.body.contains(part),
+                "answer {index}, {why}: part {which}"
+            );
         }
         for part in ["The call was sent to AWS", "withheld", why] {
             assert!(sent.body.contains(part), "{index}, {part}: {}", sent.body);
@@ -38,8 +44,11 @@ async fn withheld(calls: &Calls, answers: &[Answer<'_>]) {
             noted.contains(why) && noted.contains("203"),
             "answer {index}, {why}"
         );
-        for secret in ["session-token", "yyyy"] {
-            assert!(!noted.contains(secret), "answer {index}, {why}: {secret}");
+        for (which, secret) in ["session-token", "yyyy"].into_iter().enumerate() {
+            assert!(
+                !noted.contains(secret),
+                "answer {index}, {why}: secret {which}"
+            );
         }
     }
     // Once the approvals are over.

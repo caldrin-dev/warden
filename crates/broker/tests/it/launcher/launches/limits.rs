@@ -10,7 +10,7 @@ use super::{
     LEASE, PROJECT, REGISTER, close, commits_in, refused, renew, renewed_until, stored,
     until_waiting,
 };
-use crate::launcher::StatusCode;
+use crate::launcher::{StatusCode, lock_when_idle};
 
 /// Store `count` more launches as the one that is there, of its app and with its times.
 async fn copy(broker: &TestBroker, count: i64, is_open: bool) {
@@ -116,7 +116,7 @@ async fn the_last_place_is_given_once() {
     copy(&broker, 254, true).await;
     let [one, two] = [(); 2].map(|()| launcher.registration(&Id::random()));
     // Both have to wait for the write lock, so that neither is done before the other starts.
-    let mut lock = hold_write_lock(&broker.state().pool).await;
+    let mut lock = lock_when_idle(&broker).await;
     let (one, two, ()) = tokio::join!(
         launcher.post(REGISTER, &one),
         launcher.post(REGISTER, &two),

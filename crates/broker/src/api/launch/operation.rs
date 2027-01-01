@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     agents::DEVICE_IDENTITY_PREFIX,
+    api::coded::Refused,
     operation::{Status, nomad, principal},
     requests::{Admission, Place, RequestError, automatic::CallType, status_unless_approved},
 };

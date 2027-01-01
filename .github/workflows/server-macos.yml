@@ -1,0 +1,161 @@
+name: server-macos
+
+# The broker is built and released for Linux only, but has to keep building and passing
+# its tests on macOS, where the standalone mode will run it. This is a workflow of its
+# own, so that a slow macOS runner does not make main's CI fail: nothing here is a
+# required check, and a failure on main has an issue of its own.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # The whole suite, which the other runs leave a part of out.
+  schedule:
+    - cron: "41 4 * * *"
+  # Runs what the daily run does, on any branch, so that a change to it can be tried.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-macos-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # On Linux, so that a pull request with prose only takes no macOS runner.
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.changes.outputs.scope }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: changes
+        name: Compare the PR merge tree with its first parent
+        shell: bash
+        run: |
+          # A change to the classifier itself must take the full path.
+          if ! git diff --quiet HEAD^1 HEAD -- .github/scripts/ci_scope.py; then
+            echo "scope=full" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --no-renames --name-only -z HEAD^1 HEAD -- |
+            python3 -I .github/scripts/ci_scope.py >> "$GITHUB_OUTPUT"
+
+  server-macos:
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.scope != 'docs'
+    name: server tests (macos-arm64)
+    runs-on: macos-15
+    # The whole suite takes the hosted runner over half an hour, so the daily run and one
+    # started by hand have all of it, and every other run a part. The budgets are listed in
+    # docs/ci-budgets.md.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 55 || 18 }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: |
+          command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
+          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
+      - name: Hash what the cache depends on
+        id: manifest
+        shell: bash
+        run: |
+          hash=$(sed -E 's/^(version = |warden-.*version = )"[^"]*"/\1/' Cargo.toml \
+            | cat - rust-toolchain.toml | sha256sum | cut -d ' ' -f 1)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: ${{ steps.manifest.outputs.hash }}
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-nextest@0.9.151
+          fallback: none
+      # The runner image has no PostgreSQL. Homebrew keeps a versioned one off the
+      # PATH: the tests find it through pg_config.
+      - name: Install PostgreSQL
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew install --quiet postgresql@16
+          echo "$(brew --prefix postgresql@16)/bin" >> "$GITHUB_PATH"
+      # As it ships: the tests build it with the test helpers' feature, which would hide
+      # what compiles only with it.
+      - name: Check warden-server as it ships
+        run: cargo check --locked -p warden-broker
+      # All of the tests, also those that this run leaves out.
+      - name: Build warden-server and the broker's tests
+        run: cargo nextest run -p warden-broker --all-features --locked --no-run
+      # The relay's tests run commands through a throwaway sshd as the runner account,
+      # whose startup files would set the locale over the one that a session passes on.
+      - name: Leave the locale to the session
+        run: |
+          for file in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.profile"; do
+            [[ -f $file ]] || continue
+            grep -HnE '(LANG|LC_[A-Z_]+)=' "$file" || continue
+            sed -i '' -E '/^[[:space:]]*(export[[:space:]]+)?(LANG|LC_[A-Z_]+)=/d' "$file"
+          done
+      # `slow` names the longest modules, which only the daily run and one started by hand
+      # have. Nearly all of their tests work through the broker's HTTP interface and
+      # PostgreSQL alone. `host` names those that depend on the machine as well, which every
+      # run has: they start a real sshd, ssh-keygen or warden-server, or read a policy file
+      # again. Only missing_migrations, which starts warden-server too, is left out whole: it
+      # takes longer than all of `host`. What a new module tests runs until it is named here.
+      - name: Run the broker's tests
+        env:
+          NEXTEST_TEST_THREADS: "10"
+          FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+        run: |
+          slow='approval|github_token|launcher|missing_migrations|native|permission_set_page'
+          slow+='|proxy|release|requests|tailscale|trusted_apps'
+          host='github_token::automatic::(earlier_reach|file|plain_token)|launcher::launches::removed'
+          host+='|launcher::rules::found|launcher::ssh|native::ssh|release::manifest'
+          filter="not (binary(it) & test(/^($slow)::/)) | (binary(it) & test(/^($host)::/))"
+          [[ $FULL == true ]] && filter='all()'
+          bash scripts/postgres-test.sh cargo nextest run -p warden-broker --all-features --locked \
+            -E "$filter"
+
+  # Keep one issue open while this fails on main, apart from the one of ci.yml: main is
+  # not red for it.
+  report-failure:
+    needs: [server-macos]
+    if: >-
+      always() && (github.event_name == 'push' || github.event_name == 'schedule')
+      && github.ref == 'refs/heads/main'
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # to open or comment on the one issue
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          title="macOS server tests failed on main"
+          number=$(gh issue list --state open --search "in:title \"$title\"" \
+            --json number,title --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "Still failing at $COMMIT: $RUN_URL"
+          else
+            gh issue create --title "$title" --body "Failed at $COMMIT: $RUN_URL
+
+          This does not stop merges (AGENTS.md). Close this issue once the workflow passes on main."
+          fi

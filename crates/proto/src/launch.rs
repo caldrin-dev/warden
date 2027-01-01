@@ -33,6 +33,14 @@ pub const APP_LAUNCH_PROTOCOL: u8 = 3;
 /// deployment, all of its steps.
 pub const LIVE_SECS: i64 = 300;
 
+/// Code of a 502 from `use` after Nomad answered a job read with 200.
+pub const JOB_WITHHELD: &str = "nomad_job_withheld";
+
+/// No configuration or other part of the job is included in this answer.
+pub const JOB_WITHHELD_REASON: &str = "Nomad answered the read, but Warden withheld the job because \
+    hiding its periodic, parameterized or multiregion configuration would misrepresent it. \
+    The job list can show its status.";
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Register {

@@ -4,14 +4,14 @@ use axum::body::Body;
 use axum::http::{HeaderValue, Request, header};
 use serde_json::json;
 use warden_broker::requests::{Clock as _, FAR_FUTURE, remove_app};
-use warden_broker::testkit::{TestBroker, TestLauncher, break_audit_log, hold_write_lock};
+use warden_broker::testkit::{TestBroker, TestLauncher, break_audit_log};
 use warden_broker_proto::{AppRole, Id};
 
 use super::{
     CLOSE, LEASE, PROJECT, REGISTER, RENEW, close, closed, commits_in, plainly_refused, refused,
     renew, renewed_until, stored, until_waiting,
 };
-use crate::launcher::{StatusCode, delayed, trust};
+use crate::launcher::{StatusCode, delayed, lock_when_idle, trust};
 
 #[tokio::test]
 async fn the_credential_renews_its_own_lease_until_it_is_over() {
@@ -263,7 +263,7 @@ async fn a_launch_closed_while_a_renewal_waits_is_over() {
     let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     broker.clock.advance(60);
-    let mut lock = hold_write_lock(&broker.state().pool).await;
+    let mut lock = lock_when_idle(&broker).await;
     let close_waits = tokio::sync::Notify::new();
     // The lock goes to those who wait in the order in which they came.
     let (answer, ended, ()) = tokio::join!(
@@ -296,7 +296,7 @@ async fn a_renewal_that_waits_while_its_app_stops_being_a_launcher_is_over() {
         let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
         let launch = launcher.register(&Id::random()).await;
         broker.clock.advance(60);
-        let mut lock = hold_write_lock(&broker.state().pool).await;
+        let mut lock = lock_when_idle(&broker).await;
         let (answer, ()) = tokio::join!(renew(&broker, &launch), async {
             until_waiting(&mut lock, 1).await;
             let gone = sqlx::query(removal).bind(broker.clock.now());

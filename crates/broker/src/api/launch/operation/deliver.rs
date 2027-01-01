@@ -8,8 +8,8 @@ use warden_broker_proto::launch::{self, Execute, Reply};
 use warden_broker_proto::operation::{Operation, Provider, Request};
 
 use super::{
-    AppState, Body, Caller, Error, Failure, Ledger, Policy, Review, Status, denied, failed, nomad,
-    provider, unavailable, upload,
+    AppState, Body, Caller, Error, Failure, Ledger, Policy, Refused, Review, Status, denied,
+    failed, nomad, provider, unavailable, upload,
 };
 use crate::launcher::words::CALL_NOT_PREPARED;
 use crate::operation::NoAnswer;
@@ -19,7 +19,7 @@ pub(in crate::api) async fn execute<const UPLOAD: bool>(
     caller: Caller,
     headers: http::HeaderMap,
     body: Body<Execute>,
-) -> Result<Json<Reply>, Failure> {
+) -> Result<Json<Reply>, Refused> {
     let Json(body) = body.map_err(|_| denied())?;
     // Launchers through 0.46 reject any additional response headers. A call with a host goes to
     // AWS, where this path is only the name of a bucket.
@@ -43,7 +43,7 @@ pub(super) async fn deliver(
     body: Execute,
     large: bool,
     stream: Option<upload::Payload>,
-) -> Result<Json<Reply>, Failure> {
+) -> Result<Json<Reply>, Refused> {
     let Execute {
         operation_b64,
         request,
@@ -62,7 +62,7 @@ pub(super) async fn deliver(
         (Some(input), Some(info)) if review.launch.origin == crate::policy::cloudflare::ORIGIN => {
             Some(input.verified(info)?)
         }
-        _ => return Err(denied()),
+        _ => return Err(denied().into()),
     };
     let dispatch = consume(&state, &review, request, false).await?;
     let sent = dispatch
@@ -76,9 +76,16 @@ pub(super) async fn deliver(
         Ok(reply) => reply,
         Err(e @ (Error::NeverSent(_) | Error::NotPrepared)) => {
             let path = request.path_and_query.path();
-            return Err(never_sent(&state, &review.op, path, &e).await);
+            return Err(never_sent(&state, &review.op, path, &e).await.into());
         }
-        Err(e) => return Err(without_answer(&review.op, &e)),
+        Err(Error::JobWithheld) => {
+            return Err(Refused::Coded(
+                StatusCode::BAD_GATEWAY,
+                launch::JOB_WITHHELD,
+                launch::JOB_WITHHELD_REASON.into(),
+            ));
+        }
+        Err(e) => return Err(without_answer(&review.op, &e).into()),
     };
     if reply.status == 200
         && let Some(workflow) = &review.workflow

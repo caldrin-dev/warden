@@ -27,6 +27,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `warden launch` now explains when Warden withholds a Nomad job read instead of reporting that launch state is unavailable.
 - An automatic approval rule for calls of `warden launch` that this version cannot read is put in review, and its calls
   ask the owner. Until now it kept the broker from starting, and every call that it could cover failed.
 
@@ -54,6 +55,8 @@ Upgrade the broker first, then the CLI for R2 response metadata.
 
 ### Fixed
 
+- History filtered by repository finds its requests through the index on the
+  repository name, instead of reading the names of all requests.
 - Cloudflare R2 S3 clients under `warden launch` receive object length on HEAD
   and byte range information on partial GET responses. The new response fields
   are part of the approval, so existing read rules may need review.

@@ -148,7 +148,6 @@ async fn a_command_that_leaves_as_the_approval_is_stored_is_not_approved() {
     let (asked, _) = reading(&launch);
     let mut passkey = broker.enroll_soft_passkey().await;
     let call = waits(&broker, &launch, &asked).await;
-    broker.wait_for_audit_kind("notified", 1).await;
     let begun = broker.begin_approval(&call.link, Window::M15).await;
     let (ceremony, credential) = TestBroker::sign(&mut passkey, &begun);
     let finishing = broker.finish_approval(&call.link, &ceremony, &credential);
@@ -510,7 +509,6 @@ async fn a_withdrawal_and_a_retry_at_once_use_or_end_the_pass() {
         let (_app, launch) = reader(&broker, &upstream).await;
         let (asked, _) = reading(&launch);
         let call = given(&broker, &launch, &asked).await;
-        broker.wait_for_audit_kind("notified", 1).await;
         let retry = again(&launch, &asked);
         let retrying = by_pass(&broker, &launch, &retry);
         let cancelling = cancel(&broker, &launch, &call.operation);
