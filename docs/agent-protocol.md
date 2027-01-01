@@ -1024,8 +1024,11 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   Never automatically resubmit. An answer other than 200 does not say that nothing was sent:
   ask `status`, which answers `never_sent` when nothing was. Then the message of the answer,
   503, begins `Not sent:`.
-  502 with a message of the broker means that the call was sent and answered, but the answer
-  ends the deployment, for example because the plan cannot place every group of the job.
+  A 502 from the broker can end a deployment, for example because the plan cannot place
+  every group of the job. For a single Nomad job read, 502 with `code` set to
+  `nomad_job_withheld` means Nomad answered 200 and the [response policy](proxy-operation.md#nomad-http-output)
+  withheld the job. The approval is spent. Confirm `completed` for the same operation
+  through `status` before clearing the warning about an uncertain outcome.
   The launcher allows 310 seconds for this
   exchange to cover the broker's operation window and response delivery.
   The [Nomad token deadline](proxy-operation.md#nomad-blocking-reads)

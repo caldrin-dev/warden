@@ -70,6 +70,10 @@ and parameterized flags and withhold multiregion configuration.
 Single job reads with periodic, parameterized or
 multiregion configurations fail closed because hiding the configuration
 could misrepresent the job or suppress [stop confirmation](https://github.com/hashicorp/nomad/blob/v2.1.1/command/job_stop.go#L178).
+When Nomad answers such a read with 200, Warden records the completed read with
+that status and returns [`nomad_job_withheld`](agent-protocol.md#launcher-operations)
+without any of the job. The approval is spent. If Warden cannot confirm completion,
+the outcome stays uncertain.
 The broker rejects `Accept-Encoding` before approval. Clients must
 remove compression negotiation before binding the request. Use
 dedicated non-sensitive resource names. Do not rely on these views to

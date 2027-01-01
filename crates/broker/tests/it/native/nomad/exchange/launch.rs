@@ -25,6 +25,7 @@ mod deploy;
 mod device;
 mod device_credential;
 mod endings;
+mod job;
 mod key_change;
 mod not_sent;
 #[expect(

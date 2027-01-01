@@ -111,6 +111,16 @@ pub(super) struct Answered {
     pub(super) is_signature: bool,
 }
 
+impl Answered {
+    fn of(answer: &impl Answer) -> Self {
+        Self {
+            http: answer.http_status(),
+            exit: answer.exit_status(),
+            is_signature: answer.is_signature(),
+        }
+    }
+}
+
 /// Only what an adapter discloses of an answer ever leaves the broker.
 pub struct Reply {
     pub status: u16,
@@ -136,6 +146,8 @@ impl Answer for u16 {
 pub enum Sent<T> {
     /// The provider answered the call itself.
     Answered(T),
+    /// Nomad answered a single-job read with HTTP 200, but the job cannot be disclosed.
+    JobWithheld,
     /// The call was never sent: warden's own login or setup failed. The status is that of the
     /// provider's refusal, if it gave one.
     Never(Option<u16>),
@@ -258,8 +270,9 @@ impl Dispatch<'_> {
             () = watch => return Err(Error::Uncertain),
             result = send(Guard { ledger: self.ledger, op: &self.op, live_until: self.live_until, live: &recheck }) => result,
         };
-        let value = match value {
-            Sent::Answered(value) => value,
+        let (answered, result) = match value {
+            Sent::Answered(value) => (Answered::of(&value), Ok(value)),
+            Sent::JobWithheld => (Answered::of(&200_u16), Err(Error::JobWithheld)),
             // Without the record, the call still reads as one that may have been sent.
             Sent::Never(status) => {
                 let recorded = self
@@ -279,15 +292,10 @@ impl Dispatch<'_> {
             .await
             .map_err(|_| Error::Uncertain)?
             .map_err(|_| Error::Uncertain)?;
-        let answered = Answered {
-            http: value.http_status(),
-            exit: value.exit_status(),
-            is_signature: value.is_signature(),
-        };
         self.ledger
             .complete(&self.op, answered)
             .await
             .map_err(|_| Error::Uncertain)?;
-        Ok(value)
+        result
     }
 }
