@@ -46,6 +46,16 @@ fuzzing: the [changelog](../CHANGELOG.md) says what has landed.
 - [#231](https://github.com/caldrin-dev/warden/issues/231) Run commands as the
   owner on the agent's own Mac through warden SSH
 
+## AWS
+
+What the [AWS support](aws.md) does not do yet:
+
+- Hand a session a credential, as a separate mode that you approve on its own
+- Let the tool use local files, such as `aws s3 cp` to a path and `sync` with a
+  folder
+- Send uploads over 1 MiB
+- Run the launcher on Linux
+
 ## Assurance and project health
 
 Show the work that a tool asking for trust should show.
