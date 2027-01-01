@@ -18,6 +18,7 @@ All notable changes to this project are recorded here. The format follows
 ### Fixed
 
 - `warden launch` now explains when Warden withholds a Nomad job read instead of reporting that launch state is unavailable.
+- Pending and approval pages stop showing the requested release count when a request ends elsewhere.
 
 ## [0.47.1] - 2026-12-31
 
