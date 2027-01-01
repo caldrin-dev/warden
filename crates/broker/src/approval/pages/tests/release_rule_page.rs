@@ -6,6 +6,7 @@ use warden_broker_proto::{Access, CreateRequest, Window};
 use super::super::{access, automatic, rule_changes, sets};
 use super::automatic_fixtures::linked;
 use super::release_fixtures::{KEY, release_policy};
+use super::signing_fixtures::{signing_destination, signing_request};
 use super::{LinkHosts, NOW, agent, approve, fingerprint, goal, history, id};
 use crate::approval::pages::format::utc_parts;
 use crate::approver::display::rule_in_words;
@@ -15,7 +16,8 @@ use crate::requests::automatic::{
 };
 use crate::requests::history::Details;
 use crate::requests::{
-    Destination, HistoryEntry, PendingEntry, PendingView, ReleaseSettings, SetEntry, SetReview,
+    Destination, HistoryEntry, PendingEntry, PendingList, PendingSet, PendingView, ReleaseSettings,
+    SetEntry, SetReview,
 };
 
 /// A saved rule for 3 releases that gave one of them.
@@ -42,6 +44,9 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ("approve-release-ahead-plain-token", ahead_plain_token()),
         ("approve-release-ahead-set", ahead_in_set()),
         ("pending-release-ahead", ahead_pending()),
+        ("pending-release-unavailable", unavailable()),
+        ("pending-release-set", pending_set()),
+        ("approve-release-set", approval_set()),
         ("history-release-ahead", ahead_history()),
     ]
 }
@@ -121,16 +126,73 @@ fn ahead_in_set() -> Html {
 }
 
 fn ahead_pending() -> Html {
-    let entry = PendingEntry {
-        id: id(11),
-        agent: agent("build-agent"),
-        fingerprint: fingerprint(11),
-        request: ahead_request(),
-        destination: Some(ahead_destination(None)),
-        expires_at: NOW + 240,
+    super::super::pending(&[entry(ahead_view(None))], &LinkHosts::default(), NOW)
+}
+
+fn entry(view: PendingView) -> PendingEntry {
+    PendingEntry {
+        id: view.id,
+        agent: view.agent,
+        fingerprint: view.fingerprint,
+        request: view.request,
+        destination: Some(view.destination),
+        expires_at: view.expires_at,
         is_left: false,
+    }
+}
+
+fn unavailable() -> Html {
+    let mut alone = entry(ahead_view(None));
+    alone.destination = None;
+    super::super::pending(&[alone], &LinkHosts::default(), NOW)
+}
+
+/// The signing request keeps the set open after the release request ends.
+fn together() -> [PendingView; 2] {
+    let signing = PendingView {
+        id: id(2),
+        fingerprint: fingerprint(2),
+        request: CreateRequest {
+            goal: goal(AGENT_REASON),
+            ..signing_request()
+        },
+        destination: signing_destination(),
+        ..ahead_view(None)
     };
-    super::super::pending(&[entry], &LinkHosts::default(), NOW)
+    [ahead_view(None), signing]
+}
+
+fn pending_set() -> Html {
+    let list = PendingList {
+        sets: vec![PendingSet {
+            id: id(99),
+            entries: together().into_iter().map(entry).collect(),
+        }],
+        ..PendingList::default()
+    };
+    super::super::pending_page(&list, &LinkHosts::default(), NOW)
+}
+
+fn approval_set() -> Html {
+    let set = SetReview {
+        id: id(99),
+        agent: agent("build-agent"),
+        expires_at: NOW + 240,
+        entries: together()
+            .into_iter()
+            .map(|view| SetEntry {
+                id: view.id.clone(),
+                fingerprint: Some(view.fingerprint.clone()),
+                request: Some(view.request.clone()),
+                view: Ok(view),
+            })
+            .collect(),
+    };
+    let offers = [
+        Err(Eligibility::SavesItsRule.reason_in_set().unwrap()),
+        Err("the agent has no enrolled key".to_owned()),
+    ];
+    sets::page(&set, &[None, None], &offers, &LinkHosts::default(), NOW)
 }
 
 /// Requests for 2 releases: one that the owner approved for `approved` of them, if that can be read,

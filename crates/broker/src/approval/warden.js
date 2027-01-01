@@ -234,6 +234,18 @@
     };
   };
 
+  /** Another page may have approved a different number. Keep the room the old line
+   *  took so a shorter one cannot move a live button under a finger. */
+  const endReleases = (area) => {
+    for (const words of area.querySelectorAll('[data-ended-words]')) {
+      const line = words.closest('h2, li, .field');
+      const height = line.getBoundingClientRect().height;
+      words.textContent = words.dataset.endedWords;
+      delete words.dataset.endedWords;
+      if (line.getBoundingClientRect().height < height) line.style.minHeight = `${height}px`;
+    }
+  };
+
   const setupApproval = () => {
     const approve = document.getElementById('approve');
     const deny = document.getElementById('deny');
@@ -313,8 +325,7 @@
       const panel = approval.lastElementChild;
       const focused = panel.contains(document.activeElement);
       close(ended.title, false);
-      // Another page may have approved another number, which this one does not know.
-      if (releases) approval.querySelector('.release-words').textContent = 'The next releases';
+      endReleases(approval);
       document.title = document.title.replace('Approve access', 'Request ended');
       for (const gone of panel.querySelectorAll('.caller-left, .btns, .duration, #grant-window, #set-up-rule, #no-rule')) {
         gone.remove();
@@ -732,7 +743,12 @@
 
     /** Strikes through the line of the request `id`, which ended without the rest of its set. */
     const endMember = (card, id) => {
-      lineOf(card, id).classList.add('over');
+      const line = lineOf(card, id);
+      if (line.classList.contains('over')) return;
+      line.classList.add('over');
+      endReleases(line);
+      const details = card.querySelector(`[data-details-for="${CSS.escape(id)}"]`);
+      if (details) endReleases(details);
       busy(openers(card).filter((opener) => opener.dataset.open === id), true);
     };
 
@@ -747,6 +763,7 @@
     const finish = (card, word) => {
       over.add(card.dataset.request);
       delete card.dataset.byClock;
+      endReleases(card);
       endCard(card, word);
     };
 
@@ -1287,7 +1304,7 @@
 
   // For the scripts of single pages that are served after this one.
   window.wardenParts = Object.freeze({
-    CARD_ARM_MS, busy, el, getAssertion, openRequest, openers, pollEvery, post, show, wirePresets,
+    CARD_ARM_MS, busy, el, endReleases, getAssertion, openRequest, openers, pollEvery, post, show, wirePresets,
   });
 
   document.addEventListener('DOMContentLoaded', () => {

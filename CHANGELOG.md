@@ -6,6 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Pending and approval pages stop showing the requested release count when a request ends elsewhere.
+
 ## [0.47.1] - 2026-12-31
 
 ### Fixed
