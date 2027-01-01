@@ -24,7 +24,7 @@ written by the bead that opens it, in this format.
 - One storage engine (PostgreSQL), one broker. No embedded store, no second product.
 - Public repository: generic names only in code, tests, docs and commits. No AI attribution.
 - Every merged change passes `scripts/gate.sh`, is signed and signed off, and updates `CHANGELOG.md` and the docs it touches, the threat model included.
-- A recovery that no linked phone answers takes effect after 24 hours. A pairing code lives 10 minutes and is single use.
+- A recovery that no linked phone answers takes effect after 24 counted hours (hours in which the service ran and phones could reach it). A pairing code lives 10 minutes and is single use.
 
 ## Review Focus
 
