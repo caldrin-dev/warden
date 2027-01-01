@@ -41,6 +41,11 @@ impl Logs {
         logs
     }
 
+    /// All that was logged so far, for the message of an assertion.
+    pub(crate) fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+
     /// The first line logged so far that contains `text`.
     pub(crate) fn line_with(&self, text: &str) -> Option<String> {
         let logged = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
