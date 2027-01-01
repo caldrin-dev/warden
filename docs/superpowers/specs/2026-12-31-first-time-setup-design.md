@@ -20,7 +20,8 @@ The owner wants a first-time setup for people less willing to get their hands di
 2. After a short introduction the app shows a QR code. They scan it with warden's iPhone app
    and finish on the phone. Warden trusts that phone as the first owner.
 3. The Mac app then sets up 1Password, saying at each step what happens, what warden can and
-   cannot do, and that only the warden vault is readable.
+   cannot do, and that only the warden vault is readable. From which step on it can say the last is
+   [asked again](2026-12-31-secrets-design.md#decisions): it is not checked before the token is.
 4. They connect an agent and approve a first request on the phone.
 
 People who know what they are doing run the same service wherever they want and drive it
@@ -331,7 +332,8 @@ the app.
 - **What the screens say**, in this order: warden gets one vault; what you put in that vault is
   what warden may hand out on your approval; nothing is handed out before you approve it on your
   phone. The service then lists the vaults the token reaches and refuses a token that reaches
-  more than one. Only after that does a screen say that warden sees no other vault. No screen
+  more than one. Only after that does a screen say that warden sees no other vault, as recommended
+  in a decision that [awaits the owner](2026-12-31-secrets-design.md#decisions). No screen
   says that warden can only read: the app asks for a read-only token, and the service cannot
   prove that it got one. The [secrets design](2026-12-31-secrets-design.md#what-the-app-can-truthfully-say)
   has the sentences, with what must not be said.
@@ -483,8 +485,9 @@ Before the Mac app part relies on them:
   that part must do before a release.
 
 Before the 1Password part relies on them: the nine trials of the
-[secrets design](2026-12-31-secrets-design.md#to-be-tried-before-building), a client kept open for a
-day and the request limit among them.
+[secrets design](2026-12-31-secrets-design.md#to-be-tried-before-building). Among them are a program that
+hosts the SDK in a real launch daemon with no user logged in, a client kept open for a day and, if the
+owner agrees to it, the request limit.
 
 If the SDK's core is to run in the Rust service without the entitlement: the interpreter with a real
 token, and its speed.

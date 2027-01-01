@@ -1,7 +1,7 @@
 # Standalone mode: secrets from the owner's 1Password
 
-Bead: `warden-t6ea.11`. Status: design, revised after two reviews. [Six decisions](#decisions) are the owner's. The
-owner has not answered yet: this design is built on the recommended answer to each.
+Bead: `warden-t6ea.11`. Status: design, revised after two rounds of review. [Eight decisions](#decisions) are the owner's.
+The owner has not answered yet: this design is built on the recommended answer to each.
 
 This is the third part of the [first-time setup design](2026-12-31-first-time-setup-design.md), "the overall
 design" below. It builds on the [core](2026-12-31-standalone-core-design.md) and on
@@ -164,11 +164,15 @@ questions, and has no other feature: no file, no argument, no setting, no log.
 Unix socket. The system listens on that socket and starts a reader for each connection: `launchd` with
 `inetdCompatibility` and `Wait` off, or `systemd` with `Accept=yes`. So a token that is only offered never shares a process
 with the linked one, and the service needs no right to start or stop a process of another user. It ends a reader by closing
-the connection. The reader ends at once at the end of its input, also while a question is under way.
+the connection. The reader ends at once at the end of its input, also while a question is under way. **That holds for an
+honest reader.** One that was taken over can live on with its token, and the next reader has the same user. So a new token does not
+get rid of it: ending every process of that user does, or a restart of the computer.
 
 Apple's manual says that new projects should avoid `inetdCompatibility`, and it was not tried here, so
 [a trial comes first](#to-be-tried-before-building). If it fails, a small loop in the reader listens itself and starts one
-child for each connection. Then the reader's user owns the socket, and nothing below changes but that.
+child for each connection. That changes more than the program. Root then makes a directory for this socket alone, which the reader's
+user can write to, the service gets to the socket by a group, and checks 1 and 2 below expect the reader's user in that directory and
+at the other end. This design and the plan are corrected for it before Task 1.
 
 **What is shared between the two users is that socket and nothing else:**
 
@@ -186,9 +190,9 @@ cannot promise to wipe it: that is stated, not solved.
 
 #### What confines it, and who builds what
 
-- **On a Mac:** a system user of its own, made by the installer field by field like the other two, in no other group.
-  That alone keeps it from the service's keys, state and database. A sandbox profile that refuses writes, other programs and the
-  users' folders would add that it cannot read what every user of the Mac can read. Apple calls that tool deprecated, so the
+- **On a Mac:** a system user of its own, made by the installer field by field like the other two, in no
+  group but its own and those that macOS gives to every user. That alone keeps it from the service's keys, state and
+  database. A sandbox profile that refuses writes, other programs and the users' folders would add that it cannot read what every user of the Mac can read. Apple calls that tool deprecated, so the
   design does not rest on it: the Mac app's part may add it if it works.
 - **On Linux, and for a technical user:** the same separation, by two unit files that warden ships
   (`warden-reader.socket`, `warden-reader@.service`) with a user of its own. They add what systemd offers: a read-only
@@ -203,13 +207,15 @@ Root says in the service's settings where the socket is and which user the reade
 
 1. The directory of the socket and every one above it belong to root and nobody else can write to them, by the check that
    the core makes for the database's directory.
-2. The other end was set up by root, by the user ID that the kernel gives. In the fallback above it is the reader's user.
+2. The other end was set up by root, by the user ID that the kernel gives.
 3. The reader's first line says its protocol, its user and its groups. The protocol is the service's. The user is the one
-   in the settings. **The user is not root's, the service's or the database's, and no group is the service's own or the
-   control socket's.** Settings that name such a user stop the start.
+   in the settings. **The user is not root's, the service's or the database's, and no group is the service's primary group or
+   that of the control socket's directory.** Settings that name such a user stop the start. The service's other groups do not
+   count: macOS puts every user into 12, 61, 100 and 701.
 
 Otherwise the token is not sent, and the state is `reader_failed`. **A released build has no way to turn this off.** Only a
-build with the `testkit` feature, which no release is, accepts a reader of its own user.
+build with the `testkit` feature, which no release is, accepts a reader of its own user. The functions that decide take that as
+a value, so the tests run them with a release's values too.
 
 What a reader says of itself guards against a wrong installation. It is not evidence against a reader that lies: that
 it cannot reach the keys is the kernel's doing, by the table above.
@@ -224,7 +230,7 @@ Unix seconds.
 The reader speaks first, the service sends the token, and then come questions. `id` starts at 1 and goes up by 1:
 
 ```text
-reader   {"reader":{"protocol":1,"version":"0.48.0","sdk":"0.5.0","uid":453,"gids":[453]}}
+reader   {"reader":{"protocol":1,"version":"0.48.0","sdk":"0.5.0","uid":453,"gids":[453,12,61,100,701]}}
 service  {"token":"ops_…"}
 reader   {"ready":{}}
 
@@ -372,7 +378,7 @@ release](../plans/2026-12-31-first-time-setup.md#what-earlier-parts-require-of-t
 [a decision of the owner's](#decisions).
 
 A row names the file, so the file is written first and the row in the transaction of the approval. A file that no row names is
-deleted at the next start and after each change.
+deleted after each change and at the next start, if that start finds nothing wrong with the rows.
 
 **Replacing the token.** `POST /v1/begin/replace_token`, for root alone too, takes a new token for **the same vault**. The
 service lists the vaults with it and refuses anything but exactly the linked vault, so no words are needed. The phone
@@ -383,12 +389,14 @@ Give warden a new 1Password token for the vault that it reads now.
 Begun from the computer that runs warden.
 Approve only if you have just asked for this on the computer. Whoever made the token can use it too.
 What warden can hand out stays as it is.
-The old token may still work. Remove its service account on 1Password's website, under Developer, Service accounts.
-Do not remove the new one.
 The new token ends 2028-12-30, as the computer says.
+The old token may still work. Once this is done, and not before, remove the old service account on 1Password's website,
+under Developer, Service accounts. The computer shows the names of both.
 ```
 
-The Mac app makes a new service account for this. **Rotating a token on the website is not a way that this mode offers:**
+The Mac app makes a new service account for this, **for the vault that it noted when it made the vault, or that the owner picks by
+name from 1Password's own list.** It never takes the vault from the service: one that was taken over could name another vault of the
+owner's, and its own check would then pass. **Rotating a token on the website is not a way that this mode offers:**
 the website shows the new token, which then reaches warden only by hand, through a clipboard that every program of the owner
 can read. Old and new token would also belong to one service account, and removing the old one would end both. Warden cannot
 tell such a token from another, so the guide and the app do not lead there. Warden cannot rotate by itself: no call of the
@@ -449,12 +457,14 @@ that the database or the [file `seen-secrets`](#what-the-service-checks-at-each-
 1Password on the phone needs no computer.
 
 1. The service lists the vault's items (0 requests) and reads each `warden:` item whose `updated_at` it has not seen (1
-   each). What it read, without secrets, stays in memory until the item changes. So asking again costs nothing, and a
-   program that asks all day cannot spend the account's day.
+   each). What it read, without secrets, stays in memory until the item changes. An item that cannot be read (`too_big` or
+   `other`) does not stop the rest: it is skipped, remembered in the same way, and asked again only after an hour, then
+   after 2, doubling up to a day. So asking again costs nothing for an item that was read and at most five questions in a day for one
+   that was not, and a program that asks all day cannot spend the account's day.
 2. It builds the new document and compares. An item that is gone, archived or without its tag is **removed**. One with another
    name, policy, field or public key is **changed**.
 3. An item that cannot be used is **skipped**, with its ID and a reason: `name`, `duplicate`, `field`, `no_secret`, `kind`,
-   `too_long` (its text alone is over the phone's 16 KiB). If it is in the catalog, the approved entry stays as it is,
+   `unreadable`, `too_long` (its text alone is over the phone's 16 KiB). If it is in the catalog, the approved entry stays as it is,
    **and keeps its name**: another item of that name is skipped as `duplicate`.
 4. At most 20 differences go into one change, and the answer's `more` says that others are left. First the removals, then the
    rest, each in the order of item IDs. A difference that needs a name or a key's place which another entry still holds waits for
@@ -469,7 +479,8 @@ through `plain`. No sentence of warden's has a name or a value inside:
 Change what warden can hand out.
 Begun from the computer that runs warden.
 What stands after a colon below was written in your 1Password vault.
-Access that agents have to any name below ends now. A certificate already given works until it ends.
+Access that agents have to any name below ends now, unless it says that access stays. A certificate already given works
+until it ends.
 
 Add an API secret
   Name: home-api
@@ -489,6 +500,12 @@ Change an API secret
   Name: build-api
   Its secret is now another field of the item.
 
+Change an API secret
+  Name: status-api
+  What agents see of it in lists: hidden
+  What agents see of it in lists until now: full
+  Access to it stays.
+
 Remove an API secret
   Name: old-api
 
@@ -504,7 +521,8 @@ follows. Uses that read the catalog in memory wait from before the transaction u
 takes the write lock, checks that the present number and digest are those the change was made from,
 [ends access](#what-happens-to-access), stores the new document and deletes the one before. If the log takes no entry,
 nothing happens. After the commit, **first** the sessions and calls of ended grants are cut, **then** the new catalog takes its place.
-So no call that was allowed under the old one reads a secret of the new. Then the agents that waited are told, and the mark and
+So no call that was allowed under the old one **uses** a secret of the new. One that was still preparing may read it, and then finds its
+grant ended: today's code looks at the grant again right before it sends a call and before it gives out a signature. Then the agents that waited are told, and the mark and
 the file `seen-secrets` move. Until both have, the change reads `not_yet_certain`.
 
 If the process dies before the commit, nothing changed. After it, the next start loads the new one.
@@ -603,7 +621,7 @@ Hosted code still derives them from the key.
 
 - **Counted by warden,** in the database, for each hour: what the linked token was used for in all, and by whom. It counts the
   measured costs before it asks: 1 for `vaults`, `item` and `value`, 0 for `items`, 1 more for a connection's first use of
-  the vault, and 1 more for a `value` that came back as `other`, which was seen to cost 2. It cannot
+  the vault, and 1 more for a `value` or an `item` that came back as `other`, as such a read was seen to cost 2. It cannot
   see what other service accounts of the same 1Password account use, and says so. The SDK has no call for what is left.
 - **Whoever caused a request pays for all that it cost:** the first use, the failed read and the second try too. A read for
   which the code names nobody is charged to a share of its own, shown as `-`, which no agent can be called. So a
@@ -624,8 +642,15 @@ Hosted code still derives them from the key.
   log has the first refusal, then one entry a minute with how many.
 - **When 1Password says `limit` or `auth`,** warden asks nothing for 10 minutes, then lets one question through. If that one is refused
   too, the pause doubles, up to an hour. Every use is refused meanwhile. An approved new token ends the pause.
-- **When 1Password gives no typed error,** the same begins after three failures in a row in which the list failed too, with a
-  pause of 1 minute that doubles up to an hour. So warden also stops asking if 1Password's limit turns out to have no type.
+- **When 1Password gives no typed error,** repeated failures pause reads, **whatever the list of items says.** The list costs no
+  request, so it may still answer at a limit. A read, `value` or `item`, has failed if it ends in `other`, its second try included.
+  Only a read that succeeds ends such a row of failures, never an answer to `items`:
+  - Three failures in a row of one item pause that item.
+  - Three in a row, over two items or more, pause every read. So do three in a row in which the list failed too, and three
+    failures of the reader. An item that the list no longer has does not count here: it is gone, and holds up nobody else.
+  - The pause is 1 minute. Then one read is let through, and if it fails too, the pause doubles, up to an hour.
+
+  So warden also stops asking if 1Password's limit turns out to have no type.
 - **Why not the time that 1Password names.** Its page shows HTTP 429 with "Please retry in 59 minutes" or "23 hours and 59
   minutes". The SDK's error has only a text, which the reader drops. Whether refused questions count is not documented: if they
   do, these are at most about 30 a day.
@@ -638,7 +663,8 @@ Nothing is ever answered from an earlier read. Each state is in the status and i
 
 | What happened | What warden sees | What it does and says |
 |---|---|---|
-| No network, 1Password down, the vault deleted, or a token that ended or was revoked in a way the SDK has no type for | `other` for the item, and for the list | `not_answering`: "1Password does not answer for the warden vault. No network, a revoked token and a deleted vault look the same from here." |
+| No network, 1Password down, the vault deleted, or a token that ended or was revoked in a way the SDK has no type for | `other` for the item, and for the list | `not_answering`: "1Password does not answer for the warden vault. No network, a revoked token, a deleted vault and a reached request limit can look the same from here." |
+| Reads fail again and again without a type, and the list still has the items. It may be the request limit | `other` for the item, three times in a row, while the list answers with it | `reads_failing`, for as long as an item or every read is [paused](#the-budget) for it: "1Password lists the warden vault, but reading from it fails and it does not say why. Its request limit may be reached. Warden asks again after a pause of up to an hour." |
 | Token expired or revoked | `auth` | `token_refused`: "1Password refuses warden's token. Link a new one." |
 | The SDK's session expired | `auth` or `other` from a connection that worked before | One new connection, and the question once more. If that fails too, as above |
 | Item deleted, archived or moved to another vault | `other` for the item, while the list answers without it | That entry alone: "is no longer in the warden vault". The rest works |
@@ -647,12 +673,12 @@ Nothing is ever answered from an earlier read. Each state is in the status and i
 | The reader cannot be used | One of its checks, no first answer, a broken protocol | `reader_failed`, with which check failed in the log |
 | The token's time, as the computer said it | The clock | From 30 days before: the status, doctor and `now` say when. Nothing is refused by this date. Once it has passed, each text for a failure adds "The token's end has passed" |
 
-To tell the first row from the fourth, the service asks for the list, which costs 0. **An agent hears "secret backend
+To tell a store that does not answer from an item that is gone, the service asks for the list, which costs 0. **An agent hears "secret backend
 unavailable", as today, for all of these.** Only its own share has a text of its own. The owner's side has the reason:
 `secrets.state`, and the sentences above in `warden-server standalone status` and in doctor. For `limit_reached` that sentence says
 that it can last an hour or, at the daily limit, a day. The iPhone app has the same sentences for the states.
 
-`secrets.state` is one of `none`, `ready`, `not_answering`, `token_refused`, `limit_reached`, `reader_failed`,
+`secrets.state` is one of `none`, `ready`, `not_answering`, `reads_failing`, `token_refused`, `limit_reached`, `reader_failed`,
 `not_approved` and `token_missing`. The service stays `running` in all of them.
 
 ### The recovery key stays out
@@ -663,13 +689,18 @@ one into the warden vault by hand gives it to the service's token: the app's tex
 
 ### What the app can truthfully say
 
+When the app says that only the warden vault can be read is [a decision of the owner's](#decisions). The table has the recommended
+way: only after the service checked it. With the other way each step before the link also says "Only secrets in the warden vault can be
+read", which nothing has checked by then.
+
 | Step | True | Not to be said |
 |---|---|---|
-| Making the vault | "Warden gets this vault." After the link: "Warden checked that its token reaches no other vault" | "Warden cannot see your other items" before the check. "Nothing else": it cannot see whether the token reaches a 1Password Environment |
+| Making the vault | "Warden is being given one vault, this one" | "Warden cannot see your other items" before the check |
+| The token was checked | "Warden checked its token: of your vaults, it reaches only this one" | "Nothing else": it cannot see whether the token reaches a 1Password Environment |
 | Making the token | "For a moment the token is on this Mac, in your session. A program that already controls your account could take it then" | That it is never in the owner's session |
 | The three words | "This makes it harder to link warden to somebody else's vault" | "This proves that the vault is yours" |
 | After the link | "Warden reads this vault. It hands out nothing until you approve it on your phone" | "Read-only": the app asked for that, and the service cannot verify it |
-| **Who guards the list** | **"If someone takes over the warden service itself, they can hand out everything in this vault, also what you never approved. Your other vaults stay out of reach. Removing warden's service account on 1Password's website stops it"** | That the phone would notice |
+| **Who guards the list** | **"If someone takes over the warden service itself, they can hand out everything in this vault, also what you never approved. Your other vaults stay out of reach. Removing warden's service account on 1Password's website stops further reading. What was read stays known: replace every secret and key in this vault"** | That the phone would notice |
 | The stored token | "The token is in a folder that your user cannot read. It is not encrypted. A backup that includes this folder has a token that works" | That it is safe in a backup |
 | Adding an item | "Warden sees items with a warden tag. Nothing changes before you approve it" | That untagged items are out of the token's reach. They are only ignored |
 | Limits | "Warden counts its own requests" | How many are left in the account |
@@ -714,7 +745,7 @@ New error codes, in the form of the phone part's table:
 | 409 | `nothing_changed`, `too_many_entries` | As named |
 | 409 | `no_check_item` | The phone asks for the text before the item with the words is in the vault |
 | 409 | `still_used` | Something that cannot be ended names an entry |
-| 503 | `token_refused`, `limit_reached`, `not_answering`, `reader_failed` | 1Password's answer, or none |
+| 503 | `token_refused`, `limit_reached`, `not_answering`, `reads_failing`, `reader_failed` | 1Password's answer, or none |
 | 429 | `secret_share` | An agent at its share or at the agents' limit. On the agent API, with today's form of error |
 
 ### Settings
@@ -801,20 +832,23 @@ cannot make warden ask 1Password after a limit.
 **A service that was taken over** holds the token and can read and hand out the whole vault for as long as the token works. It can
 write a false catalog and a false phone, and tell each real phone whatever number it likes, so **no phone notices.**
 What is left: the owner's other vaults are out of its reach, and removing the service account on 1Password's website ends
-it. This is what this mode gives up against the hosted one, where the digest is pinned where the service cannot write.
+further reading. **What was read stays known to whoever read it:** the API secrets, the signing key, and the authority key, with
+which they can make certificates for every server that trusts it. So the owner then replaces every secret and key in the vault. This is what this mode gives up against the hosted one, where the digest is pinned where the service cannot write.
 
 **A reader that was taken over** has the token and so the whole warden vault, and can send it away. It can give false values, and false
 items, which the phone shows before they count. It has a user of its own: it cannot read the service's keys or state, nor
 enter the database as the service, so it cannot make itself a phone. It is fed by 1Password's answers alone.
+It [can outlive its connection](#the-reader), so a new token alone does not end it. What it read stays known here too.
 
 **Who can write the database** but not the service's directory: a changed document, digest or decision is refused at the
-next start, and so is an older list or token that a phone once approved. Root can write both.
+next start, and so is an older list or token that a phone once approved. **This part does not stop one who also inserts a phone of their own**
+into `approver_devices` and signs a higher number with it: the start accepts that. Root can write both.
 
 **A restored Mac.** A database and a state directory that went back together agree with each other. Then an older list counts again.
 A phone that saw a higher number says so.
 
 **Backups and root.** A backup of the state directory has a token that works until it ends or is removed. So has a copy of
-the disk if FileVault is off.
+the disk if FileVault is off. Removing it does not take back what somebody read with it.
 
 **What 1Password learns:** the times and item IDs of reads, and that the integration is named `warden`. No agent, goal or destination.
 
@@ -842,7 +876,7 @@ The owner's, made before and copied from the overall design:
 - The app assumes 1Password users.
 - A 1Password service account for this mode, made through the owner's own session with their approval.
 - The Mac app neither fetches nor carries 1Password's command-line tool. It guides the user to install it, and detects it.
-- Only secrets in the warden vault can be read, and the app says so at each step.
+- Only secrets in the warden vault can be read, and the app says so at each step. From which step on is asked again below, as 8.
 - The recovery key's private half is made by the iPhone app and saved to the owner's own 1Password on the phone, never in the
   warden vault, the service or on the Mac.
 - The Mac app has no authority: every change that matters is confirmed on a phone.
@@ -859,15 +893,22 @@ The owner's, made before and copied from the overall design:
    warden linked to somebody else's vault. It is no proof: it fails against a program that can already use the owner's 1Password.
    The cost is one look at another app, once.
 4. **One more throwaway service account** on the owner's 1Password, as for the prototypes: a vault of its own without real
-   secrets, read-only, ending after 7 days. Recommended: yes, with [the whole list](#to-be-tried-before-building). The owner is needed
-   at the Mac. **Trial 7, the request limit, is a yes or no of its own,** because it uses up the account's 1,000
-   service-account requests for a day. Recommended: yes. Without it the pause after repeated failures has to hold.
-5. **How the token is stored.** Recommended: in a file that only the service can read, and before the Mac app is released a trial of
+   secrets, read-only, ending after 7 days. Recommended: yes, for [the trials](#to-be-tried-before-building) that need an
+   account. They show what 1Password's documents leave open. The owner is needed at the Mac.
+5. **Whether that account may reach the request limit once (trial 7).** A yes or no of its own, because it uses up the account's 1,000
+   service-account requests for a day. Recommended: yes, as nobody has seen what the limit looks like to the SDK. Without it
+   [the pause after repeated failures](#the-budget) has to hold. It starts whatever the error looks like, and the owner then reads that the
+   limit may be the reason, not that it is.
+6. **How the token is stored.** Recommended: in a file that only the service can read, and before the Mac app is released a trial of
    wrapping it with a key in the Mac's Secure Enclave. 1Password advises against plaintext. The alternative waits with this part
    until the wrapping works.
-6. **That nothing outside the service pins the list of what warden can hand out.** Recommended: accept it and say it plainly. A service
+7. **That nothing outside the service pins the list of what warden can hand out.** Recommended: accept it and say it plainly. A service
    that was taken over holds the token and can read the whole vault anyway. The alternative keeps the number and digest with
    root's helper, on a Mac only, and would show a false list without preventing its use.
+8. **When the app says that only secrets in the warden vault can be read.** The owner asked for it at each step.
+   1. Recommended: only after the service has checked that the token reaches exactly one vault. Earlier screens say that warden is
+      being given one vault. Each sentence is then true when it is shown.
+   2. At every step, as first asked. The steps before the link then state something that nothing has checked yet.
 
 Made after the reviews, open to override:
 
@@ -888,32 +929,39 @@ Mine, open to override:
 
 ## To be tried before building
 
-**With a real account.** This needs the owner at the Mac and [an approval](#decisions) that is not given yet. One
-service account, one vault, a handful of items without real secrets. Trials 1 to 8 come before Task 1 is built. The results go into
+All nine come before Task 1 is built, but for those that the owner refuses. The results go into
 [the prototype's page](../../design/standalone-prototypes/onepassword.md).
+
+**With a real account.** This needs the owner at the Mac and [an approval](#decisions) that is not given yet. One
+service account, one vault, a handful of items without real secrets. Trial 7 runs on a day of its own: after it the account answers
+nothing, so neither 6 nor 8 can share that day.
 
 | | Trial | What the result changes |
 |---|---|---|
 | 1 | `op service-account create` takes an end of one year. Tried by the tool's refusal or by making the account so, and then removing it on the website | If not: the longest that it takes, in decision 2 and the Mac app. No task |
-| 2 | `Items().Get` by IDs in Go costs 1, and gives `Text`, `Concealed`, `SshKey`, `Url` and `Menu` for the fields of [today's items](../../1password-items.md), line breaks in `host_keys` included | Another type: the rules of Task 1 and Task 5 name it |
+| 2 | `Items().Get` by IDs in Go costs 1, and gives `Text`, `Concealed`, `SshKey`, `Url` and `Menu` for the fields of [today's items](../../1password-items.md), line breaks in `host_keys` included. `updated_at` moves when a tag, the title, a website or a field changes, and when a field is deleted or made again: only an edit of a value was seen | Another type: the rules of Task 1 and Task 5 name it. An `updated_at` that stays: Task 5 cannot remember an item by it alone, and the design comes back first |
 | 3 | The built-in SSH key's public half is in the field's details, and the private half parses with `parse_private_key` | If not: Task 5 cannot approve a key without reading it, and the design comes back first |
 | 4 | An archived item: what `Get` answers, and that the list leaves it out | If `Get` still returns it: in Task 1 `value` lists the vault first, for 0 requests, and answers `other` for an item that is not listed as active |
 | 5 | A write that must fail, deleting an item ID that does not exist: does the error tell a token that only reads from one that may write? | If so: Task 3 refuses a token that may write, and the sentence "cannot check that it only reads" goes |
 | 6 | One client kept open for a day, with a read every half hour: does its session end, and with which error? | `auth` or `other`: as designed. A third behaviour, such as no answer: Task 6's second try covers it too |
-| 7 | The request limit, reached once by reading until refused: the error's type, whether the list still answers, whether refused questions count, and how long it lasts. **It uses up the account's 1,000 service-account requests for a day** | Typed: as designed. Not typed: the pause after three failures is what holds, and the text of `not_answering` names the limit |
+| 7 | The request limit, reached once by reading until refused: the error's type, whether the list still answers, whether refused questions count, and how long it lasts. **It uses up the account's 1,000 service-account requests for a day** | Typed: as designed. Not typed: the pause after repeated failures is what holds, whether the list answers or not, and the texts of `reads_failing` and `not_answering` name the limit already |
 | 8 | The token revoked on the website, by the owner, with the client open and with a new one | `auth`: as designed. `other`: the state is `not_answering`, and its text names a revoked token already |
 
 An **expired** token is not seen this way, as the one account is revoked before its week is over. Whatever its error is, warden
 knows the end that the computer stated, and says that it has passed.
 
-If the owner says no to trial 7 alone, the pause after three failures covers it, and the brief of the release says that the limit was
-never seen.
+If the owner says no to trial 7 alone, [the pause after repeated failures](#the-budget) has to hold, as it does not need to know the
+error, and the brief of the release says that the limit was never seen.
 
-**On a virtual Mac,** without an account and without the owner. Trial 9 comes before Task 3 is built:
+**On a virtual Mac,** the one that the prototypes used for what needs root, without an account and without the owner:
 
 | | Trial | What the result changes |
 |---|---|---|
-| 9 | A launch daemon with `inetdCompatibility` and `Wait` off: one process for each connection, under its own user, several within a second, ended by closing the connection. The user ID that the kernel gives the service for the other end. What an ordinary user can do to it. The same with two systemd units in a Linux virtual machine | If not: the reader listens itself, as [above](#the-reader). Task 1 gains that loop, and Task 3's second check takes the reader's user |
+| 9 | A launch daemon with `inetdCompatibility` and `Wait` off: one process for each connection, under its own user, several within a second, ended by closing the connection, and what ends one that stays. The user ID that the kernel gives the service for the other end, and the groups that the process has. What an ordinary user can do to it. The same with two systemd units in a Linux virtual machine | If not: the reader listens itself, with the changes named [above](#the-reader) |
+| 9, its second half | **1Password's SDK inside that daemon, with nobody logged in:** a small Go program with the SDK, as in the prototype, under a system user of its own, with an empty environment, signed ad hoc with the hardened runtime and the one entitlement. It is given a made-up token that the SDK refuses without asking 1Password: the closed core has then loaded, run and answered with an error | If not: [decision 1](#decisions) goes back to the owner, and neither Task 1 nor Task 3 is built |
+
+The second half needs no account, as a refused token is enough to show that the core runs there. It does not show a real read from
+a daemon, nor days of running: those are in the Mac app's part.
 
 **In the Mac app's part,** before its release: the list in
 [the plan of the whole](../plans/2026-12-31-first-time-setup.md#what-earlier-parts-require-of-the-mac-app).

@@ -143,8 +143,8 @@ program that reads 1Password.
 **The reader. Without these the app is not released:**
 
 - The installer makes a third system user for it, field by field like the other two, with a group of its
-  own. It is in no other group, the control group and the service's included, and `pg_ident.conf` does not
-  name it.
+  own. It is in no other group but those that macOS gives to every user, and so not in the control group or the
+  service's, and `pg_ident.conf` does not name it.
 - The program and its job belong to root. `launchd` makes the socket: owner the service's user, mode
   `0600`, in a directory that root owns with mode `0755`, like all above it. The job starts one process for each
   connection, in the form that trial 9 of the secrets design found to work, and allows no core dumps.
@@ -171,18 +171,30 @@ program that reads 1Password.
 - The helper takes `link_store` and `replace_token` only from the app that it was installed with, by its
   signature, and passes nothing else on. It asks for no administrator password: the phone is the authority.
 - To renew, the app makes a new service account. It does not lead to **Rotate token** on the website.
+- **The vault of a token never comes from the service.** The app uses the ID that it kept when it made the vault, or the
+  owner picks the vault by name from 1Password's own list, and the screen shows the name that 1Password gives. A
+  service that was taken over could otherwise name another vault of the owner's, and get a token for it.
+- The name of each service account has the date on which it was made. After a renewal the app shows both names and which one to
+  remove, and only once the phone has approved.
+- If an offered token is refused, cancelled or runs out of time, its service account still exists. The app names it
+  and leads to where it is removed.
+- The app gives the title with the three words to 1Password's tool only if it has the fixed form: `Warden check: ` and
+  three words of lowercase letters.
 
 **What it says:** the table [What the app can truthfully say](../specs/2026-12-31-secrets-design.md#what-the-app-can-truthfully-say),
 in both of its columns. Among them: that nobody outside the service guards the list of what warden can hand out,
-that the words make a false vault harder and prove nothing, and that the stored token is not encrypted. It
-says whether FileVault is on, and what it means if not.
+that the words make a false vault harder and prove nothing, that the stored token is not encrypted, and that
+removing the service account ends further reading while what was read stays known. When it says that only the warden
+vault can be read follows the owner's answer to
+[decision 8](../specs/2026-12-31-secrets-design.md#decisions). It says whether FileVault is on, and what it means if not.
 
 **Backups:** the installer leaves the service's state directory out of Time Machine and checks that it is out. The
 app says that other backup programs may not honour that.
 
 **To be tried before the release,** on a real Mac:
 
-- The reader under its job for some days: nobody logged in, after a restart, asleep and awake, and with the
+- The reader under its job for some days, with real reads (that the SDK starts there is trial 9 of the secrets
+  design, before that part is built): nobody logged in, after a restart, asleep and awake, and with the
   entitlement under a Developer ID signature and notarization.
 - As the reader's user: the state directory, the database's socket and the control socket are each refused.
 - Wrapping the token with a key in the Secure Enclave that needs nobody present, from a launch daemon with
