@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.47.1] - 2026-12-31
+
 ### Fixed
 
 - Wrangler can wait past five minutes for a Warden approval. The launcher
