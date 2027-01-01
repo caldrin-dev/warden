@@ -16,6 +16,8 @@ mod administrator;
 #[cfg(test)]
 mod hosted;
 #[cfg(test)]
+mod keys;
+#[cfg(test)]
 mod last_look;
 #[cfg(test)]
 mod lease;

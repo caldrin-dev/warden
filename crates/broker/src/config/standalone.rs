@@ -11,6 +11,9 @@ use crate::standalone::{NotOffered, check_offered, socket};
 /// Which service runs. Unset, it is today's.
 pub(super) const MODE: &str = "WARDEN_MODE";
 
+/// The directory where the service keeps its keys.
+pub(super) const STATE_DIR: &str = "WARDEN_STATE_DIR";
+
 /// The path of the control socket.
 pub(super) const CONTROL_SOCKET: &str = "WARDEN_CONTROL_SOCKET";
 
@@ -90,7 +93,7 @@ pub(super) fn refuse_unless_hosted(
             reason: "is standalone, and these settings are of the hosted service",
         });
     }
-    match [CONTROL_SOCKET, DATABASE_UID]
+    match [STATE_DIR, CONTROL_SOCKET, DATABASE_UID]
         .into_iter()
         .find(|var| set(lookup, var).is_some())
     {
@@ -105,6 +108,9 @@ pub(super) fn refuse_unless_hosted(
 /// The settings of the standalone service. Those of the database are PostgreSQL's own variables.
 #[derive(Debug, Clone)]
 pub struct Standalone {
+    /// `WARDEN_STATE_DIR`: where the service keeps its keys. What it is, and whose, is checked
+    /// each time that it is opened.
+    pub state_dir: PathBuf,
     /// `WARDEN_CONTROL_SOCKET`: where the service makes its control socket.
     pub control_socket: PathBuf,
     /// `WARDEN_DATABASE_UID`: the only user, next to root, that may have made the directory of
@@ -145,6 +151,7 @@ impl Standalone {
             });
         }
         let required = |var| set(&lookup, var).ok_or(ConfigError::Missing(var));
+        let state_dir = local_path(STATE_DIR, &required(STATE_DIR)?)?;
         let control_socket = local_path(CONTROL_SOCKET, &required(CONTROL_SOCKET)?)?;
         socket::check_path(&control_socket).map_err(|reason| ConfigError::Invalid {
             var: CONTROL_SOCKET,
@@ -177,6 +184,7 @@ impl Standalone {
             });
         }
         Ok(Self {
+            state_dir,
             control_socket,
             database_uid,
             warnings: Vec::new(),

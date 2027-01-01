@@ -1,6 +1,7 @@
 //! Tests of the start, and of callers that do not behave. The service that those meet is refused
 //! at once, as it is told that another user runs the database, so it needs none.
 
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -17,15 +18,40 @@ use tokio::time::{Instant, sleep, timeout};
 use warden_broker_proto::Id;
 
 use super::{Kept, changed, claim, close, found, look_again, open_log, run};
+use crate::audit::AuditError;
 use crate::config::Standalone;
 use crate::lease::SETTLE_MS;
 use crate::standalone::administrator::Administrator;
+use crate::standalone::keys::KeysError;
 use crate::standalone::state::Reason;
 use crate::store::standalone::prepare::prepare;
 use crate::store::standalone::start_over::start_over;
 use crate::store::standalone::{RoleName, look};
 use crate::store::{Deployment, fixture};
 use crate::test_wait::{HANG, until, within_hang};
+
+#[test]
+fn what_keeps_the_keys_away_is_told_apart_without_names() {
+    let id = Id::random();
+    let named = || sqlx::Error::Protocol("role \"somebody\"".to_owned());
+    let full = io::Error::new(io::ErrorKind::StorageFull, "/somewhere");
+    for (error, by) in [
+        (KeysError::Refused("a text"), Reason::KeysRefused),
+        (KeysError::Unknown(id.clone()), Reason::KeysRefused),
+        (KeysError::Database(named()), Reason::DatabaseUnreachable),
+        (
+            KeysError::Audit(AuditError::Database(named())),
+            Reason::AuditUnreadable,
+        ),
+        (KeysError::Files(full), Reason::StateUnwritable),
+    ] {
+        let is_unknown = matches!(error, KeysError::Unknown(_));
+        let kept = Kept::from(error);
+        assert_eq!(kept.by, by, "{}", kept.why);
+        assert!(!kept.why.contains("some"), "{}", kept.why);
+        assert_eq!(kept.why.contains(id.as_str()), is_unknown, "{}", kept.why);
+    }
+}
 
 #[test]
 fn each_change_of_reason_or_cause_is_logged_once() {
@@ -58,8 +84,8 @@ async fn a_database_that_never_answers_is_not_reached() {
 /// The server's errors name users and databases, which the log of this mode does not.
 #[tokio::test]
 async fn the_log_names_no_user_of_a_refused_login() {
-    let error = anyhow::anyhow!(sqlx::Error::Io(std::io::Error::new(
-        std::io::ErrorKind::PermissionDenied,
+    let error = anyhow::anyhow!(sqlx::Error::Io(io::Error::new(
+        io::ErrorKind::PermissionDenied,
         "the user warden_service of the database somewhere",
     )));
     let kept = found(std::future::ready(Err(error))).await.err().unwrap();
@@ -82,6 +108,7 @@ impl Service {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o2750)).unwrap();
         let socket = path.join("control.sock");
         let settings = Standalone {
+            state_dir: path.join("state"),
             control_socket: socket.clone(),
             database_uid: rustix::process::geteuid().as_raw() + 1,
             warnings: Vec::new(),
@@ -326,7 +353,9 @@ async fn starting_over_just_before_the_lease_is_seen() {
     let _sooner = SETTLE_MS.lower(0);
     let (mut conn, role, deployment) = prepared().await;
     let between = async || {
-        start_over(deployment.id(), &role, None).await.unwrap();
+        start_over(deployment.id(), &role, None, None)
+            .await
+            .unwrap();
     };
     let claimed = claim(&deployment, never_lost, between);
     let kept = within_hang("the claim", claimed).await.err().unwrap();

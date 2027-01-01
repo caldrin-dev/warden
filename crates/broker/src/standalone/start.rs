@@ -11,16 +11,17 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
 
 use super::control::router;
+use super::keys::{self, Keys, KeysError};
 use super::socket::ControlListener;
 use super::state::{Reason, ServiceState};
-use crate::audit::{AuditError, AuditLog};
+use crate::audit::{AuditError, AuditEvent, AuditLog, StartRefused};
 use crate::config::Standalone;
 use crate::doctor::audit_log_rights;
 use crate::lease::{AnotherBroker, BrokerLease, settle_wait};
 use crate::limit::Limit;
 use crate::policy::local::files::Refusal;
 use crate::serve::{ServeLimits, serve};
-use crate::store::standalone::next_run::of_faults;
+use crate::store::standalone::next_run::{of_faults, of_unknown_keys};
 use crate::store::standalone::prepare::check_own_way_to_log;
 use crate::store::standalone::{Found, directory, look};
 use crate::store::{Deployment, MissingMigration, WrongDatabase, open_serving};
@@ -53,7 +54,14 @@ pub async fn run(settings: Standalone, lost: fn(), stop: impl Future<Output = ()
     // Before the server, so that it is dropped after it: the lease is not free while the socket
     // still says that this service runs.
     let mut steps = pin!(async {
-        let _held = start(settings.database_uid, lost, &state, &audit).await;
+        let _held = start(
+            settings.database_uid,
+            &settings.state_dir,
+            lost,
+            &state,
+            &audit,
+        )
+        .await;
         // It stays up with what it reports, also when it is refused.
         std::future::pending::<()>().await;
     });
@@ -82,10 +90,13 @@ pub async fn run(settings: Standalone, lost: fn(), stop: impl Future<Output = ()
 }
 
 /// What keeps the service from running, and more of it for the log. That names no path, user or
-/// database, with one exception: what the service's role can do that it must not, or lacks, names
-/// the role and the relations. Without them nobody could correct it, and the sentence of
-/// [`Reason::DatabaseRefused`] says that the log says why. As long as the cause is the same, so is
-/// the text.
+/// database, with two exceptions, as nobody could correct these without the names, and the
+/// sentences of their reasons say that the log says why:
+///
+/// - what the service's role can do that it must not, or lacks, names the role and the relations;
+/// - keys of a deployment that the database does not know name that deployment by its ID.
+///
+/// As long as the cause is the same, so is the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Kept {
     by: Reason,
@@ -108,21 +119,44 @@ impl Kept {
     }
 }
 
+impl From<AuditError> for Kept {
+    fn from(error: AuditError) -> Self {
+        Self {
+            by: Reason::AuditUnreadable,
+            why: audit_error(&error),
+        }
+    }
+}
+
+impl From<KeysError> for Kept {
+    fn from(error: KeysError) -> Self {
+        let (by, why) = match error {
+            KeysError::Database(error) => return Self::unreachable(database_error(&error)),
+            KeysError::Audit(error) => return error.into(),
+            KeysError::Refused(why) => (Reason::KeysRefused, why.to_owned()),
+            KeysError::Unknown(ref id) => (Reason::KeysRefused, of_unknown_keys(&error, id)),
+            KeysError::Files(_) => (Reason::StateUnwritable, error.to_string()),
+        };
+        Self { by, why }
+    }
+}
+
 /// What the service holds for as long as it runs.
-type Held = (AuditLog, PgPool, BrokerLease);
+type Held = (AuditLog, PgPool, BrokerLease, Keys);
 
 /// Go through the steps until all have passed, or one is refused, and report each state. `audit`
 /// gets the audit log while it is open. Gives what the service then holds, or nothing if it was
 /// refused.
 async fn start(
     database_uid: u32,
+    state_dir: &Path,
     lost: fn(),
     state: &watch::Sender<ServiceState>,
     audit: &watch::Sender<Option<AuditLog>>,
 ) -> Option<Held> {
     let mut logged = None;
     loop {
-        let kept = match go_through_steps(database_uid, lost, audit).await {
+        let kept = match go_through_steps(database_uid, state_dir, lost, audit).await {
             Ok(held) => {
                 tracing::info!("running");
                 state.send_replace(ServiceState::Running);
@@ -149,20 +183,74 @@ async fn start(
 /// Every step, once. Where one does not pass, nothing that an earlier one took is still held.
 async fn go_through_steps(
     database_uid: u32,
+    state_dir: &Path,
     lost: fn(),
     audit: &watch::Sender<Option<AuditLog>>,
 ) -> Result<Held, Kept> {
-    let deployment = check_database(database_uid).await?;
-    let (pool, lease) = claim(&deployment, lost, async || {}).await?;
-    match open_log(&deployment, &pool, audit).await {
-        Ok(log) => Ok((log, pool, lease)),
+    let taken = async {
+        let deployment = check_database(database_uid).await?;
+        let (pool, lease) = claim(&deployment, lost, async || {}).await?;
+        Ok((deployment, pool, lease))
+    };
+    let (deployment, pool, lease) = match taken.await {
+        Ok(taken) => taken,
+        Err(kept) => return Err(lost_if_it_had_one(kept, state_dir).await),
+    };
+    let opened = async {
+        let log = open_log(&deployment, &pool, audit).await?;
+        let keys = keys::open(state_dir, &deployment, &pool, &log).await?;
+        Ok((log, keys))
+    };
+    match opened.await {
+        Ok((log, keys)) => Ok((log, pool, lease, keys)),
         Err(kept) => {
+            let log = audit.borrow().clone();
+            if let Some(log) = log {
+                record_refusal(&log, &kept).await;
+            }
             audit.send_replace(None);
             close(&pool).await;
             drop(lease);
             Err(kept)
         }
     }
+}
+
+/// `kept`, or that the database is lost: it is not prepared, and the service has keys, which it
+/// only ever makes for a database.
+async fn lost_if_it_had_one(kept: Kept, state_dir: &Path) -> Kept {
+    if kept.by != Reason::DatabaseNotPrepared {
+        return kept;
+    }
+    match keys::are_there(state_dir).await {
+        Ok(false) => kept,
+        Ok(true) => Kept {
+            by: Reason::DatabaseLost,
+            ..kept
+        },
+        Err(error) => error.into(),
+    }
+}
+
+/// Put in `log` that the start is refused, if `kept` is for good. What waits is tried again every
+/// few seconds, and an entry for each try would fill the log. A log that takes no entry, as one
+/// that does not verify, keeps nothing from being refused.
+async fn record_refusal(log: &AuditLog, kept: &Kept) {
+    if kept.by.can_pass() {
+        return;
+    }
+    let refused = AuditEvent::StartRefused(StartRefused {
+        reason: kept.by.code().to_owned(),
+    });
+    let why = match timeout(LOOK_TAKES, log.append(refused)).await {
+        Ok(Ok(())) => return,
+        Ok(Err(error)) => audit_error(&error),
+        Err(_) => LATE.to_owned(),
+    };
+    tracing::warn!(
+        why,
+        "the audit log has no entry of the refusal that follows"
+    );
 }
 
 /// Close `pool`. A database that does not answer holds it up only for a while.
@@ -299,13 +387,7 @@ async fn open_log(
     pool: &PgPool,
     audit: &watch::Sender<Option<AuditLog>>,
 ) -> Result<AuditLog, Kept> {
-    let log = AuditLog::open(pool).await.map_err(|error| Kept {
-        by: Reason::AuditUnreadable,
-        why: match error {
-            AuditError::Database(error) => database_error(&error),
-            other => other.to_string(),
-        },
-    })?;
+    let log = AuditLog::open(pool).await?;
     audit.send_replace(Some(log.clone()));
     log.refuse_if_broken().map_err(|error| Kept {
         by: Reason::AuditRefused,
@@ -349,6 +431,14 @@ fn without_names(error: &anyhow::Error) -> String {
         || error.to_string(),
         database_error,
     )
+}
+
+/// `error` of the audit log, without names.
+fn audit_error(error: &AuditError) -> String {
+    match error {
+        AuditError::Database(error) => database_error(error),
+        other => other.to_string(),
+    }
 }
 
 /// `error` without what the server or the system says in it: that can name a user, a database or

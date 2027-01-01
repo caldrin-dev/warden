@@ -13,6 +13,7 @@ use warden_broker::store::standalone::prepare::{Prepared, prepare};
 use warden_broker::store::standalone::start_over::{start_over, what_is_forgotten};
 use warden_broker::store::standalone::{Found, RoleName, look};
 use warden_broker::store::{Deployment, fixture};
+use warden_broker_proto::Id;
 use warden_broker_proto::approver::DeviceKey;
 
 use super::last_look::command_waits_for_transactions;
@@ -28,7 +29,7 @@ use crate::common::own_database::OwnDatabase;
 pub(super) struct StandIn(SigningKey);
 
 impl StandIn {
-    fn new(scalar: u8) -> Self {
+    pub(super) fn new(scalar: u8) -> Self {
         Self(SigningKey::from_slice(&[scalar; 32]).unwrap())
     }
 
@@ -38,8 +39,8 @@ impl StandIn {
         key.to_string().parse().unwrap()
     }
 
-    fn word_at(&self, deployment: &Deployment, signed_at: i64) -> Word {
-        let operation = Operation::StartOver(deployment.id().clone());
+    fn word_at(&self, deployment: &Deployment, about: &Id, signed_at: i64) -> Word {
+        let operation = Operation::StartOver(about.clone());
         let text = text(&operation, deployment.id(), signed_at);
         let signature: Signature = self.0.sign(text.as_bytes());
         Word {
@@ -48,9 +49,9 @@ impl StandIn {
         }
     }
 
-    /// A word to start `deployment` over now.
-    fn word(&self, deployment: &Deployment) -> Word {
-        self.word_at(deployment, SystemClock.now())
+    /// A word to start `deployment` over now, `about` itself or another one to forget with it.
+    pub(super) fn word(&self, deployment: &Deployment, about: &Id) -> Word {
+        self.word_at(deployment, about, SystemClock.now())
     }
 }
 
@@ -82,14 +83,17 @@ pub(super) async fn stored(database: &OwnDatabase) -> String {
 }
 
 /// What `start_over` of `deployment` with `word` is refused for, which changes nothing.
-async fn refused(
+pub(super) async fn refused(
     database: &OwnDatabase,
     role: &RoleName,
     deployment: &Deployment,
     word: Option<&Word>,
+    also_forget: Option<&Id>,
 ) -> String {
     let before = snapshot(&database.pool).await;
-    let error = start_over(deployment.id(), role, word).await.unwrap_err();
+    let error = start_over(deployment.id(), role, word, also_forget)
+        .await
+        .unwrap_err();
     let said = format!("{error:#}");
     assert!(said.contains("nothing was changed"), "{said}");
     assert_eq!(snapshot(&database.pool).await, before);
@@ -145,20 +149,20 @@ async fn root_alone_cannot_start_over() {
 async fn the_helpers_word_starts_over_once() {
     let _sooner = fixture::wait_for_no_service();
     let (database, role, old, helper) = prepared_with_a_helper().await;
-    let word = helper.word(&old);
+    let word = helper.word(&old, old.id());
     let new = starts_over(&database, &role, &old, Some(&word)).await;
     let event = last_event(&database, &new).await;
     assert_eq!(event["type"], "started_over");
     assert_eq!(event["by_helper"], true);
 
-    let said = refused(&database, &role, &old, Some(&word)).await;
+    let said = refused(&database, &role, &old, Some(&word), None).await;
     assert!(said.contains("the deployment in use is"), "{said}");
-    let said = refused(&database, &role, &new, Some(&word)).await;
+    let said = refused(&database, &role, &new, Some(&word), None).await;
     assert!(said.contains("is not for this"), "{said}");
     assert!(!said.contains(&word.signature), "{said}");
 
     assert_eq!(stored(&database).await, helper.administrator().to_string());
-    starts_over(&database, &role, &new, Some(&helper.word(&new))).await;
+    starts_over(&database, &role, &new, Some(&helper.word(&new, new.id()))).await;
 }
 
 /// As the helper runs it.
@@ -167,7 +171,7 @@ async fn the_command_takes_the_word_whole() {
     let (database, role, old, helper) = prepared_with_a_helper().await;
     let before = snapshot(&database.pool).await;
     let role = role.to_string();
-    let word = helper.word(&old);
+    let word = helper.word(&old, old.id());
     let signed_at = word.signed_at.to_string();
     let command = [
         "standalone",
@@ -279,8 +283,8 @@ async fn without_a_helper_a_word_is_refused_and_none_is_needed() {
     let Found::Current(deployment) = look().await.unwrap() else {
         panic!("not prepared");
     };
-    let word = StandIn::new(7).word(&deployment);
-    let said = refused(&database, &role, &deployment, Some(&word)).await;
+    let word = StandIn::new(7).word(&deployment, deployment.id());
+    let said = refused(&database, &role, &deployment, Some(&word), None).await;
     assert!(said.contains("`--administrator root`"), "{said}");
     let new = starts_over(&database, &role, &deployment, None).await;
     assert_eq!(last_event(&database, &new).await["by_helper"], false);
@@ -297,8 +301,8 @@ async fn a_stored_choice_that_is_no_administrator_allows_nobody() {
             "UPDATE warden_standalone.layout SET administrator = '{damaged}'"
         ))
         .await;
-    for word in [None, Some(helper.word(&deployment))] {
-        let said = refused(&database, &role, &deployment, word.as_ref()).await;
+    for word in [None, Some(helper.word(&deployment, deployment.id()))] {
+        let said = refused(&database, &role, &deployment, word.as_ref(), None).await;
         assert!(
             said.contains("does not say who its administrator is"),
             "{said}"
@@ -317,7 +321,7 @@ async fn a_stored_choice_that_is_no_administrator_allows_nobody() {
 /// To read the table that holds the choice would run the policy.
 #[tokio::test]
 async fn the_stored_choice_is_read_without_running_code_of_the_role() {
-    let (database, role, deployment) = with_a_policy_of_the_roles().await;
+    let (database, role, deployment) = with_a_policy_of_the_roles("layout").await;
     let helper = StandIn::new(7);
     database
         .change(format!(
@@ -328,9 +332,14 @@ async fn the_stored_choice_is_read_without_running_code_of_the_role() {
     let before = snapshot(&database.pool).await;
     let administrator = helper.administrator();
     let prepared = prepare(&role, Some(&administrator)).await.unwrap_err();
-    let started = start_over(deployment.id(), &role, Some(&helper.word(&deployment)))
-        .await
-        .unwrap_err();
+    let started = start_over(
+        deployment.id(),
+        &role,
+        Some(&helper.word(&deployment, deployment.id())),
+        None,
+    )
+    .await
+    .unwrap_err();
     for error in [prepared, started] {
         let said = format!("{error:#}");
         assert!(
@@ -412,14 +421,14 @@ async fn a_choice_that_changes_before_the_role_is_kept_out_stops_start_over() {
         // It is refused before anything is deleted, which would fail.
         let schema = deployment.schema();
         when_dropped(&database, schema, "RAISE EXCEPTION 'cut short'").await;
-        let word = helper.word(&deployment);
-        let command = start_over(deployment.id(), &role, Some(&word));
+        let word = helper.word(&deployment, deployment.id());
+        let command = start_over(deployment.id(), &role, Some(&word), None);
         let said = refused_as_the_role_stores(&database, &role, &deployment, &other, command).await;
         assert!(said.contains("Nothing was deleted"), "{said}");
         lets_nobody_in(&database, &role, &deployment, &said).await;
 
         // And the word passes for no other choice later.
-        let said = refused(&database, &role, &deployment, Some(&word)).await;
+        let said = refused(&database, &role, &deployment, Some(&word), None).await;
         assert!(!said.contains("run this again"), "{said}");
     }
 }
@@ -500,8 +509,8 @@ async fn a_choice_that_changes_after_the_second_look_stops_either_command() {
     assert_eq!(prepare(&role, None).await.unwrap(), Prepared::UpToDate);
     let changes = "UPDATE warden_standalone.layout SET administrator = 'root'";
     when_dropped(&database, deployment.schema(), changes).await;
-    let word = helper.word(&deployment);
-    let error = start_over(deployment.id(), &role, Some(&word))
+    let word = helper.word(&deployment, deployment.id());
+    let error = start_over(deployment.id(), &role, Some(&word), None)
         .await
         .unwrap_err();
     let said = format!("{error:#}");
@@ -533,8 +542,8 @@ async fn a_failed_run_says_to_name_the_administrator_next_time() {
         "RAISE EXCEPTION 'cut short'",
     )
     .await;
-    let word = helper.word(&deployment);
-    let error = start_over(deployment.id(), &role, Some(&word))
+    let word = helper.word(&deployment, deployment.id());
+    let error = start_over(deployment.id(), &role, Some(&word), None)
         .await
         .unwrap_err();
     let said = format!("{error:#}");
@@ -550,7 +559,10 @@ async fn a_database_from_before_the_choice_is_refused() {
         .change("ALTER TABLE warden_standalone.layout DROP COLUMN administrator")
         .await;
     let before = snapshot(&database.pool).await;
-    let (key, word) = (helper.administrator(), helper.word(&deployment));
+    let (key, word) = (
+        helper.administrator(),
+        helper.word(&deployment, deployment.id()),
+    );
     let mut errors = vec![what_is_forgotten().await.unwrap_err()];
     for given in [None, Some(&key), ROOT] {
         errors.push(prepare(&role, given).await.unwrap_err());
@@ -561,7 +573,11 @@ async fn a_database_from_before_the_choice_is_refused() {
         );
     }
     for word in [None, Some(&word)] {
-        errors.push(start_over(deployment.id(), &role, word).await.unwrap_err());
+        errors.push(
+            start_over(deployment.id(), &role, word, None)
+                .await
+                .unwrap_err(),
+        );
     }
     for error in errors {
         let said = format!("{error:#}");
@@ -613,15 +629,15 @@ async fn a_word_that_was_good_at_first_stays_good() {
     // Long ago by any other clock.
     let now = 1_000_000_000;
     let clock = Hurries(AtomicI64::new(now));
-    let late = helper.word_at(&deployment, now - 121);
-    let error = fixture::start_over_by(deployment.id(), &role, Some(&late), &clock)
+    let late = helper.word_at(&deployment, deployment.id(), now - 121);
+    let error = fixture::start_over_by(deployment.id(), &role, Some(&late), None, &clock)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("2 minutes old"), "{error:#}");
 
     let clock = Hurries(AtomicI64::new(now));
-    let word = helper.word_at(&deployment, now - 120);
-    fixture::start_over_by(deployment.id(), &role, Some(&word), &clock)
+    let word = helper.word_at(&deployment, deployment.id(), now - 120);
+    fixture::start_over_by(deployment.id(), &role, Some(&word), None, &clock)
         .await
         .unwrap();
 }
@@ -639,8 +655,8 @@ async fn a_good_word_does_not_pass_the_last_look() {
         .await;
     let gives = format!("GRANT UPDATE ON reports.log TO {role}");
     when_dropped(&database, schema, &gives).await;
-    let word = helper.word(&deployment);
-    let error = start_over(deployment.id(), &role, Some(&word))
+    let word = helper.word(&deployment, deployment.id());
+    let error = start_over(deployment.id(), &role, Some(&word), None)
         .await
         .unwrap_err();
     let said = format!("{error:#}");
@@ -655,6 +671,6 @@ async fn a_good_word_does_not_pass_the_last_look() {
     let conn = log_in(&database, &role).await;
     closed(&database, &role, conn).await;
     nothing_when_dropped(&database).await;
-    let word = helper.word(&deployment);
+    let word = helper.word(&deployment, deployment.id());
     starts_over(&database, &role, &deployment, Some(&word)).await;
 }

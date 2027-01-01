@@ -7,6 +7,8 @@
 //! texts of the single checks say only what is wrong and what to take away. What to run then is
 //! added here, once, as it depends on what the run knew when it failed.
 
+use std::fmt;
+
 use anyhow::{Error, anyhow};
 use warden_broker_proto::Id;
 
@@ -125,17 +127,39 @@ pub(crate) fn of_faults(faults: &[String]) -> Error {
     ))
 }
 
+/// `error` of a start of the service, which has the keys of the deployment `id` and a database that
+/// does not know it. The service read no administrator. `start-over` without `--confirm` changes
+/// nothing, and says what comes next.
+pub(crate) fn of_unknown_keys(error: &impl fmt::Display, id: &Id) -> String {
+    format!(
+        "{error}: it is another database, or one from before warden was started over. Bring back \
+         the right one. If that is lost for good, first run `warden-server standalone \
+         prepare-database` with {CHOSEN}. Then `warden-server standalone start-over{}`, with \
+         `--service-role`, says what it would forget and how to go on",
+        also(Some(id))
+    )
+}
+
+/// The option of `start-over` that forgets `also_forget` too, if there is one: each command that is
+/// named repeats it, or the next start would be refused for the same keys.
+pub(super) fn also(also_forget: Option<&Id>) -> String {
+    also_forget.map_or_else(String::new, |id| format!(" --also-forget {id}"))
+}
+
 /// What lets `role` in again after a `start-over` of `confirmed` that took its rights and did not
 /// end, with `error` if that is known. Each command is refused if another than `seen` is stored
 /// by then.
 pub(super) fn ways_back(
     error: Option<&Error>,
     confirmed: &Id,
+    also_forget: Option<&Id>,
     role: &RoleName,
     seen: &Administrator,
 ) -> String {
-    let start_over =
-        format!("`warden-server standalone start-over --service-role {role} --confirm {confirmed}");
+    let start_over = format!(
+        "`warden-server standalone start-over --service-role {role} --confirm {confirmed}{}",
+        also(also_forget)
+    );
     let prepare = format!("`warden-server standalone prepare-database --service-role {role}");
     match seen {
         Administrator::Helper(_) => format!(
@@ -162,7 +186,10 @@ mod tests {
     use anyhow::{Context as _, Error, anyhow};
     use warden_broker_proto::Id;
 
-    use super::{InDoubt, SaysAll, of_faults, of_prepare, of_service, of_start_over, ways_back};
+    use super::{
+        InDoubt, SaysAll, of_faults, of_prepare, of_service, of_start_over, of_unknown_keys,
+        ways_back,
+    };
     use crate::standalone::administrator::Administrator;
 
     const KEY: &str =
@@ -208,7 +235,8 @@ mod tests {
         for said in [
             of_start_over(&plain(), None).to_string(),
             of_start_over(&in_doubt(), Some(&root)).to_string(),
-            ways_back(Some(&in_doubt()), &id, &role, &root),
+            ways_back(Some(&in_doubt()), &id, None, &role, &root),
+            of_unknown_keys(&"these keys are not known", &id),
             of_service(&in_doubt()).to_string(),
             of_faults(&["it has DELETE".to_owned()]).to_string(),
         ] {
@@ -219,6 +247,29 @@ mod tests {
         assert!(said.contains("`--administrator root`"), "{said}");
         let said = of_start_over(&in_doubt(), Some(&helper)).to_string();
         assert!(said.contains("with a word of the administrator"), "{said}");
+    }
+
+    #[test]
+    fn each_start_over_repeats_the_other_deployment() {
+        let helper: Administrator = KEY.parse().unwrap();
+        let (role, id, lost) = (
+            "warden_service".parse().unwrap(),
+            Id::random(),
+            Id::random(),
+        );
+        let confirm = format!("--confirm {id}");
+        for seen in [&helper, &Administrator::Root] {
+            for error in [None, Some(&plain()), Some(&in_doubt())] {
+                let said = ways_back(error, &id, Some(&lost), &role, seen);
+                assert!(
+                    said.contains(&format!("{confirm} --also-forget {lost}")),
+                    "{said}"
+                );
+                let said = ways_back(error, &id, None, &role, seen);
+                assert!(said.contains(&confirm), "{said}");
+                assert!(!said.contains("--also-forget"), "{said}");
+            }
+        }
     }
 
     #[test]

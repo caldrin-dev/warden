@@ -112,7 +112,9 @@ async fn refused(database: &OwnDatabase, role: &RoleName, deployment: &Deploymen
 }
 
 pub(super) async fn fails(role: &RoleName, deployment: &Deployment) -> String {
-    let error = start_over(deployment.id(), role, None).await.unwrap_err();
+    let error = start_over(deployment.id(), role, None, None)
+        .await
+        .unwrap_err();
     format!("{error:#}")
 }
 
@@ -168,7 +170,7 @@ pub(super) async fn starts_over(
     deployment: &Deployment,
     word: Option<&Word>,
 ) -> Deployment {
-    let (new, _) = start_over(deployment.id(), role, word).await.unwrap();
+    let (new, _) = start_over(deployment.id(), role, word, None).await.unwrap();
     assert_eq!(look().await.unwrap(), Found::Current(new.clone()));
     let mut conn = log_in(database, role).await;
     for change in [
@@ -220,7 +222,7 @@ async fn starting_over_forgets_everything_but_the_log() {
         (old.clone(), ONE_OF_EACH, Administrator::Root)
     );
 
-    let (new, forgotten) = start_over(old.id(), &role, None).await.unwrap();
+    let (new, forgotten) = start_over(old.id(), &role, None, None).await.unwrap();
     assert_eq!(forgotten, ONE_OF_EACH);
     assert_ne!(new, old);
     assert_ne!(audience(&new).await, old_audience);
@@ -332,7 +334,7 @@ async fn the_entries_that_wait_keep_their_order() {
              UPDATE {table} SET counted = 0 WHERE took_effect_at = 1"
         ))
         .await;
-    let (new, _) = start_over(old.id(), &role, None).await.unwrap();
+    let (new, _) = start_over(old.id(), &role, None, None).await.unwrap();
     let waiting: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT took_effect_at FROM {}.unwritten_audit ORDER BY id",
         new.schema()
@@ -591,7 +593,7 @@ async fn start_over_never_runs_a_function_of_the_roles() {
 /// It would run when the command reads which deployment is in use.
 #[tokio::test]
 async fn start_over_never_runs_a_policy_of_the_roles() {
-    let (database, role, deployment) = with_a_policy_of_the_roles().await;
+    let (database, role, deployment) = with_a_policy_of_the_roles("layout").await;
     let said = refused(&database, &role, &deployment).await;
     let looked = format!("{:#}", what_is_forgotten().await.unwrap_err());
     for said in [said, looked] {
