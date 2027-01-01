@@ -4,7 +4,10 @@ REVOKE ALL ON SCHEMA warden_standalone FROM PUBLIC;
 -- files leave the state version as it is, so nothing else says it.
 CREATE TABLE warden_standalone.layout (
     version INTEGER NOT NULL,
-    catalog INTEGER NOT NULL
+    catalog INTEGER NOT NULL,
+    -- 'root', or the public key of the root helper: 65 bytes of a P-256 point, in base64.
+    administrator TEXT NOT NULL
+        CHECK (administrator = 'root' OR administrator ~ '^[A-Za-z0-9+/]{87}=$')
 );
 CREATE TABLE warden_standalone.deployments (
     id TEXT PRIMARY KEY CHECK (id ~ '^[0-9a-f]{32}$'),

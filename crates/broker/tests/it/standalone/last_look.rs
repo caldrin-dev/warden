@@ -11,8 +11,8 @@ use super::others::{
     command_waits_for_a_lock, log_in, prepared_by_a_plain_owner, run, the_role_is_kept_out, until,
     updates,
 };
-use super::snapshot;
 use super::update::{NEXT, prepared};
+use super::{ROOT, snapshot};
 use crate::common::own_database::OwnDatabase;
 
 /// Wait until the command has set the grants and has looked more than once at what is still open.
@@ -63,7 +63,7 @@ async fn a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended()
         run(&mut conn, format!("PREPARE TRANSACTION '{role}'")).await;
         fixture::wait_for_no_session()
     };
-    let (done, at_once) = tokio::join!(prepare(&role), prepares);
+    let (done, at_once) = tokio::join!(prepare(&role, ROOT), prepares);
     drop(at_once);
     let said = format!("{:#}", done.unwrap_err());
     assert!(
@@ -74,7 +74,7 @@ async fn a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended()
     // What it gave is there then, and the next run takes it back.
     run(&mut conn, format!("COMMIT PREPARED '{role}'")).await;
     assert!(public_may_update(&database, &log).await);
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::UpToDate);
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
     assert!(!public_may_update(&database, &log).await);
 }
 
@@ -90,14 +90,14 @@ async fn a_prepared_transaction_stops_a_new_database() {
     )
     .await;
     let at_once = fixture::wait_for_no_session();
-    let said = format!("{:#}", prepare(&role).await.unwrap_err());
+    let said = format!("{:#}", prepare(&role, ROOT).await.unwrap_err());
     drop(at_once);
     assert!(
         said.contains(&format!("the prepared transaction '{role}'")),
         "{said}"
     );
     run(&mut conn, format!("ROLLBACK PREPARED '{role}'")).await;
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::UpToDate);
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
 }
 
 /// The owner is trusted, but what another session of its left open would undo what is reported.
@@ -121,12 +121,14 @@ async fn a_transaction_that_the_owner_left_open_or_prepared_is_not_overlooked() 
     ] {
         run(&mut conn, format!("{open}; {then}")).await;
         let at_once = fixture::wait_for_no_session();
-        let said = format!("{:#}", prepare(&role).await.unwrap_err());
+        let said = format!("{:#}", prepare(&role, ROOT).await.unwrap_err());
         assert!(said.contains(&what), "{said}");
         let before = snapshot(&database.pool).await;
         let said = format!(
             "{:#}",
-            fixture::prepare_with_next(&role, NEXT).await.unwrap_err()
+            fixture::prepare_with_next(&role, ROOT, NEXT)
+                .await
+                .unwrap_err()
         );
         assert!(said.contains(&what), "{said}");
         assert!(said.contains("nothing was changed"), "{said}");
@@ -173,7 +175,7 @@ async fn a_transaction_that_began_during_the_wait_is_waited_for_too() {
         until(&database, &condition).await;
         run(&mut second, "COMMIT").await;
     };
-    let (done, ()) = tokio::join!(prepare(&role), gives);
+    let (done, ()) = tokio::join!(prepare(&role, ROOT), gives);
     let said = format!("{:#}", done.unwrap_err());
     assert!(said.contains("could still change"), "{said}");
     assert!(said.contains(&log), "{said}");
@@ -183,7 +185,11 @@ async fn a_transaction_that_began_during_the_wait_is_waited_for_too() {
 #[tokio::test]
 async fn runs_at_the_same_time_do_not_stop_each_other() {
     let (_database, role, _, _) = prepared_by_a_plain_owner().await;
-    let (one, two, three) = tokio::join!(prepare(&role), prepare(&role), prepare(&role));
+    let (one, two, three) = tokio::join!(
+        prepare(&role, ROOT),
+        prepare(&role, ROOT),
+        prepare(&role, ROOT)
+    );
     for done in [one, two, three] {
         assert_eq!(done.unwrap(), Prepared::UpToDate);
     }
@@ -215,7 +221,7 @@ async fn updates_while_the_role_grants(
         run(&mut conn, "COMMIT").await;
         conn.close().await.unwrap();
     };
-    tokio::join!(fixture::prepare_with_next(role, NEXT), grants).0
+    tokio::join!(fixture::prepare_with_next(role, ROOT, NEXT), grants).0
 }
 
 /// Between the two transactions of an update too: the second looks for all that the first does.
@@ -272,8 +278,8 @@ async fn a_third_role_that_may_pass_on_a_right_is_refused() {
             .await;
         let before = snapshot(&database.pool).await;
         for done in [
-            prepare(&role).await,
-            fixture::prepare_with_next(&role, NEXT).await,
+            prepare(&role, ROOT).await,
+            fixture::prepare_with_next(&role, ROOT, NEXT).await,
         ] {
             let said = format!("{:#}", done.unwrap_err());
             assert!(said.contains(&log), "{said}");
@@ -299,7 +305,7 @@ async fn a_role_that_became_a_member_of_another_during_the_wait_is_refused() {
         database.change(format!("GRANT {third} TO {role}")).await;
         run(&mut conn, "ROLLBACK").await;
     };
-    let (done, ()) = tokio::join!(prepare(&role), joins);
+    let (done, ()) = tokio::join!(prepare(&role, ROOT), joins);
     let said = format!("{:#}", done.unwrap_err());
     assert!(said.contains("it is a member of another role"), "{said}");
 }
@@ -376,8 +382,8 @@ async fn a_relation_that_leads_to_the_audit_log_stops_the_grants_and_an_update()
         database.change(grant).await;
         let before = snapshot(&database.pool).await;
         for done in [
-            prepare(&role).await,
-            fixture::prepare_with_next(&role, NEXT).await,
+            prepare(&role, ROOT).await,
+            fixture::prepare_with_next(&role, ROOT, NEXT).await,
         ] {
             let said = format!("{:#}", done.expect_err(name));
             assert!(said.contains(name), "{said}");
@@ -393,7 +399,7 @@ async fn a_relation_that_leads_to_the_audit_log_stops_the_grants_and_an_update()
             "CREATE VIEW reports.log AS SELECT * FROM {log}; GRANT SELECT ON reports.log TO {role}"
         ))
         .await;
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::UpToDate);
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
     updates(&database, &role, &deployment).await;
 }
 
@@ -409,8 +415,8 @@ async fn a_view_of_the_log_among_wardens_tables_stops_the_grants_and_an_update()
         ))
         .await;
     for done in [
-        prepare(&role).await,
-        fixture::prepare_with_next(&role, NEXT).await,
+        prepare(&role, ROOT).await,
+        fixture::prepare_with_next(&role, ROOT, NEXT).await,
     ] {
         let said = format!("{:#}", done.unwrap_err());
         assert!(said.contains(&view), "{said}");

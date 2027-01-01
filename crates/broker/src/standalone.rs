@@ -1,5 +1,7 @@
 //! The standalone mode: `warden-server` with no owner, no secret store and no notifier yet.
 
+pub mod administrator;
+
 /// Refuses where this build does not offer the mode yet: in every release, until it is
 /// complete.
 ///

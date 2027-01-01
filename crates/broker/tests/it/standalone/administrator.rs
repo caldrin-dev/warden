@@ -1,0 +1,427 @@
+//! Who may start over: the choice that is stored when the database is prepared, and the word that
+//! the root helper signs. A key pair of the test stands in for that helper.
+
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use p256::ecdsa::signature::Signer as _;
+use p256::ecdsa::{Signature, SigningKey};
+use sqlx::ConnectOptions as _;
+use warden_broker::requests::{Clock, SystemClock};
+use warden_broker::standalone::administrator::{Administrator, Operation, Word, text};
+use warden_broker::store::standalone::prepare::{Prepared, prepare};
+use warden_broker::store::standalone::start_over::start_over;
+use warden_broker::store::standalone::{Found, RoleName, look};
+use warden_broker::store::{Deployment, fixture};
+use warden_broker_proto::approver::DeviceKey;
+
+use super::others::{closed, command_waits_for_a_lock, log_in, run, with_a_policy_of_the_roles};
+use super::start_over::{fill, is_kept_out, nothing_when_dropped, starts_over, when_dropped};
+use super::update::{NEXT, version};
+use super::{ROOT, snapshot};
+use crate::common::own_database::OwnDatabase;
+
+/// What the root helper does, once the system asked for a password.
+struct StandIn(SigningKey);
+
+impl StandIn {
+    fn new(scalar: u8) -> Self {
+        Self(SigningKey::from_slice(&[scalar; 32]).unwrap())
+    }
+
+    fn administrator(&self) -> Administrator {
+        let point = self.0.verifying_key().to_sec1_bytes();
+        let key = DeviceKey::try_from(point.as_ref()).unwrap();
+        key.to_string().parse().unwrap()
+    }
+
+    fn word_at(&self, deployment: &Deployment, signed_at: i64) -> Word {
+        let operation = Operation::StartOver(deployment.id().clone());
+        let text = text(&operation, deployment.id(), signed_at);
+        let signature: Signature = self.0.sign(text.as_bytes());
+        Word {
+            signed_at,
+            signature: STANDARD.encode(signature.to_bytes()),
+        }
+    }
+
+    /// A word to start `deployment` over now.
+    fn word(&self, deployment: &Deployment) -> Word {
+        self.word_at(deployment, SystemClock.now())
+    }
+}
+
+/// A new database, and its service's role. This process connects to it as its owner.
+async fn empty() -> (OwnDatabase, RoleName) {
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await;
+    fixture::connect_with(database.options(None));
+    (database, role)
+}
+
+/// A database that was prepared with the key of the stand-in.
+async fn prepared_with_a_helper() -> (OwnDatabase, RoleName, Deployment, StandIn) {
+    let (database, role) = empty().await;
+    let helper = StandIn::new(7);
+    let done = prepare(&role, Some(&helper.administrator())).await.unwrap();
+    assert_eq!(done, Prepared::Made);
+    let Found::Current(deployment) = look().await.unwrap() else {
+        panic!("not prepared");
+    };
+    (database, role, deployment, helper)
+}
+
+async fn stored(database: &OwnDatabase) -> String {
+    sqlx::query_scalar("SELECT administrator FROM warden_standalone.layout")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap()
+}
+
+/// What `start_over` of `deployment` with `word` is refused for, which changes nothing.
+async fn refused(
+    database: &OwnDatabase,
+    role: &RoleName,
+    deployment: &Deployment,
+    word: Option<&Word>,
+) -> String {
+    let before = snapshot(&database.pool).await;
+    let error = start_over(deployment.id(), role, word).await.unwrap_err();
+    let said = format!("{error:#}");
+    assert!(said.contains("nothing was changed"), "{said}");
+    assert_eq!(snapshot(&database.pool).await, before);
+    said
+}
+
+/// The event of the last entry of the log of `deployment`.
+async fn last_event(database: &OwnDatabase, deployment: &Deployment) -> serde_json::Value {
+    let entry: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT line FROM {}.audit_entries ORDER BY seq DESC LIMIT 1",
+        deployment.schema()
+    )))
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    let entry: serde_json::Value = serde_json::from_str(&entry).unwrap();
+    entry["event"].clone()
+}
+
+/// As the owner of the database, which is all that a root shell can become.
+#[tokio::test]
+async fn root_alone_cannot_start_over() {
+    let (database, role, deployment, _) = prepared_with_a_helper().await;
+    fill(&database, &deployment).await;
+    let before = snapshot(&database.pool).await;
+    let role = role.to_string();
+    let command = [
+        "standalone",
+        "start-over",
+        "--service-role",
+        &role,
+        "--confirm",
+        deployment.id().as_str(),
+    ];
+    for settings in [
+        &[][..],
+        &[
+            ("WARDEN_MODE", "standalone"),
+            ("WARDEN_ADMINISTRATOR", "root"),
+            ("WARDEN_STANDALONE_ADMINISTRATOR", "root"),
+        ],
+    ] {
+        let output = database.run(settings, &command);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(said.contains("the Warden app"), "{said}");
+        assert!(said.contains("nothing was changed"), "{said}");
+        assert_eq!(snapshot(&database.pool).await, before);
+    }
+}
+
+#[tokio::test]
+async fn the_helpers_word_starts_over_once() {
+    let _sooner = fixture::wait_for_no_service();
+    let (database, role, old, helper) = prepared_with_a_helper().await;
+    let word = helper.word(&old);
+    let new = starts_over(&database, &role, &old, Some(&word)).await;
+    let event = last_event(&database, &new).await;
+    assert_eq!(event["type"], "started_over");
+    assert_eq!(event["by_helper"], true);
+
+    let said = refused(&database, &role, &old, Some(&word)).await;
+    assert!(said.contains("the deployment in use is"), "{said}");
+    let said = refused(&database, &role, &new, Some(&word)).await;
+    assert!(said.contains("is not for this"), "{said}");
+    assert!(!said.contains(&word.signature), "{said}");
+
+    assert_eq!(stored(&database).await, helper.administrator().to_string());
+    starts_over(&database, &role, &new, Some(&helper.word(&new))).await;
+}
+
+/// As the helper runs it.
+#[tokio::test]
+async fn the_command_takes_the_word_whole() {
+    let (database, role, old, helper) = prepared_with_a_helper().await;
+    let before = snapshot(&database.pool).await;
+    let role = role.to_string();
+    let word = helper.word(&old);
+    let signed_at = word.signed_at.to_string();
+    let command = [
+        "standalone",
+        "start-over",
+        "--service-role",
+        &role,
+        "--confirm",
+        old.id().as_str(),
+    ];
+    let time = ["--signed-at", &signed_at];
+    let signature = ["--signature", &word.signature];
+    for half in [&time[..], &signature[..]] {
+        let output = database.run(&[], &[&command[..], half].concat());
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(snapshot(&database.pool).await, before);
+    }
+    let output = database.run(&[], &[&command[..], &time, &signature].concat());
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_ne!(look().await.unwrap(), Found::Current(old));
+}
+
+#[tokio::test]
+async fn the_stored_choice_cannot_be_changed() {
+    let (database, role) = empty().await;
+    let args = ["standalone", "prepare-database", "--service-role"];
+    let role_name = role.to_string();
+    let run_with = |administrator: Option<&str>| {
+        let mut args = args.to_vec();
+        args.push(&role_name);
+        args.extend(
+            administrator
+                .into_iter()
+                .flat_map(|given| ["--administrator", given]),
+        );
+        let output = database.run(&[], &args);
+        let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        (output.status.code(), said)
+    };
+    let before = snapshot(&database.pool).await;
+    let (code, said) = run_with(None);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("nothing was changed"), "{said}");
+    assert!(said.contains("--administrator"), "{said}");
+    assert_eq!(snapshot(&database.pool).await, before);
+
+    let key = StandIn::new(7).administrator().to_string();
+    let (code, said) = run_with(Some(&key));
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("made"), "{said}");
+    assert!(!said.contains("sudo"), "{said}");
+    assert_eq!(stored(&database).await, key);
+
+    let before = snapshot(&database.pool).await;
+    let other = StandIn::new(8).administrator().to_string();
+    for another in ["root", &other] {
+        let (code, said) = run_with(Some(another));
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.contains("nothing was changed"), "{said}");
+        assert!(said.contains("another administrator"), "{said}");
+        assert!(!said.contains("sudo"), "{said}");
+        assert_eq!(snapshot(&database.pool).await, before);
+    }
+    for same in [None, Some(key.as_str())] {
+        let (code, said) = run_with(same);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.starts_with("up to date"), "{said}");
+        assert_eq!(snapshot(&database.pool).await, before);
+    }
+}
+
+/// It is refused before the service's role is kept out.
+#[tokio::test]
+async fn an_update_does_not_change_the_stored_choice() {
+    let (database, role, deployment, helper) = prepared_with_a_helper().await;
+    let before = snapshot(&database.pool).await;
+    let error = fixture::prepare_with_next(&role, ROOT, NEXT)
+        .await
+        .unwrap_err();
+    let said = format!("{error:#}");
+    assert!(said.contains("nothing was changed"), "{said}");
+    assert!(said.contains("another administrator"), "{said}");
+    assert_eq!(snapshot(&database.pool).await, before);
+    let from = version(&database, &deployment).await;
+    let done = fixture::prepare_with_next(&role, None, NEXT).await.unwrap();
+    assert_eq!(done, Prepared::Migrated { from, to: from + 1 });
+    assert_eq!(stored(&database).await, helper.administrator().to_string());
+}
+
+#[tokio::test]
+async fn without_a_helper_a_word_is_refused_and_none_is_needed() {
+    let _sooner = fixture::wait_for_no_service();
+    let (database, role) = empty().await;
+    let (code, said) = super::run_prepare(&database, &role.to_string());
+    assert_eq!(code, Some(0), "{said}");
+    // What `root` gives up.
+    for part in [
+        "whatever can use `sudo` without asking",
+        "dedicated to warden",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    let Found::Current(deployment) = look().await.unwrap() else {
+        panic!("not prepared");
+    };
+    let word = StandIn::new(7).word(&deployment);
+    let said = refused(&database, &role, &deployment, Some(&word)).await;
+    assert!(said.contains("`--administrator root`"), "{said}");
+    let new = starts_over(&database, &role, &deployment, None).await;
+    assert_eq!(last_event(&database, &new).await["by_helper"], false);
+}
+
+/// A choice that cannot be read allows nobody.
+#[tokio::test]
+async fn a_stored_choice_that_is_no_administrator_allows_nobody() {
+    let (database, role, deployment, helper) = prepared_with_a_helper().await;
+    // The form of a key, and no point on the curve.
+    let damaged = format!("BA{}=", "A".repeat(85));
+    database
+        .change(format!(
+            "UPDATE warden_standalone.layout SET administrator = '{damaged}'"
+        ))
+        .await;
+    for word in [None, Some(helper.word(&deployment))] {
+        let said = refused(&database, &role, &deployment, word.as_ref()).await;
+        assert!(
+            said.contains("does not say who its administrator is"),
+            "{said}"
+        );
+    }
+}
+
+/// To read the table that holds the choice would run the policy.
+#[tokio::test]
+async fn the_stored_choice_is_read_without_running_code_of_the_role() {
+    let (database, role, deployment) = with_a_policy_of_the_roles().await;
+    let helper = StandIn::new(7);
+    database
+        .change(format!(
+            "UPDATE warden_standalone.layout SET administrator = '{}'",
+            helper.administrator()
+        ))
+        .await;
+    let before = snapshot(&database.pool).await;
+    let administrator = helper.administrator();
+    let prepared = prepare(&role, Some(&administrator)).await.unwrap_err();
+    let started = start_over(deployment.id(), &role, Some(&helper.word(&deployment)))
+        .await
+        .unwrap_err();
+    for error in [prepared, started] {
+        let said = format!("{error:#}");
+        assert!(
+            said.contains("the table warden_standalone.layout"),
+            "{said}"
+        );
+        assert!(!said.contains("the planted function ran"), "{said}");
+    }
+    assert_eq!(snapshot(&database.pool).await, before);
+}
+
+/// Until its rights are gone, a role with a right given by hand can put a key of its own there.
+#[tokio::test]
+async fn a_choice_that_changes_before_the_role_is_kept_out_stops_start_over() {
+    let _sooner = fixture::wait_for_no_service();
+    let (database, role, deployment, helper) = prepared_with_a_helper().await;
+    database
+        .change(format!(
+            "GRANT UPDATE (administrator) ON warden_standalone.layout TO {role}"
+        ))
+        .await;
+    // The command waits for this when it takes the rights, once it has checked the word.
+    let mut holder = database.options(None).connect().await.unwrap();
+    run(
+        &mut holder,
+        format!(
+            "BEGIN; GRANT SELECT ON {}.requests TO {role}",
+            deployment.schema()
+        ),
+    )
+    .await;
+    let other = StandIn::new(8).administrator();
+    let changes = async {
+        command_waits_for_a_lock(&database).await;
+        let mut conn = log_in(&database, &role).await;
+        run(
+            &mut conn,
+            format!("UPDATE warden_standalone.layout SET administrator = '{other}'"),
+        )
+        .await;
+        closed(&database, &role, conn).await;
+        run(&mut holder, "ROLLBACK").await;
+    };
+    let word = helper.word(&deployment);
+    let (done, ()) = tokio::join!(start_over(deployment.id(), &role, Some(&word)), changes);
+    let said = format!("{:#}", done.unwrap_err());
+    assert!(said.contains("is not for this"), "{said}");
+    is_kept_out(&database, &role, &deployment, &said).await;
+}
+
+/// Each look at it is ten minutes after the one before.
+struct Hurries(AtomicI64);
+
+impl Clock for Hurries {
+    fn now(&self) -> i64 {
+        self.0.fetch_add(600, Ordering::Relaxed)
+    }
+}
+
+/// The waits of the command do not make a good word too old.
+#[tokio::test]
+async fn a_word_that_was_good_at_first_stays_good() {
+    let _sooner = fixture::wait_for_no_service();
+    let (_database, role, deployment, helper) = prepared_with_a_helper().await;
+    // Long ago by any other clock.
+    let now = 1_000_000_000;
+    let clock = Hurries(AtomicI64::new(now));
+    let late = helper.word_at(&deployment, now - 121);
+    let error = fixture::start_over_by(deployment.id(), &role, Some(&late), &clock)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("2 minutes old"), "{error:#}");
+
+    let clock = Hurries(AtomicI64::new(now));
+    let word = helper.word_at(&deployment, now - 120);
+    fixture::start_over_by(deployment.id(), &role, Some(&word), &clock)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_good_word_does_not_pass_the_last_look() {
+    let _sooner = fixture::wait_for_no_service();
+    let (database, role, deployment, helper) = prepared_with_a_helper().await;
+    let schema = deployment.schema();
+    database
+        .change(format!(
+            "CREATE SCHEMA reports; \
+             CREATE VIEW reports.log AS SELECT * FROM {schema}.audit_entries"
+        ))
+        .await;
+    let gives = format!("GRANT UPDATE ON reports.log TO {role}");
+    when_dropped(&database, schema, &gives).await;
+    let word = helper.word(&deployment);
+    let error = start_over(deployment.id(), &role, Some(&word))
+        .await
+        .unwrap_err();
+    let said = format!("{error:#}");
+    assert!(said.contains("reports.log"), "{said}");
+    // A new word may be needed, which `prepare-database` never asks for.
+    assert!(said.contains("--signed-at"), "{said}");
+    assert!(said.contains("a new word"), "{said}");
+    assert!(!said.contains(&word.signature), "{said}");
+    is_kept_out(&database, &role, &deployment, &said).await;
+
+    assert_eq!(prepare(&role, None).await.unwrap(), Prepared::UpToDate);
+    let conn = log_in(&database, &role).await;
+    closed(&database, &role, conn).await;
+    nothing_when_dropped(&database).await;
+    let word = helper.word(&deployment);
+    starts_over(&database, &role, &deployment, Some(&word)).await;
+}

@@ -9,7 +9,7 @@ use warden_broker::store::{Deployment, fixture};
 use warden_broker::test_wait::within_hang;
 
 use super::update::{FAILS, NEXT, OLD_CATALOG, plant, prepared, refuses_the_update, trap, version};
-use super::{run_prepare, snapshot};
+use super::{ROOT, run_prepare, snapshot};
 use crate::common::own_database::OwnDatabase;
 
 pub(super) async fn log_in(database: &OwnDatabase, role: &RoleName) -> PgConnection {
@@ -32,14 +32,16 @@ pub(super) async fn run(conn: &mut PgConnection, sql: impl Into<String>) {
 async fn refused_at_once(database: &OwnDatabase, role: &RoleName) -> String {
     let _at_once = fixture::wait_for_no_session();
     let before = snapshot(&database.pool).await;
-    let error = fixture::prepare_with_next(role, NEXT).await.unwrap_err();
+    let error = fixture::prepare_with_next(role, ROOT, NEXT)
+        .await
+        .unwrap_err();
     assert_eq!(snapshot(&database.pool).await, before);
     format!("{error:#}")
 }
 
 pub(super) async fn updates(database: &OwnDatabase, role: &RoleName, deployment: &Deployment) {
     let from = version(database, deployment).await;
-    let done = fixture::prepare_with_next(role, NEXT).await.unwrap();
+    let done = fixture::prepare_with_next(role, ROOT, NEXT).await.unwrap();
     assert_eq!(done, Prepared::Migrated { from, to: from + 1 });
     log_in(database, role).await.close().await.unwrap();
 }
@@ -103,7 +105,7 @@ pub(super) async fn prepared_by_a_plain_owner() -> (OwnDatabase, RoleName, Deplo
         .change(format!("ALTER DATABASE {name} OWNER TO {owner}"))
         .await;
     fixture::connect_with(database.options(Some(&owner.to_string())));
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::Made);
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::Made);
     let Found::Current(deployment) = look().await.unwrap() else {
         panic!("not prepared");
     };
@@ -162,7 +164,9 @@ async fn a_transaction_that_the_role_left_open_stops_an_update() {
 
     run(&mut conn, "COMMIT").await;
     conn.close().await.unwrap();
-    let error = fixture::prepare_with_next(&role, NEXT).await.unwrap_err();
+    let error = fixture::prepare_with_next(&role, ROOT, NEXT)
+        .await
+        .unwrap_err();
     let said = format!("{error:#}");
     assert!(
         said.contains(&format!("the function {schema}.pg_sleep(")),
@@ -213,7 +217,7 @@ async fn comes_before_the_rights_are_gone(stays: bool) {
         conn.close().await.unwrap();
         None
     };
-    let (done, conn) = tokio::join!(fixture::prepare_with_next(&role, NEXT), come);
+    let (done, conn) = tokio::join!(fixture::prepare_with_next(&role, ROOT, NEXT), come);
     drop(at_once);
     let said = format!("{:#}", done.unwrap_err());
     let what = if stays {
@@ -229,7 +233,9 @@ async fn comes_before_the_rights_are_gone(stays: bool) {
         run(&mut conn, "COMMIT").await;
         conn.close().await.unwrap();
     }
-    let error = fixture::prepare_with_next(&role, NEXT).await.unwrap_err();
+    let error = fixture::prepare_with_next(&role, ROOT, NEXT)
+        .await
+        .unwrap_err();
     assert!(format!("{error:#}").contains("pg_sleep("), "{error:#}");
 }
 
@@ -407,7 +413,9 @@ async fn a_right_to_add_code_is_taken_back_or_stops_an_update() {
 #[tokio::test]
 async fn an_update_that_fails_halfway_leaves_the_role_out_and_a_rerun_recovers() {
     let (database, role, deployment) = prepared().await;
-    let error = fixture::prepare_with_next(&role, FAILS).await.unwrap_err();
+    let error = fixture::prepare_with_next(&role, ROOT, FAILS)
+        .await
+        .unwrap_err();
     let said = format!("{error:#}");
     assert!(said.contains("it fails"), "{said}");
     assert!(
@@ -456,7 +464,7 @@ async fn a_right_that_an_open_transaction_gives_is_not_overlooked() {
     .await;
 
     let at_once = fixture::wait_for_no_session();
-    let error = prepare(&role).await.unwrap_err();
+    let error = prepare(&role, ROOT).await.unwrap_err();
     drop(at_once);
     let said = format!("{error:#}");
     assert!(
@@ -476,7 +484,7 @@ async fn a_right_that_an_open_transaction_gives_is_not_overlooked() {
             .unwrap();
         assert_eq!(holds, held);
         if let Some(done) = then {
-            assert_eq!(prepare(&role).await.unwrap(), done);
+            assert_eq!(prepare(&role, ROOT).await.unwrap(), done);
         }
     }
 }
@@ -487,7 +495,7 @@ async fn an_idle_session_does_not_stop_the_grants() {
     let (database, role, _) = prepared().await;
     let _conn = log_in(&database, &role).await;
     let _at_once = fixture::wait_for_no_session();
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::UpToDate);
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
 }
 
 /// The owner of the database is no superuser: it sees what it must, and its updates end.
@@ -502,7 +510,7 @@ async fn an_owner_that_is_no_superuser_updates_and_is_refused_as_any() {
         "{said}"
     );
     let at_once = fixture::wait_for_no_session();
-    prepare(&role).await.unwrap_err();
+    prepare(&role, ROOT).await.unwrap_err();
     drop(at_once);
     conn.close().await.unwrap();
 
@@ -559,7 +567,7 @@ pub(super) async fn with_a_policy_of_the_roles() -> (OwnDatabase, RoleName, Depl
 #[tokio::test]
 async fn a_policy_of_the_roles_is_never_run() {
     let (_database, role, _) = with_a_policy_of_the_roles().await;
-    let error = prepare(&role).await.unwrap_err();
+    let error = prepare(&role, ROOT).await.unwrap_err();
     let said = format!("{error:#}");
     assert!(
         said.contains("the table warden_standalone.layout"),

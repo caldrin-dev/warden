@@ -4,11 +4,12 @@
 use std::fmt;
 use std::str::FromStr;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
 use warden_broker_proto::Id;
 
 use super::{Deployment, HAS_IDENTITY, STATE_VERSION, connection_options};
+use crate::standalone::administrator::Administrator;
 
 pub mod prepare;
 pub mod start_over;
@@ -204,6 +205,24 @@ async fn found(conn: &mut PgConnection, current: i64) -> Result<Found, sqlx::Err
             "the schema of its deployment holds another one, or no version of warden's",
         ),
     })
+}
+
+/// Who may start over and link a first phone, as stored when the database was prepared. To read
+/// the table can run code of its owner, so this comes after a check that it is nobody else's. It
+/// names the table with its schema, so the search path need not have it.
+async fn administrator(conn: &mut PgConnection) -> Result<Administrator> {
+    let stored: Vec<String> =
+        sqlx::query_scalar("SELECT administrator FROM warden_standalone.layout")
+            .fetch_all(conn)
+            .await?;
+    match stored.as_slice() {
+        [one] => one.parse().ok(),
+        _ => None,
+    }
+    .context(
+        "the database does not say who its administrator is, or what it says is damaged: \
+         restore it from a backup",
+    )
 }
 
 #[cfg(test)]

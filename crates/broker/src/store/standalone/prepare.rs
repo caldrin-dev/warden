@@ -16,6 +16,7 @@ use warden_broker_proto::Id;
 
 use super::{Found, LAYOUT_VERSION, RoleName, found};
 use crate::requests::{Clock as _, SystemClock};
+use crate::standalone::administrator::Administrator;
 use crate::store::migrations::{
     CATALOG, MIGRATIONS, Migration, STATE_VERSION, make_state, use_schema,
 };
@@ -53,24 +54,27 @@ pub enum Prepared {
 }
 
 /// Make the database of this mode if it is empty, or update it if an earlier program made it,
-/// and set the grants of `role`.
+/// and set the grants of `role`. A new database stores `administrator`, which an existing one only
+/// compares with its own.
 ///
 /// # Errors
 /// The server or `role` does not meet what the mode needs, the database holds something else,
-/// or code that another role could have made, or was made by a later program, it needs an update
-/// while the service or another role uses it, `role` could change the audit log in a way that
-/// the server can tell, or the database cannot be changed. Then nothing was changed, but for two
-/// cases, which the error tells. Where an update fails once it has begun, `role` has no right
-/// left, and may not connect, until this or the earlier program prepares the database again. And
-/// where the last look at the rights fails on a new database, or with the grants alone, they are
-/// set, but `role` may be able to do more.
-pub async fn prepare(role: &RoleName) -> Result<Prepared> {
-    prepare_with(role, &MIGRATIONS, STATE_VERSION).await
+/// or code that another role could have made, or was made by a later program, it is new and there
+/// is no `administrator`, or stores another one, it needs an update while the service or another
+/// role uses it, `role` could change the audit log in a way that the server can tell, or the
+/// database cannot be changed. Then nothing was changed, but for two cases, which the error tells.
+/// Where an update fails once it has begun, `role` has no right left, and may not connect, until
+/// this or the earlier program prepares the database again. And where the last look at the rights
+/// fails on a new database, or with the grants alone, they are set, but `role` may be able to do
+/// more.
+pub async fn prepare(role: &RoleName, administrator: Option<&Administrator>) -> Result<Prepared> {
+    prepare_with(role, administrator, &MIGRATIONS, STATE_VERSION).await
 }
 
 /// [`prepare`] with the list of migrations and the version it leads to.
 pub(crate) async fn prepare_with(
     role: &RoleName,
+    administrator: Option<&Administrator>,
     migrations: &[Migration],
     to: i64,
 ) -> Result<Prepared> {
@@ -83,9 +87,25 @@ pub(crate) async fn prepare_with(
         .await
         .map_err(|error| unchanged(&error))?;
     let (deployment, prepared) = match found(&mut tx, to).await? {
-        Found::NotPrepared => (make(&mut tx, migrations, to).await?, Prepared::Made),
-        Found::Current(deployment) => (deployment, Prepared::UpToDate),
+        Found::NotPrepared => {
+            let administrator = administrator.context(
+                "nothing was changed: a new database needs `--administrator`, which says who may \
+                 start over. Name the public key of the root helper of the Warden app, or `root` \
+                 where there is none",
+            )?;
+            let made = make(&mut tx, migrations, to, administrator).await?;
+            (made, Prepared::Made)
+        }
+        Found::Current(deployment) => {
+            check_choice(&mut tx, administrator)
+                .await
+                .map_err(|error| unchanged(&error))?;
+            (deployment, Prepared::UpToDate)
+        }
         Found::Older(deployment) => {
+            check_choice(&mut tx, administrator)
+                .await
+                .map_err(|error| unchanged(&error))?;
             keep_out(&mut tx, &deployment, role)
                 .await
                 .map_err(|error| unchanged(&error))?;
@@ -126,6 +146,21 @@ pub(crate) async fn prepare_with(
     tx.rollback().await?;
     conn.close().await?;
     Ok(prepared)
+}
+
+/// That `given`, if the caller named an administrator, is the stored one. Nothing changes the
+/// stored one: whoever could become root would name `root`, and then need no helper.
+async fn check_choice(conn: &mut PgConnection, given: Option<&Administrator>) -> Result<()> {
+    let Some(given) = given else {
+        return Ok(());
+    };
+    ensure!(
+        super::administrator(conn).await? == *given,
+        "the database was prepared with another administrator than `--administrator` names, and \
+         no command changes that. Leave the option out to keep the stored one. If the key of the \
+         root helper is lost, run `warden-server audit export`, then make a new database"
+    );
+    Ok(())
 }
 
 /// Hold, until the session on `conn` ends, the lock that `prepare-database` and `start-over`
@@ -397,18 +432,27 @@ async fn migrate(conn: &mut PgConnection, migrations: &[Migration], from: i64) -
 }
 
 /// The catalog's schema, the state schema of a new deployment, and the schema of this mode.
-async fn make(conn: &mut PgConnection, migrations: &[Migration], to: i64) -> Result<Deployment> {
+async fn make(
+    conn: &mut PgConnection,
+    migrations: &[Migration],
+    to: i64,
+    administrator: &Administrator,
+) -> Result<Deployment> {
     for file in CATALOG {
         sqlx::raw_sql(file).execute(&mut *conn).await?;
     }
     let deployment = Deployment::standalone(Id::random());
     make_state(&mut *conn, &deployment, migrations, to).await?;
     sqlx::raw_sql(LAYOUT).execute(&mut *conn).await?;
-    sqlx::query("INSERT INTO warden_standalone.layout (version, catalog) VALUES ($1, $2)")
-        .bind(LAYOUT_VERSION)
-        .bind(CATALOG_COUNT)
-        .execute(&mut *conn)
-        .await?;
+    sqlx::query(
+        "INSERT INTO warden_standalone.layout (version, catalog, administrator) \
+         VALUES ($1, $2, $3)",
+    )
+    .bind(LAYOUT_VERSION)
+    .bind(CATALOG_COUNT)
+    .bind(administrator.to_string())
+    .execute(&mut *conn)
+    .await?;
     sqlx::query("INSERT INTO warden_standalone.deployments (id, made_at) VALUES ($1, $2)")
         .bind(deployment.id().as_str())
         .bind(SystemClock.now())

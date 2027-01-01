@@ -4,6 +4,7 @@
 use sqlx::{ConnectOptions as _, Connection as _};
 use warden_broker::audit::{self, AuditEvent, AuditLog};
 use warden_broker::lease::BrokerLease;
+use warden_broker::standalone::administrator::Word;
 use warden_broker::store::standalone::prepare::{Prepared, prepare};
 use warden_broker::store::standalone::start_over::{Forgotten, start_over, what_is_forgotten};
 use warden_broker::store::standalone::{Found, RoleName, look};
@@ -14,8 +15,8 @@ use super::others::{
     closed, command_waits_for_a_lock, log_in, prepared_by_a_plain_owner, run, the_role_is_kept_out,
     with_a_policy_of_the_roles,
 };
-use super::snapshot;
 use super::update::{plant, prepared, trap, version};
+use super::{ROOT, snapshot};
 use crate::common::own_database::OwnDatabase;
 
 const ONE_OF_EACH: Forgotten = Forgotten {
@@ -29,7 +30,7 @@ const ONE_OF_EACH: Forgotten = Forgotten {
 const WAITS: &str = r#"{"type":"agent_added","agent":"waits"}"#;
 
 /// Give `deployment` one of each that starting over counts, and one of each that ended before.
-async fn fill(database: &OwnDatabase, deployment: &Deployment) {
+pub(super) async fn fill(database: &OwnDatabase, deployment: &Deployment) {
     let schema = deployment.schema();
     database
         .change(format!(
@@ -111,13 +112,18 @@ async fn refused(database: &OwnDatabase, role: &RoleName, deployment: &Deploymen
 }
 
 pub(super) async fn fails(role: &RoleName, deployment: &Deployment) -> String {
-    let error = start_over(deployment.id(), role).await.unwrap_err();
+    let error = start_over(deployment.id(), role, None).await.unwrap_err();
     format!("{error:#}")
 }
 
 /// That `said` names both commands that let `role` in again, and that `deployment` is still in
 /// use, without it.
-async fn is_kept_out(database: &OwnDatabase, role: &RoleName, deployment: &Deployment, said: &str) {
+pub(super) async fn is_kept_out(
+    database: &OwnDatabase,
+    role: &RoleName,
+    deployment: &Deployment,
+    said: &str,
+) {
     for part in [
         format!("the role {role} is kept out"),
         format!(
@@ -141,13 +147,15 @@ async fn is_kept_out(database: &OwnDatabase, role: &RoleName, deployment: &Deplo
     );
 }
 
-/// That the deployment starts over, and that the role can connect and may not change the log.
-async fn starts_over(
+/// That the deployment starts over with `word`, and that the role can connect and may not change
+/// the log.
+pub(super) async fn starts_over(
     database: &OwnDatabase,
     role: &RoleName,
     deployment: &Deployment,
+    word: Option<&Word>,
 ) -> Deployment {
-    let (new, _) = start_over(deployment.id(), role).await.unwrap();
+    let (new, _) = start_over(deployment.id(), role, word).await.unwrap();
     assert_eq!(look().await.unwrap(), Found::Current(new.clone()));
     let mut conn = log_in(database, role).await;
     for change in [
@@ -181,7 +189,7 @@ pub(super) async fn when_dropped(database: &OwnDatabase, dropped: &str, statemen
         .await;
 }
 
-async fn nothing_when_dropped(database: &OwnDatabase) {
+pub(super) async fn nothing_when_dropped(database: &OwnDatabase) {
     database
         .change("DROP EVENT TRIGGER at_drop; DROP FUNCTION public.at_drop()")
         .await;
@@ -199,7 +207,7 @@ async fn starting_over_forgets_everything_but_the_log() {
         (old.clone(), ONE_OF_EACH)
     );
 
-    let (new, forgotten) = start_over(old.id(), &role).await.unwrap();
+    let (new, forgotten) = start_over(old.id(), &role, None).await.unwrap();
     assert_eq!(forgotten, ONE_OF_EACH);
     assert_ne!(new, old);
     assert_ne!(audience(&new).await, old_audience);
@@ -268,6 +276,7 @@ async fn starting_over_forgets_everything_but_the_log() {
             "type": "started_over",
             "deployment": old.id(),
             "forgotten": { "phones": 1, "agents": 1, "rules": 1, "grants": 1 },
+            "by_helper": false,
         })
     );
     let waiting: Vec<(String, i64, Option<i64>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -288,7 +297,7 @@ async fn the_same_phone_and_agent_name_can_come_again() {
     let _sooner = fixture::wait_for_no_service();
     let (database, role, old, _) = prepared_by_a_plain_owner().await;
     fill(&database, &old).await;
-    let new = starts_over(&database, &role, &old).await;
+    let new = starts_over(&database, &role, &old, None).await;
     fill(&database, &new).await;
     assert_eq!(what_is_forgotten().await.unwrap(), (new, ONE_OF_EACH));
 }
@@ -307,7 +316,7 @@ async fn the_entries_that_wait_keep_their_order() {
              UPDATE {table} SET counted = 0 WHERE took_effect_at = 1"
         ))
         .await;
-    let (new, _) = start_over(old.id(), &role).await.unwrap();
+    let (new, _) = start_over(old.id(), &role, None).await.unwrap();
     let waiting: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT took_effect_at FROM {}.unwritten_audit ORDER BY id",
         new.schema()
@@ -463,13 +472,13 @@ async fn a_start_over_that_is_cut_short_leaves_the_role_out_and_a_rerun_recovers
     let said = fails(&role, &deployment).await;
     assert!(said.contains("cut short"), "{said}");
     is_kept_out(&database, &role, &deployment, &said).await;
-    assert_eq!(prepare(&role).await.unwrap(), Prepared::UpToDate);
+    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
     assert_eq!(snapshot(&database.pool).await, before);
 
     let said = fails(&role, &deployment).await;
     is_kept_out(&database, &role, &deployment, &said).await;
     nothing_when_dropped(&database).await;
-    starts_over(&database, &role, &deployment).await;
+    starts_over(&database, &role, &deployment, None).await;
 }
 
 #[tokio::test]
@@ -487,7 +496,7 @@ async fn the_archives_of_a_broken_log_are_kept() {
     AuditLog::accept(&pool, 3).await.unwrap();
     pool.close().await;
 
-    let new = starts_over(&database, &role, &old).await;
+    let new = starts_over(&database, &role, &old, None).await;
     let archives: Vec<String> = sqlx::query_scalar(
         "SELECT n.nspname || '.' || c.relname FROM pg_class c \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -649,7 +658,7 @@ async fn a_session_or_a_prepared_transaction_of_the_roles_stops_start_over() {
     let mut conn = log_in(&database, &role).await;
     run(&mut conn, format!("ROLLBACK PREPARED '{role}'")).await;
     conn.close().await.unwrap();
-    starts_over(&database, &role, &deployment).await;
+    starts_over(&database, &role, &deployment, None).await;
 }
 
 /// The role can connect until its rights are gone. So the command looks again after that.
@@ -686,7 +695,7 @@ async fn code_that_comes_before_the_role_is_kept_out_stops_start_over() {
     database
         .change(format!("DROP FUNCTION {name}(name, integer)"))
         .await;
-    starts_over(&database, &role, &deployment).await;
+    starts_over(&database, &role, &deployment, None).await;
 }
 
 /// The first transaction has taken the rights, but until it is committed the role has them. It
@@ -746,7 +755,7 @@ async fn no_start_over_succeeds_while_the_role_can_change_the_log() {
     let said = refused(&database, &role, &deployment).await;
     assert!(said.contains("reports.log"), "{said}");
     database.change("DROP VIEW reports.log").await;
-    let deployment = starts_over(&database, &role, &deployment).await;
+    let deployment = starts_over(&database, &role, &deployment, None).await;
 
     // A right that only the last look can see.
     let schema = deployment.schema();
@@ -761,5 +770,5 @@ async fn no_start_over_succeeds_while_the_role_can_change_the_log() {
     assert!(said.contains("reports.log"), "{said}");
     is_kept_out(&database, &role, &deployment, &said).await;
     nothing_when_dropped(&database).await;
-    starts_over(&database, &role, &deployment).await;
+    starts_over(&database, &role, &deployment, None).await;
 }
