@@ -53,6 +53,12 @@ fn command(database: &OwnDatabase, role: &str, socket: &Path, changed: &[(&str, 
     command
 }
 
+/// `path` on the control socket. It has no TLS, as the client connects to that Unix socket
+/// whatever the host is, and nothing goes over a network.
+fn url(path: &str) -> String {
+    format!("http://warden{path}")
+}
+
 /// A running service.
 struct Service {
     _dir: TempDir,
@@ -89,7 +95,7 @@ impl Service {
     }
 
     async fn get(&self, path: &str) -> reqwest::Response {
-        let asked = self.client.get(format!("http://warden{path}")).send();
+        let asked = self.client.get(url(path)).send();
         within_hang("an answer", asked).await.unwrap()
     }
 
@@ -266,15 +272,12 @@ async fn forged_headers_change_nothing() {
         let forged = |request: reqwest::RequestBuilder| {
             within_hang("an answer", request.header(name, value).send())
         };
-        let status = forged(service.client.get("http://warden/v1/status")).await;
+        let status = forged(service.client.get(url("/v1/status"))).await;
         let status: Value = status.unwrap().json().await.unwrap();
         assert_eq!(status, plain, "{name}: {value}");
         for request in [
-            service.client.get("http://warden/v1/grants"),
-            service
-                .client
-                .post("http://warden/v1/requests")
-                .json(&json!({})),
+            service.client.get(url("/v1/grants")),
+            service.client.post(url("/v1/requests")).json(&json!({})),
         ] {
             let answer = forged(request).await.unwrap();
             assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{name}: {value}");

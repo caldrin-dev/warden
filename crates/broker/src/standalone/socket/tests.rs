@@ -42,7 +42,7 @@ fn refusal(path: &Path) -> SocketError {
 fn only_uid_0_is_root() {
     assert_eq!(Peer { uid: 0 }.caller(), Caller::Root);
     for uid in [1, 501, u32::MAX] {
-        assert_eq!(Peer { uid }.caller(), Caller::User, "{uid}");
+        assert_eq!(Peer { uid }.caller(), Caller::User);
     }
 }
 
