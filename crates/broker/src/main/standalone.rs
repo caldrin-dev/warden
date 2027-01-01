@@ -112,8 +112,11 @@ async fn say_what_is_forgotten(role: &RoleName) -> Result<()> {
     let id = deployment.id();
     let how = match administrator {
         Administrator::Root => format!(
-            "To do it, stop the service and run \
-             `warden-server standalone start-over --service-role {role} --confirm {id}`"
+            "The database stores `--administrator root`. If it was prepared with the key of a \
+             helper, another role changed that since: do not go on with it, and restore the \
+             database from a backup. Otherwise, to do it, stop the service and run \
+             `warden-server standalone start-over --service-role {role} --confirm {id}`, which is \
+             refused if another administrator is stored by then"
         ),
         Administrator::Helper(_) => "It needs the word of the Mac's administrator: do it in the \
              Warden app, where the system asks for a password or Touch ID"

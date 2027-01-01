@@ -8,9 +8,11 @@ use anyhow::{Context as _, Result, bail, ensure};
 use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
 use warden_broker_proto::Id;
 
+use self::next_run::SaysAll;
 use super::{Deployment, HAS_IDENTITY, STATE_VERSION, connection_options};
 use crate::standalone::administrator::Administrator;
 
+mod next_run;
 pub mod prepare;
 pub mod start_over;
 
@@ -227,11 +229,11 @@ async fn readable_administrator(conn: &mut PgConnection) -> Result<Option<Admini
         .await;
     let stored: Vec<String> = match read {
         Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some(NO_SUCH_COLUMN) => {
-            bail!(
+            bail!(SaysAll(
                 "an earlier build of warden, which was never released, made this database without \
                  asking who its administrator is: make a new database, then prepare that with \
                  `warden-server standalone prepare-database --administrator`"
-            )
+            ))
         }
         read => read?,
     };

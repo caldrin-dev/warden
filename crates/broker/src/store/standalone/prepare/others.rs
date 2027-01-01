@@ -15,6 +15,7 @@ use anyhow::{Result, bail, ensure};
 use sqlx::PgConnection;
 use tokio::time::Instant;
 
+use super::super::next_run::InDoubt;
 use crate::limit::Limit;
 
 /// How long the sessions of other roles, or their transactions, get to end: those of a service
@@ -26,8 +27,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(50);
 
 /// What to do about an object that another role could have made. Never to keep it under another
 /// owner: its code would then run as that owner.
-const NOT_MADE: &str = "Warden does not run or take over what it did not make: remove that, \
-    then run this again. Where it is or replaced something of warden's own, restore the \
+const NOT_MADE: &str = "Warden does not run or take over what it did not make: remove that. \
+    Where it is or replaced something of warden's own, restore the \
     database from a backup instead";
 
 /// What another role owns in the database, with `$1`, or only in schemas that are named as
@@ -53,8 +54,11 @@ pub(in crate::store::standalone) async fn check_warden_is_the_owners(
     let owned = named(conn, OWNED, false).await?;
     ensure!(
         owned.is_empty(),
-        "what warden keeps must belong to the owner of the database, and there is {}. {NOT_MADE}",
-        owned.join(", ")
+        InDoubt(format!(
+            "what warden keeps must belong to the owner of the database, and there is {}. \
+             {NOT_MADE}",
+            owned.join(", ")
+        ))
     );
     Ok(())
 }
@@ -109,9 +113,11 @@ pub(super) async fn check_code(conn: &mut PgConnection, schemas: &[&str; 3]) -> 
     found.extend(triggers);
     ensure!(
         found.is_empty(),
-        "this command could run the code of another role as the owner of the database: there is \
-         {}. {NOT_MADE}",
-        found.join(", ")
+        InDoubt(format!(
+            "this command could run the code of another role as the owner of the database: there \
+             is {}. {NOT_MADE}",
+            found.join(", ")
+        ))
     );
     Ok(())
 }
@@ -149,9 +155,11 @@ pub(super) async fn check_rights_to_add(
         .await?;
     ensure!(
         held.is_empty(),
-        "another role could add code that this command runs as the owner of the database, or \
-         pass on a right, with {}. Take that back as who granted it, then run this again",
-        held.join(", ")
+        InDoubt(format!(
+            "another role could add code that this command runs as the owner of the database, or \
+             pass on a right, with {}. Take that back as who granted it",
+            held.join(", ")
+        ))
     );
     Ok(())
 }
@@ -291,7 +299,7 @@ async fn wait(
         if start.elapsed() >= Duration::from_millis(SESSIONS_END_MS.get()) {
             bail!(
                 "there is {}. End the session or roll the transaction back, as that role or as a \
-                 superuser, then run this again",
+                 superuser",
                 left.join(", ")
             );
         }

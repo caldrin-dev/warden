@@ -4,6 +4,7 @@
 use anyhow::{Context as _, Result, ensure};
 use sqlx::PgConnection;
 
+use super::super::next_run::InDoubt;
 use super::super::{RoleName, check_same_administrator, search_no_schema_of_users};
 use super::{others, schemas};
 use crate::standalone::administrator::Administrator;
@@ -33,7 +34,7 @@ pub(in crate::store::standalone) async fn check_role(
     else {
         anyhow::bail!(
             "the role {role} does not exist. As a superuser, run `CREATE ROLE \"{role}\" LOGIN;`, \
-             map the service's user to it, then run this again"
+             and map the service's user to it"
         );
     };
     let fault = if is_owner {
@@ -53,10 +54,10 @@ pub(in crate::store::standalone) async fn check_role(
     } else {
         return Ok(());
     };
-    anyhow::bail!(
+    anyhow::bail!(InDoubt(format!(
         "the role {role} cannot be the service's: {fault}. Name a role that may log in and is \
          nothing more"
-    )
+    )))
 }
 
 /// What gives the role `$2` a right to pass on where others still have one from it, in the
@@ -257,11 +258,13 @@ pub(super) async fn check_rights(
         .await?;
     ensure!(
         beyond.is_empty(),
-        "the role {role} could still do more than the service may, or be given more by another \
-         role, on: {}. It owns that, or another role than the one that runs this granted it, to \
-         the role or to PUBLIC, or holds a right there that it may pass on. Take that back as \
-         who granted it, then run this again",
-        beyond.join(", ")
+        InDoubt(format!(
+            "the role {role} could still do more than the service may, or be given more by \
+             another role, on: {}. It owns that, or another role than the one that runs this \
+             granted it, to the role or to PUBLIC, or holds a right there that it may pass on. \
+             Take that back as who granted it",
+            beyond.join(", ")
+        ))
     );
     check_what_is_kept(conn, schema, role).await
 }
@@ -329,22 +332,24 @@ pub(super) async fn check_what_is_kept(
     let changeable = writable(&mut *conn, AUDIT_LOG_CHANGEABLE, schema, role).await?;
     ensure!(
         changeable.is_empty(),
-        "the role {role} could still change or remove what is in the audit log, with a right to \
-         write to {}. Take that right back as who gave it, or drop the view or table if warden \
-         did not make it, without CASCADE, then run this again. What warden did not make in its \
-         own schemas has to go, as this command grants rights on all that is there",
-        changeable.join(", ")
+        InDoubt(format!(
+            "the role {role} could still change or remove what is in the audit log, with a right \
+             to write to {}. Take that right back as who gave it, or drop the view or table if \
+             warden did not make it, without CASCADE. What warden did not make in its own schemas \
+             has to go, as this command grants rights on all that is there",
+            changeable.join(", ")
+        ))
     );
     let changeable = writable(conn, CHOICE_CHANGEABLE, "warden_standalone", role).await?;
     ensure!(
         changeable.is_empty(),
-        "the role {role} could still change who may start over, which the table \
-         warden_standalone.layout stores, with a right to write to {}. Take that right back as who \
-         gave it, or drop the view or table if warden did not make it, without CASCADE. What warden \
-         did not make in its own schemas has to go. The role may have used the right already: so \
-         then run `prepare-database` with `--administrator`, which refuses if another administrator \
-         is stored than the one that you name",
-        changeable.join(", ")
+        InDoubt(format!(
+            "the role {role} could still change who may start over, which the table \
+             warden_standalone.layout stores, with a right to write to {}. Take that right back \
+             as who gave it, or drop the view or table if warden did not make it, without \
+             CASCADE. What warden did not make in its own schemas has to go",
+            changeable.join(", ")
+        ))
     );
     Ok(())
 }

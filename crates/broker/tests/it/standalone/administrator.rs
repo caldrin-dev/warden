@@ -25,14 +25,14 @@ use super::{ROOT, snapshot};
 use crate::common::own_database::OwnDatabase;
 
 /// What the root helper does, once the system asked for a password.
-struct StandIn(SigningKey);
+pub(super) struct StandIn(SigningKey);
 
 impl StandIn {
     fn new(scalar: u8) -> Self {
         Self(SigningKey::from_slice(&[scalar; 32]).unwrap())
     }
 
-    fn administrator(&self) -> Administrator {
+    pub(super) fn administrator(&self) -> Administrator {
         let point = self.0.verifying_key().to_sec1_bytes();
         let key = DeviceKey::try_from(point.as_ref()).unwrap();
         key.to_string().parse().unwrap()
@@ -63,7 +63,7 @@ async fn empty() -> (OwnDatabase, RoleName) {
 }
 
 /// A database that was prepared with the key of the stand-in.
-async fn prepared_with_a_helper() -> (OwnDatabase, RoleName, Deployment, StandIn) {
+pub(super) async fn prepared_with_a_helper() -> (OwnDatabase, RoleName, Deployment, StandIn) {
     let (database, role) = empty().await;
     let helper = StandIn::new(7);
     let done = prepare(&role, Some(&helper.administrator())).await.unwrap();
@@ -74,7 +74,7 @@ async fn prepared_with_a_helper() -> (OwnDatabase, RoleName, Deployment, StandIn
     (database, role, deployment, helper)
 }
 
-async fn stored(database: &OwnDatabase) -> String {
+pub(super) async fn stored(database: &OwnDatabase) -> String {
     sqlx::query_scalar("SELECT administrator FROM warden_standalone.layout")
         .fetch_one(&database.pool)
         .await

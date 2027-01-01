@@ -9,11 +9,12 @@
 
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use sqlx::{ConnectOptions as _, Connection as _, PgConnection, Postgres, Transaction};
 use tokio::time::Instant;
 use warden_broker_proto::Id;
 
+use super::next_run::{self, InDoubt, SaysAll};
 use super::{
     AdministratorChanged, Found, LAYOUT_VERSION, RoleName, check_same_administrator, found,
 };
@@ -80,54 +81,68 @@ pub(crate) async fn prepare_with(
     migrations: &[Migration],
     to: i64,
 ) -> Result<Prepared> {
-    let mut conn = connection_options().await?.connect().await?;
-    be_the_only_run(&mut conn).await?;
+    let mut run = Run::default();
+    let done = prepare_noting(role, administrator, migrations, to, &mut run).await;
+    done.map_err(|error| {
+        let kept_out = run.keeps_out.then_some(role);
+        next_run::of_prepare(&error, run.seen.as_ref(), kept_out)
+    })
+}
+
+/// How far a run got, for what its error says about the next one.
+#[derive(Default)]
+struct Run {
+    /// The administrator that the database stored when the run first read it, or that a new one
+    /// gets.
+    seen: Option<Administrator>,
+    /// An update took the rights of the service's role, and did not give them back.
+    keeps_out: bool,
+}
+
+async fn prepare_noting(
+    role: &RoleName,
+    administrator: Option<&Administrator>,
+    migrations: &[Migration],
+    to: i64,
+    run: &mut Run,
+) -> Result<Prepared> {
+    let mut conn = connect_as_the_only_run().await?;
     let mut tx = begin(&mut conn).await?;
     check_server(&mut tx).await?;
     rights::check_role(&mut tx, role).await?;
     others::check_warden_is_the_owners(&mut tx)
         .await
-        .map_err(|error| unchanged(&error))?;
+        .context(UNCHANGED)?;
     let (deployment, administrator, prepared) = match found(&mut tx, to).await? {
         Found::NotPrepared => {
-            let administrator = administrator.context(
+            let administrator = administrator.context(SaysAll(
                 "nothing was changed: a new database needs `--administrator`, which says who may \
                  start over. Name the public key of the root helper of the Warden app, or `root` \
                  where there is none",
-            )?;
+            ))?;
+            run.seen = Some(administrator.clone());
             let made = make(&mut tx, migrations, to, administrator).await?;
             (made, administrator.clone(), Prepared::Made)
         }
         Found::Current(deployment) => {
             let stored = check_choice(&mut tx, administrator)
                 .await
-                .map_err(|error| unchanged(&error))?;
+                .context(UNCHANGED)?;
+            run.seen = Some(stored.clone());
             (deployment, stored, Prepared::UpToDate)
         }
         Found::Older(deployment) => {
             let stored = check_choice(&mut tx, administrator)
                 .await
-                .map_err(|error| unchanged(&error))?;
+                .context(UNCHANGED)?;
+            run.seen = Some(stored.clone());
             keep_out(&mut tx, &deployment, role)
                 .await
-                .map_err(|error| unchanged(&error))?;
+                .context(UNCHANGED)?;
             tx.commit().await?;
-            let prepared = update(&mut conn, &deployment, role, &stored, migrations, to)
-                .await
-                .map_err(|error| {
-                    if error.is::<AdministratorChanged>() {
-                        return anyhow!(
-                            "{error:#}. The database was not updated, and the role {role} is kept \
-                             out of it"
-                        );
-                    }
-                    anyhow!(
-                        "{error:#}. Until an update succeeds the role {role} is kept out of the \
-                         database, which is otherwise as it was: run this again with \
-                         `--administrator {stored}`, or with the earlier version of warden to go \
-                         back to it"
-                    )
-                })?;
+            run.keeps_out = true;
+            let prepared = update(&mut conn, &deployment, role, &stored, migrations, to).await?;
+            run.keeps_out = false;
             conn.close().await?;
             return Ok(prepared);
         }
@@ -142,7 +157,7 @@ pub(crate) async fn prepare_with(
     };
     set_only_grants(&mut tx, &deployment, role)
         .await
-        .map_err(|error| unchanged(&error))?;
+        .context(UNCHANGED)?;
     tx.commit().await?;
     // The service may run beside this, so its role is not kept out. What begins from here on
     // has the rights that were just committed.
@@ -171,21 +186,30 @@ async fn check_choice(
     let stored = super::administrator(conn).await?;
     ensure!(
         given.is_none_or(|given| *given == stored),
-        "the database stores another administrator than `--administrator` names, and no command \
-         changes that. If it was prepared with the one that you name, another role changed it \
-         since: restore the database from a backup. If the key of the root helper is lost, run \
-         `warden-server audit export`, then make a new database"
+        SaysAll(
+            "the database stores another administrator than `--administrator` names, and no \
+             command changes that. If it was prepared with the one that you name, another role \
+             changed it since: restore the database from a backup. If the key of the root helper \
+             is lost, run `warden-server audit export`, then make a new database"
+        )
     );
     Ok(stored)
+}
+
+/// Connect as the owner of the database, for a run that no other one runs beside.
+pub(super) async fn connect_as_the_only_run() -> Result<PgConnection> {
+    let mut conn = connection_options().await?.connect().await?;
+    be_the_only_run(&mut conn).await?;
+    Ok(conn)
 }
 
 /// Hold, until the session on `conn` ends, the lock that `prepare-database` and `start-over`
 /// share: no other run comes between the transactions of this one. Each try is a short
 /// transaction, as the run that holds the lock waits for the open ones of the owner to end.
-pub(super) async fn be_the_only_run(conn: &mut PgConnection) -> Result<()> {
+async fn be_the_only_run(conn: &mut PgConnection) -> Result<()> {
     take_the_run(conn).await.context(
         "nothing was changed, as another run of `prepare-database` or `start-over` may hold the \
-         database: let it end, then run this again",
+         database: let it end",
     )
 }
 
@@ -235,10 +259,8 @@ pub(super) async fn begin(conn: &mut PgConnection) -> Result<Transaction<'_, Pos
     Ok(tx)
 }
 
-/// `error`, which ended the first transaction.
-pub(super) fn unchanged(error: &anyhow::Error) -> anyhow::Error {
-    anyhow!("nothing was changed: {error:#}")
-}
+/// What an error that ended the first transaction begins with.
+pub(super) const UNCHANGED: &str = "nothing was changed";
 
 /// Set the grants of a database that needs no update.
 async fn set_only_grants(
@@ -331,8 +353,7 @@ pub(super) async fn keep_out(
             .await?;
     ensure!(
         is_stopped,
-        "the service is running on the database, and has to be stopped for this: stop it, then \
-         run this again"
+        "the service is running on the database, and has to be stopped for this: stop it"
     );
     check_others(&mut *conn, deployment, role, Look::First).await?;
     // What decides is the last look. But it refuses a way to the log or to the stored choice that
@@ -367,9 +388,11 @@ pub(super) async fn check_others(
             .await?;
     ensure!(
         !connects,
-        "the role {role} can connect to the database with a right that another role than its \
-         owner gave, so it cannot be kept out while this runs. Take that right back as who \
-         gave it, then run this again"
+        InDoubt(format!(
+            "the role {role} can connect to the database with a right that another role than its \
+             owner gave, so it cannot be kept out while this runs. Take that right back as who \
+             gave it"
+        ))
     );
     // After the rights to add, so that nothing can be added once this has looked.
     others::check_code(conn, &schemas).await
