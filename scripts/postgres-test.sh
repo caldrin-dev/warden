@@ -40,7 +40,14 @@ cleanup() {
     fi
     rm -rf -- "$root"
 }
-trap 'cleanup || exit 1' EXIT
+# A test whose connection the server ended sees only a broken pipe: the reason is in the
+# server's log, which goes with the cluster. Statements are left out.
+show_ended_connections() {
+    [[ -f "$root/log" ]] || return 0
+    echo "Connections that PostgreSQL ended or refused, the last 100:" >&2
+    grep -E ' (FATAL|PANIC): |terminated by signal' "$root/log" | tail -n 100 >&2 || true
+}
+trap '(( $? == 0 )) || show_ended_connections; cleanup || exit 1' EXIT
 # A full run leaves hundreds of thousands of relations to unlink on macOS.
 # Keep those files in one sparse image under our private directory. Package
 # runs, the demo and older Macs use the regular temporary directory.

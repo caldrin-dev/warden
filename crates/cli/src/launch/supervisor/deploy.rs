@@ -176,7 +176,7 @@ struct State {
     observed: bool,
 }
 
-fn uuid(id: &str) -> bool {
+pub(super) fn uuid(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, c)| {
             if matches!(i, 8 | 13 | 18 | 23) {

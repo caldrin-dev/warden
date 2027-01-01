@@ -33,7 +33,10 @@ pub(super) fn request(agent: &AgentName, terms: &ReleasePermissionTerms) -> Html
     let scope = &terms.scope;
     html! {
         // The script follows the field for the number here.
-        h2 { span.release-words { (next(scope.count)) } " of " bdi { (scope.repository) } }
+        h2 {
+            span.release-words data-ended-words="The next releases" { (next(scope.count)) }
+            " of " bdi { (scope.repository) }
+        }
         (request_warnings(agent, terms))
         (covered(scope))
     }

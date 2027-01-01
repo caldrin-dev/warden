@@ -1217,6 +1217,10 @@ the rule, and ends at once when the owner pauses, removes, edits or replaces the
   broker adds the account and the role of the target, also of one that it does not list. They can be given too, as
   `"account"` and `"role"`, and are then compared with the target. The `fingerprint` is of the request as it was sent.
 - `resource`: the job, the node by its full ID or the variable by its path that the action names.
+  Nomad's `read_node_status` names a single lowercase UUID and applies
+  only to the bodyless `GET /v1/node/<uuid>?warden_status=1`.
+  It is separate from `read_nodes`. See the
+  [Nomad response policy](proxy-operation.md#nomad-http-output).
   Absent for an action that names none.
 - `logs` (optional): `true` for deployments that also return the log of a task. Only with `deploy_job`.
 
