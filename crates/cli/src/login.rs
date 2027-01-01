@@ -30,6 +30,17 @@ fn server_key(
     })
 }
 
+/// What to say when `new` replaces a configuration with a pin and has none, which is so
+/// only when the server's URL differs.
+fn dropped_pin(previous: Option<&Config>, new: &Config) -> Option<String> {
+    let old = previous.filter(|old| old.server_key.is_some() && new.server_key.is_none())?;
+    Some(format!(
+        "the server key pinned for {} is not carried over to {}: certificates are now \
+         checked against the public authorities; to pin a key, log in with --server-key",
+        old.server, new.server
+    ))
+}
+
 /// The configuration at `path` that a bearer-key login replaces. One that cannot be read is
 /// replaced too, unless it may hold a pin that the login, with no key `given`, would drop
 /// unseen.
@@ -44,7 +55,7 @@ pub(crate) async fn device(server: Url, agent: AgentName, given: Option<ServerKe
     config::check_profile(&agent, false)?;
     let previous = config::load_existing()?;
     let server_key = server_key(previous.as_ref(), &server, given);
-    let hook = previous.and_then(|old| old.hook);
+    let hook = previous.as_ref().and_then(|old| old.hook.clone());
     let config = Config {
         server,
         server_key,
@@ -59,6 +70,9 @@ pub(crate) async fn device(server: Url, agent: AgentName, given: Option<ServerKe
         .context("broker did not accept the device; check Serve capability and device enrolment")?;
     config::save(&config)?;
     eprintln!("logged in as device {} at {}", config.agent, config.server);
+    if let Some(note) = dropped_pin(previous.as_ref(), &config) {
+        eprintln!("{note}");
+    }
     Ok(())
 }
 
@@ -72,7 +86,7 @@ pub(crate) fn login(server: Url, agent: AgentName, given: Option<ServerKey>) -> 
     if server_key.is_some() {
         pin::check_url(&server)?;
     }
-    let hook = previous.and_then(|old| old.hook);
+    let hook = previous.as_ref().and_then(|old| old.hook.clone());
     let config = Config {
         server,
         server_key,
@@ -101,6 +115,9 @@ pub(crate) fn login(server: Url, agent: AgentName, given: Option<ServerKey>) -> 
         config.server,
         path.display()
     );
+    if let Some(note) = dropped_pin(previous.as_ref(), &config) {
+        eprintln!("{note}");
+    }
     Ok(())
 }
 
@@ -204,6 +221,9 @@ pub(crate) async fn login_with_key(login: KeyLogin) -> Result<()> {
         config.server,
         path.display()
     );
+    if let Some(note) = dropped_pin(previous.as_ref(), &config) {
+        eprintln!("{note}");
+    }
     #[cfg(target_os = "macos")]
     if let Some(command) = previous.as_ref().and_then(config::keychain_cleanup_command) {
         eprintln!(

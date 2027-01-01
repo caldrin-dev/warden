@@ -380,9 +380,10 @@ refused before a request is sent, and nothing turns the check off.
 
 - The URL must be `https://`.
 - A later login to the same server keeps the key. With `--server-key`, the given
-  key takes its place. A login to another server URL does not carry it over, and a
-  bearer-key login refuses to replace a configuration with a pin that it cannot
-  read.
+  key takes its place. A login to another server URL, also another spelling of the
+  same server's, does not carry it over and says so.
+- Without `--server-key`, a bearer-key login refuses to replace a configuration
+  file that it cannot open, or that it cannot load and that names `server_key`.
 - `broker_ca` in `launch.toml` cannot be set beside it: the launch is refused.
 - A `warden` older than this option ignores `server_key`, checks the certificate
   against the public authorities as before and drops the key at its next login.

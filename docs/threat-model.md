@@ -651,9 +651,10 @@ defends against it.
   the operator's choice. A bearer key lives in the macOS Keychain (or in
   `WARDEN_AGENT_KEY`). Otherwise the CLI
   stores only its configuration (server URL, agent name, the signing key's
-  public half, the `ssh-agent` socket and the pinned audience), grant
+  public half, the `ssh-agent` socket, the pinned audience and the
+  [pinned server key](agent-usage.md#pinning-the-servers-key)), grant
   records, sockets and `known_hosts` files, in 0700 directories with 0600
-  files. On Linux the sockets are not in the shared `/tmp`, where another
+  files. Whoever can rewrite the configuration can also remove that pin. On Linux the sockets are not in the shared `/tmp`, where another
   user could take the name first. An agent whose socket is gone is stopped by its
   pid only if that process shows the command line warden started it with, so that a
   process that got the pid since is not signalled. The cost is that an SSH request

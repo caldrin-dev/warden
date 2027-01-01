@@ -7,6 +7,19 @@ fn key(hex: &str) -> ServerKey {
     hex.parse().unwrap()
 }
 
+/// Why a client that pins `server`'s key cannot reach it, with every cause.
+async fn why_refused(server: &KeyedServer) -> String {
+    let client = pinned(reqwest::Client::builder(), &key(&server.key))
+        .unwrap()
+        .build()
+        .unwrap();
+    let url = server.url.join("v1/info").unwrap();
+    format!(
+        "{:#}",
+        anyhow::Error::new(client.get(url).send().await.unwrap_err())
+    )
+}
+
 /// A `server_key` that no server of these tests has.
 fn other_key() -> ServerKey {
     key(&"ab".repeat(32))
@@ -41,9 +54,9 @@ async fn only_the_pinned_key_is_accepted() {
 async fn a_server_without_the_private_key_is_refused() {
     let mut server = KeyedServer::start(Keyed::SignsWithAnotherKey).await;
 
-    let refused = fetch_info(&server.url, Some(&key(&server.key))).await;
+    let refused = why_refused(&server).await;
 
-    assert!(refused.is_err());
+    assert!(refused.contains("BadSignature"), "{refused}");
     assert_eq!(server.request().await, None);
 }
 
@@ -51,9 +64,9 @@ async fn a_server_without_the_private_key_is_refused() {
 async fn a_server_without_tls_13_is_refused() {
     let mut server = KeyedServer::start(Keyed::Tls12Only).await;
 
-    let refused = fetch_info(&server.url, Some(&key(&server.key))).await;
+    let refused = why_refused(&server).await;
 
-    assert!(refused.is_err());
+    assert!(refused.contains("ProtocolVersion"), "{refused}");
     assert_eq!(server.request().await, None);
 }
 

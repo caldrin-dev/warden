@@ -19,8 +19,9 @@ All notable changes to this project are recorded here. The format follows
   plain `aws`. `WARDEN_GOAL` gives the goal.
 - `warden login --server-key <hex>` [pins the server's
   key](https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#pinning-the-servers-key):
-  the CLI then accepts exactly that key, over TLS 1.3, and asks no public authority. Nothing changes without
-  the option.
+  the CLI then accepts exactly that key, over TLS 1.3, and asks no public authority. Without a pin,
+  certificates are checked as before. A bearer-key login now refuses to replace a configuration file that it cannot
+  open, or that it cannot load and that names `server_key`.
 - A tool in `launch.toml` can have arguments that always come first.
 - `warden check aws` and `warden request aws` [ask ahead for calls to
   AWS](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#ask-for-calls-ahead), by operation and region. The broker

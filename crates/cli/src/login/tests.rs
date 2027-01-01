@@ -1,6 +1,6 @@
 use url::Url;
 
-use super::{replaceable, server_key};
+use super::{dropped_pin, replaceable, server_key};
 use crate::config::{self, Config};
 use crate::pin::ServerKey;
 
@@ -42,6 +42,20 @@ fn the_pin_of_another_server_is_not_carried_over() {
 
     assert_eq!(server_key(Some(&old), &other, None), None);
     assert_eq!(server_key(None, &other, None), None);
+}
+
+#[test]
+fn a_login_that_drops_a_pin_says_so() {
+    let old = stored("https://warden.example.ts.net", Some("1"));
+    let other = stored("https://warden.example.ts.net/api", None);
+
+    let note = dropped_pin(Some(&old), &other).unwrap();
+    assert!(note.contains("--server-key"), "{note}");
+    // A new pin, no pin before and no configuration before are nothing to say.
+    let repinned = stored("https://other.example.ts.net", Some("2"));
+    assert_eq!(dropped_pin(Some(&old), &repinned), None);
+    assert_eq!(dropped_pin(Some(&other), &other), None);
+    assert_eq!(dropped_pin(None, &other), None);
 }
 
 /// A bearer login replaces a configuration that cannot be read, but not one that may hold a
