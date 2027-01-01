@@ -143,6 +143,9 @@ base64 = "0.23.1"
 # outbound TLS client will accept.
 rustls-pki-types = { version = "1.15.1", features = ["std"] }
 rustls-webpki = { version = "0.103.16", default-features = false, features = ["std"] }
+# The TLS of the CLI when it pins the server's key: its own certificate verifier, which
+# reqwest takes. The provider is the one reqwest's rustls already uses.
+rustls = { version = "0.23.46", default-features = false, features = ["std", "aws_lc_rs"] }
 hex = "0.4.3"
 
 # HTML and CLI

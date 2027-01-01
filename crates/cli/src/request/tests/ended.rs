@@ -123,7 +123,7 @@ async fn every_cause_reads_the_same_everywhere() {
         let broker = TestBroker::new().await;
         let key = broker.add_agent("bot").await;
         let urls = broker.spawn_behind_serve().await;
-        let client = Client::new(&urls.api, Auth::Bearer(Zeroizing::new(key))).unwrap();
+        let client = Client::new(&urls.api, Auth::Bearer(Zeroizing::new(key)), None).unwrap();
         let id = ended(&broker, &client, end).await;
 
         let answer = client.status(&id, 0).await.unwrap();

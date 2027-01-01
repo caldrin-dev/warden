@@ -28,6 +28,7 @@ use warden_broker_proto::{
 use zeroize::Zeroizing;
 
 use crate::config::{self, Config, check_server_url};
+use crate::pin::{self, ServerKey};
 use crate::sign::Signer;
 
 /// Longest the server may hold a status request (`wait`), in seconds.
@@ -70,15 +71,22 @@ pub(crate) struct Client {
     http: reqwest::Client,
     base: Url,
     auth: Auth,
+    /// The pinned key of the server, for the questions that need no authentication.
+    key: Option<ServerKey>,
 }
 
 /// The longest a call takes, unless it has a limit of its own. Long polls hold the
 /// request for up to [`MAX_WAIT_SECS`].
 const CALL_TIMEOUT: Duration = Duration::from_secs(MAX_WAIT_SECS + 20);
 
-/// The HTTP client every call uses: bounded connect and total time, no redirects.
-fn http_client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+/// The HTTP client every call uses: bounded connect and total time, no redirects, and with
+/// `key` no server but the one that has it.
+fn http_client(key: Option<&ServerKey>) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder();
+    if let Some(key) = key {
+        builder = pin::pinned(builder, key)?;
+    }
+    builder
         .connect_timeout(Duration::from_secs(10))
         .timeout(CALL_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -105,19 +113,26 @@ fn request_target(url: &Url) -> &str {
 }
 
 /// The broker's signing protocols and audience (`GET /v1/info`, which needs
-/// no authentication).
+/// no authentication). At a login there is no configuration yet, so the pin
+/// is an argument.
 ///
 /// # Errors
 /// If the server is unreachable or answers something else.
-pub(crate) async fn fetch_info(server: &Url) -> Result<InfoResponse, CallError> {
-    check_server_url(server).map_err(|e| CallError::Refused(format!("{e:#}")))?;
-    let http = http_client().map_err(|e| CallError::Refused(format!("{e:#}")))?;
+pub(crate) async fn fetch_info(
+    server: &Url,
+    key: Option<&ServerKey>,
+) -> Result<InfoResponse, CallError> {
+    let refused = |e: anyhow::Error| CallError::Refused(format!("{e:#}"));
+    check_server_url(server).map_err(refused)?;
+    if key.is_some() {
+        pin::check_url(server).map_err(refused)?;
+    }
+    let http = http_client(key).map_err(refused)?;
     let url = join(&as_directory(server), "v1/info")?;
-    let resp = http
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| CallError::Unavailable(format!("cannot reach the broker: {e}")))?;
+    let resp = http.get(url).send().await.map_err(|e| {
+        let why = pin::why(&e);
+        CallError::Unavailable(format!("cannot reach the broker: {e}{why}"))
+    })?;
     json(resp, StatusCode::OK).await
 }
 
@@ -141,20 +156,25 @@ pub(crate) use github::{require_permissions, require_scoped, scoped_or_refuse};
 pub(crate) use offers::{OffersError, read as read_offer};
 
 impl Client {
-    /// A client for the API at `base`, authenticating with `auth`.
+    /// A client for the API at `base`, authenticating with `auth`, that with `key` accepts
+    /// no server but the one that has it.
     ///
     /// # Errors
     /// If `base` is not an acceptable server URL or the HTTP client cannot be
     /// built.
-    pub(crate) fn new(base: &Url, auth: Auth) -> Result<Self> {
+    pub(crate) fn new(base: &Url, auth: Auth, key: Option<&ServerKey>) -> Result<Self> {
         check_server_url(base)?;
         if matches!(auth, Auth::Signed(_)) {
             config::check_root_url(base)?;
         }
+        if key.is_some() {
+            pin::check_url(base)?;
+        }
         Ok(Self {
-            http: http_client()?,
+            http: http_client(key)?,
             base: as_directory(base),
             auth,
+            key: key.cloned(),
         })
     }
 
@@ -165,13 +185,14 @@ impl Client {
     pub(crate) fn for_config(config: &Config) -> Result<Self> {
         if config.device {
             anyhow::ensure!(config.ssh_key.is_none(), "ambiguous device authentication");
-            return Self::new(&config.server, Auth::Device(config.agent.clone()));
+            let auth = Auth::Device(config.agent.clone());
+            return Self::new(&config.server, auth, config.server_key.as_ref());
         }
         let auth = match config.signer()? {
             Some(signer) => Auth::Signed(Box::new(signer)),
             None => Auth::Bearer(config::agent_key(config)?),
         };
-        Self::new(&config.server, auth)
+        Self::new(&config.server, auth, config.server_key.as_ref())
     }
 
     /// The key a bearer-key agent authenticates with.
@@ -236,7 +257,8 @@ impl Client {
         }
         let resp = req.send().await.map_err(|e| {
             let note = if e.is_connect() { "" } else { if_sent };
-            CallError::Unavailable(format!("cannot reach the broker: {e}{note}"))
+            let why = pin::why(&e);
+            CallError::Unavailable(format!("cannot reach the broker: {e}{why}{note}"))
         })?;
         if resp.status() == StatusCode::UNAUTHORIZED
             && let Auth::Signed(signer) = &self.auth
@@ -250,7 +272,7 @@ impl Client {
     /// broker, or its data was reset), or else what to check.
     async fn signature_refused(&self, signer: &Signer, resp: Response) -> CallError {
         let refused = failure(resp).await;
-        match fetch_info(&self.base).await {
+        match fetch_info(&self.base, self.key.as_ref()).await {
             Ok(info) if &info.audience != signer.audience() => CallError::Refused(format!(
                 "{refused}: the broker's audience is now {}, not {} as pinned at login: this \
                  is another broker, or its data was reset. Ask the owner, then run \

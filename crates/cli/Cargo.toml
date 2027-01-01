@@ -22,6 +22,10 @@ dirs.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
 reqwest = {workspace=true,features=["stream"]}
+rustls.workspace = true
+rustls-pki-types.workspace = true
+rustls-webpki.workspace = true
+hex.workspace = true
 aws-lc-rs.workspace = true
 rpassword.workspace = true
 rustix.workspace = true
@@ -58,7 +62,6 @@ tempfile.workspace = true
 tokio-rustls.workspace = true
 
 [dev-dependencies]
-hex.workspace = true
 rcgen.workspace = true
 warden-broker = { workspace = true, features = ["testkit"] }
 # The documented demo flow, driven with this CLI (tests/it/e2e_demo.rs). A test
