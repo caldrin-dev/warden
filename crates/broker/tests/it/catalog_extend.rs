@@ -98,17 +98,32 @@ fn tailnet(id: &str, name: &str) -> Value {
     item(id, "warden:tailscale", name, &fields)
 }
 
+/// An AWS target with `more` fields.
+fn role(id: &str, name: &str, more: &[(&str, &str, &str)]) -> Value {
+    let fields = [
+        (
+            "a",
+            "role_arn",
+            "arn:aws:iam::123456789012:role/warden-build",
+        ),
+        ("b", "max_window", "1h"),
+        ("c", "regions", "eu-west-1"),
+    ];
+    item(id, "warden:aws-target", name, &[&fields, more].concat())
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn what_is_approved_survives_a_new_issuer_tailnet_and_cluster() {
+async fn what_is_approved_survives_a_new_issuer_tailnet_role_and_cluster() {
     let mut deployment = approved_deployment().await;
     let approved = approved(&deployment).await;
     let key = rsa();
     let (issuer, tailnet_1) = (issuer(&key), tailnet("tailnet1", "tailnet-01"));
+    let role_1 = role("aws1", "build", &[]);
     let cluster = nomad("nomad2", "second", &rsa());
-    for item in [&issuer, &tailnet_1, &cluster] {
+    let all = [&issuer, &tailnet_1, &role_1, &cluster];
+    for item in all {
         deployment.hold(item).await;
     }
-    let all = [&issuer, &tailnet_1, &cluster];
 
     // The other way to change the catalog refuses, because of what is approved.
     let replaced = deployment.stage(&all, &["--replace", &deployment.pin]);
@@ -118,20 +133,28 @@ async fn what_is_approved_survives_a_new_issuer_tailnet_and_cluster() {
     let preview = deployment.extend(&all, &[]);
     let next = revision(&preview);
     let text = said(&preview);
-    for part in [
+    let key_line = format!("does not cover: {}\n", key_id(&key));
+    let parts = [
         "1Password item: issuer1, in vault vault1",
         URL,
-        &format!("does not cover: {}\n", key_id(&key)),
+        &key_line,
         "can pose as warden to every service that trusts it",
         "Tailscale target \"tailnet-01\"\n  1Password item: tailnet1, in vault vault1",
         "parent: TexampleCNTRL-k1CNTRL",
         "tailnet: example.ts.net",
+        "AWS target \"build\"\n  1Password item: aws1, in vault vault1",
+        "role warden-build in the account 123456789012",
+        "most that a signed call can do",
+        "neither the role nor warden limits",
+        "`max_window` and `sensitive` change nothing",
         "Nomad management target \"second\"\n  1Password item: nomad2, in vault vault1",
         "origin: https://cluster.example:4646",
-        "rolled back 7 catalog entries",
-    ] {
-        assert!(text.contains(part), "{part}: {text}");
+        "rolled back 8 catalog entries",
+    ];
+    for (index, part) in parts.into_iter().enumerate() {
+        assert!(text.contains(part), "part {index}");
     }
+    assert!(!text.contains("`whole_role`"), "no operation is listed");
     assert_eq!(deployment.pinned().await, deployment.pin);
 
     assert_eq!(revision(&deployment.extend(&all, &["--commit"])), next);
@@ -143,7 +166,7 @@ async fn what_is_approved_survives_a_new_issuer_tailnet_and_cluster() {
     .fetch_one(&deployment.database.pool)
     .await
     .unwrap();
-    let ids = ["issuer1", "nomad2", "tailnet1"].map(str::to_owned);
+    let ids = ["aws1", "issuer1", "nomad2", "tailnet1"].map(str::to_owned);
     assert_eq!(
         changes,
         (deployment.pin.clone(), next.clone(), ids.to_vec())
@@ -151,13 +174,26 @@ async fn what_is_approved_survives_a_new_issuer_tailnet_and_cluster() {
     let verified = deployment.run(&["stage-catalog", "--verify", &next]);
     assert!(verified.status.success(), "{}", said(&verified));
 
-    // Another tailnet can follow, now that there is an issuer.
+    // Another tailnet and another role can follow, now that there is an issuer.
     deployment.pin.clone_from(&next);
     for item in all {
         deployment.document["entries"][item["id"].as_str().unwrap()] = entry(item);
     }
     let another = tailnet("tailnet2", "tailnet-02");
-    let added = deployment.extend(&[&another], &["--commit"]);
+    // AWS looks at no credential of the first operation, so it does not get the whole role.
+    let listed = "sts:AssumeRoleWithWebIdentity ec2:RunInstances";
+    let role_2 = role("aws2", "deploy", &[("d", "whole_role", listed)]);
+    let added = deployment.extend(&[&another, &role_2], &["--commit"]);
+    let text = said(&added);
+    for (index, part) in [
+        "with the whole role: ec2:RunInstances.",
+        "without a credential whatever `whole_role` says: sts:AssumeRoleWithWebIdentity.",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(text.contains(part), "part {index}");
+    }
     assert_eq!(deployment.pinned().await, revision(&added));
     assert_eq!(self::approved(&deployment).await, approved);
 }
@@ -174,7 +210,12 @@ async fn a_refused_extension_says_why_and_changes_nothing() {
     origin["fields"][1]["label"] = json!("origin");
     let clash = tailnet("tailnet1", "Manager");
     let alone = tailnet("tailnet1", "tailnet-01");
+    let native = [("d", "custom", "allow"), ("e", "service", "ec2")];
+    let native = role("aws1", "build", &native);
+    let role_alone = role("aws1", "build", &[]);
     for (added, why) in [
+        (vec![&native], "which is for native controllers"),
+        (vec![&role_alone], "needs an issuer"),
         // Two items with one key: what signs for one could be made to sign for the other.
         (vec![&shared], "a Nomad item has this key too"),
         (vec![&shared, &clash], "has the name of \"manager\""),

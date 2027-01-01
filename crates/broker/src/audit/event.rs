@@ -10,6 +10,7 @@ mod github_token;
 mod launcher;
 mod operation;
 mod relay;
+mod standalone;
 
 pub use self::commit_signing::{CommitSigned, CommitSigningRefusalsHeld, CommitSigningRefused};
 pub use self::daily_limit::{
@@ -30,6 +31,7 @@ pub use self::relay::{
     RelayLoginRefused, RelayLoginsRefusedHeld, RelaySessionEnded, RelaySessionRefused,
     RelaySessionStarted,
 };
+pub use self::standalone::StartedOver;
 
 /// Something worth recording in the audit trail.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -774,6 +776,8 @@ pub enum AuditEvent {
         /// Its hash, 64 zeros for none.
         after_hash: String,
     },
+    /// A standalone deployment was deleted, and this one took over its log.
+    StartedOver(StartedOver),
     /// An internal error worth recording.
     Error {
         /// Where it happened.

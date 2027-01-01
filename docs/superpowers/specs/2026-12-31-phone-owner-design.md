@@ -191,7 +191,7 @@ exist, both read each time. Let through are `GET /healthz`, `GET /v1/info` and w
 the core's list. The routes for trusted apps answer as for a caller that is no app.
 
 No header says who calls. The identity source of this mode always answers "nobody", for the owner's login
-and for a trusted device alike.
+and for a trusted device alike. So a bearer key and a delegate token are refused too: agents sign their calls.
 
 The `warden` command gains `server_key` in its configuration, set by
 `warden login --server-key <64 hex characters>`. With it, the command accepts exactly that key and asks no
@@ -922,7 +922,7 @@ agent's own words, and `given_by` is `{"phone": "<id>", "label": "…"}`, `{"rul
 ### What is stored
 
 The file `crates/broker/postgres/standalone/0002_phones.sql`, applied in the deployment's schema by
-`prepare-database` and by `start-over`. It raises the version of the layout to 2.
+`prepare-database` and by `start-over`. With it the version of the layout is 2, which the command stores.
 
 - `approver_devices`: `app_id` and `passkey_id` may be missing, both or neither. A phone here has neither.
 - `phone_keys`: for each phone its call key, who vouched for it (`administrator`, `phone`, `recovery`), and which

@@ -143,7 +143,7 @@ pub async fn import(pool: &PgPool, path: &Path) -> Result<KnownEntry, AuditError
     if has_entries {
         return Err(AuditError::NotEmpty);
     }
-    let recorded = known::recorded(&mut tx).await?;
+    let recorded = known::recorded(&mut tx, "").await?;
     let (sender, mut batches) = mpsc::channel::<Batch>(1);
     let path = path.to_owned();
     let reading = tokio::task::spawn_blocking(move || read_file(&path, recorded, &sender));

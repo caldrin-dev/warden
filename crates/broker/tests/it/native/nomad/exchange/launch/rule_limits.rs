@@ -328,7 +328,7 @@ async fn the_calls_of_a_rule_leave_room_for_other_agents() {
     assert_eq!(asked(&f, "create", &other).await, "pending");
 }
 
-/// More calls than the broker has places for, one after another, as a tool makes them.
+/// Each completed call must return the last place at both limits.
 #[tokio::test]
 async fn calls_that_are_over_free_their_places() {
     let f = limited_fixture().await;
@@ -336,15 +336,18 @@ async fn calls_that_are_over_free_their_places() {
     let (.., first) = always(&f, "create", &body).await;
     let sent = execute(&f, &first["operation_b64"], &request(), json!([])).await;
     assert_eq!(sent, StatusCode::OK);
-    for nth in 0..200 {
+    let held = f.broker.hold_call_places("launcher", 1);
+    for nth in 1..=2 {
         let made = f.post("create", &body).await;
         assert_eq!(made.status, StatusCode::OK, "{nth}: {}", made.body);
         assert_eq!(made.json()["status"], "approved", "{nth}");
         let sent = execute(&f, &made.json()["operation_b64"], &request(), json!([])).await;
         assert_eq!(sent, StatusCode::OK, "{nth}");
+        assert_eq!(used(&f).await, nth);
     }
     assert!(!f.broker.holds_calls());
-    assert_eq!(used(&f).await, 200);
+    drop(held);
+    let _all = f.broker.hold_call_places("launcher", 0);
 }
 
 /// The rules of another agent are never found, so they say nothing: the call counts and asks
