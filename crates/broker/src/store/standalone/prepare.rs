@@ -123,8 +123,9 @@ pub(crate) async fn prepare_with(
                     }
                     anyhow!(
                         "{error:#}. Until an update succeeds the role {role} is kept out of the \
-                         database, which is otherwise as it was: run this again, or with the \
-                         earlier version of warden to go back to it"
+                         database, which is otherwise as it was: run this again with \
+                         `--administrator {stored}`, or with the earlier version of warden to go \
+                         back to it"
                     )
                 })?;
             conn.close().await?;

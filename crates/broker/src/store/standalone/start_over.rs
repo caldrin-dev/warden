@@ -105,24 +105,12 @@ pub(crate) async fn start_over_with(
 ) -> Result<(Deployment, Forgotten)> {
     let mut conn = connection_options().await?.connect().await?;
     be_the_only_run(&mut conn).await?;
-    let (with_word, new_word) = if word.is_some() {
-        (
-            " --signed-at <time> --signature <signature>",
-            ", and needs a new word of the administrator once this one is more than 2 minutes old",
-        )
-    } else {
-        ("", "")
-    };
-    let ways_back = format!(
-        "Two commands let the role in again: `warden-server standalone start-over --service-role \
-         {role} --confirm {confirmed}{with_word}` starts over{new_word}, and `warden-server \
-         standalone prepare-database --service-role {role}` keeps the deployment as it was"
-    );
 
     let mut tx = begin(&mut conn).await.map_err(|error| unchanged(&error))?;
     let (old, administrator) = shut_out(&mut tx, confirmed, role, word, clock)
         .await
         .map_err(|error| unchanged(&error))?;
+    let ways_back = ways_back(confirmed, role, &administrator);
     tx.commit().await.map_err(|error| {
         anyhow!(
             "the database did not confirm that it took the rights of the role {role}: {error}. \
@@ -162,6 +150,24 @@ pub(crate) async fn start_over_with(
         tracing::warn!(%error, "closing the connection to the database failed");
     }
     Ok((new, forgotten))
+}
+
+/// What lets `role` in again, once its rights are gone. Each command says who the `administrator`
+/// was, so it is refused if the stored one is another by then.
+fn ways_back(confirmed: &Id, role: &RoleName, administrator: &Administrator) -> String {
+    let (with_word, new_word) = match administrator {
+        Administrator::Helper(_) => (
+            " --signed-at <time> --signature <signature>",
+            ", and needs a new word of the administrator once this one is more than 2 minutes old",
+        ),
+        Administrator::Root => ("", ""),
+    };
+    format!(
+        "Two commands let the role in again: `warden-server standalone start-over --service-role \
+         {role} --confirm {confirmed}{with_word}` starts over{new_word}, and `warden-server \
+         standalone prepare-database --service-role {role} --administrator {administrator}` keeps \
+         the deployment as it was"
+    )
 }
 
 /// The first transaction. Once it is committed, `role` has no right on the database and cannot

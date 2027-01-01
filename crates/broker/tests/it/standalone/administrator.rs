@@ -510,6 +510,38 @@ async fn a_choice_that_changes_after_the_second_look_stops_either_command() {
     assert_eq!(stored(&database).await, key.to_string());
 }
 
+/// A run that fails for another reason does not look at the choice again, and the role may have
+/// changed it. With the option, the next run is refused then.
+#[tokio::test]
+async fn a_failed_run_says_to_name_the_administrator_next_time() {
+    let _sooner = fixture::wait_for_no_service();
+    let (database, role, deployment, helper) = prepared_with_a_helper().await;
+    let option = format!("--administrator {}", helper.administrator());
+    let error = fixture::prepare_with_next(&role, None, FAILS)
+        .await
+        .unwrap_err();
+    let said = format!("{error:#}");
+    assert!(
+        said.contains(&format!("run this again with `{option}`")),
+        "{said}"
+    );
+
+    assert_eq!(prepare(&role, None).await.unwrap(), Prepared::UpToDate);
+    when_dropped(
+        &database,
+        deployment.schema(),
+        "RAISE EXCEPTION 'cut short'",
+    )
+    .await;
+    let word = helper.word(&deployment);
+    let error = start_over(deployment.id(), &role, Some(&word))
+        .await
+        .unwrap_err();
+    let said = format!("{error:#}");
+    let command = format!("prepare-database --service-role {role} {option}`");
+    assert!(said.contains(&command), "{said}");
+}
+
 /// No release made one. Its choice was never asked for, so nothing is assumed.
 #[tokio::test]
 async fn a_database_from_before_the_choice_is_refused() {
