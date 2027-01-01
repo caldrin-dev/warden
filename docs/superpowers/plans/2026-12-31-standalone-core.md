@@ -31,7 +31,7 @@ For this plan:
 - Clippy pedantic is denied, with and without the `testkit` feature (`clippy` and `clippy-shipped`). No `unwrap`, `expect` or `panic!` outside tests. `unreachable_pub` is denied. No `TODO`.
 - **Add an item in the task that first uses it.** An unused `pub(crate)` item fails the build. Do not make it `pub` to silence that: leave it to its task.
 - The binary crate (`main.rs`, `main/*`) and `tests/it` see only `pub` items of public modules. `standalone` and `store` are public modules. Of the modules in `standalone`, these are `pub mod`, as the binary or `tests/it` uses them: `administrator` (Task 5), `start` (6), `keys` (8), `setup`, `mark` and `client` (9). The others are private.
-- Never edit a released file in `crates/broker/postgres`. This plan adds none to the shared series: the state version stays 19.
+- Never edit a released file in `crates/broker/postgres`. This plan adds none to the shared series: the state version stays `STATE_VERSION`.
 - The code must build and its tests pass on macOS and Linux. Bead `warden-t6ea.5` adds a macOS job to CI. Until it has merged, run `scripts/gate.sh` on a Mac for each pull request, and say so in it.
 - Tests never depend on timing: wait on a condition, within `warden_broker::test_wait::within_hang`.
 - `CREATE DATABASE … TEMPLATE` needs a source without connections: a test that copies a database closes every pool and stops every service on it first.
@@ -121,7 +121,7 @@ Each task is one pull request with its own bead under `warden-t6ea.8`.
 
 ```rust
 /// The state version of this program.
-pub(crate) const STATE_VERSION: i64 = 19;
+pub(crate) const STATE_VERSION: i64; // the last version that `connect()` lists
 /// What a new schema gets after its baseline, in order. Moved from `store.rs` unchanged.
 const MIGRATIONS: [&str; 25];
 
@@ -132,7 +132,7 @@ const MIGRATIONS: [&str; 25];
 pub(crate) async fn make_state(conn: &mut PgConnection, deployment: &Deployment) -> Result<()>;
 ```
 
-`initialize()` calls `make_state`. `connect()` keeps its literal list of versions but for the last, and `make_state` binds `STATE_VERSION` in the row it adds, in place of the literal `19`.
+`initialize()` calls `make_state`. `connect()` keeps its literal list of versions but for the last, and `make_state` binds `STATE_VERSION` in the row it adds, in place of the literal there.
 
 - [ ] **Step 1: Write the test, before moving anything**
 
@@ -337,16 +337,18 @@ fn every_file_is_in_the_list_once_and_in_order() {       // in store/migrations.
     // The Some(_) versions never go down, and the last is STATE_VERSION.
 }
 #[tokio::test] async fn a_failed_migration_changes_nothing() {
-    // prepare_with_next(adds a table, sets version 20, then RAISEs) -> Err that names the file.
-    // The version is still 19, the table is not there, look() is Current.
-    // With a good one: Migrated { from: 19, to: 20 }.
+    // prepare_with_next(adds a table, sets version STATE_VERSION + 1, then RAISEs) -> Err that
+    // names the file. The version is still STATE_VERSION, the table is not there, look() is Current.
+    // With a good one: Migrated { from: STATE_VERSION, to: STATE_VERSION + 1 }. tests/it cannot
+    // name the constant: it reads the version of the newly prepared database.
 }
 #[tokio::test] async fn a_running_service_stops_a_migration_and_not_the_grants() {
     // Hold BrokerLease: prepare() -> UpToDate. prepare_with_next(a good one) -> Err that says to stop it.
 }
 #[tokio::test] async fn look_tells_older_newer_and_damaged_apart() {
-    // broker_identity.version 18 / 20: Older(d) / Newer. layout.version 2 or layout.catalog 4:
-    // Newer. layout.catalog 2: Older(d). A schema that is gone: Refused.
+    // broker_identity.version STATE_VERSION - 1 / STATE_VERSION + 1: Older(d) / Newer.
+    // layout.version LAYOUT_VERSION + 1 or layout.catalog CATALOG.len() + 1: Newer.
+    // layout.catalog CATALOG.len() - 1: Older(d). A schema that is gone: Refused.
     // prepare() on a newer one: exit 1, nothing changed.
 }
 ```
@@ -417,10 +419,22 @@ Counted: approver devices not removed, agents not revoked, automatic rules not d
     // service role can neither read nor change it.
 }
 #[tokio::test] async fn the_service_role_cannot_start_over() { /* permission denied, unchanged */ }
+#[tokio::test] async fn a_function_of_the_roles_is_never_run_by_start_over() {
+    // Each on a database of its own, planted as the tests of standalone::update do: a function that
+    // the service role owns, with the name and arguments of one that start-over calls without a
+    // schema (hashtextextended(text, integer)). In the state schema: start_over and
+    // what_is_forgotten are refused, nothing changed, the function did not run. In public:
+    // start_over succeeds, and the function did not run.
+}
 ```
 
 - [ ] **Step 2: Run** `-E 'test(/standalone::start_over/)'`. Expected: does not compile.
-- [ ] **Step 3: Implement**, in this order inside one transaction: the lock of `prepare`, the search path on the old schema, `store::claim_stopped`, `requests::lock_writes`, count, drop the catalog's schema and apply all of `CATALOG`, `make_state`, `move_log`, mark the old deployment, add the new one, `DROP SCHEMA <old> CASCADE`, `set_grants`. `move_log`, with the search path on the old schema, reads the whole chain (`check::read_chain`), drops the new, empty `audit_entries`, moves the old one and each `audit_entries_archive_*` with `ALTER TABLE … SET SCHEMA`, copies `audit_head`, copies `unwritten_audit` without its ids in their order, then sets the search path to the new schema and appends the entry (`append_in`).
+- [ ] **Step 3: Implement.** This command runs as the owner of the database, so no code of another role may run. Reuse these, as merged by task 3:
+  - in `store/standalone.rs`: `search_no_schema_of_users(conn)`, which is `SET LOCAL search_path = pg_catalog, pg_temp`. It is private, and `start_over`, a module under `standalone`, reaches it as it is.
+  - in `store/standalone/prepare.rs`: `check_others_code(conn, schemas: &[&str])`, `schemas(state: &str) -> [&str; 3]` and `set_grants(conn, &Deployment, &RoleName)`. All three are private there: make them `pub(super)`. The refusal of `check_others_code` speaks of an update: word it so that it is true of `start-over` too.
+  - in `store/migrations.rs`, both `pub(crate)`: `use_schema(conn, &Deployment)` and `make_state(conn, &Deployment, &MIGRATIONS, STATE_VERSION)`.
+
+  In this order inside one transaction: `search_no_schema_of_users`, before any statement that names something without a schema; the lock of `prepare`; `check_others_code` on `schemas(old.schema())`, before anything is deleted or changed; `use_schema(old)`; `store::claim_stopped`, which takes the lock of the schema that is first on the path; `requests::lock_writes`; count; drop the catalog's schema and apply all of `CATALOG`; `make_state`; `use_schema(old)` again, as `make_state` leaves the new schema on the path; `move_log`; `search_no_schema_of_users` again; mark the old deployment, add the new one, `DROP SCHEMA <old> CASCADE`, `set_grants`. A pool on the old deployment puts its schema first on every connection: open the one for `move_log` only after `check_others_code` has passed. `what_is_forgotten` also calls `search_no_schema_of_users` first and `check_others_code` before it uses the state schema. `move_log`, with the search path on the old schema, reads the whole chain (`check::read_chain`), drops the new, empty `audit_entries`, moves the old one and each `audit_entries_archive_*` with `ALTER TABLE … SET SCHEMA`, copies `audit_head`, copies `unwritten_audit` without its ids in their order, then sets the search path to the new schema and appends the entry (`append_in`).
 - [ ] **Step 4: Output.** On success it says, on stderr: start the service now, as the old keys stay on the disk until then, and it is done once the service runs; certificates and tokens already handed out work until they end; revoke the 1Password token on 1Password's website if there was one.
 - [ ] **Step 5: Run, then commit** `Start a standalone warden over, keeping its audit log (<bead>)`.
 
@@ -679,8 +693,9 @@ pub(crate) fn check(path: &Path, owner: u32) -> Result<(), Refusal>;
     // running. A database that is not prepared: database_not_prepared; prepare it: running, by itself.
 }
 #[tokio::test] async fn it_waits_for_an_older_schema_and_refuses_a_newer_one() {
-    // version 18: waiting database_older; set back to 19: running. Another process, version 20: refused
-    // database_newer, still so after it is set back, and the process is alive.
+    // version STATE_VERSION - 1: waiting database_older; set back to STATE_VERSION: running. Another
+    // process, version STATE_VERSION + 1: refused database_newer, still so after it is set back, and
+    // the process is alive. STATE_VERSION is what the newly prepared database holds.
 }
 #[tokio::test] async fn a_database_directory_that_is_not_safe_is_refused() {
     // PGHOST a 0777 directory, and WARDEN_DATABASE_UID of another user: refused database_refused,
@@ -738,7 +753,8 @@ The query `POWERS` also looks at the schema `warden_standalone`. A hosted databa
 ```rust
 #[tokio::test] async fn a_migration_just_before_the_lease_is_seen() {      // in start.rs
     // A library test cannot see OwnDatabase: CREATE DATABASE through the shared one, then
-    // fixture::connect_with and prepare(). look() is Current; `between` sets version 20: claim() is
+    // fixture::connect_with and prepare(). look() is Current; `between` sets version
+    // STATE_VERSION + 1 (the version that prepare() left, plus one): claim() is
     // Refused(DatabaseNewer), whichever connection the pool gave. Then wait until another session gets
     // the lock with pg_try_advisory_lock.
     // Again, with `between` renaming the state schema: Refused(DatabaseRefused).
@@ -1024,6 +1040,8 @@ If this grows past what one review can hold, split it after the tests in `restor
 /// `Current(d)` and `Older(d)` give `d`: `store::open_migrated` still stops what needs this program's
 /// version. The others are errors. `Newer`: "the database is newer than this program: use the newer
 /// warden-server". `NotPrepared`: names prepare-database. `Refused`: its text.
+/// When the role that connects is the owner of the database, it also refuses other owners' code
+/// before it gives `d`: see "Commands that the owner of the database runs".
 async fn deployment() -> Result<Deployment>;
 
 // standalone/keys.rs
@@ -1039,6 +1057,8 @@ pub(super) async fn report(asked: Asked) -> Report;
 async fn report_for(asked: Asked, settings: &Standalone, runner: u32) -> Report;
 ```
 
+**Commands that the owner of the database runs** (`audit accept` must). `store::open_migrated` puts the state schema first on the search path, so nothing of another role's may be in it. When `current_user` owns the database, run task 3's `check_others_code` on `schemas(d.schema())` (`store/standalone/prepare.rs`), in a transaction that begins with `search_no_schema_of_users` (`store/standalone.rs`), and refuse before any pool is opened or any schema is used. Word its refusal so that it is true of these commands, and give `store` the one `pub` function that the binary and doctor need for it. Doctor does the same before its database checks, and reports the refusal as a FAIL under `database`. Any other role is not checked: the check takes the role that runs it for the owner of everything.
+
 Refused in the mode: the list of the spec's section "Commands in this mode", `launcher from-delegate` and `healthcheck` included. The match over `Command` that decides it has no `_` arm, down to the subcommands, so a new command must choose. In the mode, `audit accept` ends by saying to start the service before accepting again: the mark does not pass two in a row.
 
 Doctor's checks, by name: `config`, `settings`, `standalone.state_dir`, `standalone.keys`, `control.socket`, `control.answer`, `database`, `database.directory`, `audit.log`, `audit.access`, `audit.size`, `administrator`, `setup.owner`, `setup.secret_store`, `setup.agent`, `setup.first_request`. The database checks reuse `audit_log::probe` and `audit_table::probe`. `database.directory` also fails when `WARDEN_DATABASE_UID` is the user that runs doctor. `administrator` passes with a helper, and with `root` passes with the text of what that gives up. `--check-github` and `--send-test-notification` say that this mode has none.
@@ -1051,12 +1071,17 @@ Doctor's checks, by name: `config`, `settings`, `standalone.state_dir`, `standal
 }
 #[tokio::test] async fn commands_that_read_or_end_access_find_the_deployment() {
     // agent list, agent revoke, approver-device list and remove, audit verify and export: exit 0, also
-    // with the version set to 18. Removing the last phone says what is left to link another.
+    // with the version set to STATE_VERSION - 1 (one less than the newly prepared database holds).
+    // Removing the last phone says what is left to link another.
     // On a database that is not prepared: exit 1, names prepare-database.
 }
+#[tokio::test] async fn the_owners_commands_never_run_a_function_of_the_roles() {
+    // A function that the service role owns, in the state schema: audit verify and agent revoke, run
+    // as the database's owner, exit 1, and it did not run. In public: they work, and it did not run.
+}
 #[tokio::test] async fn a_newer_database_is_named_as_such() {
-    // Version 20: agent list, agent revoke and audit verify: exit 1, "newer than this program", and
-    // nothing changed.
+    // Version STATE_VERSION + 1 (one more than the newly prepared database holds): agent list, agent
+    // revoke and audit verify: exit 1, "newer than this program", and nothing changed.
 }
 #[tokio::test] async fn doctor_reports_a_new_warden_without_a_failure() {
     // In doctor/standalone.rs, as `report_for` is private: PostgreSQL and warden run as one user in the
@@ -1068,7 +1093,7 @@ Doctor's checks, by name: `config`, `settings`, `standalone.state_dir`, `standal
 }
 #[tokio::test] async fn doctor_names_what_is_wrong() {      // the real binary, in tests/it
     // The state directory 0755; a key gone; a directory of an unknown deployment, with its ID; a restored
-    // database, under standalone.keys; the socket's directory 0770; the service stopped; a DELETE grant on the log; version 18; the
+    // database, under standalone.keys; the socket's directory 0770; the service stopped; a DELETE grant on the log; version STATE_VERSION - 1; the
     // database's directory 0777: each FAIL under its name. Doctor changed nothing.
 }
 #[tokio::test] async fn doctor_makes_no_key() { /* before the first start: no directory afterwards */ }
@@ -1081,7 +1106,7 @@ Doctor's checks, by name: `config`, `settings`, `standalone.state_dir`, `standal
 
 ### Task 11: The guide, a whole walk, and the mode in releases
 
-**This task lifts the refusal of Task 2.** Merge it only when Tasks 1 to 10 are on `main`.
+**This task lifts the refusal of Task 2.** Merge it only when Tasks 1 to 10 are on `main`, and the beads `warden-t6ea.8.12` (refuse a second run that names another service role) and `warden-t6ea.8.13` (a hand-made view over the audit log gets DELETE granted) are done.
 
 **Files:** Create `docs/standalone.md`, `tests/it/standalone/walk.rs`. Modify `standalone.rs` (delete `check_offered`, `offered` and `NotOffered`, and their calls and test), `main.rs` (unhide the subcommand), `config/warnings.rs` (`pub fn is_setting(name: &str) -> bool`, for the test below, which `unknown_settings` uses too), `docs/{configuration,postgres,deployment,interfaces,threat-model,assurance-case,security-assessment}.md`, `README.md`, `CHANGELOG.md`.
 
