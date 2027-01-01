@@ -6,23 +6,35 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A pending launcher call no longer offers to save a duplicate rule. If another
+  request saved the rule while the page was open, **Always approve…** returns to
+  the call so you can approve it once or deny it.
+
+## [0.47.0] - 2026-12-31
+
+**Stop the broker and back up PostgreSQL before upgrading.** Apply [migration 0029](https://github.com/caldrin-dev/warden/blob/v0.47.0/docs/upgrading.md#upgrading-from-0460)
+and grant read access to the service role. State version 20 requires restoring
+the backup to return to 0.46.0.
+Upgrade the broker first, then the CLI for R2 response metadata.
+
 ### Added
 
 - PostgreSQL now stores separate limits for new requests and automatic GitHub token checks.
-  [Stop the broker and back up the database](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0460)
-  before applying migration 0029 and granting the service role read access. State version 20
-  requires restoring the backup to return to 0.46.0.
+  Doctor shows the effective limits and whether each comes from the database or environment.
 
 ### Fixed
 
 - Cloudflare R2 S3 clients under `warden launch` receive object length on HEAD
-  and byte range information on partial GET responses.
+  and byte range information on partial GET responses. The new response fields
+  are part of the approval, so existing read rules may need review.
 - Cloudflare calls covered by a saved rule or temporary approval now use the
   rule's daily allowance even when the agent's new request window is full.
 
 ### Changed
 
-- The schema owner can [change request limits](https://github.com/caldrin-dev/warden/blob/main/docs/configuration.md#request-limits)
+- The schema owner can [change request limits](https://github.com/caldrin-dev/warden/blob/v0.47.0/docs/configuration.md#request-limits)
   without restarting the broker. Each agent can now make 60 new requests
   per minute by default, up from 10 in ten minutes. Five can wait at once.
   Automatic GitHub token checks retain their own 10 per ten minutes.

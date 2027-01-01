@@ -12,6 +12,7 @@ use super::{LinkHosts, NOW, goal};
 use crate::api::launch::Texts;
 use crate::operation::permission::{Action, summary};
 use crate::operation::tailscale::{self, KNOWN, TAILNET, call};
+use crate::requests::automatic::Eligibility;
 use crate::requests::call_outcome::{CallOutcome, Sent};
 use crate::requests::{ActiveOperations, HistoryEntry, OperationState};
 
@@ -235,6 +236,16 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
     of(&mut over[2], not_given());
     vec![
         ("approve-tailscale-read", page(&READ)),
+        (
+            "approve-tailscale-saved-rule",
+            approve::for_identity(
+                &view(&READ, goal(WHY), false, None),
+                approve::TOKEN,
+                &hosts,
+                NOW,
+                Eligibility::SavedOperation,
+            ),
+        ),
         ("approve-tailscale-read-policy", page(&READ_POLICY)),
         ("approve-tailscale-delete-device", page(&DELETE_DEVICE)),
         ("approve-tailscale-replace-policy", page(&REPLACE_POLICY)),

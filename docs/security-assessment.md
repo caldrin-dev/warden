@@ -1,6 +1,6 @@
 # Security assessment
 
-**2026-12-31, per-agent request limits.** Only the schema owner changes the
+**2026-12-31, release 0.47.0, per-agent request limits.** Only the schema owner changes the
 stored policy. The higher default increases the possible notification load
 and secret backend work, especially when agents cancel and reissue sets.
 Five sets can wait at once. Automatic GitHub checks keep a separate counter.
