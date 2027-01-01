@@ -7,10 +7,7 @@ use warden_broker::store::standalone::RoleName;
 use warden_broker::store::standalone::prepare::{Prepared, prepare};
 use warden_broker::store::{Deployment, fixture};
 
-use super::others::{
-    command_waits_for_a_lock, log_in, prepared_by_a_plain_owner, run, the_role_is_kept_out, until,
-    updates,
-};
+use super::others::{log_in, prepared_by_a_plain_owner, run, the_role_is_kept_out, updates};
 use super::update::{NEXT, prepared};
 use super::{ROOT, snapshot};
 use crate::common::own_database::OwnDatabase;
@@ -28,7 +25,7 @@ pub(super) async fn command_waits_for_transactions(
                  AND usename <> '{role}' AND pid <> pg_backend_pid() \
                  AND state_change > xact_start + interval '200 ms')"
     );
-    until(database, &condition).await;
+    database.until(&condition).await;
 }
 
 async fn public_may_update(database: &OwnDatabase, log: &str) -> bool {
@@ -177,7 +174,7 @@ async fn a_transaction_that_began_during_the_wait_is_waited_for_too() {
                  true) FROM pg_stat_activity \
              WHERE datname = current_database() AND usename = '{owner}' AND pid <> {process}"
         );
-        until(&database, &condition).await;
+        database.until(&condition).await;
         run(&mut second, "COMMIT").await;
     };
     let (done, ()) = tokio::join!(prepare(&role, ROOT), gives);
@@ -218,7 +215,7 @@ async fn updates_while_the_role_grants(
     )
     .await;
     let grants = async {
-        command_waits_for_a_lock(database).await;
+        database.until_one_waits_for(&mut holder).await;
         let mut conn = log_in(database, role).await;
         run(&mut conn, format!("BEGIN; {grant}")).await;
         run(&mut holder, "ROLLBACK").await;

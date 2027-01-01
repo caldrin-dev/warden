@@ -100,7 +100,8 @@ The checks in [`AGENTS.md`](../AGENTS.md#before-you-push) also need:
 
 - an OpenSSH server binary at `/usr/sbin/sshd`, for the relay tests;
 - [cargo-deny](https://github.com/EmbarkStudios/cargo-deny);
-- Python 3, for the crate age check;
+- Python 3 for the crate age check and `/usr/bin/python3` for the loopback
+  SSH tests, whose remote commands wait on a file lock until teardown.
 - [uv](https://docs.astral.sh/uv/): `scripts/gate.sh` uses it to run zizmor, and Python when
   `python3` is older than 3.12.
 

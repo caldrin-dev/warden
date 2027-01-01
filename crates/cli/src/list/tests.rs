@@ -420,7 +420,7 @@ async fn answering(status: u16, body: &'static str) -> url::Url {
 
 fn client(url: &url::Url) -> Client {
     let key = Zeroizing::new(format!("wdn_{}", "S".repeat(43)));
-    Client::new(url, Auth::Bearer(key)).unwrap()
+    Client::new(url, Auth::Bearer(key), None).unwrap()
 }
 
 #[tokio::test]

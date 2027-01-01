@@ -5,7 +5,7 @@ use super::{
 use crate::{config::SshKeyConfig, sign::testing::TestAgent};
 use base64::Engine as _;
 use warden_broker::testkit::{
-    HttpsUpstream, Received,
+    HttpsUpstream, Keyed, KeyedServer, Received,
     upstream::{Gate, Scripted},
 };
 use warden_broker_proto::{Id, signing::Audience};
@@ -17,6 +17,7 @@ async fn client(server: &HttpsUpstream) -> (Broker, TestAgent) {
     agent.add(&key);
     let config = Config {
         server: server.origin().parse().unwrap(),
+        server_key: None,
         agent: "build-agent".parse().unwrap(),
         device: false,
         ssh_key: Some(SshKeyConfig {
@@ -558,4 +559,64 @@ async fn a_use_waits_for_one_delayed_reply() {
         }
         assert_eq!(server.received().len(), index + 1);
     }
+}
+
+/// The client of a launch asks the broker for its audience when it is made, with the pin of
+/// the configuration.
+async fn pinned_launch(
+    server: &KeyedServer,
+    pin: &str,
+    ca: Option<&[u8]>,
+) -> anyhow::Result<Broker> {
+    let config = Config {
+        server: server.url.clone(),
+        agent: "build-agent".parse().unwrap(),
+        device: true,
+        ssh_key: None,
+        server_key: Some(pin.parse().unwrap()),
+        hook: None,
+    };
+    let registration = Register {
+        protocol: Some(LAUNCH_PROTOCOL),
+        session: Id::random(),
+        generation: Id::random(),
+        project: Id::random(),
+        repository: "example/service".parse().unwrap(),
+        target: "cluster".parse().unwrap(),
+        goal: "monitor a job".to_owned().try_into().unwrap(),
+    };
+    Broker::new(&config, registration, ca, None).await
+}
+
+#[tokio::test]
+async fn a_launch_uses_the_pin_too() {
+    let mut server = KeyedServer::start(Keyed::Honest).await;
+    let pin = server.key.clone();
+
+    assert!(pinned_launch(&server, &pin, None).await.is_ok());
+    assert_eq!(server.request().await.unwrap(), "GET /v1/info HTTP/1.1");
+
+    let Err(refused) = pinned_launch(&server, &"ab".repeat(32), None).await else {
+        panic!("another key was accepted");
+    };
+    let refused = format!("{refused:#}");
+    assert!(refused.contains("server_key"), "{refused}");
+    assert_eq!(server.request().await, None);
+}
+
+/// Each of `broker_ca` and `server_key` says alone whom to trust.
+#[tokio::test]
+async fn a_launch_refuses_a_pin_beside_a_broker_ca() {
+    let server = KeyedServer::start(Keyed::Honest).await;
+    let upstream = HttpsUpstream::start().await;
+    let pin = server.key.clone();
+
+    let Err(refused) = pinned_launch(&server, &pin, Some(upstream.ca_pem().as_bytes())).await
+    else {
+        panic!("a pin beside a CA was accepted");
+    };
+
+    let refused = format!("{refused:#}");
+    assert!(refused.contains("broker_ca"), "{refused}");
+    assert!(refused.contains("server_key"), "{refused}");
 }

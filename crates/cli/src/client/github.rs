@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 
 use super::{CallError, Client, failure, fetch_info, json_body};
 use crate::github_token::AskedSet;
+use crate::pin::ServerKey;
 use crate::{EXIT_ERROR, Exit};
 
 /// What the agent is told when the broker predates repository-scoped GitHub grants.
@@ -126,8 +127,11 @@ fn not_supported(answer: Result<InfoResponse, CallError>, old_broker: &str) -> E
 /// # Errors
 /// [`Exit`] with [`EXIT_ERROR`] when the broker does not say it does, or cannot be
 /// asked.
-pub(crate) async fn require_permissions(server: &Url) -> anyhow::Result<()> {
-    permissions_or_refuse(fetch_info(server).await)
+pub(crate) async fn require_permissions(
+    server: &Url,
+    key: Option<&ServerKey>,
+) -> anyhow::Result<()> {
+    permissions_or_refuse(fetch_info(server, key).await)
 }
 
 /// Refuse unless the broker at `server` scopes GitHub grants to repositories.
@@ -138,8 +142,8 @@ pub(crate) async fn require_permissions(server: &Url) -> anyhow::Result<()> {
 /// # Errors
 /// [`Exit`] with [`EXIT_ERROR`] when the broker does not say it does, or cannot be
 /// asked.
-pub(crate) async fn require_scoped(server: &Url) -> anyhow::Result<()> {
-    scoped_or_refuse(fetch_info(server).await)
+pub(crate) async fn require_scoped(server: &Url, key: Option<&ServerKey>) -> anyhow::Result<()> {
+    scoped_or_refuse(fetch_info(server, key).await)
 }
 
 #[cfg(test)]

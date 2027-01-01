@@ -706,7 +706,9 @@ commit lets the role in.
 3. Move the audit log into it: the entries, the last entry recorded, the entries that wait, and
    the tables that an earlier `audit accept` kept.
 4. Add the entry `started_over` with the old ID and the counts.
-5. Drop the old schema and the old catalog, mark the old deployment, and set the grants.
+5. Drop the old schema and the old catalog, mark the old deployment, and set the grants. Whatever is built
+   on their tables goes with them, in any schema, such as a materialized view with its data; the audit log
+   and its archives do not, as their tables are moved first, and a view over those alone stays.
 
 The drop takes with it what else in the database depends on what is dropped, such as a view, or a
 materialized view with its data, of the owner's in another schema over the old requests. A view over

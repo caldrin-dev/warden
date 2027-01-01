@@ -120,7 +120,7 @@ fn line(key: &PublicKey) -> Result<String> {
 /// # Errors
 /// If it cannot be asked, does not know them, or is not the broker that `warden login` pinned.
 async fn audience(config: &Config) -> Result<Audience> {
-    let info = fetch_info(&config.server).await?;
+    let info = fetch_info(&config.server, config.server_key.as_ref()).await?;
     if !info.trusted_apps {
         bail!(Exit::new(EXIT_ERROR, TOO_OLD));
     }

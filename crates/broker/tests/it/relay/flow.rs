@@ -249,9 +249,9 @@ async fn agent_disconnect_with_stalled_target_ends_quickly() {
     let s = key_target().await;
     let agent = approved_agent(&s.broker, "bot").await;
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
-    // `sleep` never reads its input: the agent's input fills the target's
+    // The command ignores stdin: the agent's input fills the target's
     // window, the relay's queue and the agent's window, and stops there.
-    let (mut child, stdout, fed) = feed_until_held(&ssh, &["sleep", "600"]).await;
+    let (mut child, stdout, fed) = feed_until_held(&ssh, &[&s.sshd.hold_command()]).await;
     assert!(fed.mib() < 32, "{} MiB accepted", fed.mib());
     // Still running: nothing but the agent leaving ends it, which the reason
     // below shows.
@@ -287,7 +287,7 @@ async fn held_session_ended_by_relay(end: impl AsyncFnOnce(&Setup, &Agent), reas
     .await;
     let agent = approved_agent(&s.broker, "bot").await;
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
-    let (_child, _stdout, fed) = feed_until_held(&ssh, &["sleep", "600"]).await;
+    let (_child, _stdout, fed) = feed_until_held(&ssh, &[&s.sshd.hold_command()]).await;
     assert!(fed.mib() < 32, "{} MiB accepted", fed.mib());
     // Held for longer than the grace is the case tested, so this is a pause
     // and not a wait on a condition.
@@ -473,7 +473,7 @@ async fn every_started_session_has_exactly_one_end() {
     ssh.run(&["echo", "ok"]).await;
     ssh.run(&["kill -TERM $$"]).await;
     let mut leaving = ssh
-        .command(TARGET, &[], &["sleep", "30"])
+        .command(TARGET, &[], &[&s.sshd.hold_command()])
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
@@ -503,7 +503,7 @@ async fn every_started_session_has_exactly_one_end() {
         RelayCredential::Key(openssh_private(&s.onward)),
     );
     let mut held = ssh
-        .command(TARGET, &[], &["sleep", "30"])
+        .command(TARGET, &[], &[&s.sshd.hold_command()])
         .stdin(Stdio::null())
         .spawn()
         .unwrap();

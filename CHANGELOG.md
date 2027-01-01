@@ -8,20 +8,43 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
-- The broker tells the [calls to S3](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#s3) apart that share a
+- `warden login --server-key <hex>` [pins the server's
+  key](https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#pinning-the-servers-key):
+  the CLI then accepts exactly that key, over TLS 1.3, and asks no public authority. Without a pin,
+  certificates are checked as before. A bearer-key login now refuses to replace a configuration file that it cannot
+  open, or that it cannot load and that names `server_key`.
+
+### Fixed
+
+- `warden-server` no longer says that migration 0013 is missing if it starts, or runs a command, at the moment that
+  migration 0024 is applied.
+
+## [0.49.0] - 2027-01-01
+
+[Upgrade the broker first, then the CLI](https://github.com/caldrin-dev/warden/blob/v0.49.0/docs/upgrading.md#upgrading-from-0480).
+No migration is needed from 0.48.0. A launch to AWS needs both the broker and
+the CLI on the launch host to be newer than 0.48.0. Otherwise it is refused
+and nothing is sent.
+
+### Added
+
+- `warden-server stage-catalog --extend` [adds an AWS target](https://github.com/caldrin-dev/warden/blob/v0.49.0/docs/aws.md#3-the-target)
+  to a pinned catalog, and your grants, rules and pending requests for access stay in force. It refuses one with a field
+  for native controllers, which still needs `--replace`.
+- The broker tells the [calls to S3](https://github.com/caldrin-dev/warden/blob/v0.49.0/docs/aws.md#s3) apart that share a
   method and path, such as `GetObject` and `GetObjectAcl`, and refuses one that is not exactly one operation. The bucket must
   be in the path, and a call sends at most 1 MiB.
-- `warden launch` [runs the stock AWS CLI](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#use-the-aws-cli)
+- `warden launch` [runs the stock AWS CLI](https://github.com/caldrin-dev/warden/blob/v0.49.0/docs/aws.md#use-the-aws-cli)
   without an AWS key. `--profile` or `AWS_PROFILE` names the target. `warden list` and `warden prime` show the targets
   that the owner does not hide. Uploads to S3 over 1 MiB and commands that write
-  files [do not work](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#s3).
+  files [do not work](https://github.com/caldrin-dev/warden/blob/v0.49.0/docs/aws.md#s3).
 - If AWS's answer is withheld, such as one over 1 MiB, or its connection is lost, `warden launch` says that the call was
   or may have been sent, why there is no answer and what to do next.
 - `warden setup launch-links <folder>` links the tools of `launch.toml` to warden on macOS, so that an agent can type
   plain `aws`. `WARDEN_GOAL` gives the goal.
 - A tool in `launch.toml` can have arguments that always come first.
 - `warden check aws` and `warden request aws` [ask ahead for calls to
-  AWS](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#ask-for-calls-ahead), by operation and region. The broker
+  AWS](https://github.com/caldrin-dev/warden/blob/v0.49.0/docs/aws.md#ask-for-calls-ahead), by operation and region. The broker
   finds out what the calls can do and what limits them, and an approval saves a rule.
 
 ## [0.48.0] - 2027-01-01

@@ -118,7 +118,7 @@ async fn broker_answering(offers: Option<String>, repository: Option<(u16, Strin
 
 fn ready(url: &url::Url) -> Setup {
     let key = Zeroizing::new(format!("wdn_{}", "S".repeat(43)));
-    Setup::Ready(Client::new(url, Auth::Bearer(key)).unwrap())
+    Setup::Ready(Client::new(url, Auth::Bearer(key), None).unwrap())
 }
 
 /// A git checkout whose origin is the GitHub repository `example-org/example-repo`.
