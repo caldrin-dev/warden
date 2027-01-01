@@ -8,7 +8,8 @@ use crate::audit::AuditEvent;
 use crate::requests::{ActingApp, RequestError};
 
 /// Set the rule `id` to `state` and end what it gave, in `conn`, which holds the write lock.
-/// With `generation`, only while the rule is enabled and of that generation. With `app`, only an
+/// With `generation`, only while the rule is enabled and of that generation, or paused if it is put
+/// in review: a pause makes a new generation, so whoever has it saw the pause. With `app`, only an
 /// enabled rule of that app: a removed one no longer keeps an approver device from saving a rule for
 /// the same calls, so an app must not take a stopped one out of the owner's sight. Gives the audit
 /// entries of all that, and the grants that ended: none of either if `app` asks for what its rule
@@ -31,7 +32,8 @@ pub(in crate::requests) async fn end_rule(
     let revision = sqlx::query_scalar(
         "UPDATE automatic_rules SET state = $1, generation = generation + 1
                              WHERE id = $2 AND state != 'deleted'
-                               AND ($3 IS NULL OR (generation = $3 AND state = 'enabled'))
+                               AND ($3 IS NULL OR (generation = $3 AND (state = 'enabled'
+                                    OR (state = 'paused' AND $1 = 'needs_review'))))
                                AND ($4 IS NULL OR (launcher_app = $4 AND state = 'enabled'))
                              RETURNING revision",
     )

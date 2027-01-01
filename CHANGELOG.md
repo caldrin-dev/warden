@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The broker can [send approved calls of a launch to
+  AWS](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#aws-calls). Each logs in for itself with a
+  credential that is limited to the actions the owner approved. `warden launch` cannot make such calls yet.
 ### Fixed
 
 - `warden launch` now explains when Warden withholds a Nomad job read instead of reporting that launch state is unavailable.
@@ -14,6 +19,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- An automatic approval rule for calls of `warden launch` that this version cannot read is put in review, and its calls
+  ask the owner. Until now it kept the broker from starting, and every call that it could cover failed.
 - Wrangler can wait past five minutes for a Warden approval. The launcher
   sends local HTTP 102 progress responses while the decision is pending.
 - A pending launcher call no longer offers to save a duplicate rule. If another

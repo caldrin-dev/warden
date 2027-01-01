@@ -113,13 +113,19 @@ impl Requests {
         let eligibility = Eligibility::of(view, has_passkey);
         // A rule may have been saved on another request while this one waited.
         // Paused and expired rules also keep their slot. Only a rule in review
-        // can be replaced here, as checked again when preparing and saving it.
+        // can be replaced here, as checked again when preparing and saving it. One
+        // that cannot be read keeps its slot too, and the owner can still decide the call.
         if eligibility == Eligibility::Offered
             && let Some(scope) = view.operation.as_ref().and_then(|call| call.rule_scope())
-            && let Some(rule) = self.rule_for_slot_of(&view.agent, &scope).await?
-            && !rule.needs_review()
         {
-            return Ok(Eligibility::SavedOperation);
+            return match self.rule_for_slot_of(&view.agent, &scope).await {
+                Ok(Some(rule)) if !rule.needs_review() => Ok(Eligibility::SavedOperation),
+                Err(RequestError::Corrupt(_) | RequestError::Encoding(_)) => {
+                    Ok(Eligibility::SavedOperation)
+                }
+                Ok(_) => Ok(eligibility),
+                Err(e) => Err(e),
+            };
         }
         Ok(eligibility)
     }

@@ -254,3 +254,6 @@ pub(crate) async fn execute(
     .await
     .map_err(unavailable)?
 }
+
+#[cfg(test)]
+mod tests;

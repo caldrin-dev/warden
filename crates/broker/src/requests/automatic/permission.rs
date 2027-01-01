@@ -267,8 +267,7 @@ impl Requests {
         let permission = Permission::asked(wanted).map_err(refused)?;
         let place = permission.action.place(&wanted.provider);
         let to = (&wanted.project, &wanted.repository, &wanted.target);
-        let tailnet = place.tailnet.as_deref();
-        let launches = self.launches_to(agent, to, tailnet, &permission).await?;
+        let launches = self.launches_to(agent, to, &place, &permission).await?;
         let (policy_revision, origin, destination) =
             launches.ok_or_else(|| refused(NOT_ENROLLED))?;
         let scope = OperationScope {

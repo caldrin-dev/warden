@@ -5,7 +5,7 @@ use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use warden_broker_proto::Access;
 use warden_broker_proto::launch::{not_sent, not_sent_call};
-use warden_broker_proto::operation::OperationAccess;
+use warden_broker_proto::operation::{OperationAccess, Provider};
 
 use super::RequestError;
 use crate::launcher::words::{self, CALL_NOT_PREPARED, UNANSWERED_CALL, Unanswered, answered};
@@ -13,6 +13,11 @@ use crate::operation::EndedBy;
 
 /// What is said of a call that was answered with success, if the answer means that it was done.
 pub(crate) const COMPLETED: &str = "Completed";
+
+/// What is said of a call to AWS whose login has no status: any other failure is
+/// [`CALL_NOT_PREPARED`].
+const NO_LOGIN_ANSWER: &str = "Not sent: AWS could not be reached, or did not answer warden's own \
+                               login. Nothing was changed, and you can ask again.";
 
 /// What the words about an outcome say of the call.
 struct Called<'a> {
@@ -165,7 +170,10 @@ impl CallOutcome {
             provider: call.provider.name(),
             deployment: call.deployment,
             answered: COMPLETED,
-            not_sent: &|status| not_sent_call(&call.provider, &call.path, status),
+            not_sent: &|status| match (&call.provider, status) {
+                (Provider::Aws { .. }, None) => NO_LOGIN_ANSWER.to_owned(),
+                (provider, _) => not_sent_call(provider, &call.path, status),
+            },
             not_prepared: CALL_NOT_PREPARED,
             unanswered: &UNANSWERED_CALL,
         });

@@ -80,6 +80,7 @@ macro_rules! rules_where {
     };
 }
 
+mod aws;
 mod by_device;
 mod call;
 mod current;
@@ -98,6 +99,7 @@ pub(crate) use eligible::{ENROLL_COMMAND, Eligibility, SAVED_OPERATION};
 pub(crate) use file::FileEntry;
 mod end;
 mod listed;
+mod lost;
 mod on_offer;
 mod operation;
 mod overlap;
@@ -682,10 +684,11 @@ impl Requests {
         }
     }
 
-    async fn mark_rule_for_review(&self, rule: Rule) -> Result<(), RequestError> {
+    /// Stop the rule `id` for review, if it is still enabled or paused and of `generation`.
+    async fn mark_rule_for_review(&self, id: Id, generation: i64) -> Result<(), RequestError> {
         let this = self.clone();
         let applied = detached(&self.background, async move {
-            this.stop_rule_now(&rule.id, NEEDS_REVIEW, Some(rule.generation), None)
+            this.stop_rule_now(&id, NEEDS_REVIEW, Some(generation), None)
                 .await
         })
         .await;

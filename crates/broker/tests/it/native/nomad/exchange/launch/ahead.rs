@@ -239,3 +239,22 @@ async fn checking_a_call_changes_nothing() {
         assert_eq!(traces(&f).await, before, "{left} calls left");
     }
 }
+
+/// Only a call finds out that a rule cannot be read, and stops it.
+#[tokio::test]
+async fn a_check_changes_nothing_about_a_rule_that_cannot_be_read() {
+    let f = Fixture::new().await;
+    let access = listing(&f).await;
+    let body = proposal(&f, &request());
+    always(&f, "create", &body).await;
+    sqlx::query("UPDATE automatic_rule_versions SET scope = 'planted'")
+        .execute(&f.broker.state().pool)
+        .await
+        .unwrap();
+    let before = stored(&f.broker).await;
+    assert_eq!(check(&f, &access, DAY).await, Answer::NeedsApproval);
+    assert_eq!(stored(&f.broker).await, before);
+    assert_eq!(asked(&f, "create", &body).await, "pending");
+    let stopped = f.broker.audit_events("automatic_rule_stopped").await;
+    assert_eq!(stopped.len(), 1, "{stopped:?}");
+}
