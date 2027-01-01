@@ -82,18 +82,11 @@ async fn a_rule_in_review_is_enabled_only_for_what_the_target_allows() {
     always(&calls, &instances()).await;
     calls.change(&[("regions", "eu-central-1")]);
     assert_eq!(calls.asked(&users()).await["status"], "pending");
-    let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules")
-        .fetch_one(&calls.broker.state().pool)
-        .await
-        .unwrap();
-    let path =
-        format!("/automatic/review?agent=launcher&repositories=&extras=&cap=15m&replace={rule}");
+    let (path, input) = review_of_the_rule(&calls).await;
     let refused = calls.broker.get(&path).await;
     assert!(refused.status.is_client_error(), "{}", refused.body);
 
     calls.change(&[("regions", "eu-central-1 eu-west-1")]);
-    let input = json!({"approval":null,"rule":{"agent":"launcher","repositories":[],
-        "cap":"15m","extras":null,"expires_at":null,"replace":rule}});
     let review = save(&calls.broker, &path, &input).await.body;
     let said = "The target's login or TLS settings changed.";
     assert!(review.contains(said), "{review}");
@@ -122,4 +115,136 @@ async fn a_rule_that_cannot_be_read_asks_the_owner() {
     assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
     let rules = calls.broker.get("/automatic").await;
     assert_eq!(rules.status, StatusCode::OK, "{}", rules.body);
+}
+
+/// The rules, and the entries of the log about stopped ones.
+async fn stopped(calls: &Calls) -> (String, usize) {
+    let entries = calls.broker.audit_events("automatic_rule_stopped").await;
+    (state(calls).await, entries.len())
+}
+
+/// What a version before a warning of the catalog got another name left. After an upgrade that must
+/// not keep the broker from starting, with or without a permission file.
+#[tokio::test]
+async fn a_rule_that_cannot_be_read_stops_no_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("github.toml");
+    std::fs::write(&file, "github = []\n").unwrap();
+    for file in [None, Some(file)] {
+        let calls = Box::pin(Calls::new(&[])).await;
+        always(&calls, &instances()).await;
+        let renamed = sqlx::query(
+            r#"UPDATE automatic_rule_versions SET scope = replace(scope, '"read"', '"reads"')
+               WHERE scope LIKE '%"read"%'"#,
+        );
+        let renamed = renamed.execute(calls.broker.operator()).await.unwrap();
+        assert_eq!(renamed.rows_affected(), 1);
+
+        let requests = &calls.broker.state().requests;
+        requests.configure_github_file(file.clone()).await.unwrap();
+        assert_eq!(stopped(&calls).await, ("needs_review".to_owned(), 1));
+        // The owner can open the page of a call that it covered, and approve that once.
+        let (operation, _) = calls.approved(&instances()).await;
+        let sent = calls.send(&operation, &instances()).await;
+        assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+        // The page reads the file again.
+        let rules = calls.broker.get("/automatic").await;
+        assert_eq!(rules.status, StatusCode::OK, "{}", rules.body);
+        assert!(rules.body.contains("Unreadable"), "{}", rules.body);
+        assert_eq!(stopped(&calls).await, ("needs_review".to_owned(), 1));
+        let calls = Calls {
+            broker: calls.broker.restart().await,
+            ..calls
+        };
+        let requests = &calls.broker.state().requests;
+        requests.configure_github_file(file).await.unwrap();
+        assert_eq!(stopped(&calls).await, ("needs_review".to_owned(), 1));
+    }
+}
+
+/// It cannot be named, so the log says only that there was one.
+#[tokio::test]
+async fn a_rule_with_a_damaged_id_is_stopped_too() {
+    let calls = Box::pin(Calls::new(&[])).await;
+    always(&calls, &instances()).await;
+    let mut conn = calls.broker.operator().acquire().await.unwrap();
+    for sql in [
+        "SET session_replication_role = replica",
+        "UPDATE automatic_rules SET id = 'planted'",
+        "SET session_replication_role = origin",
+    ] {
+        sqlx::query(sql).execute(&mut *conn).await.unwrap();
+    }
+    drop(conn);
+    for _ in 0..2 {
+        assert_eq!(calls.asked(&instances()).await["status"], "pending");
+        assert_eq!(state(&calls).await, "needs_review");
+        let noted = calls.broker.audit_events("error").await;
+        assert_eq!(noted.len(), 1, "{noted:?}");
+        let noted = noted[0]["message"].as_str().unwrap();
+        assert!(noted.contains("its id is damaged"), "{noted}");
+        assert!(!noted.contains("planted"), "{noted}");
+    }
+}
+
+/// The review of the only rule, with what saves it.
+async fn review_of_the_rule(calls: &Calls) -> (String, Value) {
+    let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules")
+        .fetch_one(&calls.broker.state().pool)
+        .await
+        .unwrap();
+    let path =
+        format!("/automatic/review?agent=launcher&repositories=&extras=&cap=15m&replace={rule}");
+    let input = json!({"approval":null,"rule":{"agent":"launcher","repositories":[],
+        "cap":"15m","extras":null,"expires_at":null,"replace":rule}});
+    (path, input)
+}
+
+/// The change is found when the owner resumes the rule, or before that by a call, also if the target
+/// is changed back.
+#[tokio::test]
+async fn a_paused_rule_whose_target_changed_needs_review() {
+    const SAID: &str = "The target's login or TLS settings changed.";
+    let regions = [("regions", "eu-west-1 eu-central-1")];
+    for (is_seen, is_changed_back) in [(false, false), (true, false), (true, true)] {
+        let calls = Box::pin(Calls::new(&[])).await;
+        always(&calls, &instances()).await;
+        let (path, input) = review_of_the_rule(&calls).await;
+        let rule = input["rule"]["replace"].as_str().unwrap();
+        let paused = format!("/automatic/{rule}/pause");
+        let paused = calls.broker.post_json(&paused, &json!({})).await;
+        assert!(paused.status.is_success(), "{}", paused.body);
+        calls.change(&regions);
+        if is_seen {
+            assert_eq!(calls.asked(&users()).await["status"], "pending");
+            assert_eq!(state(&calls).await, "needs_review");
+        }
+        if is_changed_back {
+            calls.change(&[]);
+            assert_eq!(calls.asked(&users()).await["status"], "pending");
+        }
+        let review = calls.broker.get(&path).await;
+        assert_eq!(review.status, StatusCode::OK, "{}", review.body);
+        assert_eq!(review.body.contains(SAID), !is_changed_back);
+        assert_eq!(state(&calls).await, "needs_review");
+        assert_eq!(calls.asked(&instances()).await["status"], "pending");
+        // Signed again, it is for the target as the owner now saw it.
+        let signed = save(&calls.broker, &path, &input).await;
+        assert_eq!(signed.body.contains(SAID), !is_changed_back);
+        assert_eq!(calls.asked(&instances()).await["status"], "approved");
+    }
+}
+
+#[tokio::test]
+async fn a_paused_rule_is_not_resumed_for_a_target_that_is_gone() {
+    let calls = Box::pin(Calls::new(&[])).await;
+    always(&calls, &instances()).await;
+    let (path, _) = review_of_the_rule(&calls).await;
+    sqlx::query("UPDATE automatic_rules SET state = 'paused'")
+        .execute(calls.broker.operator())
+        .await
+        .unwrap();
+    calls.broker.backend.set_aws("build", None);
+    let refused = calls.broker.get(&path).await;
+    assert!(refused.status.is_client_error(), "{}", refused.body);
 }

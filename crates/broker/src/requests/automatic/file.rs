@@ -247,6 +247,19 @@ impl Requests {
         let entries = read(path).await;
         // What one that cannot be read allows cannot be compared with the file.
         let mut failed = rules.failure();
+        for rule in &rules.lost {
+            match self.end_lost_rule(rule).await {
+                Ok(Some(entries)) => cuts.push(Cut {
+                    what: rule.stopping(),
+                    entries,
+                }),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::error!(%error, "could not stop a rule that cannot be read");
+                    failed.get_or_insert(error);
+                }
+            }
+        }
         for rule in rules.readable {
             let RuleTarget::Installation { permissions, .. } = &rule.scope.target else {
                 continue;

@@ -3,8 +3,10 @@
 use http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::testkit::audit_text;
-use warden_broker::testkit::aws::login_answer;
+use warden_broker::testkit::aws::{FakeAws, login_answer};
+use warden_broker::testkit::tailscale::issuer;
 
+mod answers;
 mod calls;
 mod rules;
 
@@ -115,21 +117,24 @@ async fn an_unsigned_operation_is_sent_without_a_login() {
 #[tokio::test]
 async fn a_refused_login_reads_as_not_sent() {
     let calls = Box::pin(Calls::new(&[])).await;
-    calls.aws.refuse_login(403);
-    let sent = calls.run(&instances()).await;
-    assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE);
-    let said = "Not sent: AWS refused warden's own login (403).";
-    assert!(sent.body.contains(said), "{}", sent.body);
-    let history = calls.history().await.replace("&#39;", "'");
-    assert!(history.contains(said), "{history}");
-    let (logins, services) = calls.seen();
-    assert_eq!((logins.len(), services.len()), (1, 0));
-    // AWS repeated the pass in its refusal.
-    let pass = logins[0].form("WebIdentityToken").unwrap();
-    assert!(!sent.body.contains(&pass) && !history.contains(&pass));
+    for (index, status) in [403, 500].into_iter().enumerate() {
+        calls.aws.refuse_login(status);
+        let sent = calls.run(&instances()).await;
+        assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE);
+        let said = format!("Not sent: AWS refused warden's own login ({status}).");
+        assert!(sent.body.contains(&said), "{}", sent.body);
+        let history = calls.history().await.replace("&#39;", "'");
+        assert!(history.contains(&said), "{history}");
+        let (logins, services) = calls.seen();
+        // No login is tried twice.
+        assert_eq!((logins.len(), services.len()), (index + 1, 0));
+        // AWS repeated the pass in its refusal.
+        let pass = logins[index].form("WebIdentityToken").unwrap();
+        assert!(!sent.body.contains(&pass) && !history.contains(&pass));
+    }
 }
 
-/// Neither is a refusal by AWS, and neither has a status.
+/// AWS answered, but not with a credential that warden can use.
 #[tokio::test]
 async fn a_bad_credential_reads_as_not_sent_without_a_status() {
     let calls = Box::pin(Calls::new(&[])).await;
@@ -142,13 +147,28 @@ async fn a_bad_credential_reads_as_not_sent_without_a_status() {
     assert!(sent.body.contains("could not prepare it"), "{}", sent.body);
     assert!(!sent.body.contains("a-token"), "{}", sent.body);
     assert!(calls.history().await.contains("could not prepare it"));
-
-    calls.aws.refuse_login(500);
-    let sent = calls.run(&instances()).await;
-    assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE);
     let (logins, services) = calls.seen();
-    // No call is sent twice, and no login either.
-    assert_eq!((logins.len(), services.len()), (2, 0));
+    assert_eq!((logins.len(), services.len()), (1, 0));
+}
+
+#[tokio::test]
+async fn a_login_that_aws_does_not_answer_reads_as_not_sent() {
+    let mut calls = Box::pin(Calls::new(&[])).await;
+    let raw = instances();
+    let (operation, _) = calls.approved(&raw).await;
+    // The target still leads to the first one, which ends with this.
+    calls.aws = FakeAws::start(&issuer().jwks(None).unwrap()).await;
+    let sent = calls.send(&operation, &raw).await;
+    assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE);
+    let said = "Not sent: AWS could not be reached";
+    assert!(sent.body.contains(said), "{}", sent.body);
+    let history = calls.history().await;
+    assert!(history.contains(said), "{history}");
+    let ended = calls.broker.audit_events("proxy_operation").await;
+    let ended = ended.last().unwrap();
+    assert_eq!(ended["outcome"], "never-sent");
+    assert_eq!(ended["by"], "login refused");
+    assert!(ended["http_status"].is_null(), "{ended}");
 }
 
 #[tokio::test]
@@ -165,9 +185,18 @@ async fn the_target_changed_since_approval_is_refused() {
 #[tokio::test]
 async fn answer_headers_follow_the_rule() {
     let calls = Box::pin(Calls::new(&[])).await;
+    // An answer with a `content-encoding` is withheld, unless it is one to a `HEAD`.
     let kept = [
+        ("accept-ranges", "bytes"),
+        ("cache-control", "no-store"),
+        ("content-disposition", "attachment"),
         ("content-range", "bytes 0-1/9"),
+        ("content-type", "text/csv"),
+        ("etag", "\"e1\""),
+        ("expires", "Thu, 31 Dec 2026 00:00:00 GMT"),
         ("last-modified", "Wed, 30 Dec 2026 00:00:00 GMT"),
+        ("location", "/elsewhere"),
+        ("retry-after", "3"),
         ("x-amz-version-id", "v1"),
         ("x-amzn-requestid", "r1"),
     ];
@@ -177,7 +206,6 @@ async fn answer_headers_follow_the_rule() {
     let sent = calls.run(&instances()).await;
     assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
     let mut got = headers(&sent);
-    got.retain(|(name, _)| name != "content-type");
     got.sort();
     let kept = kept.map(|(name, value)| (name.to_owned(), value.to_owned()));
     assert_eq!(got, kept);
@@ -199,44 +227,6 @@ async fn a_head_answer_keeps_the_length_of_the_body() {
     // S3 wants the digest of the body, which is warden's to say.
     let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     assert_eq!(services[0].headers["x-amz-content-sha256"], empty);
-}
-
-/// Send a call whose answer has `text` in its body, and one that has it in a header. Returns what
-/// the launcher got of each.
-async fn echoed(text: &str) -> [(StatusCode, String); 2] {
-    let calls = Box::pin(Calls::new(&[])).await;
-    calls.aws.answer_next(200, &format!("<a>{text}</a>"));
-    let in_body = calls.run(&instances()).await;
-    calls.aws.answer_with(200, &[("x-amz-meta-a", text)], "");
-    let in_header = calls.run(&instances()).await;
-    assert_eq!(calls.seen().1.len(), 2);
-    [in_body, in_header].map(|sent| (sent.status, sent.body))
-}
-
-#[tokio::test]
-async fn an_answer_that_echoes_the_token_stops_the_exchange() {
-    for (status, body) in echoed("<token>").await {
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(!body.contains("session-token"), "{body}");
-    }
-}
-
-#[tokio::test]
-async fn an_answer_that_echoes_the_secret_key_stops_the_exchange() {
-    for (status, body) in echoed("<secret>").await {
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(!body.contains("yyyy"), "{body}");
-    }
-}
-
-/// AWS names the key in some of its errors, and the rest of those is of use.
-#[tokio::test]
-async fn an_answer_that_echoes_the_id_of_the_key_is_returned_without_it() {
-    let calls = Box::pin(Calls::new(&[])).await;
-    calls.aws.answer_next(403, "no user <key id> here");
-    let sent = calls.run(&instances()).await;
-    assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
-    assert_eq!(body(&sent), "no user [REDACTED] here");
 }
 
 #[tokio::test]

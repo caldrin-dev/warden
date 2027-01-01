@@ -14,8 +14,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
-- An automatic approval rule for calls that this version cannot read is put in review, and the call asks the owner.
-  Until now every call that it could cover failed.
+- An automatic approval rule for calls of `warden launch` that this version cannot read is put in review, and its calls
+  ask the owner. Until now it kept the broker from starting, and every call that it could cover failed.
 
 ## [0.47.0] - 2026-12-31
 

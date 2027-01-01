@@ -8,14 +8,17 @@ use warden_broker_proto::operation::Digest;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, Id, TargetName};
 
-use super::{PreparedRules, Rule, RuleScope, RuleTarget, enrolled_key, extras_slot, refused};
+use super::lost::LostRule;
+use super::{
+    ENABLED, PreparedRules, Rule, RuleScope, RuleTarget, enrolled_key, extras_slot, refused,
+};
 use crate::approver::proof::Approver;
 use crate::operation::permission::{Action, Permission, Place};
 use crate::policy::PolicyError;
 use crate::requests::{DailyUse, LimitRefusal, RequestError, Requests, sha256_hex};
 
 /// What the owner is told of a rule in review whose calls the broker would refuse now.
-const NOT_ALLOWED: &str = "the launcher policy or the target of this rule no longer allows its \
+pub(super) const NOT_ALLOWED: &str = "the launcher policy or the target of this rule no longer allows its \
                            calls, so it cannot be enabled; remove it or restore the policy";
 
 /// What a rule for calls covers. It holds nothing of the call that it was made from but the
@@ -163,8 +166,7 @@ impl Requests {
     ///
     /// # Errors
     /// [`RequestError::Limited`] if there are such rules and none has room today, of which
-    /// warden tries to tell the owner once a day for each; storage failures, and a rule that
-    /// cannot be read.
+    /// warden tries to tell the owner once a day for each; storage failures.
     pub(crate) async fn charged_rule(
         &self,
         agent: &AgentName,
@@ -193,7 +195,7 @@ impl Requests {
     /// for the next `calls`. Those without room before it are added to `used_up`.
     ///
     /// # Errors
-    /// Storage failures, and a rule that cannot be read.
+    /// Storage failures.
     pub(super) async fn next_rule<'a>(
         &self,
         agent: &AgentName,
@@ -203,7 +205,7 @@ impl Requests {
         used_up: &mut Vec<Id>,
     ) -> Result<Option<Rule>, RequestError> {
         for call in calls {
-            let Some(rule) = self.rule_for_call(agent, key, call).await? else {
+            let Some(rule) = self.rule_for_call(agent, key, call, uses).await? else {
                 continue;
             };
             let kind = DailyUse::LaunchCall {
@@ -222,50 +224,28 @@ impl Requests {
     }
 
     /// The enabled rule of `agent` with `key` for exactly the type `call`, if it has not
-    /// ended. One that this version cannot read matches nothing: it is stopped for review, which
-    /// is audited, and the call asks the owner.
+    /// ended. One that this version cannot read matches nothing, so the call asks the owner. A real
+    /// call also puts it in review, which is audited.
     async fn rule_for_call(
         &self,
         agent: &AgentName,
         key: &str,
         call: CallType<'_>,
+        uses: Uses,
     ) -> Result<Option<Rule>, RequestError> {
         let index = (call.slot()?, extras_slot(None));
-        let found = match self.rule_in_slot(agent, index.clone()).await {
-            Err(RequestError::Corrupt(_) | RequestError::Encoding(_)) => {
-                self.stop_unreadable_rule(agent, &index).await?;
-                None
+        let Some(row) = self.row_in_state(agent, &index, &[ENABLED]).await? else {
+            return Ok(None);
+        };
+        let Ok(rule) = Rule::in_slot(&row, agent, &index) else {
+            tracing::error!(%agent, "an automatic approval rule cannot be read, and approves nothing");
+            if let (Uses::Take, Some(lost)) = (uses, LostRule::of(&row)) {
+                self.stop_lost_rule(lost).await?;
             }
-            read => read?,
+            return Ok(None);
         };
         let now = self.clock.now();
-        Ok(found.filter(|rule| rule.scope.key_fingerprint == key && !rule.ended(now)))
-    }
-
-    /// Stop the enabled rule of `agent` in the slot `index` for review without reading what it
-    /// covers. One with a damaged ID stays, and matches nothing either.
-    async fn stop_unreadable_rule(
-        &self,
-        agent: &AgentName,
-        index: &(String, String),
-    ) -> Result<(), RequestError> {
-        let found: Option<(String, i64)> = sqlx::query_as(
-            "SELECT id, generation FROM automatic_rules
-             WHERE agent = $1 AND repository = $2 AND extras = $3 AND state = 'enabled'",
-        )
-        .bind(agent.as_str())
-        .bind(&index.0)
-        .bind(&index.1)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some((id, generation)) = found else {
-            return Ok(());
-        };
-        tracing::error!(%agent, "an automatic approval rule cannot be read, and approves nothing");
-        match id.parse() {
-            Ok(id) => self.mark_rule_for_review(id, generation).await,
-            Err(_) => Ok(()),
-        }
+        Ok(Some(rule).filter(|rule| rule.scope.key_fingerprint == key && !rule.ended(now)))
     }
 
     /// The refusal of a call whose rules have no room today.

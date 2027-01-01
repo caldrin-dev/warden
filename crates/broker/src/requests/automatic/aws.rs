@@ -3,15 +3,30 @@
 use warden_broker_proto::TargetName;
 use warden_broker_proto::operation::Digest;
 
-use super::{ENABLED, Rule, RuleTarget};
+use super::operation::NOT_ALLOWED;
+use super::{ENABLED, OperationScope, PAUSED, Rule, RuleTarget, refused};
 use crate::operation::aws::has_call;
 use crate::operation::permission::{Action, Permission, Place};
 use crate::policy::{AwsTarget, PolicyError};
 use crate::requests::{RequestError, Requests};
 
+/// What `rule` covers, if that is calls to AWS.
+fn aws_scope(rule: &Rule) -> Option<&OperationScope> {
+    match &rule.scope.target {
+        RuleTarget::Operation(saved) => {
+            matches!(saved.permission.action, Action::Aws(_)).then_some(saved)
+        }
+        RuleTarget::Installation { .. }
+        | RuleTarget::Github(_)
+        | RuleTarget::Exact(_)
+        | RuleTarget::Releases(_)
+        | RuleTarget::Call(_) => None,
+    }
+}
+
 impl Requests {
-    /// Put every enabled rule for calls to `target` that was saved for something else than what it
-    /// is now in review. A rule that cannot be read approves nothing, and is left as it is.
+    /// Put every enabled or paused rule for calls to `target` that was saved for something else than
+    /// what it is now in review. A rule that cannot be read approves nothing, and is left as it is.
     ///
     /// # Errors
     /// Storage failures.
@@ -20,21 +35,39 @@ impl Requests {
         target: &AwsTarget,
     ) -> Result<(), RequestError> {
         let rows = sqlx::query(rules_where!(
-            "repository LIKE 'operation:%' AND state = $1 ORDER BY id"
+            "repository LIKE 'operation:%' AND state = ANY($1) ORDER BY id"
         ))
-        .bind(ENABLED)
+        .bind([ENABLED, PAUSED])
         .fetch_all(&self.pool)
         .await?;
         for rule in rows.iter().filter_map(|row| Rule::from_row(row).ok()) {
-            let is_outdated = matches!(&rule.scope.target, RuleTarget::Operation(saved)
-                if saved.target == target.name
-                    && matches!(saved.permission.action, Action::Aws(_))
-                    && saved.destination.as_str() != target.destination);
+            let is_outdated = aws_scope(&rule).is_some_and(|saved| {
+                saved.target == target.name && saved.destination.as_str() != target.destination
+            });
             if is_outdated {
                 self.mark_rule_for_review(rule.id, rule.generation).await?;
             }
         }
         Ok(())
+    }
+
+    /// `rule`, which the owner is about to edit or resume. A paused one for calls to AWS is in review
+    /// from now on if its target is not what it was when the rule was saved.
+    ///
+    /// # Errors
+    /// [`RequestError::Rejected`] if there is no such target any more, and failures of the storage or
+    /// of the secret backend.
+    pub(super) async fn compared_with_aws(&self, rule: Rule) -> Result<Rule, RequestError> {
+        let Some(saved) = aws_scope(&rule).filter(|_| rule.state == PAUSED) else {
+            return Ok(rule);
+        };
+        let target = match self.backend.aws_target(&saved.target).await {
+            Ok(target) => target,
+            Err(PolicyError::NotFound(_)) => return Err(refused(NOT_ALLOWED)),
+            Err(e) => return Err(e.into()),
+        };
+        self.review_rules_of_aws_target(&target).await?;
+        self.automatic_rule(&rule.id).await
     }
 
     /// The destination of the AWS target `name`, if it can have the calls of `permission` in `place`

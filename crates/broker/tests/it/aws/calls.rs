@@ -58,13 +58,17 @@ pub(crate) struct Calls {
     pub(crate) aws: FakeAws,
     pub(crate) key: PrivateKey,
     pub(crate) project: Id,
-    generation: Id,
+    pub(crate) generation: Id,
 }
 
 impl Calls {
     /// A launch to the target `build`, with `fields` of its item.
     pub(crate) async fn new(fields: &[(&str, &str)]) -> Self {
-        let broker = TestBroker::new().await;
+        Self::of(TestBroker::new().await, fields).await
+    }
+
+    /// [`Self::new`] at `broker`.
+    pub(crate) async fn of(broker: TestBroker, fields: &[(&str, &str)]) -> Self {
         let aws = FakeAws::start_at(&issuer().jwks(None).unwrap(), broker.clock.clone()).await;
         aws.role(ROLE, "warden:aws:build");
         broker.backend.set_issuer(true);
