@@ -18,7 +18,7 @@ use super::{Classification, Group, classify, policy, sent_headers};
 use crate::audit::AuditEvent;
 use crate::github_http::{self, Failure};
 use crate::operation::dispatch::Unready;
-use crate::operation::{Guard, Reply, Sent, address};
+use crate::operation::{Guard, NoAnswer, Reply, Sent, address};
 use crate::policy::AwsTarget;
 use crate::proxy::redact::{Needles, redact, redact_name};
 use crate::upstream::aws::login::{LoginError, Names, Session, login};
@@ -53,26 +53,6 @@ struct Prepared {
     secrets: Option<Box<Secrets>>,
 }
 
-/// Why an answer that arrived is not passed on.
-#[derive(Clone, Copy)]
-enum Withheld {
-    RepeatsCredential,
-    TooLong,
-    Encoded,
-    NotText,
-}
-
-impl Withheld {
-    const fn why(self) -> &'static str {
-        match self {
-            Self::RepeatsCredential => "it repeats the credential of the call",
-            Self::TooLong => "it is too long",
-            Self::Encoded => "its body is encoded",
-            Self::NotText => "one of its headers is not UTF-8",
-        }
-    }
-}
-
 /// Classify the actual bytes for the target as it is now, log in for them, and send them once. If
 /// there is no credential or the call cannot be set up, nothing was sent, and the result says so.
 /// Any other failure says nothing of how far the call got, so the spend stays uncertain.
@@ -83,7 +63,7 @@ pub(crate) async fn execute(guard: Guard<'_>, request: Request<'_>) -> Sent<Repl
     };
     send(guard, prepared)
         .await
-        .map_or(Sent::Unknown, Sent::Answered)
+        .map_or_else(Sent::NoAnswer, Sent::Answered)
 }
 
 async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Unready> {
@@ -165,7 +145,7 @@ fn call(client: &reqwest::Client, request: Request<'_>) -> Option<reqwest::Reque
     call.body(request.body.to_vec()).build().ok()
 }
 
-async fn send(guard: Guard<'_>, prepared: Prepared) -> Option<Reply> {
+async fn send(guard: Guard<'_>, prepared: Prepared) -> Result<Reply, NoAnswer> {
     let state = guard.state();
     let live_until = guard.live_until();
     let limit = state.config.proxy.max_response_bytes.min(MAX_ANSWER);
@@ -176,43 +156,47 @@ async fn send(guard: Guard<'_>, prepared: Prepared) -> Option<Reply> {
         secrets,
     } = prepared;
     let is_head = call.method() == http::Method::HEAD;
-    guard.before_send().await.ok()?;
-    let left = u64::try_from(live_until - state.clock.now()).ok()?;
+    guard.before_send().await.map_err(|_| NoAnswer::Over)?;
+    let left = u64::try_from(live_until - state.clock.now()).map_err(|_| NoAnswer::Over)?;
     *call.timeout_mut() = Some(Duration::from_secs(left));
-    let response = client.execute(call).await.ok()?;
+    let response = client.execute(call).await.map_err(|e| {
+        if e.is_connect() {
+            NoAnswer::Unreachable
+        } else if e.is_timeout() {
+            NoAnswer::TimedOut
+        } else {
+            NoAnswer::Lost
+        }
+    })?;
     let status = response.status().as_u16();
-    let answer = match (read(response, limit, is_head).await?, secrets) {
+    let answer = match (read(response, limit, is_head).await, secrets) {
         // It is a megabyte at most, searched for many forms of each.
         (Ok(answer), Some(secrets)) => {
-            let search = move || secrets.without(answer).ok_or(Withheld::RepeatsCredential);
-            tokio::task::spawn_blocking(search).await.ok()?
+            let search = move || secrets.without(answer).ok_or(NoAnswer::RepeatsCredential);
+            let found = tokio::task::spawn_blocking(search).await;
+            found.map_err(|_| NoAnswer::Over)?
         }
         (answer, _) => answer,
     };
-    match answer {
-        Ok(answer) => Some(answer),
-        Err(why) => {
-            // The outcome reads as unknown, so only this says that AWS answered, and what.
-            let event = AuditEvent::Error {
-                context: "call to AWS".to_owned(),
-                message: format!(
-                    "the answer to operation {operation}, with status {status}, was withheld: {}",
-                    why.why()
-                ),
-            };
-            state.audit.append_late(event).await;
-            None
-        }
+    if let Err(why) = &answer
+        && why.is_withheld()
+    {
+        // The outcome reads as unknown, so only this tells the owner that AWS answered, and what.
+        let event = AuditEvent::Error {
+            context: "call to AWS".to_owned(),
+            message: format!(
+                "the answer to operation {operation}, with status {status}, was withheld: {}",
+                why.why()
+            ),
+        };
+        state.audit.append_late(event).await;
     }
+    answer
 }
 
-/// The body of `response` and the headers that belong to its result, unless it is encoded or longer
-/// than `limit`. `None` if it ended early.
-async fn read(
-    response: reqwest::Response,
-    limit: usize,
-    is_head: bool,
-) -> Option<Result<Reply, Withheld>> {
+/// The body of `response` and the headers that belong to its result, unless it ended early, is encoded
+/// or is longer than `limit`.
+async fn read(response: reqwest::Response, limit: usize, is_head: bool) -> Result<Reply, NoAnswer> {
     let status = response.status().as_u16();
     let mut headers = Vec::new();
     for (name, value) in response.headers() {
@@ -220,9 +204,7 @@ async fn read(
             || PASSED_ON.contains(name)
             || (is_head && name == CONTENT_LENGTH)
         {
-            let Ok(value) = std::str::from_utf8(value.as_bytes()) else {
-                return Some(Err(Withheld::NotText));
-            };
+            let value = std::str::from_utf8(value.as_bytes()).map_err(|_| NoAnswer::NotText)?;
             headers.push((name.to_string(), value.to_owned()));
         }
     }
@@ -230,18 +212,18 @@ async fn read(
         // Its headers are about a body that is not there.
         Zeroizing::default()
     } else {
-        match github_http::read_answer(response, limit).await {
-            Ok(body) => body,
-            Err(Failure::TooLarge) => return Some(Err(Withheld::TooLong)),
-            Err(Failure::Encoded) => return Some(Err(Withheld::Encoded)),
-            Err(Failure::Unreachable | Failure::Key) => return None,
-        }
+        let body = github_http::read_answer(response, limit).await;
+        body.map_err(|why| match why {
+            Failure::TooLarge => NoAnswer::TooLong(limit),
+            Failure::Encoded => NoAnswer::Encoded,
+            Failure::Unreachable | Failure::Key => NoAnswer::Lost,
+        })?
     };
-    Some(Ok(Reply {
+    Ok(Reply {
         status,
         headers,
         body,
-    }))
+    })
 }
 
 /// What an answer must not repeat of the credential of its call.

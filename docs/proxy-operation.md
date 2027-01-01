@@ -546,8 +546,8 @@ webhook. A federated identity has none.
 
 ## AWS calls
 
-An operation can also be a call to AWS, if the launch is for an [AWS target](1password-items.md#aws-target). The broker
-sends such calls, but `warden launch` cannot make them yet. A launcher adds two headers of its own to each call:
+An operation can also be a call to AWS, if the launch is for an [AWS target](1password-items.md#aws-target). [`warden
+launch`](aws.md#use-the-aws-cli) makes them from what the stock AWS CLI sends. A launcher adds two headers of its own to each call:
 `x-warden-aws-region` and `x-warden-aws-service`, which say what the tool signed the call for. They are part of the
 [request hash](#request-and-operation-hashes), and are not shown to the owner or sent to AWS. A call that carries a
 signature or a credential, or a header value that is not printable ASCII, is refused before the owner is asked.
@@ -573,6 +573,11 @@ and `retry-after`. The answer to a `HEAD` also has the `content-length` that AWS
 like any other. A body over 1 MiB, or over `WARDEN_PROXY_MAX_RESPONSE_BYTES` if that is less, an encoded one, and an answer
 that has the session token, the secret key or the signature of the call in it are withheld. So is one with a header that is
 not UTF-8. The outcome of such a call reads as unknown, and the audit log has AWS's status and why the answer was withheld.
+
+The launcher gets `503` for a call without an answer to pass on. Its reason starts with `The call was sent` or, if warden
+could not connect or the launch ended meanwhile, `The call may have been sent`. It then says why there is no answer, such as
+`the answer is larger than 1 MiB`, and what to do about a read and about a change.
+
 The ID of the key alone opens nothing: it is replaced by `[REDACTED]`, and an answer that has it in the name of a header is
 withheld.
 

@@ -27,6 +27,9 @@ async fn withheld(calls: &Calls, answers: &[Answer<'_>]) {
         for part in ["session-token", "yyyy", "Signature", "Not sent"] {
             assert!(!sent.body.contains(part), "answer {index}, {why}: {part}");
         }
+        for part in ["The call was sent to AWS", "withheld", why] {
+            assert!(sent.body.contains(part), "{index}, {part}: {}", sent.body);
+        }
         assert_eq!(calls.seen().1.len(), index + 1, "{why}");
         let noted = calls.broker.audit_events("error").await;
         assert_eq!(noted.len(), index + 1, "answer {index}, {why}");
@@ -92,7 +95,7 @@ async fn an_answer_that_cannot_be_passed_on_whole_is_withheld() {
     let too_long = "a".repeat(MAX + 1);
     let answer = |headers, body, why| Answer { headers, body, why };
     let answers = [
-        answer(&[], &too_long, "too long"),
+        answer(&[], &too_long, "larger than 1 MiB"),
         answer(&[("content-encoding", "gzip")], "a", "encoded"),
         answer(&[("x-amz-meta-a", "caf\u{e9}")], "a", "not UTF-8"),
     ];
@@ -109,6 +112,7 @@ async fn an_answer_is_passed_on_up_to_the_lower_of_both_limits() {
         (TestBroker::new().await, MAX),
         (TestBroker::with_proxy_limits(limits).await, 4),
     ] {
+        let said = if limit == MAX { "1 MiB" } else { "4 bytes" };
         let calls = Box::pin(Calls::of(broker, &[])).await;
         let whole = "a".repeat(limit);
         calls.aws.answer_next(200, &whole);
@@ -118,6 +122,7 @@ async fn an_answer_is_passed_on_up_to_the_lower_of_both_limits() {
         calls.aws.answer_next(200, &format!("{whole}a"));
         let sent = calls.run(&instances()).await;
         assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE, "{limit}");
+        assert!(sent.body.contains(said), "{}", sent.body);
     }
 }
 

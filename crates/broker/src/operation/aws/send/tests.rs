@@ -180,7 +180,10 @@ async fn an_approval_that_ends_during_the_login_sends_no_call() {
     let held = setup.aws.hold_login();
     let (sent, ()) = tokio::join!(setup.send(&scope, BODY), held.during(end));
     let sent = sent.map(|reply| reply.status);
-    assert!(matches!(sent, Err(Error::Uncertain)), "{sent:?}");
+    assert!(
+        matches!(sent, Err(Error::NoAnswer(NoAnswer::Over))),
+        "{sent:?}"
+    );
     assert_eq!(setup.seen().1, 0);
 }
 
