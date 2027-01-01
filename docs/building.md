@@ -18,7 +18,7 @@ gets its own schema, deployment and audience. Database initialization and
 migration tests use the original migrations. Without `pg_dump`, every broker
 applies those migrations itself.
 For workspace tests on Macs with `diskutil image`, it keeps the cluster in
-a private sparse disk image (8 GB maximum) and ejects it on exit. This avoids
+a private sparse disk image (16 GB maximum) and ejects it on exit. This avoids
 deleting each table and index individually. Package runs, the demo and Macs
 without image support use ordinary temporary storage.
 On Macs with more than ten CPUs, workspace runs default to ten workers to
