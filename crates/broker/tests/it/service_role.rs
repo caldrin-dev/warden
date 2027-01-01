@@ -13,7 +13,7 @@ use warden_broker_proto::launch::call::Decided;
 use warden_broker_proto::{AppRole, Id, Window};
 
 use crate::common::logs::Logs;
-use crate::missing_migrations::UNDO_0_39;
+use crate::missing_migrations::{UNDO_0_39, without_broker_wait};
 use crate::tailscale::calls::{Calls, SCOPES, devices};
 
 const UPGRADING: &str = include_str!("../../../../docs/upgrading.md");
@@ -178,10 +178,12 @@ async fn upgrade(operator: &PgPool, grants: &[String]) -> String {
     }
     let role = role_without_grants(operator).await;
     grant(operator, &role, GRANTS_OF_0_38).await;
-    let migrations = MIGRATIONS.map(|(_, sql)| {
-        assert!(sql.contains("pg_sleep(5)") || sql.contains("warden_catalog"));
-        // No broker ever ran here, so there is none to wait for.
-        sql.replace("pg_sleep(5)", "pg_sleep(0)")
+    let migrations = MIGRATIONS.map(|(file, sql)| match file {
+        "0013_federation_kinds.sql" | "0024_cloudflare_catalog.sql" => {
+            assert!(sql.contains("warden_catalog"));
+            sql.to_owned()
+        }
+        _ => without_broker_wait(sql),
     });
     run(
         operator,

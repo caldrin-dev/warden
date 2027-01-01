@@ -21,6 +21,11 @@ All notable changes to this project are recorded here. The format follows
 
 - An automatic approval rule for calls that this version cannot read is put in review, and the call asks the owner.
   Until now every call that it could cover failed.
+### Fixed
+
+- A pending launcher call no longer offers to save a duplicate rule. If another
+  request saved the rule while the page was open, **Always approve…** returns to
+  the call so you can approve it once or deny it.
 
 ## [0.47.0] - 2026-12-31
 

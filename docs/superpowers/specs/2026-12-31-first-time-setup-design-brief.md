@@ -33,7 +33,7 @@ My calls, which you can override:
 - **[call]** A 1Password service account replaces Connect in this mode: one read-only token for one vault.
 - **[call]** The service's programs are owned by root and outside the app, so updates ask for the administrator's password.
 - **[guess]** 1Password's terms allow warden, though they forbid competing products. We ask them before the app ships.
-- **[guess]** 1,000 requests a day is enough. An ordinary day measured 403, over our mark of 300; a cheaper way to read is being measured.
+- **[guess]** 1,000 requests a day is enough. Through 1Password's SDK an ordinary day costs about 202, extrapolated, under our mark of 300.
 
 ## What it costs
 

@@ -95,7 +95,7 @@ pub(crate) use call::{
 };
 pub(crate) use current::CurrentSettings;
 pub(super) use eligible::PASSKEY_ONLY;
-pub(crate) use eligible::{ENROLL_COMMAND, Eligibility};
+pub(crate) use eligible::{ENROLL_COMMAND, Eligibility, SAVED_OPERATION};
 pub(crate) use file::FileEntry;
 mod end;
 mod listed;
@@ -128,6 +128,9 @@ use releases::left_of;
 pub(crate) use scope::{
     ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleTarget,
 };
+
+/// A rule occupied the same slot when the plan was checked.
+pub(crate) const RULE_ALREADY_EXISTS: &str = "a rule already covers that agent and access";
 
 /// What the owner is told when a rule they are saving is no longer what they reviewed:
 /// edited, paused or removed since, or its access is no longer the same.

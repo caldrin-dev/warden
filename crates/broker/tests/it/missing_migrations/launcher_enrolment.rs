@@ -134,21 +134,9 @@ async fn migration_0018_keeps_the_policies_and_rules_of_warden_launch() {
         assert!(before.iter().any(|(has, _)| has == kind), "{kind}");
     }
 
-    sqlx::raw_sql(ENROLMENT).execute(&pool).await.unwrap();
+    super::apply(&pool, ENROLMENT).await;
     assert_eq!(of_launches(&pool).await, before);
-    sqlx::raw_sql(APP_LAUNCHES).execute(&pool).await.unwrap();
-    sqlx::raw_sql(LAUNCH_CALLS).execute(&pool).await.unwrap();
-    sqlx::raw_sql(LAUNCH_CALL_USES)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(LAUNCHER_RULES).execute(&pool).await.unwrap();
-    sqlx::raw_sql(super::CLOUDFLARE_TOKENS)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(LEFT_CALLS).execute(&pool).await.unwrap();
-    super::apply_last(&pool).await;
+    super::upgrade_from(&pool, APP_LAUNCHES).await;
     assert_eq!(asked(&f, "create", &list).await, "approved");
 }
 

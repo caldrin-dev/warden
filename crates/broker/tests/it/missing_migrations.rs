@@ -318,10 +318,39 @@ const GIVING: [&[&str]; 7] = [
 /// table as 0009 leaves it.
 const REMOVE_PASSKEY: &[&str] = &["passkey", "remove", "passkey-1"];
 
-/// Apply what came after 0025.
-async fn apply_last(pool: &PgPool) {
-    for sql in [LAUNCH_ASKS, KEY_INDEX, AGENT_CREDENTIALS, REQUEST_LIMITS] {
-        sqlx::raw_sql(sql).execute(pool).await.unwrap();
+/// Only for isolated upgrade fixtures. No broker can outlive a lost lease here.
+/// Keep the lookup of `broker_identity` and every lock and version check. The
+/// statement timeout test runs the unmodified 0010, including its real wait.
+pub(crate) fn without_broker_wait(sql: &'static str) -> String {
+    const WAIT: &str = "PERFORM pg_sleep(5) FROM broker_identity;";
+    assert_eq!(sql.matches(WAIT).count(), 1, "expected one broker wait");
+    sql.replace(WAIT, "PERFORM pg_sleep(0) FROM broker_identity;")
+}
+
+async fn apply(pool: &PgPool, migration: &'static str) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(without_broker_wait(migration)))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// Bring an older launcher fixture up to date, starting with its first missing migration.
+async fn upgrade_from(pool: &PgPool, first: &'static str) {
+    let migrations = [
+        APP_LAUNCHES,
+        LAUNCH_CALLS,
+        LAUNCH_CALL_USES,
+        LAUNCHER_RULES,
+        CLOUDFLARE_TOKENS,
+        LEFT_CALLS,
+        LAUNCH_ASKS,
+        KEY_INDEX,
+        AGENT_CREDENTIALS,
+        REQUEST_LIMITS,
+    ];
+    let start = migrations.iter().position(|&sql| sql == first).unwrap();
+    for &sql in &migrations[start..] {
+        apply(pool, sql).await;
     }
 }
 
@@ -353,29 +382,21 @@ impl Server {
 
     fn change(&self, sql: &'static str) {
         with_database(&self.db(), async |pool| {
-            sqlx::raw_sql(sql).execute(pool).await.unwrap();
-            // The tests of an upgrade from an earlier schema go on with 0025, which needs it.
-            if sql == LAUNCHER_RULES {
-                sqlx::raw_sql(CLOUDFLARE_TOKENS)
-                    .execute(pool)
-                    .await
-                    .unwrap();
-            }
-            // They end with 0025, and a database that is whole has what came after.
-            if sql == LEFT_CALLS {
-                apply_last(pool).await;
-            }
-            if sql == LAUNCH_ASKS {
-                sqlx::raw_sql(KEY_INDEX).execute(pool).await.unwrap();
-            }
-            if sql == LAUNCH_ASKS || sql == KEY_INDEX {
-                sqlx::raw_sql(AGENT_CREDENTIALS)
-                    .execute(pool)
-                    .await
-                    .unwrap();
-            }
-            if [LAUNCH_ASKS, KEY_INDEX, AGENT_CREDENTIALS].contains(&sql) {
-                sqlx::raw_sql(REQUEST_LIMITS).execute(pool).await.unwrap();
+            match sql {
+                // Earlier upgrade tests go on with 0025, which needs 0023.
+                LAUNCHER_RULES => {
+                    apply(pool, LAUNCHER_RULES).await;
+                    apply(pool, CLOUDFLARE_TOKENS).await;
+                }
+                // From 0025 on, the caller expects a complete database.
+                LEFT_CALLS | LAUNCH_ASKS | KEY_INDEX | AGENT_CREDENTIALS | REQUEST_LIMITS => {
+                    upgrade_from(pool, sql).await;
+                }
+                _ if sql.contains("DO $migration$") => apply(pool, sql).await,
+                // Fixture setup, undo statements and pre-lease migrations.
+                _ => {
+                    sqlx::raw_sql(sql).execute(pool).await.unwrap();
+                }
             }
         });
     }
@@ -383,6 +404,7 @@ impl Server {
     fn run(&self, args: &[&str]) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_warden-server"))
             .args(args)
+            .envs(warden_broker::testkit::postgres_env())
             .env(
                 "WARDEN_DEPLOYMENT",
                 warden_broker::store::fixture::setting(self.db()),
