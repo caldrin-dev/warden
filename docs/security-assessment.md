@@ -15,6 +15,14 @@ target only at the next proposed call or when a paused rule is resumed. A change
 accepted for now, as the target is then what the owner approved. No launcher can make such a call yet. Signatures were compared with AWS's published example and with
 botocore's. The broker's code was tested against a fake and has made no call at AWS. No rating changes.
 
+**2026-12-31, unreleased, named Nomad worker.** A caller with
+`read_node_status` for one UUID can learn when that worker accepts work,
+its reported health and its CPU and memory capacity. Changes over time can
+reveal maintenance windows. Grant the view only for the required worker
+and interval. It does not include addresses or arbitrary metadata.
+Enabling scheduling can start pending workloads. A drain can interrupt
+work, and cancelling a drain leaves the worker ineligible.
+
 **2026-12-31, release 0.47.0, per-agent request limits.** Only the schema owner changes the
 stored policy. The higher default increases the possible notification load
 and secret backend work, especially when agents cancel and reissue sets.
@@ -725,7 +733,7 @@ This requires the pinned deployment and unchanged prior entries.
 Freeze Connect edits during maintenance. Database locks cannot prevent
 external credential rotation after the final version check.
 
-A saved Nomad node check can reveal whether
+A saved Nomad routing probe can reveal whether
 the server knows a specific node ID during the rule's lifetime. The check
 does not establish whether the node is reachable. Only a bodyless GET
 for that exact UUID with no query qualifies. The broker discloses no node
