@@ -640,8 +640,11 @@ pub(super) async fn serve(
     };
     // Hyper would take the end of the tool's stream for the end of the tool, and drop the call
     // with it. `caller` tells the two apart.
-    let server = progress::serve(channel.stream, generation.wrangler, service);
-    tokio::pin!(server);
+    let mut server = Box::pin(progress::serve(
+        channel.stream,
+        generation.wrangler,
+        service,
+    ));
     let mut streamed = false;
     let result = async {
         let (job, finished) = tokio::select! {
