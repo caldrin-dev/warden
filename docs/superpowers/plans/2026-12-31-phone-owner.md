@@ -25,7 +25,7 @@
 - The binary and `tests/it` see only `pub` items of public modules. Of the modules added here, `standalone::phones` is `pub mod` (Task 6) for what the command `link-phone` calls. All others are private. `tests/it` reaches the service by its listeners, its control socket and SQL.
 - A test of a private function is beside the code. This plan says "beside the code" for those, and names the file in `tests/it/standalone/` for the others.
 - Never edit a released file in `crates/broker/postgres`. The state version of the shared series does not change.
-- **Every command that runs as the owner of the database treats it as one that a less trusted role may have touched**, and reuses the protection of the core's Task 3 (`store/standalone/prepare.rs`, `prepare/others.rs`, `prepare/rights.rs`) rather than writing its own. Here that is `prepare-database` and `start-over`, in Task 2. `link-phone` opens no database: it asks the control socket.
+- **Every command that runs as the owner of the database treats it as one that a less trusted role may have touched**, and reuses the protection of the core's Task 3 (`store/standalone/prepare.rs`, `prepare/others.rs`, `prepare/rights.rs`) rather than writing its own. Here that is `prepare-database` and `start-over`, in Task 2. `link-phone` opens no database: it asks the control socket. The commands of the core's Task 10 (`approver-device`, `agent revoke`, `audit`) keep its `look_for_a_command`: open no pool before it.
 - Code, SQL and tests never write the state version or the version of the layout as a number, but for the two constants themselves: use `STATE_VERSION` and `LAYOUT_VERSION`. `tests/it` cannot name them, so it reads both from the newly prepared database. Test SQL that sets another state version first drops the check `broker_identity_version_check`.
 - `CREATE DATABASE … TEMPLATE` needs a source without connections: a test that copies a database closes every pool and stops every service on it first.
 - Tests never depend on timing: wait on a condition, within `warden_broker::test_wait::within_hang`. Intervals and lifetimes that a test must shorten are a `Limit` (`limit.rs`), which `testkit::settle_sooner()` lowers, or a function that takes `now`. No test needs root, a phone or a network beyond loopback.
@@ -114,7 +114,7 @@ Each task is one pull request with its own bead under `warden-t6ea.10`. "Core n"
 | 15. A recovery is decided, or takes effect | 14 | The same |
 | 16. Starting over, the documents, and releases | 15, Core 11 | The part works and is documented, without recoveries |
 
-**In parallel:** Tasks 1 and 5 can be built at once, before the core is done. Task 3 can run beside them, and Task 2 beside Task 3. Tasks 3 and 5 both add `rustls` to the root `Cargo.toml` and change `Cargo.lock`: whichever merges second takes `main` in first. From Task 4 on each starts from a `main` that has the one before it: they all extend `phones/api.rs`, `begin.rs` or `start.rs`.
+**In parallel:** Tasks 1 and 5 can be built at once, before the core is done. Task 3 can run beside them, and Task 2 beside Task 3. Task 5 adds `rustls` to the root `Cargo.toml`. Task 3 takes `main` with Task 5 in before it adds the dependency to the broker. From Task 4 on each starts from a `main` that has the one before it: they all extend `phones/api.rs`, `begin.rs` or `start.rs`.
 
 **`0002_phones.sql` must be right when Task 2 merges.** Once the core's Task 11 is merged a release can carry the file, and it is then never edited. A later need is a file `0003`.
 
@@ -150,8 +150,9 @@ pub fn build_routers(state: ApprovalState) -> (axum::Router, axum::Router);
 // identity.rs: the trait gains, without a default
 /// The trusted device that the network says `headers` come from.
 fn device(&self, headers: &HeaderMap) -> Option<AgentName>;
-/// For a caller with a bearer credential. 401 where there is no owner login, before any lookup. Otherwise
-/// 403 for who is not the owner, as before.
+/// Whether a caller with a bearer credential is the owner. Where there is no owner login, such a
+/// credential is nobody's: 401, as for an unknown one, before any lookup. Otherwise 403 for who is not
+/// the owner, as before.
 pub(crate) fn require_owner_of_bearer(state: &AppState, headers: &HeaderMap) -> Result<(), AuthRejection>;
 
 // testkit/identity.rs
@@ -171,6 +172,10 @@ pub struct OwnerWithoutDevices;
     // with tower's `oneshot`. With OwnerWithoutDevices: a request with a valid
     // Tailscale-App-Capabilities header of an enrolled device is 401 on GET /v1/grants.
     // With TailscaleServeIdentity the same request is 200.
+}
+#[tokio::test] async fn without_an_owner_nobody_opens_the_approval_pages() {
+    // GET /pending on the approval router of build_routers: 200 for the test owner with the login set.
+    // With `app.owner_login` None: 403 for that login and for an empty one.
 }
 #[tokio::test] async fn without_an_owner_no_bearer_credential_is_taken() {
     // `app.owner_login` None, and the login of the test owner: a valid bearer key on GET /v1/grants and a
@@ -262,7 +267,7 @@ REVOKE DELETE ON warden.phone_keys, warden.recovery_keys, warden.recoveries FROM
 REVOKE UPDATE ON warden.phone_keys FROM run_warden;
 ```
 
-**The last look** (`check_settled`) covers the new tables without a change. `check_rights` goes through every relation of the schema. `check_audit_log` follows foreign keys that change or remove rows, views and parent tables to the log, and the file has none. Keep it so: no `ON DELETE` or `ON UPDATE` action, no view, no function and no trigger. `check_code` refuses every trigger that is not in `TRIGGERS` of `prepare/others.rs`.
+**The last look** (`check_settled`) covers the new tables without a change. `check_rights` goes through every relation of the schema. It does not see a right that `grants.sql` itself gives: the test below pins the `REVOKE` lines. `check_audit_log` follows foreign keys that change or remove rows, views and parent tables to the log, and the file has none. Keep it so: no `ON DELETE` or `ON UPDATE` action, no view, no function and no trigger. `check_code` refuses every trigger that is not in `TRIGGERS` of `prepare/others.rs`.
 
 The checks `device.app_id == app.id` become `device.app_id.as_ref() == Some(&app.id)`. `still_enrolled` refuses a device without an app with `RequestError::NoApprovalScreen` until Task 9. `list` uses a `LEFT JOIN`.
 
@@ -316,7 +321,7 @@ The checks `device.app_id == app.id` become `device.app_id.as_ref() == Some(&app
 
 ### Task 3: The encrypted listener
 
-**Files:** Create `standalone/{tls,listeners,open_files}.rs`, `testkit/pinned.rs`, `tests/it/common/running.rs`, `tests/it/standalone/listeners.rs`. Modify `standalone.rs`, `standalone/{start,control,setup}.rs`, `config/standalone.rs`, `config/warnings.rs`, `serve.rs`, root `Cargo.toml`, `crates/broker/Cargo.toml`, `docs/building.md` if it lists dependencies.
+**Files:** Create `standalone/{tls,listeners,open_files}.rs`, `testkit/pinned.rs`, `tests/it/common/running.rs`, `tests/it/standalone/listeners.rs`. Modify `standalone.rs`, `standalone/{start,control,setup}.rs`, `config/standalone.rs`, `config/warnings.rs`, `serve.rs`, `testkit.rs`, root `Cargo.toml`, `crates/broker/Cargo.toml`, `docs/building.md` if it lists dependencies.
 
 **Interfaces, consumed:** `serve::{Accept, ServeLimits, serve}`, `standalone::keys::ListenerKey::pkcs8`, `standalone::start::run`, `config::Standalone`.
 
@@ -364,7 +369,7 @@ pub(crate) async fn run(whom: For, addresses: Vec<SocketAddr>, tls: Arc<rustls::
 pub fn pinned_client(key_sha256: [u8; 32]) -> Result<reqwest::Client, String>;
 ```
 
-`rustls` becomes a direct dependency (`std`, `aws_lc_rs`), and `rcgen` and `tokio-rustls` stop being optional. The pull request says that the three are now linked into the hosted binary too, where nothing calls them. The certificate comes from `rcgen` with `KeyPair::try_from(pkcs8)`, for the name `warden`. The accept loop goes on while handshakes run: `accept` selects between a new TCP connection, if fewer than 64 handshakes run, and the next finished handshake. While 64 run it accepts none, so the rest wait in the system's queue. A failed or slow one (10 s, a constant that no test lowers) is dropped and logged at debug. In this task the router has `GET /healthz` and `GET /v1/info` only, with `audience`. `ServeLimits::API` for agents.
+`rustls` is in `[workspace.dependencies]` since Task 5 (`std`, `aws_lc_rs`, no default features): add only `rustls.workspace = true` to `crates/broker/Cargo.toml` and widen the comment in the root `Cargo.toml` to name the listener. `rcgen` and `tokio-rustls` stop being optional: drop `optional = true`, and `dep:rcgen` and `dep:tokio-rustls` from the feature `testkit`. `testkit/keyed_server.rs` (Task 5, the server that the CLI's tests pin) stays as it is; `testkit/pinned.rs` is a new file beside it. The pull request says that the three are now linked into the hosted binary too, where nothing calls them. The certificate comes from `rcgen` with `KeyPair::try_from(pkcs8)`, for the name `warden`. The accept loop goes on while handshakes run: `accept` selects between a new TCP connection, if fewer than 64 handshakes run, and the next finished handshake. While 64 run it accepts none, so the rest wait in the system's queue. A failed or slow one (10 s, a constant that no test lowers) is dropped and logged at debug. In this task the router has `GET /healthz` and `GET /v1/info` only, with `audience`. `ServeLimits::API` for agents.
 
 **256 connections over all addresses.** `serve` counts for one listener, and up to 8 addresses would give 2048. So `listeners::run` makes one `Arc<Semaphore>` of `limits.max_connections` and gives it to each `TlsListener`. A TCP connection takes a permit when it is accepted, before its handshake, and is closed at once if there is none.
 
@@ -374,7 +379,7 @@ pub fn pinned_client(key_sha256: [u8; 32]) -> Result<reqwest::Client, String>;
 
 `WARDEN_AGENT_LISTEN` calls `check_phones_offered` when set. It refuses an unspecified address, a duplicate, port 0 unless `testkit`, and more than 8. The status gains `listeners`.
 
-`running.rs`: `Running::start(settings: &[(&str, &str)]) -> Running` prepares an `OwnDatabase` with `--administrator root`, makes the directories, starts the real binary with `TESTKIT_SETTLE_SOONER` and waits until its status is `running`. It starts it through `sh -c 'ulimit -Sn 256; exec "$0" "$@"'`, so every test, on Linux too, runs the service with the soft limit of a Mac. A test that opens many connections itself raises its own limit first, with `testkit::raise_open_files()`, which calls `open_files::raise`. Task 6 adds `start_with_helper`. Methods: `socket(method, path, body) -> (u16, Value)`, `listener(whom) -> SocketAddr` from the status, `key() -> [u8; 32]` from `service_keys`, `sql() -> &PgPool`, `stop()`, `start_again()`.
+`running.rs`: `Running::start(settings: &[(&str, &str)]) -> Running` prepares an `OwnDatabase` with `--administrator root`, makes the directories, starts the real binary with `TESTKIT_SETTLE_SOONER` and waits until its status is `running`. It starts it through `sh -c 'ulimit -Sn 256; exec "$0" "$@"'`, so every test, on Linux too, runs the service with the soft limit of a Mac. A test that opens many connections itself raises its own limit first, with `testkit::raise_open_files()`, which calls `open_files::raise`. Task 6 adds `start_with_helper`. Methods: `socket(method, path, body) -> (u16, Value)`, `listener(whom) -> SocketAddr` from the status, `key() -> [u8; 32]` from `service_keys`, `sql() -> &PgPool`, `stop()`, `start_again()`. `stop()` sends SIGTERM and waits until the process has ended.
 
 - [ ] **Step 1: Write the failing tests** (`listeners.rs`, and beside the code for the settings)
 
@@ -493,6 +498,8 @@ So each of the three, set alone to a value, is still refused by its own name, an
     // of an agent by SQL, with that of a revoked one and with one of the right form that no agent has.
     // GET /v1/delegate/requests with the token of a delegate by SQL, and with one that no delegate has.
     // Each: 401, and status and body are the same for all: {"error":"unauthorized"}.
+    // Again while the test holds ACCESS EXCLUSIVE on `agents` and `delegates`: the same answers, within
+    // the hang limit. So nothing was looked up.
 }
 #[tokio::test] async fn an_agent_uses_a_secret_from_local_files() {
     // A grant by SQL of a signing agent, as tests/it/unusable_clock.rs makes one, its signed call to
@@ -515,7 +522,7 @@ So each of the three, set alone to a value, is still refused by its own name, an
 
 ### Task 5: `warden` pins a key
 
-**Files:** Create `crates/cli/src/pin.rs`. Modify `crates/cli/src/{config,client,login,cli,doctor}.rs`, `crates/cli/src/launch/broker.rs`, the callers of `fetch_info` (`client/github.rs`, `request/{app,github}.rs`), the tests of the CLI that call `Client::new`, `crates/cli/Cargo.toml`, root `Cargo.toml`, `fuzz/Cargo.lock` (`cargo update --workspace` in `fuzz/`), `docs/{agent-usage,agent-protocol}.md`, `CHANGELOG.md`. Test: `crates/cli/src/pin/tests.rs`, `crates/cli/src/launch/broker/tests.rs`.
+**Files:** Create `crates/cli/src/pin.rs`, `crates/broker/src/testkit/keyed_server.rs`. Modify `crates/cli/src/{config,client,login,cli,doctor,main,github_token,revoke}.rs`, `crates/cli/src/launch/broker.rs`, the callers of `fetch_info` (`client/github.rs`, `request/{app,github}.rs`), the tests of the CLI that call `Client::new`, `crates/cli/Cargo.toml`, root `Cargo.toml`, `crates/broker/src/testkit.rs`, `docs/{agent-usage,agent-protocol,configuration}.md`, `CHANGELOG.md`. `fuzz/Cargo.lock` needed no change. Test: `crates/cli/src/{pin,login}/tests.rs`, `crates/cli/src/launch/broker/tests.rs`, `crates/cli/tests/it/e2e_signed/pin.rs`.
 
 **Interfaces, produced:**
 
@@ -530,15 +537,21 @@ So each of the three, set alone to a value, is still refused by its own name, an
 pub(crate) struct ServerKey([u8; 32]);
 /// `builder` that accepts only `key`, over TLS 1.3.
 pub(crate) fn pinned(builder: reqwest::ClientBuilder, key: &ServerKey) -> Result<reqwest::ClientBuilder>;
+/// Refuses a URL that is not `https`.
+pub(crate) fn check_url(url: &Url) -> Result<()>;
+/// What to add to the message of a reqwest error, which does not say that the server has another key.
+pub(crate) fn why(error: &reqwest::Error) -> String;
 
 // client.rs: at a login there is no configuration yet, so the pin is an argument
 impl Client { pub(crate) fn new(base: &Url, auth: Auth, key: Option<&ServerKey>) -> Result<Self>; }
 pub(crate) async fn fetch_info(server: &Url, key: Option<&ServerKey>) -> Result<InfoResponse>;
 ```
 
-Dependencies of the CLI: `rustls` (`std`, `aws_lc_rs`), `rustls-webpki`, `rustls-pki-types` and `hex`, all in `Cargo.lock` already. For the tests, on every system: `tokio-rustls` and `rcgen`, which it has for macOS alone today. The tests that call `Client::new` pass `None`.
+Dependencies of the CLI: `rustls` (`std`, `aws_lc_rs`), `rustls-webpki`, `rustls-pki-types` and `hex`, all in `Cargo.lock` already. The CLI needs no new dependency for the tests: their TLS server is `KeyedServer` of the broker's testkit. The tests that call `Client::new` pass `None`.
 
-`warden login --server-key <hex>`, in each form of `login`. The verifier takes the end-entity certificate, reads `webpki::EndEntityCert::subject_public_key_info()`, compares its SHA-256, ignores name and dates, and leaves the handshake's signature to `rustls::crypto::verify_tls13_signature`. It offers no TLS 1.2. Every client for the broker is built in `client.rs` or `launch/broker.rs`, and both pass the pin of the configuration to `pinned`. In `launch/broker.rs` a pin together with a `ca` is refused: each says alone whom to trust. A login to a server that has a stored pin uses and keeps it when the option is absent, and takes a given one in its place. A pin on a plain `http` URL is refused.
+`warden login --server-key <hex>`, in each form of `login`. The verifier takes the end-entity certificate, reads `webpki::EndEntityCert::subject_public_key_info()`, compares its SHA-256, ignores name and dates, and leaves the handshake's signature to `rustls::crypto::verify_tls13_signature`. It offers no TLS 1.2. Every client for the broker is built in `client.rs` or `launch/broker.rs`, and both pass the pin of the configuration to `pinned`. In `launch/broker.rs` a pin together with a `ca` is refused: each says alone whom to trust. A login to a server that has a stored pin uses and keeps it when the option is absent, and takes a given one in its place. A bearer-key login refuses to replace a configuration that it cannot read and that may hold a pin, unless `--server-key` is given. A pin on a plain `http` URL is refused, and a pinned client is `https_only`.
+
+Nothing of this task shows anyone a server's key. The spec gives that to the pairing code of the part for agents.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -553,9 +566,12 @@ Dependencies of the CLI: `rustls` (`std`, `aws_lc_rs`), `rustls-webpki`, `rustls
 }
 #[tokio::test] async fn a_launch_uses_the_pin_too() { /* the client of launch/broker.rs, right and wrong */ }
 #[test] fn the_pin_is_kept_and_checked() {
-    // Round trip in the file; 63 characters, uppercase, a pin with http://127.0.0.1, a pin with a ca:
-    // refused. A second login without the option keeps the pin; with another, that one is stored.
+    // Round trip in the file; 63 characters, uppercase, a pin with http://127.0.0.1: refused.
 }
+// Also: a server without TLS 1.3 is refused, and a pinned client asks over TLS alone. Beside
+// launch/broker.rs, a pin with a ca is refused. Beside login.rs, a second login to the same server keeps
+// the pin, another server's is not carried over, and a bearer login does not drop a pin that it cannot
+// read. In e2e_signed/pin.rs, a login stores the pin and every later call checks it.
 ```
 
 - [ ] **Step 2: Run** with `-p warden-broker-cli`. Expected: does not compile.
@@ -1446,7 +1462,9 @@ pub(crate) async fn turn(serving: &Serving, count: &mut Count, at: Instant, reac
     // the recovery still waits. The mark made to fail, then refused: 503
     // not_yet_certain. The change, the new phone's state and GET /v1/links/{id} say not_yet_certain. Repaired:
     // refused, and ended. The service is stopped and the copy put in place: refused, database_restored, and
-    // the new phone is not linked.
+    // the new phone is not linked. To copy and to put the copy in place, close `sql()` and the pool of
+    // `OwnDatabase`, copy and rename from a connection to the shared database, then open both again (or
+    // use the helper of the core's restore.rs, if it has one).
 }
 #[tokio::test] async fn loopback_alone_never_counts() { /* without TESTKIT_LOOPBACK_REACHES: paused, no_phone_address */ }
 #[tokio::test] async fn a_linked_phone_lets_it_in_at_once() { /* approved: both phones work, the recovery ended as approved */ }
@@ -1481,7 +1499,8 @@ pub(crate) async fn turn(serving: &Serving, count: &mut Count, at: Instant, reac
 #[tokio::test] async fn a_database_from_before_is_refused() {
     // Copies taken before the first link, and before a phone was removed, with the service stopped for each.
     // Each put in place: the service is refused, database_restored; neither listener answers; no first phone
-    // can begin.
+    // can begin. To take a copy and to put it in place, close `sql()` and the pool of `OwnDatabase`, copy
+    // and rename from a connection to the shared database, then open both again, as in Task 15.
 }
 #[tokio::test] async fn after_starting_over_no_phone_of_before_has_power() {
     // The service is stopped, as start-over refuses while it runs, then started again. Its role can connect.
@@ -1493,7 +1512,7 @@ pub(crate) async fn turn(serving: &Serving, count: &mut Count, at: Instant, reac
 
 - [ ] **Step 2: Run.** The first three are expected to PASS if Tasks 1 to 15 are right: a failure is a bug in one of them, to fix at its cause. The last FAILS until the document exists.
 - [ ] **Step 3: Write the documents.** Check each claim of the threat model against a test, and name it in the pull request. A claim without one is reworded or gets its test here.
-- [ ] **Step 4: Run** `scripts/gate.sh`, on Linux and on a Mac, with and without `testkit`. Try the guide once with a release build and a real second user. The pull request says whether that was done.
+- [ ] **Step 4: Run** `scripts/gate.sh`, on Linux and on a Mac, with and without `testkit`. Try the guide once with a release build and a real second user. In that trial the real `warden` command also calls the service, logged in with `--server-key` and the hash of the listener's key as `service_keys` holds it: no test runs it against the real listener. The pull request says whether that was done.
 - [ ] **Step 5: Commit** `Offer and document phones in standalone mode (<bead>)`.
 
 ---
@@ -1504,7 +1523,7 @@ pub(crate) async fn turn(serving: &Serving, count: &mut Count, at: Instant, reac
 - **The iPhone app:** `docs/phone-protocol.md`. It makes, saves, reads back and wipes the recovery key, and names the code that the Mac's prompt must show. **First, on a real phone:** that it can save into 1Password and read back, and that a signature of the secure chip fits `warden-request-v1`. If saving cannot be done, the spec's fallback goes to the owner.
 - **The push relay:** a `Notifier` beside `Wake`, that reaches every phone for a recovery, not the first that answers. It replaces `check_recovery_offered` with a check that such a channel is set up, and takes the owner's answer on whether the 24 hours also wait for the relay. **First, on a real Mac, before it lifts that refusal:** that an interface which lost its network loses its address, also a fixed address with the cable out. macOS keeps such an interface "up and running", so "on no network the count stands still" rests on that.
 - **Reaching the service:** adding and removing addresses while it runs. Here they come from settings. It gives `Places` the real source of a connection, or places of its own, and tells `on_a_network` when a tunnel's way is up, by evidence and not by its address: until then a tunnel's address never counts for a recovery.
-- **Agents, secrets, tailnet:** new variants of `ChangeKind` and `Asked`, each with its text, subject and tests like those of Task 11.
+- **Agents, secrets, tailnet:** new variants of `ChangeKind` and `Asked`, each with its text, subject and tests like those of Task 11. The pairing code of the part for agents is what gives an agent's operator the server's key for `warden login --server-key`: no task here shows it.
 
 No new fuzz target: the new bodies are JSON with fixed fields, and the keys and signatures in them go through the parsers that `approver_signature` and the signed-request targets already cover.
 
