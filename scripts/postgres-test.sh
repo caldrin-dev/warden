@@ -95,7 +95,7 @@ snapshot_dump() {
 }
 
 prepare_snapshot() {
-    local seed clone file ddl actual
+    local seed clone file ddl expected actual
     local db=("$bindir/psql" -XqAt -v ON_ERROR_STOP=1)
     local next=()
     # The random name occurs only as a schema, including in function search paths.
@@ -132,9 +132,11 @@ prepare_snapshot() {
     # Compare the complete generated SQL, including grants, trigger paths,
     # identity sequences and initial rows. Refuse drift before running any test.
     "${db[@]}" -c "SELECT testkit_snapshot.make_state('$clone')"
-    actual=$(snapshot_dump "$clone" |
-        awk -v name="$clone" -v original="$seed" '{gsub(name, original); print}')
-    if [[ $actual != "$ddl" ]]; then
+    # Leave the clone untouched so a stale reference to the seed is visible.
+    expected=$(printf '%s\n' "$ddl" |
+        awk -v original="$seed" -v name="$clone" '{gsub(original, name); print}')
+    actual=$(snapshot_dump "$clone")
+    if [[ $actual != "$expected" ]]; then
         echo "The test snapshot differs from the migrated schema" >&2
         return 1
     fi
