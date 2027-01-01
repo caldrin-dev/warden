@@ -182,7 +182,7 @@ schema=${BASH_REMATCH[1]}
 # The documented grants, without those on the catalog, which local files do not use.
 grants=$(awk '/^```/ { inside = 0 } /^GRANT USAGE ON SCHEMA warden TO run_warden;$/ { inside = 1 } inside' \
   docs/postgres.md | grep -v warden_catalog \
-  | sed -e "s/ SCHEMA warden / SCHEMA $schema /" -e "s/ warden\./ $schema./")
+  | sed -e "s/ SCHEMA warden / SCHEMA $schema /" -e "s/ warden\./ $schema./g")
 [ "$(grep -c "$schema" <<< "$grants")" -ge 10 ] || fail "no grants found in docs/postgres.md"
 sql -d warden << EOF
 REVOKE CREATE ON DATABASE warden FROM op_warden;
