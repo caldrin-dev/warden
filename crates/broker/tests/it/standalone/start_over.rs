@@ -4,7 +4,7 @@
 use sqlx::{ConnectOptions as _, Connection as _};
 use warden_broker::audit::{self, AuditEvent, AuditLog};
 use warden_broker::lease::BrokerLease;
-use warden_broker::standalone::administrator::Word;
+use warden_broker::standalone::administrator::{Administrator, Word};
 use warden_broker::store::standalone::prepare::{Prepared, prepare};
 use warden_broker::store::standalone::start_over::{Forgotten, start_over, what_is_forgotten};
 use warden_broker::store::standalone::{Found, RoleName, look};
@@ -125,7 +125,6 @@ pub(super) async fn is_kept_out(
     said: &str,
 ) {
     for part in [
-        format!("the role {role} is kept out"),
         format!(
             "start-over --service-role {role} --confirm {}",
             deployment.id()
@@ -134,6 +133,20 @@ pub(super) async fn is_kept_out(
     ] {
         assert!(said.contains(&part), "{said}");
     }
+    lets_nobody_in(database, role, deployment, said).await;
+}
+
+/// That `said` says that `role` is kept out, and that `deployment` is still in use, without it.
+pub(super) async fn lets_nobody_in(
+    database: &OwnDatabase,
+    role: &RoleName,
+    deployment: &Deployment,
+    said: &str,
+) {
+    assert!(
+        said.contains(&format!("the role {role} is kept out")),
+        "{said}"
+    );
     assert!(!said.contains("the planted function ran"), "{said}");
     assert_eq!(look().await.unwrap(), Found::Current(deployment.clone()));
     let refused = database
@@ -204,7 +217,7 @@ async fn starting_over_forgets_everything_but_the_log() {
     let (log, old_audience) = (exported(&old).await, audience(&old).await);
     assert_eq!(
         what_is_forgotten().await.unwrap(),
-        (old.clone(), ONE_OF_EACH)
+        (old.clone(), ONE_OF_EACH, Administrator::Root)
     );
 
     let (new, forgotten) = start_over(old.id(), &role, None).await.unwrap();
@@ -299,7 +312,10 @@ async fn the_same_phone_and_agent_name_can_come_again() {
     fill(&database, &old).await;
     let new = starts_over(&database, &role, &old, None).await;
     fill(&database, &new).await;
-    assert_eq!(what_is_forgotten().await.unwrap(), (new, ONE_OF_EACH));
+    assert_eq!(
+        what_is_forgotten().await.unwrap(),
+        (new, ONE_OF_EACH, Administrator::Root)
+    );
 }
 
 /// Entries that wait are written to the log in this order, whatever the order of their rows.

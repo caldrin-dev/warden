@@ -4,8 +4,9 @@
 use anyhow::{Context as _, Result, ensure};
 use sqlx::PgConnection;
 
-use super::super::{RoleName, search_no_schema_of_users};
+use super::super::{RoleName, check_same_administrator, search_no_schema_of_users};
 use super::{others, schemas};
+use crate::standalone::administrator::Administrator;
 use crate::store::Deployment;
 
 /// The grants of the service's role. They name the schema `warden` and the role `run_warden`,
@@ -192,14 +193,17 @@ pub(in crate::store::standalone) async fn set_grants(
     Ok(())
 }
 
-/// The look at what `role` is and can do that decides whether the command succeeded, once
-/// nothing that it does not see can change that.
+/// The look at what `role` is and can do, and at whether `administrator` is still the stored one,
+/// that decides whether the command succeeded, once nothing that it does not see can change that.
 pub(in crate::store::standalone) async fn check_settled(
     conn: &mut PgConnection,
     deployment: &Deployment,
     role: &RoleName,
+    administrator: &Administrator,
 ) -> Result<()> {
     others::wait_until_nothing_older_can_commit(&mut *conn).await?;
+    // After the wait: to take a right does not wait for a row that was changed with it.
+    check_same_administrator(&mut *conn, administrator).await?;
     check_role(&mut *conn, role).await?;
     check_rights(conn, deployment, role).await
 }

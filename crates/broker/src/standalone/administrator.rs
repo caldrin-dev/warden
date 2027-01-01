@@ -75,8 +75,9 @@ pub(crate) enum NotAllowed {
     NoWord,
     /// There is a word, and no helper that could have given it.
     #[error(
-        "the database was prepared with `--administrator root`, so there is no helper whose \
-         signature could count: run this again without `--signed-at` and `--signature`"
+        "the database stores `--administrator root`, so there is no helper whose signature could \
+         count. If it was prepared with the key of a helper, another role changed that since: do not \
+         go on with it, and restore the database from a backup, or make a new database"
     )]
     NoHelper,
     /// It was signed more than [`GOOD_FOR_SECS`] ago.
@@ -91,12 +92,15 @@ pub(crate) enum NotAllowed {
     )]
     TooEarly,
     /// The signature has not the form of one.
-    #[error("the signature of the administrator's word is not 64 bytes in base64")]
+    #[error(
+        "the signature of the administrator's word is not 64 bytes in base64: get a new one from \
+         the Warden app"
+    )]
     NoSignature,
     /// The signature is not this helper's, or not of this text.
     #[error(
         "the administrator's word is not for this: it is signed with another key than the stored \
-         one, or for another operation, deployment or time"
+         one, or for another operation, deployment or time. Get a new one from the Warden app"
     )]
     NotSigned,
 }
@@ -315,6 +319,23 @@ mod tests {
             Administrator::Root.check(Some(&word), &operation, &id, NOW),
             Err(NotAllowed::NoHelper)
         );
+    }
+
+    #[test]
+    fn a_word_that_does_not_count_says_where_to_get_one() {
+        for refused in [
+            NotAllowed::NoWord,
+            NotAllowed::TooOld,
+            NotAllowed::TooEarly,
+            NotAllowed::NoSignature,
+            NotAllowed::NotSigned,
+        ] {
+            assert!(refused.to_string().contains("the Warden app"), "{refused}");
+        }
+        // Another role may have put `root` there, so this names no way without a word.
+        let refused = NotAllowed::NoHelper.to_string();
+        assert!(!refused.contains("without"), "{refused}");
+        assert!(refused.contains("make a new database"), "{refused}");
     }
 
     #[test]

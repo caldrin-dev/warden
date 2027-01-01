@@ -15,10 +15,15 @@ use super::update::{NEXT, prepared};
 use super::{ROOT, snapshot};
 use crate::common::own_database::OwnDatabase;
 
-/// Wait until the command has set the grants and has looked more than once at what is still open.
-async fn command_waits_for_transactions(database: &OwnDatabase, role: &RoleName, log: &str) {
+/// Wait until the command has set the grants, which do not let `role` change `table`, and has
+/// looked more than once at what is still open.
+pub(super) async fn command_waits_for_transactions(
+    database: &OwnDatabase,
+    role: &RoleName,
+    table: &str,
+) {
     let condition = format!(
-        "SELECT NOT has_table_privilege('{role}', '{log}', 'UPDATE') AND EXISTS ( \
+        "SELECT NOT has_table_privilege('{role}', '{table}', 'UPDATE') AND EXISTS ( \
              SELECT FROM pg_stat_activity WHERE datname = current_database() \
                  AND usename <> '{role}' AND pid <> pg_backend_pid() \
                  AND state_change > xact_start + interval '200 ms')"

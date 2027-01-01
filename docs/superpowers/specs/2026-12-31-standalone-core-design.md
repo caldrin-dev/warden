@@ -836,7 +836,9 @@ app's part must prove all three on a real Mac before it relies on them.
 
 **The stored choice is not changed by a command.** `prepare-database` refuses another value, or a root
 shell could switch to `root` first. An installer that lost the helper's key must install anew. It
-exports the audit log first.
+exports the audit log first. Both commands read the choice before the rights of the service's role are
+taken, again once that is committed, where the role is kept out, and in the last look. If it changed in
+between, they refuse, and name no command that would go on with what is stored then.
 
 ### The control channel
 

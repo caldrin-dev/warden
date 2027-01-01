@@ -14,7 +14,9 @@ use sqlx::{ConnectOptions as _, Connection as _, PgConnection, Postgres, Transac
 use tokio::time::Instant;
 use warden_broker_proto::Id;
 
-use super::{Found, LAYOUT_VERSION, RoleName, found};
+use super::{
+    AdministratorChanged, Found, LAYOUT_VERSION, RoleName, check_same_administrator, found,
+};
 use crate::requests::{Clock as _, SystemClock};
 use crate::standalone::administrator::Administrator;
 use crate::store::migrations::{
@@ -66,7 +68,7 @@ pub enum Prepared {
 /// Where an update fails once it has begun, `role` has no right left, and may not connect, until
 /// this or the earlier program prepares the database again. And where the last look at the rights
 /// fails on a new database, or with the grants alone, they are set, but `role` may be able to do
-/// more.
+/// more. Either can also be because the stored administrator changed while this ran.
 pub async fn prepare(role: &RoleName, administrator: Option<&Administrator>) -> Result<Prepared> {
     prepare_with(role, administrator, &MIGRATIONS, STATE_VERSION).await
 }
@@ -86,7 +88,7 @@ pub(crate) async fn prepare_with(
     others::check_warden_is_the_owners(&mut tx)
         .await
         .map_err(|error| unchanged(&error))?;
-    let (deployment, prepared) = match found(&mut tx, to).await? {
+    let (deployment, administrator, prepared) = match found(&mut tx, to).await? {
         Found::NotPrepared => {
             let administrator = administrator.context(
                 "nothing was changed: a new database needs `--administrator`, which says who may \
@@ -94,25 +96,31 @@ pub(crate) async fn prepare_with(
                  where there is none",
             )?;
             let made = make(&mut tx, migrations, to, administrator).await?;
-            (made, Prepared::Made)
+            (made, administrator.clone(), Prepared::Made)
         }
         Found::Current(deployment) => {
-            check_choice(&mut tx, administrator)
+            let stored = check_choice(&mut tx, administrator)
                 .await
                 .map_err(|error| unchanged(&error))?;
-            (deployment, Prepared::UpToDate)
+            (deployment, stored, Prepared::UpToDate)
         }
         Found::Older(deployment) => {
-            check_choice(&mut tx, administrator)
+            let stored = check_choice(&mut tx, administrator)
                 .await
                 .map_err(|error| unchanged(&error))?;
             keep_out(&mut tx, &deployment, role)
                 .await
                 .map_err(|error| unchanged(&error))?;
             tx.commit().await?;
-            let prepared = update(&mut conn, &deployment, role, migrations, to)
+            let prepared = update(&mut conn, &deployment, role, &stored, migrations, to)
                 .await
                 .map_err(|error| {
+                    if error.is::<AdministratorChanged>() {
+                        return anyhow!(
+                            "{error:#}. The database was not updated, and the role {role} is kept \
+                             out of it"
+                        );
+                    }
                     anyhow!(
                         "{error:#}. Until an update succeeds the role {role} is kept out of the \
                          database, which is otherwise as it was: run this again, or with the \
@@ -138,29 +146,36 @@ pub(crate) async fn prepare_with(
     // The service may run beside this, so its role is not kept out. What begins from here on
     // has the rights that were just committed.
     let mut tx = begin(&mut conn).await?;
-    rights::check_settled(&mut tx, &deployment, role)
+    rights::check_settled(&mut tx, &deployment, role, &administrator)
         .await
-        .with_context(|| {
-            format!("the grants are set, but the role {role} may be able to do more")
+        .map_err(|error| {
+            if error.is::<AdministratorChanged>() {
+                return error.context("the grants are set, but the database is not to be used");
+            }
+            error.context(format!(
+                "the grants are set, but the role {role} may be able to do more"
+            ))
         })?;
     tx.rollback().await?;
     conn.close().await?;
     Ok(prepared)
 }
 
-/// That `given`, if the caller named an administrator, is the stored one. Nothing changes the
+/// The stored administrator, which is `given` if the caller named one. Nothing changes the
 /// stored one: whoever could become root would name `root`, and then need no helper.
-async fn check_choice(conn: &mut PgConnection, given: Option<&Administrator>) -> Result<()> {
-    let Some(given) = given else {
-        return Ok(());
-    };
+async fn check_choice(
+    conn: &mut PgConnection,
+    given: Option<&Administrator>,
+) -> Result<Administrator> {
+    let stored = super::administrator(conn).await?;
     ensure!(
-        super::administrator(conn).await? == *given,
-        "the database was prepared with another administrator than `--administrator` names, and \
-         no command changes that. Leave the option out to keep the stored one. If the key of the \
-         root helper is lost, run `warden-server audit export`, then make a new database"
+        given.is_none_or(|given| *given == stored),
+        "the database stores another administrator than `--administrator` names, and no command \
+         changes that. If it was prepared with the one that you name, another role changed it \
+         since: restore the database from a backup. If the key of the root helper is lost, run \
+         `warden-server audit export`, then make a new database"
     );
-    Ok(())
+    Ok(stored)
 }
 
 /// Hold, until the session on `conn` ends, the lock that `prepare-database` and `start-over`
@@ -358,21 +373,24 @@ pub(super) async fn check_others(
     others::check_code(conn, &schemas).await
 }
 
-/// The second transaction of an update, after [`keep_out`]: give the database of `deployment`,
+/// The second transaction of an update, after [`keep_out`]: see that the stored administrator is
+/// still `administrator`, as the first found it. Give the database of `deployment`,
 /// which an earlier program made, what it lacks, which is the migrations up to the state version
 /// `to` and the files of the policy catalog. Then let `role` in again.
 async fn update(
     conn: &mut PgConnection,
     deployment: &Deployment,
     role: &RoleName,
+    administrator: &Administrator,
     migrations: &[Migration],
     to: i64,
 ) -> Result<Prepared> {
     let mut tx = begin(conn).await?;
     check_others(&mut tx, deployment, role, Look::Second).await?;
+    check_same_administrator(&mut tx, administrator).await?;
     let prepared = bring(&mut tx, deployment, migrations, to).await?;
     rights::set_grants(&mut tx, deployment, role).await?;
-    rights::check_settled(&mut tx, deployment, role).await?;
+    rights::check_settled(&mut tx, deployment, role, administrator).await?;
     tx.commit().await?;
     Ok(prepared)
 }

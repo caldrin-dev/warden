@@ -43,7 +43,12 @@ pub(crate) enum StandaloneCommand {
         #[arg(long, value_name = "UNIX TIME", requires = "signature")]
         signed_at: Option<i64>,
         /// The signature of the root helper, in base64. It is good for 2 minutes.
-        #[arg(long, value_name = "BASE64", requires = "signed_at")]
+        #[arg(
+            long,
+            value_name = "BASE64",
+            requires = "signed_at",
+            requires = "confirm"
+        )]
         signature: Option<String>,
     },
 }
@@ -103,14 +108,21 @@ async fn begin_again(confirmed: &Id, role: &RoleName, word: Option<&Word>) -> Re
 }
 
 async fn say_what_is_forgotten(role: &RoleName) -> Result<()> {
-    let (deployment, forgotten) = what_is_forgotten().await?;
+    let (deployment, forgotten, administrator) = what_is_forgotten().await?;
     let id = deployment.id();
+    let how = match administrator {
+        Administrator::Root => format!(
+            "To do it, stop the service and run \
+             `warden-server standalone start-over --service-role {role} --confirm {id}`"
+        ),
+        Administrator::Helper(_) => "It needs the word of the Mac's administrator: do it in the \
+             Warden app, where the system asks for a password or Touch ID"
+            .to_owned(),
+    };
     bail!(
         "nothing was changed. To start over deletes deployment {id}, with {forgotten}, and keeps \
          only its audit log. What else in the database depends on what is deleted, such as a \
-         view of yours over warden's requests, goes too. That cannot be undone. To do it, stop \
-         the service and run \
-         `warden-server standalone start-over --service-role {role} --confirm {id}`"
+         view of yours over warden's requests, goes too. That cannot be undone. {how}"
     )
 }
 

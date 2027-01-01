@@ -10,14 +10,17 @@ use sqlx::ConnectOptions as _;
 use warden_broker::requests::{Clock, SystemClock};
 use warden_broker::standalone::administrator::{Administrator, Operation, Word, text};
 use warden_broker::store::standalone::prepare::{Prepared, prepare};
-use warden_broker::store::standalone::start_over::start_over;
+use warden_broker::store::standalone::start_over::{start_over, what_is_forgotten};
 use warden_broker::store::standalone::{Found, RoleName, look};
 use warden_broker::store::{Deployment, fixture};
 use warden_broker_proto::approver::DeviceKey;
 
+use super::last_look::command_waits_for_transactions;
 use super::others::{closed, command_waits_for_a_lock, log_in, run, with_a_policy_of_the_roles};
-use super::start_over::{fill, is_kept_out, nothing_when_dropped, starts_over, when_dropped};
-use super::update::{NEXT, version};
+use super::start_over::{
+    fill, is_kept_out, lets_nobody_in, nothing_when_dropped, starts_over, when_dropped,
+};
+use super::update::{FAILS, NEXT, version};
 use super::{ROOT, snapshot};
 use crate::common::own_database::OwnDatabase;
 
@@ -176,8 +179,13 @@ async fn the_command_takes_the_word_whole() {
     ];
     let time = ["--signed-at", &signed_at];
     let signature = ["--signature", &word.signature];
-    for half in [&time[..], &signature[..]] {
-        let output = database.run(&[], &[&command[..], half].concat());
+    for partly in [
+        [&command[..], &time].concat(),
+        [&command[..], &signature].concat(),
+        // Without `--confirm`, for which it is.
+        [&command[..4], &time, &signature].concat(),
+    ] {
+        let output = database.run(&[], &partly);
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert_eq!(snapshot(&database.pool).await, before);
     }
@@ -224,6 +232,8 @@ async fn the_stored_choice_cannot_be_changed() {
         assert_eq!(code, Some(1), "{said}");
         assert!(said.contains("nothing was changed"), "{said}");
         assert!(said.contains("another administrator"), "{said}");
+        // Another role may have put the stored one there.
+        assert!(!said.contains("Leave the option out"), "{said}");
         assert!(!said.contains("sudo"), "{said}");
         assert_eq!(snapshot(&database.pool).await, before);
     }
@@ -294,6 +304,14 @@ async fn a_stored_choice_that_is_no_administrator_allows_nobody() {
             "{said}"
         );
     }
+    let before = snapshot(&database.pool).await;
+    let error = prepare(&role, None).await.unwrap_err();
+    let said = format!("{error:#}");
+    assert!(
+        said.contains("does not say who its administrator is"),
+        "{said}"
+    );
+    assert_eq!(snapshot(&database.pool).await, before);
 }
 
 /// To read the table that holds the choice would run the policy.
@@ -324,17 +342,21 @@ async fn the_stored_choice_is_read_without_running_code_of_the_role() {
     assert_eq!(snapshot(&database.pool).await, before);
 }
 
-/// Until its rights are gone, a role with a right given by hand can put a key of its own there.
-#[tokio::test]
-async fn a_choice_that_changes_before_the_role_is_kept_out_stops_start_over() {
-    let _sooner = fixture::wait_for_no_service();
-    let (database, role, deployment, helper) = prepared_with_a_helper().await;
+/// What `command` says when it is refused, where `role`, with a right given by hand, stores
+/// `other` once the command has read the choice, and before it has taken the role's rights.
+async fn refused_as_the_role_stores<T: std::fmt::Debug>(
+    database: &OwnDatabase,
+    role: &RoleName,
+    deployment: &Deployment,
+    other: &Administrator,
+    command: impl Future<Output = anyhow::Result<T>>,
+) -> String {
     database
         .change(format!(
             "GRANT UPDATE (administrator) ON warden_standalone.layout TO {role}"
         ))
         .await;
-    // The command waits for this when it takes the rights, once it has checked the word.
+    // The command waits for this when it takes the rights, once it has checked the choice.
     let mut holder = database.options(None).connect().await.unwrap();
     run(
         &mut holder,
@@ -344,23 +366,202 @@ async fn a_choice_that_changes_before_the_role_is_kept_out_stops_start_over() {
         ),
     )
     .await;
-    let other = StandIn::new(8).administrator();
     let changes = async {
-        command_waits_for_a_lock(&database).await;
-        let mut conn = log_in(&database, &role).await;
+        command_waits_for_a_lock(database).await;
+        let mut conn = log_in(database, role).await;
         run(
             &mut conn,
             format!("UPDATE warden_standalone.layout SET administrator = '{other}'"),
         )
         .await;
-        closed(&database, &role, conn).await;
+        closed(database, role, conn).await;
         run(&mut holder, "ROLLBACK").await;
     };
-    let word = helper.word(&deployment);
-    let (done, ()) = tokio::join!(start_over(deployment.id(), &role, Some(&word)), changes);
+    let (done, ()) = tokio::join!(command, changes);
     let said = format!("{:#}", done.unwrap_err());
-    assert!(said.contains("is not for this"), "{said}");
-    is_kept_out(&database, &role, &deployment, &said).await;
+    assert_eq!(stored(database).await, other.to_string());
+    names_no_way_around(&said);
+    said
+}
+
+/// That `said` tells of a stored choice that changed, and of no command that would go on with it.
+fn names_no_way_around(said: &str) {
+    assert!(
+        said.contains("the stored administrator changed while this ran"),
+        "{said}"
+    );
+    assert!(said.contains("make a new database"), "{said}");
+    for way in [
+        "run this again",
+        "without `--signed-at`",
+        "start-over --service-role",
+        "prepare-database --service-role",
+        "Leave the option out",
+    ] {
+        assert!(!said.contains(way), "{said}");
+    }
+}
+
+/// Until its rights are gone, a role with a right given by hand can put a key of its own there,
+/// or `root`, which needs no word.
+#[tokio::test]
+async fn a_choice_that_changes_before_the_role_is_kept_out_stops_start_over() {
+    let _sooner = fixture::wait_for_no_service();
+    for other in [StandIn::new(8).administrator(), Administrator::Root] {
+        let (database, role, deployment, helper) = prepared_with_a_helper().await;
+        // It is refused before anything is deleted, which would fail.
+        let schema = deployment.schema();
+        when_dropped(&database, schema, "RAISE EXCEPTION 'cut short'").await;
+        let word = helper.word(&deployment);
+        let command = start_over(deployment.id(), &role, Some(&word));
+        let said = refused_as_the_role_stores(&database, &role, &deployment, &other, command).await;
+        assert!(said.contains("Nothing was deleted"), "{said}");
+        lets_nobody_in(&database, &role, &deployment, &said).await;
+
+        // And the word passes for no other choice later.
+        let said = refused(&database, &role, &deployment, Some(&word)).await;
+        assert!(!said.contains("run this again"), "{said}");
+    }
+}
+
+/// The command never reports a choice that is not the stored one.
+#[tokio::test]
+async fn a_choice_that_changes_before_the_grants_are_set_stops_prepare() {
+    let (database, role, deployment, helper) = prepared_with_a_helper().await;
+    let key = helper.administrator();
+    for given in [Some(&key), None] {
+        let command = prepare(&role, given);
+        let root = Administrator::Root;
+        let said = refused_as_the_role_stores(&database, &role, &deployment, &root, command).await;
+        assert!(said.contains("the grants are set"), "{said}");
+        database
+            .change(format!(
+                "UPDATE warden_standalone.layout SET administrator = '{key}'"
+            ))
+            .await;
+    }
+}
+
+/// To take a right does not wait for a row that was changed with it.
+#[tokio::test]
+async fn a_choice_that_is_committed_during_the_last_look_stops_prepare() {
+    let (database, role, _, helper) = prepared_with_a_helper().await;
+    let table = "warden_standalone.layout";
+    database
+        .change(format!("GRANT UPDATE ON {table} TO {role}"))
+        .await;
+    let mut conn = log_in(&database, &role).await;
+    run(
+        &mut conn,
+        format!("BEGIN; UPDATE {table} SET administrator = 'root'"),
+    )
+    .await;
+    let commits = async {
+        command_waits_for_transactions(&database, &role, table).await;
+        run(&mut conn, "COMMIT").await;
+    };
+    let key = helper.administrator();
+    let (done, ()) = tokio::join!(prepare(&role, Some(&key)), commits);
+    names_no_way_around(&format!("{:#}", done.unwrap_err()));
+}
+
+/// It is refused before the migrations, of which the one here would fail.
+#[tokio::test]
+async fn a_choice_that_changes_before_the_role_is_kept_out_stops_an_update() {
+    let (database, role, deployment, helper) = prepared_with_a_helper().await;
+    let from = version(&database, &deployment).await;
+    let key = helper.administrator();
+    let command = fixture::prepare_with_next(&role, Some(&key), FAILS);
+    let root = Administrator::Root;
+    let said = refused_as_the_role_stores(&database, &role, &deployment, &root, command).await;
+    lets_nobody_in(&database, &role, &deployment, &said).await;
+    assert_eq!(version(&database, &deployment).await, from);
+}
+
+/// Whatever changed it: here it is the migration, and what runs when the old deployment is
+/// dropped.
+#[tokio::test]
+async fn a_choice_that_changes_after_the_second_look_stops_either_command() {
+    const CHANGES: &str =
+        "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check;
+        UPDATE broker_identity SET version = version + 1;
+        UPDATE warden_standalone.layout SET administrator = 'root';";
+    let _sooner = fixture::wait_for_no_service();
+    let (database, role, deployment, helper) = prepared_with_a_helper().await;
+    let key = helper.administrator();
+    let error = fixture::prepare_with_next(&role, Some(&key), CHANGES)
+        .await
+        .unwrap_err();
+    let said = format!("{error:#}");
+    names_no_way_around(&said);
+    lets_nobody_in(&database, &role, &deployment, &said).await;
+    assert_eq!(stored(&database).await, key.to_string());
+
+    assert_eq!(prepare(&role, None).await.unwrap(), Prepared::UpToDate);
+    let changes = "UPDATE warden_standalone.layout SET administrator = 'root'";
+    when_dropped(&database, deployment.schema(), changes).await;
+    let word = helper.word(&deployment);
+    let error = start_over(deployment.id(), &role, Some(&word))
+        .await
+        .unwrap_err();
+    let said = format!("{error:#}");
+    names_no_way_around(&said);
+    lets_nobody_in(&database, &role, &deployment, &said).await;
+    assert_eq!(stored(&database).await, key.to_string());
+}
+
+/// No release made one. Its choice was never asked for, so nothing is assumed.
+#[tokio::test]
+async fn a_database_from_before_the_choice_is_refused() {
+    let (database, role, deployment, helper) = prepared_with_a_helper().await;
+    database
+        .change("ALTER TABLE warden_standalone.layout DROP COLUMN administrator")
+        .await;
+    let before = snapshot(&database.pool).await;
+    let (key, word) = (helper.administrator(), helper.word(&deployment));
+    let mut errors = vec![what_is_forgotten().await.unwrap_err()];
+    for given in [None, Some(&key), ROOT] {
+        errors.push(prepare(&role, given).await.unwrap_err());
+        errors.push(
+            fixture::prepare_with_next(&role, given, NEXT)
+                .await
+                .unwrap_err(),
+        );
+    }
+    for word in [None, Some(&word)] {
+        errors.push(start_over(deployment.id(), &role, word).await.unwrap_err());
+    }
+    for error in errors {
+        let said = format!("{error:#}");
+        assert!(said.contains("an earlier build of warden"), "{said}");
+        assert!(said.contains("prepare-database --administrator"), "{said}");
+    }
+    assert_eq!(snapshot(&database.pool).await, before);
+}
+
+/// The command for it would be refused, with the service already stopped.
+#[tokio::test]
+async fn where_there_is_a_helper_the_app_is_named_and_no_command() {
+    let (database, role, deployment, _) = prepared_with_a_helper().await;
+    let output = database.run(
+        &[],
+        &[
+            "standalone",
+            "start-over",
+            "--service-role",
+            &role.to_string(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let said = String::from_utf8(output.stderr).unwrap();
+    for part in [
+        "nothing was changed",
+        "the Warden app",
+        deployment.id().as_str(),
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    assert!(!said.contains("--confirm"), "{said}");
 }
 
 /// Each look at it is ten minutes after the one before.
