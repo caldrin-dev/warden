@@ -26,7 +26,7 @@ pub use deployment::{DEPLOYMENT, Deployment, WrongDatabase};
 #[cfg(any(test, feature = "testkit"))]
 pub use fixture::open;
 pub(crate) use migrations::CATALOG;
-use migrations::{STATE_VERSION, make_state};
+use migrations::{MIGRATIONS, STATE_VERSION, make_state};
 
 /// Longest a statement of the server waits for a lock, in milliseconds. Twice what a write
 /// transaction waits (`requests::LOCK_WAIT`), so that a change under way ends first, and
@@ -180,7 +180,7 @@ pub async fn initialize() -> Result<(PgPool, Deployment)> {
     if standalone::is_standalone(&mut tx).await? {
         return Err(WrongDatabase::Standalone(deployment).into());
     }
-    make_state(&mut tx, &deployment).await?;
+    make_state(&mut tx, &deployment, &MIGRATIONS, STATE_VERSION).await?;
     tx.commit().await?;
     Ok((pool, deployment))
 }

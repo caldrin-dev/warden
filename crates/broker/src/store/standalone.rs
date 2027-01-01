@@ -15,6 +15,10 @@ pub mod prepare;
 /// The version of the schema `warden_standalone`.
 const LAYOUT_VERSION: i32 = 1;
 
+/// Why a database that says it is of this mode is refused for what is not there.
+const LACKS: &str =
+    "it lacks a table of the schema warden_standalone, or the schema warden_catalog";
+
 /// A role's name that needs no quoting: `^[a-z_][a-z0-9_]{0,62}$`.
 #[derive(Debug, Clone)]
 pub struct RoleName(String);
@@ -54,6 +58,12 @@ pub enum Found {
     Refused(&'static str),
     /// A database of this mode and of this program's version.
     Current(Deployment),
+    /// A database of this mode that an earlier program made: [`prepare`](prepare::prepare)
+    /// updates it.
+    Older(Deployment),
+    /// A database of this mode that a later program made. Nothing opens it with this program,
+    /// so there is no deployment to give.
+    Newer,
 }
 
 /// Look at what is in the database, on a connection of its own that can change nothing and is
@@ -67,10 +77,21 @@ pub async fn look() -> Result<Found> {
     let mut tx = conn
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    let found = found(&mut tx).await?;
+    search_no_schema_of_users(&mut tx).await?;
+    let found = found(&mut tx, STATE_VERSION).await?;
     tx.rollback().await?;
     conn.close().await?;
     Ok(found)
+}
+
+/// Until the transaction on `conn` ends, or it says otherwise, a name without a schema is
+/// PostgreSQL's own: a function or operator that a role left in `public`, or in a schema of
+/// warden's, is not found, whatever types it takes.
+async fn search_no_schema_of_users(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql("SET LOCAL search_path = pg_catalog, pg_temp")
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 /// Whether the database that `conn` is on was prepared for this mode: whether the schema
@@ -83,8 +104,8 @@ pub(crate) async fn is_standalone(conn: &mut PgConnection) -> Result<bool, sqlx:
     .await
 }
 
-/// [`look`], on `conn`.
-async fn found(conn: &mut PgConnection) -> Result<Found, sqlx::Error> {
+/// [`look`], on `conn`, for a program whose state version is `current`.
+async fn found(conn: &mut PgConnection, current: i64) -> Result<Found, sqlx::Error> {
     if !is_standalone(&mut *conn).await? {
         let is_used: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT FROM pg_catalog.pg_namespace \
@@ -102,28 +123,44 @@ async fn found(conn: &mut PgConnection) -> Result<Found, sqlx::Error> {
             Found::NotPrepared
         });
     }
-    let has_tables: bool = sqlx::query_scalar(
-        "SELECT count(*) = 3 AND EXISTS (SELECT FROM pg_catalog.pg_namespace \
-             WHERE nspname = 'warden_catalog') \
-         FROM pg_catalog.pg_class c \
+    let has_layout: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = 'warden_standalone' \
-             AND c.relname IN ('layout', 'deployments', 'service_keys') AND c.relkind = 'r'",
+         WHERE n.nspname = 'warden_standalone' AND c.relname = 'layout' AND c.relkind = 'r')",
     )
     .fetch_one(&mut *conn)
     .await?;
-    if !has_tables {
-        return Ok(Found::Refused(
-            "it lacks a table of the schema warden_standalone, or the schema warden_catalog",
-        ));
+    if !has_layout {
+        return Ok(Found::Refused(LACKS));
     }
     let layouts: Vec<(i32, i32)> =
         sqlx::query_as("SELECT version, catalog FROM warden_standalone.layout")
             .fetch_all(&mut *conn)
             .await?;
-    if layouts != [(LAYOUT_VERSION, prepare::CATALOG_COUNT)] {
+    let [(layout, catalog_files)] = layouts[..] else {
+        return Ok(Found::Refused("it does not say what its layout is"));
+    };
+    // Before anything else is looked at: a later program may keep it another way.
+    if layout > LAYOUT_VERSION || catalog_files > prepare::CATALOG_COUNT {
+        return Ok(Found::Newer);
+    }
+    let has_the_rest: bool = sqlx::query_scalar(
+        "SELECT count(*) = 2 AND EXISTS (SELECT FROM pg_catalog.pg_namespace \
+             WHERE nspname = 'warden_catalog') \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = 'warden_standalone' \
+             AND c.relname IN ('deployments', 'service_keys') AND c.relkind = 'r'",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if !has_the_rest {
+        return Ok(Found::Refused(LACKS));
+    }
+    // The first file makes the catalog's schema, so a database of this mode has it.
+    if layout != LAYOUT_VERSION || catalog_files < 1 {
         return Ok(Found::Refused(
-            "its layout is not the one of this version of warden",
+            "its layout is not one that a version of warden made",
         ));
     }
     let in_use: Vec<String> = sqlx::query_scalar(
@@ -153,11 +190,17 @@ async fn found(conn: &mut PgConnection) -> Result<Found, sqlx::Error> {
     .fetch_all(conn)
     .await?;
     Ok(match identities.as_slice() {
-        [(STATE_VERSION, stored)] if stored == deployment.id().as_str() => {
-            Found::Current(deployment)
+        [(version, stored)] if stored == deployment.id().as_str() && *version >= 1 => {
+            if *version > current {
+                Found::Newer
+            } else if *version < current || catalog_files < prepare::CATALOG_COUNT {
+                Found::Older(deployment)
+            } else {
+                Found::Current(deployment)
+            }
         }
         _ => Found::Refused(
-            "the schema of its deployment holds another one, or another version of warden's",
+            "the schema of its deployment holds another one, or no version of warden's",
         ),
     })
 }
