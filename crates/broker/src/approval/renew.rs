@@ -9,8 +9,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use warden_broker_proto::Id;
 
-use super::{json_error, passkey_error, request_error};
-use crate::AppState;
+use super::{ApprovalState, json_error, passkey_error, request_error};
 use crate::requests::RequestError;
 
 /// Body of a successful renewal.
@@ -20,7 +19,7 @@ struct Opened {
     link: String,
 }
 
-pub(super) async fn renew(State(state): State<AppState>, Path(id): Path<Id>) -> Response {
+pub(super) async fn renew(State(state): State<ApprovalState>, Path(id): Path<Id>) -> Response {
     let (request, link) = match state.requests.renew_grant(&id).await {
         Ok(renewal) => renewal,
         Err(RequestError::NotFound) => {

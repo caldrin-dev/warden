@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 use warden_broker_proto::aws::catalog::{self, Action};
 
 /// `service:Operation`, group and reason on each line, sorted. The service is the endpoint
-/// prefix, and the group is `permissions`, `secret` or `code`. A test checks every line. Another
-/// one fails for an operation whose name looks like it returns a credential, unless it is here or
-/// in `danger-waived.tsv`.
+/// prefix, and the group is `permissions`, `secret`, `code` or `deletes`. The last is for one whose
+/// name does not say that it can have something deleted, later or for good. A test checks every line.
+/// Another one fails for an operation whose name looks like it returns a credential, unless it is
+/// here or in `danger-waived.tsv`.
 pub(super) const LIST: &str = include_str!("danger.tsv");
 
 /// Why an operation is in the group `secret` if the list does not say it. `danger-waived.tsv` is
@@ -35,7 +36,7 @@ pub enum Group {
     Code,
     /// It changes something, or warden cannot tell that it does not.
     Change {
-        /// By its name.
+        /// By its name or by the list.
         deletes: bool,
     },
     /// It is in no other group: it returns data from the account to the session. That can still
@@ -93,7 +94,10 @@ pub(super) fn of(prefix: &str, operation: &str, whole: bool) -> Vec<Warning> {
     } else if whole {
         found.push(Group::WholeRole.into());
     }
-    if writes {
+    let is_listed = found
+        .iter()
+        .any(|w| matches!(w.group, Group::Change { .. }));
+    if writes && !is_listed {
         found.push(Group::Change { deletes }.into());
     }
     if found.is_empty() {
@@ -196,6 +200,7 @@ pub(super) fn line(text: &'static str) -> Option<(&'static str, Warning)> {
         "permissions" => Group::Permissions,
         "secret" => Group::Secret,
         "code" => Group::Code,
+        "deletes" => Group::Change { deletes: true },
         _ => return None,
     };
     let reason = Some(reason).filter(|text| !text.is_empty() && !text.contains('\t'))?;

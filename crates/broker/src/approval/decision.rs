@@ -12,8 +12,9 @@ use super::checked::{self, Gave, Recorded};
 use super::passkeys::ApprovalBinding;
 use super::refusal::{Refusal, ended};
 use super::{
-    BeginApproval, CeremonyStarted, DENIED_UNAUDITED, FinishApproval, REVOKED_BY_OWNER,
-    REVOKED_UNAUDITED, changed_since, done, github_token, json_error, passkey_error, request_error,
+    ApprovalState, BeginApproval, CeremonyStarted, DENIED_UNAUDITED, FinishApproval,
+    REVOKED_BY_OWNER, REVOKED_UNAUDITED, changed_since, done, github_token, json_error,
+    passkey_error, request_error,
 };
 use crate::AppState;
 use crate::operation::{CHANGED, EndedBy};
@@ -99,7 +100,7 @@ fn check_ssh(
 }
 
 pub(super) async fn approve_begin(
-    State(state): State<AppState>,
+    State(state): State<ApprovalState>,
     Path(token): Path<String>,
     Json(body): Json<BeginApproval>,
 ) -> Response {
@@ -160,7 +161,7 @@ pub(super) async fn approve_begin(
 }
 
 pub(super) async fn approve_finish(
-    State(state): State<AppState>,
+    State(state): State<ApprovalState>,
     Path(token): Path<String>,
     Json(body): Json<FinishApproval>,
 ) -> Response {

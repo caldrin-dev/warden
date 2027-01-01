@@ -2,7 +2,9 @@ use std::{collections::BTreeMap, path::Path};
 
 use warden_broker_proto::TargetName;
 
-use super::{CONFIG, Choice, Tool, check_folder, environment, private_folders, sandbox};
+use super::{
+    CONFIG, Choice, Tool, check_folder, check_source, environment, private_folders, sandbox,
+};
 use crate::{EXIT_USAGE, Exit};
 
 /// The target and the arguments of `aws` with `args` in a checkout that is enrolled for `cluster`
@@ -115,6 +117,31 @@ fn the_profile_does_not_reach_the_tool() {
 }
 
 #[test]
+fn an_upload_of_the_standard_input_exits_64() {
+    let check = |command: &str| {
+        let args: Vec<String> = command.split(' ').map(str::to_owned).collect();
+        check_source(&args)
+    };
+    for command in [
+        "s3 cp - s3://build-artifacts/key",
+        "--region eu-west-1 s3 --debug cp --acl private - s3://build-artifacts/key",
+        "s3 cp - --acl private s3://build-artifacts/key",
+    ] {
+        let exit = check(command).unwrap_err().downcast::<Exit>().unwrap();
+        assert_eq!(exit.code, EXIT_USAGE, "{command}");
+        assert!(exit.message.contains("--input"), "{command}");
+    }
+    for command in [
+        "s3 cp s3://build-artifacts/key -",
+        "s3 cp /tmp/one.txt s3://build-artifacts/key",
+        "s3 rm s3://build-artifacts/-",
+        "ec2 describe-instances --filters -",
+    ] {
+        check(command).unwrap();
+    }
+}
+
+#[test]
 fn the_aws_environment_is_complete_and_nothing_else() {
     let environment = |region| {
         let (trust, config) = (Path::new("/ca.pem"), Path::new("/aws.config"));
@@ -159,7 +186,8 @@ fn the_aws_environment_is_complete_and_nothing_else() {
     );
     assert_eq!(
         CONFIG,
-        "[default]\ns3 =\n  preferred_transfer_client = classic\n  addressing_style = path\n"
+        "[default]\ns3 =\n  preferred_transfer_client = classic\n  addressing_style = path\n  \
+         multipart_threshold = 5368709121\n  multipart_chunksize = 5368709120\n"
     );
 }
 

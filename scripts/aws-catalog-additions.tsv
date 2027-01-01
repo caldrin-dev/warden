@@ -1,0 +1,3 @@
+# Actions that an operation needs and the AWS Service Reference leaves out: see aws-catalog.py.
+s3:GetObjectAttributes	s3:GetObjectAttributes	The documentation of GetObjectAttributes in botocore 1.45.8: needed without a version ID.
+s3:GetObjectAttributes	s3:GetObjectVersionAttributes	The documentation of GetObjectAttributes in botocore 1.45.8: needed with a version ID.

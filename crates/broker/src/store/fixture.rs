@@ -69,6 +69,48 @@ pub async fn initialize(path: &Path) -> Result<PgPool> {
     Ok(pool)
 }
 
+/// Only for an in-process test broker on the private cluster. Explicit connections,
+/// migration tests and the real initializer continue to apply the migration files.
+#[cfg(feature = "testkit")]
+pub(crate) async fn fresh_broker(path: &Path) -> Result<PgPool> {
+    use super::{Audience, For, WrongDatabase, connect, standalone};
+
+    if chosen().is_some() || std::env::var_os("TESTKIT_SCHEMA_SNAPSHOT").is_none() {
+        return initialize(path).await;
+    }
+    anyhow::ensure!(
+        std::env::var("TESTKIT_SCHEMA_SNAPSHOT")? == "1"
+            && Path::new(&std::env::var("PGHOST")?).is_absolute()
+            && std::env::var("PGUSER")? == "warden_test"
+            && std::env::var("PGDATABASE")? == "postgres",
+        "schema snapshot requires the private test cluster"
+    );
+    std::mem::forget(crate::lease::SETTLE_MS.lower(0));
+    let deployment = Deployment::random();
+    let pool = connect(&deployment, For::Command, true).await?;
+    let mut tx = pool.begin().await?;
+    if standalone::is_standalone(&mut tx).await? {
+        return Err(WrongDatabase::Standalone(deployment).into());
+    }
+    sqlx::query("SELECT testkit_snapshot.make_state($1)")
+        .bind(deployment.schema())
+        .execute(&mut *tx)
+        .await?;
+    super::migrations::use_schema(&mut tx, &deployment).await?;
+    sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES($1,$2,$3)")
+        .bind(STATE_VERSION)
+        .bind(deployment.id().as_str())
+        .bind(Audience::random().as_str())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    tokio::fs::write(path, deployment.to_string()).await?;
+    Ok(pool)
+}
+
 /// Open the database that `path` names, initialized if there is no file.
 ///
 /// # Errors

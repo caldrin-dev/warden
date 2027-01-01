@@ -8,13 +8,20 @@ commits through the broker, which the
 GitHub tokens for agents, an hour at a time, the one access where an agent holds a
 credential. See [GitHub tokens](threat-model.md#github-tokens).
 [Native controllers](native-controller.md) can instead ask the broker to
-perform one approved operation with the credential held at the broker.
-The [macOS launcher](agent-usage.md#standalone-launcher) can run ordinary
-Nomad tools under owner approval without a controller. Where the
-implementation deviates from this design, the
-[threat model](threat-model.md) says how and why. The
-[assurance case](assurance-case.md) points at the code for each security property,
-and [External interfaces](interfaces.md) lists everything warden accepts and calls.
+perform one approved operation with the credential held at the broker. The
+[macOS launcher](agent-usage.md#standalone-launcher) can run ordinary Nomad
+tools under owner approval without a controller. It also runs the stock [AWS
+CLI](aws.md), with no AWS key: for an approved call, the broker signs a pass
+with warden's own issuer, which AWS exchanges for a 15-minute credential that
+stays in the broker and serves that call only. A session policy allows only
+the actions of the operation, on anything that the role reaches. If warden
+cannot tell the actions, only the role limits the call, and the approval page
+says so. warden cannot revoke such a credential: AWS ends it after its 15
+minutes. Where the implementation deviates from this design, the [threat
+model](threat-model.md) says how and why. The [assurance
+case](assurance-case.md) points at the code for each security property, and
+[External interfaces](interfaces.md) lists everything warden accepts and
+calls.
 
 ## 1. Intent
 

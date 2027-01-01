@@ -211,7 +211,7 @@ pub(crate) async fn execute(
     }
     let service = role.service.as_deref().ok_or(Failure::Denied)?;
     let region = role.regions.first().ok_or(Failure::Denied)?;
-    let op = operation(&role, region, service, r, bytes, state.config.proxy.timeout)?;
+    let op = operation(&role, region, service, r, bytes, state.limits.proxy.timeout)?;
     let names = Names {
         source_identity: &grant.entry.intent.session,
         session_name: &grant.entry.fingerprint,
@@ -239,7 +239,7 @@ pub(crate) async fn execute(
         grant,
         &role.client,
         request,
-        state.config.proxy.max_response_bytes,
+        state.limits.proxy.max_response_bytes,
     )
     .await?;
     if !role.return_body {

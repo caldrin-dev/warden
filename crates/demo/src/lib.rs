@@ -30,6 +30,7 @@ use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use url::Url;
+use warden_broker::approval::ApprovalState;
 use warden_broker::approval::passkeys::Passkeys;
 use warden_broker::approver::{self, ApproverState};
 use warden_broker::audit::{self, AuditLog};
@@ -39,7 +40,7 @@ use warden_broker::notify::Doorbell;
 use warden_broker::offers_cache::RepositoryOfferCache;
 use warden_broker::requests::{self, Requests, SystemClock};
 use warden_broker::store::{self, Deployment};
-use warden_broker::{AppState, agents, build_routers};
+use warden_broker::{AppState, ServingLimits, agents, build_routers};
 use warden_broker_proto::AgentName;
 use zeroize::Zeroizing;
 
@@ -381,9 +382,10 @@ impl Prepared {
         )
         .with_call_limits(config.proxy.max_calls_per_agent, config.proxy.max_calls);
         let audience = store::audience(&pool).await?;
-        let state = AppState {
+        let app = AppState {
             pool: pool.clone(),
-            config: config.clone(),
+            limits: Arc::new(ServingLimits::from(config.as_ref())),
+            owner_login: Some(OWNER_LOGIN.into()),
             identity: Arc::new(LoopbackOwner::new(
                 OWNER_LOGIN,
                 // A browser sends `localhost:<port>` whichever address it
@@ -397,14 +399,17 @@ impl Prepared {
             backend,
             clock,
             requests: requests.clone(),
-            passkeys,
             audience,
             github: GithubApi::public(),
             repository_offers: Arc::new(RepositoryOfferCache::new()),
             ceilings: requests.ceilings(),
             approver: approver_state(dir.path()).await?,
         };
-        let (api, approval) = build_routers(state);
+        let (api, approval) = build_routers(ApprovalState {
+            app,
+            config: config.clone(),
+            passkeys,
+        });
 
         let (servers, stop) = serve_all(listeners, api, &approval, target, requests);
 

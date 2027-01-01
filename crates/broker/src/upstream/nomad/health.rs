@@ -53,7 +53,7 @@ pub(crate) async fn read_health(
 ) -> Result<ProxyResponse, ProxyError> {
     let policy = target.health_policy.as_ref().ok_or(ProxyError::Broken)?;
     let rights = [format!("policy:{policy}")];
-    let limits = state.config.proxy;
+    let limits = state.limits.proxy;
     progress.connected();
     let secret = super::agent_login(state, agent, target, &rights).await?;
     let credential = secret.expose();

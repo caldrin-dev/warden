@@ -40,7 +40,7 @@ async fn answer(between: Between) -> (StatusCode, String) {
         body_shares,
         ..
     } = ApiLoad::default();
-    let state = broker.state().clone();
+    let state = broker.state().app.clone();
     let route = signed::SignedRoute::new(state.clone(), 1024, bodies, body_shares);
     let clock = Arc::clone(&broker.clock);
     let pool = state.pool.clone();

@@ -22,6 +22,9 @@ use cases and how to start.
 For [Cloudflare](docs/cloudflare.md), run enrolled Wrangler, cf and HTTP clients through
 `warden launch`. The broker mints and revokes a child token for each approved request.
 
+For [AWS](docs/aws.md), run the stock AWS CLI through `warden launch`, with no AWS key. The broker
+logs in to a role for each approved call, and the credential, which lasts 15 minutes, stays with it.
+
 ## Try the demo
 
 A local demo shows the whole flow on one machine, with no Tailscale, 1Password,
@@ -418,8 +421,9 @@ A [phone that you enrolled](docs/approver-devices.md) saves one only by approvin
 or, for a [launcher's call](docs/launchers.md#always-approving-a-kind-of-call), with its approval.
 
 On macOS, the [standalone launcher](docs/agent-usage.md#standalone-launcher)
-can run the stock Nomad CLI, or a single program such as `curl` for [Tailscale's
-API](docs/agent-usage.md#tailscales-api), without a controller. It runs no shell script and no
+can run the stock Nomad CLI, the [stock AWS CLI](docs/aws.md#use-the-aws-cli), or a single
+program such as `curl` for [Tailscale's API](docs/agent-usage.md#tailscales-api), without a
+controller. It runs no shell script and no
 tool that starts other programs, such as Terraform. Request an exact operation
 up front or review it when the tool sends the request. Each operation is a
 [request](docs/proxy-operation.md#a-call-is-a-request) like any other: the owner finds it

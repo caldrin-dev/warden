@@ -148,7 +148,7 @@ async fn given(
 async fn send(guard: Guard<'_>, prepared: Prepared) -> Option<Reply> {
     let state = guard.state();
     let live_until = guard.live_until();
-    let limit = state.config.proxy.max_response_bytes.min(MAX_ANSWER);
+    let limit = state.limits.proxy.max_response_bytes.min(MAX_ANSWER);
     let Prepared {
         client,
         mut call,

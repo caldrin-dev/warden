@@ -282,7 +282,7 @@ async fn carry(
         guard: &guard,
         expiry: ready.expiry,
         output: output.clone(),
-        left: MAX.min(state.config.proxy.max_response_bytes),
+        left: MAX.min(state.limits.proxy.max_response_bytes),
         token: ready.token,
         tail: Zeroizing::default(),
     };
