@@ -8,6 +8,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `warden-server stage-catalog --extend` [adds an AWS target](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#3-the-target)
+  to a pinned catalog, and your grants, rules and pending requests for access stay in force. It refuses one with a field
+  for native controllers, which still needs `--replace`.
 - The broker tells the [calls to S3](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#s3) apart that share a
   method and path, such as `GetObject` and `GetObjectAcl`, and refuses one that is not exactly one operation. The bucket must
   be in the path, and a call sends at most 1 MiB.
