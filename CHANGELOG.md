@@ -34,6 +34,7 @@ All notable changes to this project are recorded here. The format follows
 - `warden launch` now explains when Warden withholds a Nomad job read instead of reporting that launch state is unavailable.
 - An automatic approval rule for calls of `warden launch` that this version cannot read is put in review, and its calls
   ask the owner. Until now it kept the broker from starting, and every call that it could cover failed.
+- Pending and approval pages stop showing the requested release count when a request ends elsewhere.
 
 ## [0.47.1] - 2026-12-31
 
