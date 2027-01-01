@@ -185,7 +185,7 @@ pub(super) struct Launch {
     listener: TcpListener,
     child: Child,
     tls: std::sync::Arc<tls::Endpoint>,
-    _workspace: Option<tempfile::TempDir>,
+    workspace: Option<tempfile::TempDir>,
 }
 
 impl Launch {
@@ -235,7 +235,7 @@ impl Launch {
             listener,
             child,
             tls: std::sync::Arc::new(tls),
-            _workspace: staged.map(|(dir, _)| dir),
+            workspace: staged.map(|(dir, _)| dir),
         })
     }
 

@@ -102,7 +102,7 @@ async fn migration_0025_keeps_the_calls_of_apps() {
         sqlx::query_scalar(rows).fetch_all(pool).await.unwrap()
     };
     let before = rows().await;
-    sqlx::raw_sql(LEFT_CALLS).execute(pool).await.unwrap();
+    super::apply(pool, LEFT_CALLS).await;
     assert_eq!(rows().await, before);
     let left: i64 = sqlx::query_scalar("SELECT count(left_at) FROM requests")
         .fetch_one(pool)

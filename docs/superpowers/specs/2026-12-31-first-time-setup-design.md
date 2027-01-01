@@ -305,11 +305,13 @@ the app.
 - **A service account, not Connect.** One token, limited to the warden vault, read-only,
   and nothing else to run. It is a new secret backend next to the Connect one, behind the
   existing `SecretBackend` trait. Connect stays for existing deployments.
-- **How the token is made.** 1Password offers outside apps no sign-in of its own: its
-  command-line tool, run in the owner's session, is the only way to create a vault, a
-  service account and an item for them. The app creates the vault, creates the service
-  account for that vault with read access only, and hands the token to the service through
-  the control channel. The token is never displayed. The owner never types a command.
+- **How the token is made.** With 1Password's command-line tool, run in the owner's session. The
+  app creates the vault, creates the service account for that vault with read access only, and
+  hands the token to the service through the control channel. The token is never displayed. The
+  owner never types a command. The prototype made the vault, an item and the service account with
+  the tool. 1Password's SDK has a sign-in through the 1Password app too, and calls that create
+  vaults and items, but none that creates a service account was found in its Go version. That was
+  read, not tried. So the Mac still needs the tool, for setup only.
 - **The user installs that tool, from 1Password.** The app neither fetches it nor carries it:
   1Password's terms for developers forbid distributing it. The app sends the user to
   1Password's install page, whose package needs no terminal. The 1Password app's menu bar also
@@ -335,14 +337,31 @@ the app.
   today, and is never cached. The list of what the vault holds is read when the owner changes
   it, not continuously. Each agent has a daily share, counted in requests, so that one agent
   in a loop cannot spend the account's day. At the limit, warden refuses and says why.
-- **What it costs.** Through the command-line tool a fresh read costs 2 requests and a start 3.
-  An ordinary day, 200 reads by 3 agents, comes to 403. The pass mark was 300, so **it was
-  missed**. The open question is whether 1Password's SDK costs less per read, which is being
-  measured. If it does not, the budget goes back to the owner as a decision.
-- **How the service reads is open.** 1Password has no official Rust library. Its terms allow
-  an app to carry the SDK, and not the command-line tool. A copy the user installed is no
-  substitute: Homebrew's, for one, can be changed by the owner's user, and the service runs
-  only programs that root owns.
+- **The service reads through 1Password's SDK, not the command-line tool.** Its terms allow an app
+  to carry the SDK, and not the tool. A fresh read by IDs costs 1 request through the SDK and 2
+  through the tool. An ordinary day, 200 reads by 3 agents, comes to about **202** through the SDK
+  and 403 through the tool, against a pass mark of 300. Both are extrapolated, the first from 21
+  reads. The 202 holds only if one client stays open: a new client for each read costs 400.
+- **The SDK did not cache the value.** In the prototype the next read after the owner's edit
+  returned the new value. Reads use IDs, because a read by names costs 2. Listing the vault's items
+  cost nothing and was fresh, but the list has no version numbers: the service gets those from the
+  items, at 1 request each.
+- **Where the SDK runs is for the design of this part to decide.** 1Password has no official Rust
+  library. There are three ways, the last of which gives up the SDK:
+
+  | Way | What it costs |
+  |---|---|
+  | A small helper program built from the Go SDK, started by the service and kept running | A Go toolchain in the release build, one more signed program that root owns, and a protocol between the two. The helper alone carries the memory entitlement below. |
+  | The SDK's core, a WebAssembly file, inside the Rust service | An interface that 1Password does not document for other hosts, about 104 more crates, and about 430 MB of memory while it loads. The service itself carries the entitlement, or runs the core in an interpreter that was never tried with a real token. |
+  | The command-line tool that the user installed, its signature checked | 403 requests on the ordinary day, over the mark, and a new process for each read. Homebrew's copy can be changed by the owner's user, and the service runs only programs that root owns. |
+
+  The prototype recommends the first: it meets the mark through the SDK's public functions, and
+  keeps the entitlement and 1Password's closed core in a process that holds only the token.
+- **The memory entitlement.** Under the hardened runtime, which notarization requires, macOS killed
+  both the Go and the Rust program unless they were signed with
+  `allow-unsigned-executable-memory`. `allow-jit` was not enough. The entitlement lets a process
+  create memory that is both writable and executable, so a memory flaw in it is easier to turn into
+  running code. It should not go on the service that holds everything else.
 - **What the first version holds.** API secrets, SSH by certificate and commit signing. The
   token is read-only, so the app creates the SSH authority key and the signing key in the
   warden vault through the owner's session, as it does the token. GitHub Apps, releases,
@@ -425,10 +444,12 @@ Developer ID or notarization, so both are untested everywhere.
   by login link, and another device of the tailnet reached it: the same Mac, through its own
   Tailscale app. Untested: a phone on mobile data, which must be tested before release, and a
   new login after the key expires.
-- **1Password by service account: proven on a Families plan, over budget**
+- **1Password by service account: proven on a Families plan, within budget through the SDK**
   ([findings](../../design/standalone-prototypes/onepassword.md)). The token reads one vault and
-  was refused every write. An ordinary day costs 403 requests with the command-line tool,
-  against a pass mark of 300. Untested: the SDK's cost, a signed Mac app calling the tool, and
+  was refused every write. An ordinary day comes to about 202 requests with the SDK and 403 with the
+  command-line tool, both extrapolated, against a pass mark of 300. The SDK read secrets from a Go
+  and from a Rust program with no terminal, no home directory and no file writes. Untested: a real
+  launch daemon, a client open for hours, the request limit, a signed Mac app calling the tool, and
   an Individual plan.
 - **PostgreSQL carried in the app: proven**
   ([findings](../../design/standalone-prototypes/postgres.md)). Built from source it takes 15 MB,
@@ -451,6 +472,16 @@ Before the Mac app part relies on them:
 - Everything about Developer ID signing and notarization: a signed package, Gatekeeper on a
   download, and how System Settings names the service.
 
+Before the 1Password part relies on them:
+
+- One SDK client kept open for a day: whether its session expires, and how the service notices and
+  starts another.
+- The program that hosts the SDK in a real launch daemon, with no user logged in.
+- What the SDK does at the hourly and the daily limit.
+- The memory entitlement under a Developer ID signature and notarization.
+- If the core is to run in the Rust service without the entitlement: the interpreter with a real
+  token, and its speed.
+
 ## Open risks
 
 - **A service that starts suspended.** An unprivileged local user can cause it, and can also start
@@ -459,9 +490,16 @@ Before the Mac app part relies on them:
 - **1Password's terms.** They forbid using its developer tools for a product that competes with
   1Password, and 1Password lists a credential broker of its own. Whether warden falls under that
   is for 1Password to say. Bead `warden-t6ea.18` tracks getting its answer before the Mac app
-  ships.
-- **The daily limit.** If the SDK costs as much per read as the command-line tool, an account's
-  day ends after about 500 reads.
+  ships, and the question is still open.
+- **What shipping the SDK obliges.** By the same terms, whoever ships the app needs terms of service
+  and a privacy policy for its users, with a ban on reverse engineering 1Password's components. They
+  must report a security incident, or a vulnerability in the app that could affect 1Password, within
+  24 hours. They indemnify 1Password. 1Password can revoke the licence at any time, for any reason,
+  and this mode reads its secrets no other way. How the terms for users fit an open source app
+  belongs with the question to 1Password.
+- **The daily limit.** At 1 request per read an account's day ends after about 1,000 reads, shared
+  with every other service account of that account. A new client for each read halves that, and each
+  restart uses some of it.
 
 ## Parts and order
 
@@ -509,6 +547,7 @@ The author's, open to override:
 - A check code that the phone shows and the owner types on the Mac.
 - Trust comes from pinned keys. Tailscale only carries traffic.
 - A 1Password service account for this mode, made through the owner's own session.
+- The service reads 1Password through its SDK, not its command-line tool.
 - The recovery key is a key pair, and its use alerts linked phones. That the iPhone app makes it
   is the owner's decision of 2027-01-01, in place of the author's earlier choice of the Mac.
 - The service's programs are root-owned and outside the app, at the cost of the
@@ -528,7 +567,7 @@ The author's, open to override:
 - The names of the mode, its settings and its commands.
 - The form of the control channel and of the setup states.
 - Whether the phone app is modelled as a built-in trusted app or as a new kind of caller.
-- How the service account backend reads 1Password, as no official Rust library exists for it.
+- In the design of the 1Password part: which of the [three ways](#1password) hosts the SDK.
 - In the design of the "reach" part: whether Tailscale is linked into the service or runs as a
   small helper process, and whether Tailscale's own Rust crate can replace the Go library.
 - How standalone mode gets its PostgreSQL on Linux.

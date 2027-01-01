@@ -19,7 +19,7 @@ The maintainer's work is tracked with
 GitHub issues. GitHub issues stay open for reports from outside: each is
 triaged into a bead whose description links the issue.
 
-- `bd prime` loads the workflow; `bd ready` lists work with no blockers.
+- `bd ready` lists work with no blockers.
 - Create a bead before starting work, claim it (`bd update <id> --claim`) and
   close it when the change merges.
 - No markdown TODO lists: tasks are beads.
