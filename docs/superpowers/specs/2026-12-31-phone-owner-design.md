@@ -127,10 +127,15 @@ permissions of a GitHub request, and approving on a phone the kinds listed under
 ### What the 24 hours count
 
 1. **Time in which the service ran and phones could reach it, by a clock that nobody sets (chosen by the
-   owner).** See [the 24 hours](#the-24-hours). On a Mac that sleeps, a recovery takes longer than a day.
-2. **The time of day.** Simple to explain. But a Mac that sleeps, a service that is off, a port that another
+   owner).** The evidence is that the service itself connects the way a phone does, every few seconds, and is
+   answered (my choice). See [the 24 hours](#the-24-hours). On a Mac that sleeps, a recovery takes longer than a
+   day.
+2. **As 1, but the evidence is a call from a real phone in every stretch of time.** The only full proof that
+   another device can come. But an iPhone app calls only while it is open, so a recovery would take 24 hours of an
+   open app, and the lost phone never calls.
+3. **The time of day.** Simple to explain. But a Mac that sleeps, a service that is off, a port that another
    program holds or a clock set forward would end the wait with no phone able to refuse.
-3. **As 1, and only once the push relay has accepted the alert.** Stronger, and for the part that builds the
+4. **As 1, and only once the push relay has accepted the alert.** Stronger, and for the part that builds the
    relay: see [what it leaves open](#what-it-leaves-open).
 
 ## Design
@@ -153,13 +158,21 @@ Two settings, each a list of up to 8 addresses with ports, separated by commas:
   stops. While it waits or refuses, nothing listens and the status lists no listener.
 - **An address that is taken does not stop the service.** The status names it, and the service tries again
   every 5 seconds. It is never reported as listening.
-- **Limits for agents.** 256 connections. A handshake has 10 seconds, and at most 64 are under way: while that
-  many are, no further connection is accepted.
-- **Limits for phones.** 64 connections, in two groups. A **newcomer** takes one of 48 places, and one of 8 for
+- **Limits for agents.** 256 connections over all its addresses together, those in the handshake included. A
+  handshake has 10 seconds, and at most 64 are under way at one address: while that many are, no further connection
+  is accepted there.
+- **Open files.** A Mac gives a process 256 open files unless it asks for more, and agents alone could use those up:
+  no phone would then get in. So the service raises its own limit to 1024 before it does anything else, and does not
+  start if the system refuses. That is enough for every connection that it allows at once: 256 of agents and as many
+  to where their calls go, 64 of phones, 20 on the control socket, and 256 for everything else. So the places of
+  phones are really there, whatever agents do.
+- **Limits for phones.** 64 connections over all its addresses together, in two groups. A **newcomer** takes one of 48 places, and one of 8 for
   its source, from the moment it is accepted. An IPv4 address is one source, an IPv6 `/64` is one, and so is all
   of loopback. Without a free place it is closed at once. It has 10 seconds for the handshake and 10 more to
   prove itself, or it is closed. What proves it: a call with a linked phone's signature that verified, the
-  secret of a live link, or a call about a live link by its ID. A connection that proved itself moves to one of
+  secret of a live link, or a call about a live link by its ID. A link proves one connection at a time, so whoever
+  read a QR code cannot take all the places with it. The ID of a recovery that waits proves nothing, as the lists
+  show it. A connection that proved itself moves to one of
   **16 places of its own** and gives back the other two. If all 16 are taken it stays where it is, without the
   10 seconds.
 - **What that is worth.** A program on the Mac, or a device on the same network, can fill the newcomers' places
@@ -186,9 +199,17 @@ public authority. A later login to the same server without the option keeps the 
 the option, the given key takes its place. For a server that has none, nothing changes. The part for agents
 puts the key into its pairing code.
 
-**Secrets from local files.** `WARDEN_SECRET_BACKEND=local` and its two settings are accepted again. That
-sets the fact `secret_store`. If the files cannot be used the service is `waiting`, with
-`secret_store_unusable`, and tries again.
+**Secrets from local files.** `WARDEN_SECRET_BACKEND=local`, with `WARDEN_LOCAL_POLICY_FILE` and
+`WARDEN_LOCAL_SECRETS_DIR`, is accepted again. That sets the fact `secret_store`. If the files cannot be used the
+service is `waiting`, with `secret_store_unusable`, and tries again. Everything else stops the start:
+
+| Settings | Answer |
+|---|---|
+| None of the three, or blank | Accepted: there is no secret store |
+| `local`, and one of the other two missing or blank | Refused: that one is missing |
+| `local`, and one of the other two not an absolute path | Refused, as today |
+| `1password`, or any other value | Refused: this mode takes `local` alone. It names `WARDEN_MODE` |
+| One of the other two without `local` | Refused as a setting that this mode does not have, as the core does |
 
 #### What phones can call
 
@@ -198,8 +219,16 @@ seconds of difference between the clocks, and the hash of the body. A key of a p
 listener for agents, and an agent's nothing on this one.
 
 A phone that was removed gets 401, with `phone_removed`, and only once its signature verified: whoever merely
-knows a public key learns nothing. While the computer's clock cannot be used, a signed call is refused, as an
+knows a public key learns nothing. While the computer's clock cannot be used at all, a signed call is refused, as an
 agent's is today. The commands on the host can still end access then.
+
+**A clock that is wrong does not stop a phone.** Otherwise whoever sets the computer's clock locks every phone out.
+The phone reckons in the service's time. Whatever it signs with a time of its own that is too far off is answered
+with `stale` and `now`, the service's time: a call (only once its signature verified), a decision, a recovery, a
+withdrawal. The phone keeps the difference to its own clock for this service, signs again with a new nonce, and uses
+that time for everything here, the end times that it shows included. It tries again once for each thing that it
+sends. A decision that was `stale` has used up its challenge, so the phone takes a new one. `now` needs no signature, as the pinned key authenticates the connection, and the nonce and the challenge keep
+each signed message good once.
 
 **An answer that says access was ended** is sent only once the [mark](2026-12-31-standalone-core-design.md)
 is on the disk, by the core's rule 3, for agents too. Otherwise a restored database could bring the access back
@@ -209,6 +238,8 @@ and that this is not yet recorded outside the database. Asking again is safe. Th
 - what ends something: denying, revoking, pausing and deleting, and the agents' own routes of that sort;
 - **every way to read that a change is done**: the answer to the decision, and the change's state on the phone
   listener and on the control socket, which is `not_yet_certain` until the mark is written;
+- **refusing or withdrawing a recovery, and every way to read that one ended**, the state of its link included.
+  Otherwise a restored database could bring the recovery back, with its key, and it would run on;
 - the lists: each has `certain`, which is false while the mark cannot be written. Then what the list shows as
   ended may come back.
 
@@ -444,18 +475,22 @@ place. It is `warden-change-subject-v1`, the kind, and these values, one on each
 | Kind | Values |
 |---|---|
 | `phone_code` | None |
-| `add_phone` | The link's ID, the SHA-256 of both keys, the label |
+| `add_phone` | The link's ID, the SHA-256 of the approval key, the SHA-256 of the call key, the label: four lines |
 | `remove_phone` | The phone's ID |
-| `recovery_key` | The SHA-256 of the new key, and of the one it replaces, or `none` |
-| `recovery` | The recovery's ID, the SHA-256 of both keys of the new phone, the label |
+| `recovery_key` | The SHA-256 of the new key, then that of the one it replaces, or `none`: two lines |
+| `recovery` | The recovery's ID, the SHA-256 of the new phone's approval key, that of its call key, the label: four lines |
+
+Here and in every other text, the SHA-256 of a key is over the 65 bytes of its uncompressed point, one key at a time,
+in lowercase hex. The listener's key alone is hashed as a DER `SubjectPublicKeyInfo`.
 
 A `recovery` has no end by the clock, so its `warden-change-display-v1` ends 10 minutes after it was made. Its text
 never says how much time is left: that changes with each look, and would make every decision `display_changed`. The
 list `now` says it.
 
-A challenge is good once, for 120 seconds, for one phone, one change and one verb. The phone's clock may differ
-by 30 seconds. This is today's rule for a request. The service builds the signed text itself and takes only the
-time and the signature. The decision is kept whole in the audit log, before what it caused, in the same commit.
+A challenge is good once, for 120 seconds, for one phone, one change and one verb. The time that the phone
+signs may differ by 30 seconds from [the service's](#what-phones-can-call). This is today's rule for
+a request. The service builds the signed text itself and takes only the time and the signature. The decision is kept
+whole in the audit log, before what it caused, in the same commit.
 If the display text changed since the phone showed it, the answer is `display_changed` and nothing happens.
 
 **Refusing.** Cancelling a change needs no Face ID, as it only prevents something. Refusing a recovery needs
@@ -604,7 +639,7 @@ recovery waits no key can be registered: the owner answers the recovery first.
 7. **A linked phone approves, with Face ID:** the new phone is linked at once, and the other phones stay.
 8. **A linked phone refuses, with Face ID:** the recovery ends, and **the recovery key ends with it**. Somebody
    used it whom the owner did not want. The phone says to make a new one. Like a removal, a refusal does not depend on
-   the audit log.
+   the audit log, and is answered as done [only with the mark](#what-phones-can-call).
 9. **Nobody answers for [24 hours](#the-24-hours):** in one transaction every earlier phone is removed and the new one
    is linked. The recovery key stays registered. The rules and the access stay, and the new phone shows them for review.
 
@@ -637,37 +672,56 @@ recovery waits.
 By the [owner's decision](#decisions), they count only time in which **the service ran and phones could reach it**.
 The service keeps the seconds counted so far with the recovery. It takes effect at 86,400.
 
-The loop that moves the mark takes a turn every 5 seconds. Each turn asks whether phones can reach the service. They
-can if all of this holds:
+**One principle: time counts only on evidence that a phone could have come and been answered.** Without the evidence
+the count stands still, whatever the reason. The full evidence would be a phone that calls, which cannot be had: the lost one never
+does, and the new one only while its app is open. So the service takes the strictest evidence that it can make by
+itself: **it connects to its own phone listener as a phone that comes anew, and is answered.**
 
-- At least one address of the phone listener is `listening`, is not loopback, and still belongs to this computer. The
-  service tells by binding a UDP socket to that address, which sends nothing. So a computer that left its network does
-  not count.
-- Since the last turn no connection to the phone listener was turned away because all places for newcomers were taken.
-- The database answered in this turn, as no phone can refuse without it.
-- The computer's clock can be used.
+While a recovery waits, the loop that moves the mark takes a turn every 5 seconds. In each turn:
 
-**The time between two turns counts only if phones could reach the service at both, and the two are at most 30 seconds
-apart.** It is measured with the clock of the process (`Instant`), which nobody can set and which stands still while
-the computer sleeps. So nothing counts for the first turn after a start, a wake or a pause, and a recovery never takes
-effect in such a turn: it does so only in one that counted. The time of day plays no part, so setting the clock changes
-nothing. The count is written at least once for each minute counted, so a crash can lose a minute and never add one.
+1. It lists the addresses of the phone listener that are on a network: `listening`, and on an interface of this
+   computer that is up and running and is neither loopback nor point-to-point. A tunnel, such as the Mac's own
+   Tailscale, is point-to-point: it keeps its address with no network behind it. Such an address counts only once the
+   part [Reaching the service](#interfaces-for-the-other-parts) reports that its way is up, and until then never.
+2. It connects to these addresses, each time with a new connection, over TLS with the pinned key, and asks for the
+   state of the waiting recovery by its ID, as the new phone does. It takes a newcomer's place like anybody, and has no
+   way around the limits. **At least one must answer within 3 seconds that this recovery waits.** That shows in one
+   step that the port is the service's, that it can accept and has places and open files left, and that the database
+   answers.
+3. **No connection to the phone listener was turned away since the last turn for want of a place**, be it one of the 48
+   or one of its source's 8. The service's own question comes from one source and cannot see that another is full.
+4. The computer's clock can be used. If it is merely wrong, a phone
+   [signs with the service's time](#what-phones-can-call) and can refuse all the same.
+
+**The time between two turns counts only if all this held at both, the two are at most 30 seconds apart, and the time
+of day moved by as much as the clock of the process, within 30 seconds.** What is counted is the clock of the process
+(`Instant`), which nobody can set and which stands still while the computer sleeps. The time of day adds nothing: a jump
+only shows that the computer slept or that somebody set the clock, and costs that one stretch. So nothing counts for
+the first turn after a start, a wake or a pause, and a recovery never takes effect in such a turn: it does so only in
+one that counted. The count is written at least once for each minute counted, so a crash can lose a minute and never
+add one. It belongs to one recovery: another begins at nothing.
 
 | What happens | The count |
 |---|---|
 | The Mac sleeps, or the service is off | Stands still |
-| Another program holds the phone port, or fills the listener | Stands still |
-| The Mac is on no network | Stands still |
-| Somebody sets the clock | Goes on as before |
+| Another program holds the phone port, or takes the places of one source or of all | Stands still |
+| The service cannot accept, or the database does not answer | Stands still |
+| The Mac is on no network, or only a tunnel's address is left | Stands still |
+| Somebody sets the clock | Loses a few seconds and goes on. Phones can still refuse |
 
-**The cost:** on a Mac that sleeps, a recovery takes longer than a day. A Mac that is awake 8 hours a day needs three
-days. The Mac app should offer to keep the Mac awake meanwhile.
+**The cost:** a recovery takes at least 24 hours, and as long as it takes the Mac to be awake and on a network for that
+time. A Mac that is awake 8 hours a day needs three days. A Mac that phones reach only through its own Tailscale never
+gets there until the part Reaching the service reports that way. A program on the Mac or a device on its network can
+stall it for as long as it fills the listener. The Mac app should offer to keep the Mac awake meanwhile, and starting
+over remains.
 
 **What the owner sees:** on the new phone, on each linked phone and in the status on the Mac, the time that is left,
-whether it counts now, and if not, why: `starting`, `no_phone_address`, `places_full` or `clock_wrong`.
+whether it counts now, and if not, why: `starting`, `no_phone_address`, `places_full`, `no_answer` or `clock_wrong`.
 
-**What the service cannot measure** is whether a given phone can come to that address. It says only that a device on one
-of its networks could.
+**What the service cannot measure** is whether a given phone can come to that address. Its own question never leaves
+the computer. So it does not notice a firewall on the Mac that turns other devices away, a Wi-Fi network that keeps its
+devices apart, or an address on a network that exists only inside the Mac, as virtual machines have: such an address
+must not be given to the phone listener.
 
 #### Not offered without an alert
 
@@ -684,8 +738,11 @@ phone is set up. Until then an owner who lost every phone can only start over, a
   hours at most ([tried here](../../design/standalone-prototypes/onepassword.md)). So an agent in a terminal where the
   owner approved `op` for something else can read the key without a new question. What it lacks is the administrator's
   prompt. That is why a recovery needs both.
+- **Such a program can also delete or spoil the item in 1Password.** The owner would learn of it only at a recovery. The
+  iPhone app should read the item again from time to time and say when it is gone.
 - **A thief with the unlocked Mac** needs the password or Touch ID, and the recovery key. With both, the thief can put the
-  Mac on a network of their own, where the owner's phones cannot come, and wait for 24 counted hours. Then the thief has
+  Mac on a network of their own, or turn on a firewall, so that the owner's phones cannot come, and wait for 24 counted
+  hours. Then the thief has
   an owner's phone. What the owner can do: revoke warden's token on 1Password's website, which the lost-Mac page of the
   app must say.
 - **For the owner, when the relay is built:** should the 24 hours also start only once the relay accepted the alert? A
@@ -700,8 +757,9 @@ The Mac app then makes the key and gives the private half to 1Password's `op` co
 argument, in the environment or in a file. It puts the key's five words into the title of the item. The change is begun
 on the control socket, and the phone says: "Only if you are setting up the recovery key now: open 1Password on this phone,
 find the item, and compare these words with its title." The owner must compare there and not with the Mac's screen, which
-a false Mac app controls. The private half is then on the Mac for a moment, which the design above avoids. The decision is
-the owner's again at that point.
+a false Mac app controls. That does not stop a false Mac app that got the same approval for `op`: it can write an item with
+its own key's words in the title. The private half is also on the Mac for a moment. The design above avoids both. The
+decision is the owner's again at that point.
 
 ### Starting over, and a database that was restored
 
@@ -808,7 +866,9 @@ are new, on the phone listener and the socket:
 | 400 | `mismatch` | A wrong check code, or a reveal that does not open its commitment |
 | 401 | `phone_removed` | A signed call of a phone that was removed, or that knows another receipt key |
 | 403 | `needs_root`, `needs_statement` | As named. The second also for a statement that is not good, and for one sent where none is expected |
-| 403 | `bad_signature`, `stale` | A signature that does not verify, a time that is too far off |
+| 401 | `stale` | A signed call whose time is over 60 seconds off. With `now`, the service's time |
+| 403 | `bad_signature` | A signature in a body that does not verify |
+| 403 | `stale` | A time in a body that is too far off. With `now` on the phone listener |
 | 404 | `not_found` | No such link, ticket, change, challenge or phone, or a token that is not the one |
 | 404 | `not_pending` | A change that is over |
 | 409 | `has_owner`, `no_owner` | As named, for a first phone and for a change |
@@ -897,9 +957,9 @@ with Touch ID, when a launch daemon asks. The app never holds a recovery key.
 **The iPhone app.** Two P-256 keys in the secure chip for each warden. The approval key needs Face ID with the
 present set of faces and no passcode instead, so a new face destroys it. The call key can be used after the first
 unlock since the phone started, so that a push can fetch a request while the phone is locked. The app checks the
-pinned key on each connection, and each signature of the receipt key before it shows or keeps anything. It shows
-the service's text whole. It names the code that the Mac's prompt must show. It makes, saves, reads back and wipes the
-recovery key.
+pinned key on each connection, and each signature of the receipt key before it shows or keeps anything. It
+[signs with the service's time](#what-phones-can-call). It shows the service's text whole.
+It names the code that the Mac's prompt must show. It makes, saves, reads back and wipes the recovery key.
 
 To be proven on a real iPhone, each before the app's part relies on it:
 
@@ -913,7 +973,9 @@ To be proven on a real iPhone, each before the app's part relies on it:
 **Reaching the service.** It brings TCP to the phone listener without ending TLS, and adds or removes addresses.
 A phone gets the present addresses in each answer of `now`. It may try any address, as the key decides. It must pass on
 where a connection really comes from, or have places of its own: otherwise every phone that comes that way is one source
-with each local program, and shares its 8 places. It also says when such a way is up, for [the 24 hours](#the-24-hours).
+with each local program, and shares its 8 places. It also says when such a way is up, for [the 24 hours](#the-24-hours):
+by evidence that the tailnet can be reached now, not by the tunnel's address being there. Until it does, a tunnel's
+address counts for nothing.
 
 **Agents.** The pairing code carries the address of the agent listener and the SHA-256 of its key. Adding an agent is
 a new kind of change.
@@ -1011,6 +1073,8 @@ Mine, open to override:
 - Denying, revoking and stopping need no Face ID.
 - A recovery waits 24 hours also when no phone is linked. A refusal ends the recovery key. Removing any phone ends a
   recovery that waits.
+- The evidence that phones could reach the service is that the service, connecting as a phone does, is answered on a
+  network address every few seconds. A tunnel's address does not count until the part that reaches the service reports it.
 - A recovery needs no check code, as the recovery key signs the new phone's keys and the service's.
 - Only the phone that made a recovery key can approve it.
 - The phone listener keeps 16 places for connections that proved themselves.
@@ -1021,7 +1085,7 @@ Mine, open to override:
 Assumptions, not tried: that the system's prompt can show the typed code, that the iPhone app can save into 1Password and
 read from it, that the secure chip's signature fits the signed-call form without a change, that the clock of the process
 stands still while a Mac sleeps (if it did not, the limit of 30 seconds between two turns would still keep the time from
-counting), and that Tailscale and the home network carry a long wait of 30 seconds.
+counting), that a tunnel's interface is always marked point-to-point (seen on one Mac while it was online), and that Tailscale and the home network carry a long wait of 30 seconds.
 
 ## Left to the builder
 

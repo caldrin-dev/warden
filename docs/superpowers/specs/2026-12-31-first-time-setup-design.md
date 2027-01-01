@@ -129,7 +129,7 @@ falls through to the new mode.
 | 2. Introduction | What warden is, and what running it on this Mac does and does not protect. | Nothing. |
 | 3. Link the phone | A QR code. The owner then types on the Mac the short code the phone shows. | The iPhone app, and the administrator's password or Touch ID. |
 | 4. Reach from away | Optional: join a tailnet, inside the service or through the Mac's Tailscale. | A Tailscale account. |
-| 5. 1Password | Install 1Password's command-line tool and turn on its switch, with the app showing where. The app then creates the warden vault, its read-only token and the recovery key. | The tool, from 1Password. An unlock of 1Password, and a confirmation on the phone. |
+| 5. 1Password | Install 1Password's command-line tool and turn on its switch, with the app showing where. The app then creates the warden vault and its read-only token. The iPhone app makes the recovery key and saves it to the owner's own 1Password, once phones can be alerted of a recovery. | The tool, from 1Password. An unlock of 1Password on the Mac, 1Password on the phone for the recovery key, and a confirmation on the phone. |
 | 6. First secret | Choose an item in the warden vault and say what it is for. | A confirmation on the phone. |
 | 7. First agent | Connect an agent on this Mac. | A confirmation on the phone. |
 | 8. Test | The agent asks, the phone approves. | The phone. |
@@ -193,19 +193,22 @@ installing user and administrators may open.
 
 Through it a caller may read the setup state and the lists the owner sees, and may *begin*
 a change. Every change that matters is then confirmed on a linked phone, which shows what
-will change: linking or replacing the secret store, adding or removing a phone, registering
-or replacing the recovery key, adding an agent, adding or changing what an agent may ask
-for, joining a tailnet, uninstalling. Each of these is a new kind of statement that the
-service writes and signs, as it does for an agent's request today.
+will change: linking or replacing the secret store, adding or removing a phone, adding an
+agent, adding or changing what an agent may ask for, joining a tailnet, uninstalling. Each of
+these is a new kind of statement that the service writes and signs, as it does for an agent's
+request today. Registering or replacing the recovery key is one too, but only a linked phone
+can begin it, never a caller of this channel.
 
 Changes begun through the channel are limited in number, and the phone shows that they came
 from the Mac, so that a process running as the owner cannot bury the phone in prompts.
 
 Two things need no phone, and need the Mac's administrator instead, whose password or Touch
 ID macOS asks for: linking the first phone, when no phone exists yet, and
-[starting over](#starting-over). A process running as the owner cannot pass that prompt
-without the owner. Without it, an agent already on the Mac could link a software "phone" of
-its own before the owner does, and approve everything from then on.
+[starting over](#starting-over). A third, beginning a recovery, needs the same administrator as
+well as [the recovery key](#the-recovery-key) (the owner's decision of 2027-01-01). A process
+running as the owner cannot pass that prompt without the owner. Without it, an agent already on
+the Mac could link a software "phone" of its own before the owner does, and approve everything
+from then on.
 
 ### The owner is a phone
 
@@ -235,30 +238,34 @@ its own before the owner does, and approve everything from then on.
 ### The recovery key
 
 The phone's key lives in its secure chip. It cannot be backed up or moved to a new phone,
-and re-enrolling Face ID destroys it. So a second way to link a phone must exist from the
-first day.
+and re-enrolling Face ID destroys it. So there must be a second way to link a phone. By the
+owner's decision of 2027-01-01 it is offered only once phones can be alerted of a recovery,
+which needs the push relay. Until then only [starting over](#starting-over) helps.
 
-- During the 1Password step the Mac app makes a key pair. The service keeps the public half
-  once a linked phone has confirmed its fingerprint, so that nothing on the Mac can swap in
-  a key of its own. The private half goes into the owner's own 1Password vault, never the
-  warden vault, through the owner's own 1Password session. It is never shown and never written to
-  disk.
-- To link a phone with it, the owner starts a pairing on the Mac, the app reads the key from
-  1Password with the owner's approval, and signs the new phone's link: its key, this
-  service, a nonce and an end time. The key can be used again, and replaced with a phone's
-  approval.
+- The iPhone app, on a linked phone, makes a key pair. The service keeps the public half once
+  that same phone has approved it, so that nothing on the Mac can swap in a key of its own.
+  The app saves the private half to the owner's own 1Password vault, never the warden vault,
+  on the phone. It never touches the Mac or the service, is never shown and is never written
+  to a file.
+- To link a phone with it, the owner starts a pairing on the Mac, where the system asks for the
+  administrator's password or Touch ID. The new phone then reads the key from the owner's
+  1Password and signs its own link: its keys, this service, a nonce and an end time. The key can
+  be used again, and replaced with a phone's approval.
 - The service's token cannot read that vault, so the service cannot recover itself.
 - Using the key is announced to every linked phone. A linked phone can approve it at once or
   cancel it, each with Face ID, so a thief holding a locked phone can do neither. If no
-  phone answers, the recovery takes effect after 24 hours. One hour would pass unseen while
-  the owner sleeps or the alert fails to arrive.
+  phone answers, the recovery takes effect after 24 hours, which count only while the service
+  runs and phones can reach it. One hour would pass unseen while the owner sleeps or the alert
+  fails to arrive.
 - A recovery that no phone approved removes every earlier phone. The rules those phones
   saved and the access they approved stay, as when a phone is removed today, and the new
   phone lists them for review.
 
 What this leaves open, stated in the app: anything running as the owner on the Mac that
-obtains one 1Password approval from the owner can start a recovery. The 24 hours and the
-alert are the defence, and the alert depends on the push relay delivering it.
+obtains one 1Password approval from the owner can read the recovery key. It cannot start a
+recovery with it unless the owner also answers the administrator's prompt. Against whoever has
+both, the 24 counted hours and the alert are the defence, and the alert depends on the push
+relay delivering it.
 
 ### Starting over
 
@@ -485,7 +492,9 @@ The owner's, on 2026-12-31:
   1Password vault, never the warden vault, with their approval.
 - Warden has its own iPhone app.
 - The app assumes a 1Password user.
-- A recovery that no linked phone answers takes effect after 24 hours.
+- A recovery that no linked phone answers takes effect after 24 hours. Decided further on
+  2027-01-01: only hours count in which the service ran and phones could reach it, and no
+  recovery is offered until phones can be alerted.
 - The Mac's administrator can start over, which empties warden, as the last resort.
 - Linking the first phone needs the Mac's administrator.
 - The Mac app does not fetch or carry 1Password's command-line tool. The user installs it from
@@ -500,7 +509,8 @@ The author's, open to override:
 - A check code that the phone shows and the owner types on the Mac.
 - Trust comes from pinned keys. Tailscale only carries traffic.
 - A 1Password service account for this mode, made through the owner's own session.
-- The recovery key is a key pair made on the Mac, and its use alerts linked phones.
+- The recovery key is a key pair, and its use alerts linked phones. That the iPhone app makes it
+  is the owner's decision of 2027-01-01, in place of the author's earlier choice of the Mac.
 - The service's programs are root-owned and outside the app, at the cost of the
   administrator's password at each update. Updates are announced to phones, not held.
 - PostgreSQL under its own user, with today's role separation. The installer creates and

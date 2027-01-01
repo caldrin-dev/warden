@@ -796,7 +796,8 @@ No operation begins anything in this part. Each later part adds its own as
 caller would be dead code. The rules are fixed here:
 
 1. **It grants nothing.** It stores a statement that waits. Only a linked phone's signature
-   makes it take effect. Linking the first phone is the one exception, by rule 2.
+   makes it take effect. There are two exceptions, both by rule 2: linking the first phone, and beginning a
+   recovery (`begin_recovery`), which needs the recovery key's signature in place of a linked phone's.
 2. **Linking the first phone is for the administrator**, by a statement `begin_first_phone` of the helper
    or as root, whichever this warden was prepared for. It exists only in the state `no_owner`, which is
    read again in the transaction that adds the phone. Beginning a recovery is for the administrator in the
@@ -817,7 +818,8 @@ caller would be dead code. The rules are fixed here:
 7. **Audited before it is shown.** The entry has the operation, its ID and the caller's user ID.
    If the log takes no entry, nothing begins. Refusals are counted through `audit_throttle`, so
    they cannot fill the log.
-8. **Only while the service runs**, and only with an owner, except for linking the first phone.
+8. **Only while the service runs**, and only with an owner, except for linking the first phone and for
+   `begin_recovery`, which also begins in the state `owner_lost`.
 
 ### Commands in this mode
 
