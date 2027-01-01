@@ -50,11 +50,10 @@ pub(super) async fn ask(broker: &TestBroker, launch: &TestLaunch, asked: &Create
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     let decided = serde_json::from_value(answer.json()).unwrap();
     if matches!(decided, Decided::Waiting { .. }) {
-        within_hang("the phone of the owner", async {
-            while broker.capture.rung().len() == before {
-                tokio::task::yield_now().await;
-            }
-        })
+        within_hang(
+            "the phone of the owner",
+            broker.capture.wait_for_rings(before + 1),
+        )
         .await;
     }
     decided

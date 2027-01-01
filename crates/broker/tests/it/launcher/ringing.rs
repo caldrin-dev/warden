@@ -323,11 +323,10 @@ async fn the_sweep_rings() {
         Duration::from_millis(10),
         stopped,
     ));
-    within_hang("the ring of the sweep", async {
-        while broker.capture.rung().len() == before {
-            tokio::task::yield_now().await;
-        }
-    })
+    within_hang(
+        "the ring of the sweep",
+        broker.capture.wait_for_rings(before + 1),
+    )
     .await;
     stop.send(true).unwrap();
     within_hang("the sweeper stopping", sweeper).await.unwrap();
