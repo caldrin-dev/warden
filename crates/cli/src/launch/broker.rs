@@ -18,7 +18,7 @@ use warden_broker_proto::{
     doctor::sanitize,
     launch::{
         Close, Create, Deploy, Entry, Execute, LAUNCH_PROTOCOL, LIVE_SECS, Reference, Register,
-        Registered, Renewed, Reply, Request, Status, Transport, not_sent, not_sent_call,
+        Registered, Renewed, Reply, Request, Status, Transport, not_sent,
     },
     operation::{self, Operation, Principal, Provider},
     signing::Audience,
@@ -466,22 +466,19 @@ impl Broker {
         }
     }
 
-    /// Why the call of `reference` to `target`, whose send gave no result, was never sent, if
-    /// the broker says that it was not.
-    pub(super) async fn never_sent(
-        &self,
-        reference: &Reference,
-        target: &str,
-    ) -> Option<anyhow::Error> {
-        let entry = self.exchange::<Entry>("/v1/launch/status", reference);
-        let Status::NeverSent { status } = entry.await.ok()?.status else {
+    /// Check the ledger before treating an unsuccessful exchange as conclusive.
+    pub(super) async fn recorded(&self, reference: &Reference) -> Option<(Status, Provider)> {
+        let entry = self
+            .exchange::<Entry>("/v1/launch/status", reference)
+            .await
+            .ok()?;
+        if entry.operation_b64 != reference.operation_b64 {
             return None;
-        };
+        }
         let envelope = STANDARD.decode(&reference.operation_b64).ok()?;
         let op = Operation::decode(&envelope).ok()?;
         let (_, provider) = op.scope().on_target()?;
-        let words = not_sent_call(provider, target, status);
-        Some(Refused::new(StatusCode::SERVICE_UNAVAILABLE, Some(words), None).into())
+        Some((entry.status, provider.clone()))
     }
 
     /// Tell the broker that the command stopped waiting for the operation. Never send it after

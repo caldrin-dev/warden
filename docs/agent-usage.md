@@ -495,6 +495,15 @@ creating a temporary copy. The controller channel stays private.
 warden launch --goal 'Check the current jobs' -- nomad job status -json
 ```
 
+Warden withholds a single job with a periodic, parameterized or multiregion
+configuration because leaving the configuration out could make the job look
+ordinary. If you only need status, an approved list read shows job status and
+the periodic and parameterized flags without reading each job separately.
+
+```sh
+warden launch --goal 'Read job status from the list' -- nomad operator api /v1/jobs
+```
+
 For approval before launch, put the exact request in a JSON file. The
 headers are ordered pairs of lower-case names and standard base64 values.
 The launcher removes the host, content length, connection framing and

@@ -370,7 +370,7 @@ async fn call(
     let answer = match answer {
         // Only the broker's own answer can say that nothing was sent.
         Err(why) if why.is::<Refused>() => {
-            return Err(explained(why, reference, target, caller, generation).await);
+            return Err(explained(why, reference, request, caller, generation).await);
         }
         answer => answer?,
     };
@@ -393,20 +393,35 @@ async fn call(
     Ok(reply)
 }
 
-/// `why` the send of `reference` failed, or that the broker never sent it. The tool is told
-/// the second, and the launch then has no call whose outcome is unknown.
+/// Only clear this call when the broker confirms what happened to it.
 async fn explained(
     why: anyhow::Error,
     reference: &Reference,
-    target: &str,
+    request: &launch::Request,
     caller: &Arc<Caller>,
     generation: &Generation<'_>,
 ) -> anyhow::Error {
-    let Some(never_sent) = generation.broker.never_sent(reference, target).await else {
-        return why;
-    };
-    generation.sent.never_sent(caller);
-    never_sent
+    use warden_broker_proto::operation::Provider;
+    let target = &request.path_and_query;
+    match generation.broker.recorded(reference).await {
+        Some((launch::Status::NeverSent { status }, provider)) => {
+            generation.sent.never_sent(caller);
+            let words = launch::not_sent_call(&provider, target, status);
+            Refused::new(StatusCode::SERVICE_UNAVAILABLE, Some(words), None).into()
+        }
+        Some((launch::Status::Completed, Provider::Nomad { .. }))
+            if request.method == "GET"
+                && target.starts_with("/v1/job/")
+                && why
+                    .downcast_ref::<Refused>()
+                    .is_some_and(|e| e.job_withheld) =>
+        {
+            let _ = caller.answered.set(200);
+            generation.sent.finish(caller);
+            anyhow::anyhow!(launch::JOB_WITHHELD_REASON)
+        }
+        _ => why,
+    }
 }
 
 /// Whether `req` asks for a token that the launcher itself answers, however its path is spelled.
@@ -535,8 +550,7 @@ async fn dispatch(
                 opened = transfer::open(generation, &body, opening, upgrade, input, sender) => {
                     match opened {
                         Err(why) => {
-                            let target = &body.request.path_and_query;
-                            Err(explained(why, &reference, target, caller, generation).await)
+                            Err(explained(why, &reference, &body.request, caller, generation).await)
                         }
                         opened => opened,
                     }

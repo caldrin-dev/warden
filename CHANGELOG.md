@@ -8,6 +8,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `warden launch` now explains when Warden withholds a Nomad job read instead of reporting that launch state is unavailable.
 - A pending launcher call no longer offers to save a duplicate rule. If another
   request saved the rule while the page was open, **Always approve…** returns to
   the call so you can approve it once or deny it.
