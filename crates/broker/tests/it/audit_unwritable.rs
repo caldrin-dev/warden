@@ -179,6 +179,7 @@ async fn a_change_is_still_found_while_the_log_takes_no_entry() {
 /// A database that no longer answers an append gives no error either.
 #[tokio::test]
 async fn an_append_that_hangs_is_found_by_the_check() {
+    let logs = Logs::capture();
     let broker = TestBroker::new().await;
     let pool = &broker.state().pool;
     let requests = &broker.state().requests;
@@ -188,7 +189,10 @@ async fn an_append_that_hangs_is_found_by_the_check() {
     assert_eq!(rung_after_check(&broker).await, 0);
     change(pool, HANG_INSERTS).await;
     let audit = broker.state().audit.clone();
-    let hung = tokio::spawn(async move { audit.append(denied()).await });
+    let hung = tokio::spawn(async move {
+        let ended = audit.append(denied()).await;
+        tracing::info!(?ended, "the append that hung is over");
+    });
     within_hang("the append having the write lock", async {
         loop {
             let is_free: bool = sqlx::query_scalar(
@@ -205,9 +209,10 @@ async fn an_append_that_hangs_is_found_by_the_check() {
     })
     .await;
 
-    assert_eq!(rung_after_check(&broker).await, 0);
+    assert_eq!(rung_after_check(&broker).await, 0, "{}", logs.text());
+    tracing::info!("the first check is over");
     broker.clock.advance(PATIENCE);
-    assert_eq!(rung_after_check(&broker).await, 1);
+    assert_eq!(rung_after_check(&broker).await, 1, "{}", logs.text());
     let bell = &broker.capture.rung()[0];
     assert!(bell.title.contains("audit log unavailable"), "{bell:?}");
     hung.abort();
