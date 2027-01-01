@@ -101,6 +101,10 @@ pub(super) struct Proposal {
 }
 
 impl Proposal {
+    pub(super) fn is_pending(&self) -> bool {
+        self.status == Status::Pending
+    }
+
     /// What to say while it waits for the owner. Silence would look like a command that hangs.
     fn waits(&self) -> String {
         let scope = self.operation.scope();

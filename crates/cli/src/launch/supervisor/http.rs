@@ -32,6 +32,7 @@ use warden_broker_proto::cloudflare::{
     r2,
     upload::{MARKER, VERSION},
 };
+mod progress;
 #[cfg(test)]
 mod tests;
 mod transfer;
@@ -299,6 +300,7 @@ async fn approved(
     previous: bool,
     caller: &Caller,
     generation: &Generation<'_>,
+    progress: Option<progress::Writer<impl tokio::io::AsyncWrite + Unpin>>,
 ) -> Result<Reference> {
     if let Step::Ordinary(Some(approved)) | Step::Plan(approved) = &generation.step {
         ensure!(!previous, "upfront operation already used");
@@ -312,10 +314,21 @@ async fn approved(
     };
     // Not given up when the tool leaves: nobody could name the request to end it.
     let proposal = generation.broker.propose(request, root).await?;
-    tokio::select! {
-        biased;
-        () = caller.gone() => Err(abandon(generation, &proposal.reference).await),
-        decided = generation.broker.decision(&proposal) => decided.map(|()| proposal.reference),
+    let progress = progress.filter(|_| proposal.is_pending());
+    let decision = async {
+        tokio::select! {
+            biased;
+            () = caller.gone() => None,
+            decided = generation.broker.decision(&proposal) => Some(decided),
+        }
+    };
+    match progress::while_pending(progress, decision).await {
+        Ok(Some(decided)) => decided.map(|()| proposal.reference),
+        Ok(None) => Err(abandon(generation, &proposal.reference).await),
+        Err(error) => {
+            generation.broker.abandon(&proposal.reference).await?;
+            Err(error.into())
+        }
     }
 }
 
@@ -465,6 +478,7 @@ async fn dispatch(
     caller: &Arc<Caller>,
     generation: &Generation<'_>,
     sender: JobSender,
+    progress: Option<progress::Writer<impl tokio::io::AsyncWrite + Unpin>>,
 ) -> Result<Response<Body>> {
     if asks_token(&req, to.expected, generation.broker.rules())? {
         return placeholder(req).await;
@@ -533,7 +547,7 @@ async fn dispatch(
         }
         _ => {}
     }
-    let reference = approved(&request, previous, caller, generation).await?;
+    let reference = approved(&request, previous, caller, generation, progress).await?;
     let body = super::Broker::prepare(reference.clone(), request)?;
     let ready = Ready::prepare(generation.broker, &body, upload, streaming)?;
     // The tool can have left while the approval arrived. Nothing but the send may follow this
@@ -613,18 +627,18 @@ pub(super) async fn serve(
     generation: &Generation<'_>,
 ) -> Result<()> {
     let (tx, mut rx) = oneshot::channel();
-    let sender = Mutex::new(Some(tx));
+    let sender = &Mutex::new(Some(tx));
     // Why a request was refused.
-    let failed = Mutex::new(None);
-    let service = service_fn(|req| async {
+    let failed = &Mutex::new(None);
+    let to = Destination {
+        expected: &channel.expected_host,
+        host: channel.host.as_deref(),
+    };
+    let service = |req, progress| async move {
         generation.pending.fetch_add(1, Ordering::AcqRel);
         let next = sender.lock().ok().and_then(|mut value| value.take());
         let result = if let Some(tx) = next {
-            let to = Destination {
-                expected: &channel.expected_host,
-                host: channel.host.as_deref(),
-            };
-            dispatch(req, to, caller, generation, tx).await
+            dispatch(req, to, caller, generation, tx, progress).await
         } else {
             Err(anyhow::anyhow!("unexpected pipelining"))
         };
@@ -637,16 +651,14 @@ pub(super) async fn serve(
             denial
         });
         Ok::<_, Infallible>(response)
-    });
+    };
     // Hyper would take the end of the tool's stream for the end of the tool, and drop the call
     // with it. `caller` tells the two apart.
-    let server = http1::Builder::new()
-        .keep_alive(false)
-        .half_close(true)
-        .max_buf_size(32768)
-        .serve_connection(TokioIo::new(channel.stream), service)
-        .with_upgrades();
-    tokio::pin!(server);
+    let mut server = Box::pin(progress::serve(
+        channel.stream,
+        generation.wrangler,
+        service,
+    ));
     let mut streamed = false;
     let result = async {
         let (job, finished) = tokio::select! {
