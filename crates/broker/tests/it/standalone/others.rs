@@ -6,7 +6,6 @@ use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
 use warden_broker::store::standalone::prepare::{Prepared, prepare};
 use warden_broker::store::standalone::{Found, RoleName, look};
 use warden_broker::store::{Deployment, fixture};
-use warden_broker::test_wait::within_hang;
 
 use super::update::{FAILS, NEXT, OLD_CATALOG, plant, prepared, refuses_the_update, trap, version};
 use super::{run_prepare, snapshot};
@@ -44,37 +43,11 @@ pub(super) async fn updates(database: &OwnDatabase, role: &RoleName, deployment:
     log_in(database, role).await.close().await.unwrap();
 }
 
-/// Wait until the query `condition` says that it holds.
-pub(super) async fn until(database: &OwnDatabase, condition: &str) {
-    within_hang(condition, async {
-        loop {
-            let holds: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(condition.to_owned()))
-                .fetch_one(&database.pool)
-                .await
-                .unwrap();
-            if holds {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-}
-
-pub(super) async fn command_waits_for_a_lock(database: &OwnDatabase) {
-    until(
-        database,
-        "SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_stat_activity a USING (pid) \
-         WHERE NOT l.granted AND a.datname = current_database())",
-    )
-    .await;
-}
-
 /// The first of the two transactions of an update is committed.
 pub(super) async fn the_role_is_kept_out(database: &OwnDatabase, role: &RoleName) {
     let condition =
         format!("SELECT NOT has_database_privilege('{role}', current_database(), 'CONNECT')");
-    until(database, &condition).await;
+    database.until(&condition).await;
 }
 
 /// A database that this program prepared as an owner that is no superuser, which comes last,
@@ -188,7 +161,7 @@ async fn comes_before_the_rights_are_gone(stays: bool) {
 
     let at_once = stays.then(fixture::wait_for_no_session);
     let come = async {
-        command_waits_for_a_lock(&database).await;
+        database.until_one_waits_for(&mut holder).await;
         let mut conn = log_in(&database, &role).await;
         let function = trap(&format!("{schema}.pg_sleep"), "integer", "void");
         run(&mut conn, format!("BEGIN; {function}")).await;

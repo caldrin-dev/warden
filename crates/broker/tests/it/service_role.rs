@@ -13,10 +13,13 @@ use warden_broker_proto::launch::call::Decided;
 use warden_broker_proto::{AppRole, Id, Window};
 
 use crate::common::logs::Logs;
+use crate::common::own_database::OwnDatabase;
 use crate::missing_migrations::{UNDO_0_39, without_broker_wait};
 use crate::tailscale::calls::{Calls, SCOPES, devices};
 
 const UPGRADING: &str = include_str!("../../../../docs/upgrading.md");
+
+const CATALOG: &str = include_str!("../../postgres/0002_catalog.sql");
 
 /// What `docs/postgres.md` of 0.38.0 granted. That release is out, so this never changes.
 const GRANTS_OF_0_38: &str = "GRANT USAGE ON SCHEMA warden TO run_warden;
@@ -205,9 +208,14 @@ fn repair() -> Vec<String> {
 }
 
 impl Made {
-    /// Such a database, in a directory for the broker's files, and its service role.
+    /// Such a database, in a directory for the broker's files, and its service role. The upgrade
+    /// changes the policy catalog, which the deployments of a database share, so each has a
+    /// database of its own. This process uses it from then on.
     async fn database(self) -> (tempfile::TempDir, PgPool, String) {
         let dir = tempfile::tempdir().unwrap();
+        let own = OwnDatabase::new().await;
+        own.change(CATALOG).await;
+        store::fixture::connect_with(own.options(None));
         let operator = store::fixture::open(&dir.path().join("warden.db"))
             .await
             .unwrap();

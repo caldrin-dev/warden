@@ -24,6 +24,11 @@ All notable changes to this project are recorded here. The format follows
   AWS](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#ask-for-calls-ahead), by operation and region. The broker
   finds out what the calls can do and what limits them, and an approval saves a rule.
 
+### Fixed
+
+- `warden-server` no longer says that migration 0013 is missing if it starts, or runs a command, at the moment that
+  migration 0024 is applied.
+
 ## [0.48.0] - 2027-01-01
 
 [Upgrade the broker first, then the CLI](https://github.com/caldrin-dev/warden/blob/v0.48.0/docs/upgrading.md#upgrading-from-0471).

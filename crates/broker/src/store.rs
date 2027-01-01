@@ -469,7 +469,8 @@ impl MissingMigration {
 /// The first migration that the database `pool` lacks. This reads the catalog, so a missing grant
 /// is not taken for a missing table. From 0010 on it reads the version, which each changes last.
 /// Only 0013 leaves it: for that one it reads which kinds the policy catalog takes, if there is a
-/// catalog.
+/// catalog. It reads them from the row it found: `pg_get_constraintdef` looks the constraint up
+/// again, and has nothing to say of one that 0024 replaced since this statement began.
 pub(crate) async fn missing_migration(
     pool: &PgPool,
 ) -> Result<Option<MissingMigration>, sqlx::Error> {
@@ -483,7 +484,7 @@ pub(crate) async fn missing_migration(
                  WHERE n.nspname = 'warden_catalog' AND c.relname = 'entries' \
                  AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid \
                      AND k.conname = 'entries_kind_check' \
-                     AND strpos(pg_get_constraintdef(k.oid), '''warden:issuer''') > 0))",
+                     AND strpos(pg_get_expr(k.conbin, k.conrelid), '''warden:issuer''') > 0))",
         )
         .fetch_one(pool)
         .await?;
