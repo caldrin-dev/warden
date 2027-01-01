@@ -179,7 +179,7 @@ program that reads 1Password.
 - If an offered token is refused, cancelled or runs out of time, its service account still exists. The app names it
   and leads to where it is removed.
 - The app gives the title with the three words to 1Password's tool only if it has the fixed form: `Warden check: ` and
-  three words of lowercase letters.
+  three words of lowercase letters, in which a hyphen may stand, as in `yo-yo` of warden's list.
 
 **What it says:** the table [What the app can truthfully say](../specs/2026-12-31-secrets-design.md#what-the-app-can-truthfully-say),
 in both of its columns. Among them: that nobody outside the service guards the list of what warden can hand out,
