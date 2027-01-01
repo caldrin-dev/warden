@@ -150,10 +150,9 @@ pub(super) async fn run(
         ),
         super::profile::Admission::Relay => {
             let config = crate::relay::RelayLimits::default();
-            let slots = state.requests.relay_slots(
-                state.config.relay.max_sessions,
-                config.max_sessions_per_grant,
-            );
+            let slots = state
+                .requests
+                .relay_slots(state.limits.relay_sessions, config.max_sessions_per_grant);
             let launch = Id::try_from(entry.intent.generation.replace('-', ""))
                 .map_err(|_| Failure::Invalid)?;
             (

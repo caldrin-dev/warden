@@ -34,6 +34,7 @@ pub(crate) use self::decision::{api_scope, call_ended, check_policy};
 use self::decision::{approve_begin, approve_finish, deny, not_reviewable, revoke_grant};
 use self::passkeys::PasskeyError;
 pub(crate) use self::refusal::Refusal;
+pub use self::state::ApprovalState;
 
 mod apps;
 mod automatic;
@@ -53,6 +54,7 @@ mod refusal;
 mod release;
 mod renew;
 mod sets;
+mod state;
 mod trusted_app;
 pub(crate) mod words;
 
@@ -126,7 +128,7 @@ const LINK_REPLACED: &str = "a newer link replaced this one, so it approves noth
 const REVOKED_BY_OWNER: &str = "owner";
 
 /// Routes of the approval listener, with `state` applied.
-pub fn router(state: AppState) -> Router {
+pub fn router(state: ApprovalState) -> Router {
     // These only end access, so an unusable clock does not stop them.
     let ending = Router::new()
         .route("/approve/{token}/deny", post(deny))
@@ -221,7 +223,7 @@ async fn require_owner(State(state): State<AppState>, req: Request, next: Next) 
 /// CSRF defence for every state-changing request: the browser must say it
 /// comes from the public origin, and the body must be JSON.
 async fn require_same_origin_json(
-    State(state): State<AppState>,
+    State(state): State<ApprovalState>,
     req: Request,
     next: Next,
 ) -> Response {
@@ -680,7 +682,7 @@ fn internal_page(context: &str, error: &dyn std::fmt::Display) -> Response {
 // --- enrollment -------------------------------------------------------------
 
 async fn enroll_begin(
-    State(state): State<AppState>,
+    State(state): State<ApprovalState>,
     Json(body): Json<BeginEnrollment>,
 ) -> Response {
     match state
@@ -694,7 +696,7 @@ async fn enroll_begin(
 }
 
 async fn enroll_finish(
-    State(state): State<AppState>,
+    State(state): State<ApprovalState>,
     Json(body): Json<FinishEnrollment>,
 ) -> Response {
     match state

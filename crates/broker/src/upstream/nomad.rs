@@ -31,7 +31,7 @@ pub(crate) async fn agent_login(
             claims[format!("{kind}_{index}")] = json!(name);
         }
     }
-    let request = login::login_request(target, &claims, state.config.proxy.timeout)
+    let request = login::login_request(target, &claims, state.limits.proxy.timeout)
         .map_err(|_| crate::proxy::ProxyError::Broken)?;
     login::receive(request, state, rights)
         .await
@@ -52,7 +52,7 @@ async fn send(
     let credential = login::exchange(grant, target, rights).await?;
     let mut token = HeaderValue::from_str(&credential).map_err(|_| Failure::Unavailable)?;
     token.set_sensitive(true);
-    let limits = grant.state.config.proxy;
+    let limits = grant.state.limits.proxy;
     let call = builder
         .header("X-Nomad-Token", token)
         .timeout(limits.timeout);

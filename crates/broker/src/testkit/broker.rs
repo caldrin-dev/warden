@@ -15,6 +15,7 @@ use super::{
     CapturingNotifier, FakeBackend, ManualClock, RELAY_PUBLIC_HOST, RELAY_PUBLIC_PORT,
     SoftAuthenticator, TEST_ORIGIN, TEST_OWNER, TEST_START, log_in_as, new_database,
 };
+use crate::approval::ApprovalState;
 use crate::approval::passkeys::Passkeys;
 use crate::approver::ApproverState;
 use crate::audit::AuditLog;
@@ -29,7 +30,7 @@ use crate::proxy::ProxyLimits;
 use crate::relay::{RelayEndpoint, RelayLimits, host_key};
 use crate::requests::{LinkHosts, RequestLimits, RequestOverrides, Requests};
 use crate::signed::BodyReadTimeout;
-use crate::{AppState, store};
+use crate::{AppState, ServingLimits, store};
 
 mod approval;
 mod github_rows;
@@ -131,7 +132,7 @@ impl Default for Limits {
 /// [`TestBroker::spawn`]), a fake backend, a capturing notifier and a manual
 /// clock, on a temporary database and audit log.
 pub struct TestBroker {
-    state: AppState,
+    state: ApprovalState,
     router: Router,
     api_router: Router,
     /// The bounds the agent API counts against; hold its slots to test them.
@@ -661,33 +662,32 @@ impl TestBroker {
             .end_unscoped_github()
             .await
             .expect("ending unscoped GitHub grants");
-        let passkeys = Passkeys::new(
-            pool.clone(),
-            audit.clone(),
-            &config.public_url,
-            clock.clone(),
-        )
-        .expect("passkey service");
-        let state = AppState {
+        let passkeys = passkey_service(&pool, &audit, &config, clock.clone());
+        let app = AppState {
             pool,
-            config: config.clone(),
+            limits: Arc::new(ServingLimits::from(config.as_ref())),
+            owner_login: Some(config.owner_login.as_str().into()),
             identity: Arc::new(TailscaleServeIdentity),
             audit,
             backend: policy_source.clone(),
             clock: clock.clone(),
             ceilings: requests.ceilings(),
             requests,
-            passkeys: Arc::new(passkeys),
             audience,
             github: limits.github_api.clone(),
             repository_offers: Arc::new(RepositoryOfferCache::new()),
             approver: approver_state(directory, limits.approver_devices),
         };
-        Box::pin(Ledger::new(&state).end_lost_calls())
+        Box::pin(Ledger::new(&app).end_lost_calls())
             .await
             .expect("ending the calls of the last run");
         let api_load = ApiLoad::default();
-        let api_router = crate::api::router(state.clone(), api_load.clone());
+        let api_router = crate::api::router(app.clone(), api_load.clone());
+        let state = ApprovalState {
+            app,
+            config: config.clone(),
+            passkeys,
+        };
         let router = crate::approval::router(state.clone());
         Self {
             state,
@@ -710,6 +710,17 @@ impl TestBroker {
             relay,
         }
     }
+}
+
+/// The passkeys of a broker with `config`.
+fn passkey_service(
+    pool: &PgPool,
+    audit: &Arc<AuditLog>,
+    config: &Config,
+    clock: Arc<ManualClock>,
+) -> Arc<Passkeys> {
+    let passkeys = Passkeys::new(pool.clone(), audit.clone(), &config.public_url, clock);
+    Arc::new(passkeys.expect("passkey service"))
 }
 
 /// Where the relay of the broker whose data is in `directory` is reached, if it is configured.
