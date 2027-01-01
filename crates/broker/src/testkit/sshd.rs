@@ -75,7 +75,10 @@ pub struct Sshd {
     log: PathBuf,
     /// The `AuthorizedKeysFile` of a key login.
     authorized_keys: Option<PathBuf>,
-    _dir: TempDir,
+    // Unlink the FIFO before closing the last writer. A late command
+    // must not open a FIFO that will never have a writer.
+    dir: TempDir,
+    hold: std::sync::OnceLock<fs::File>,
 }
 
 impl Drop for Sshd {
@@ -183,8 +186,34 @@ impl Sshd {
             host_keys: public_keys,
             log,
             authorized_keys,
-            _dir: dir,
+            dir,
+            hold: std::sync::OnceLock::new(),
         }
+    }
+
+    /// A remote command that stays silent without consuming SSH input.
+    /// Disconnecting SSH can leave a non-PTY process alive. All readers
+    /// see EOF when this fixture drops or the test process exits.
+    ///
+    /// # Panics
+    /// If the private FIFO cannot be created or opened.
+    #[must_use]
+    pub fn hold_command(&self) -> String {
+        let fifo = self.dir.path().join("hold");
+        self.hold.get_or_init(|| {
+            let made = Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("run mkfifo");
+            assert!(made.success(), "mkfifo: {made}");
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&fifo)
+                .expect("hold SSH commands until teardown")
+        });
+        // Only /tmp, the generated alphanumeric name and a literal file name.
+        format!("exec cat '{}'", fifo.display())
     }
 
     /// The loopback port it listens on.

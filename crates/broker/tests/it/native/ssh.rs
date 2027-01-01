@@ -103,8 +103,8 @@ async fn broker_logs_in_to_pinned_relay_and_certificate_hosts_without_exporting_
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("started");
         let path = marker.to_str().unwrap().replace('\'', "'\\''");
-        let held =
-            json!({"command":format!("printf ready > '{path}' && exec sleep 30")}).to_string();
+        let command_to_hold = format!("printf ready > '{path}' && {}", sshd.hold_command());
+        let held = json!({"command":command_to_hold}).to_string();
         let running = approve(&b, &key, &intent(&b, 5, action.clone(), held.as_bytes())).await;
         let revoke = async {
             warden_broker::test_wait::until("remote command started", || marker.is_file()).await;
