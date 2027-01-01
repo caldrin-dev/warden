@@ -355,8 +355,10 @@ The command does not make roles or the database. They come with the mapping in
 
 `warden-server standalone prepare-database --service-role <role> --administrator <root or key>` runs
 as the owner role, with the `PG*` variables and no other setting. The installer runs it at each
-install and update. It can be run again at any time. **All of it is one transaction**, so the database
-is on the old version or the new one.
+install and update. It can be run again at any time. A new database, and the grants alone, are one
+transaction. **An update is two**: the first takes the service role's rights, the second migrates and
+gives them back. So the database is on the old version or the new one, and in between the role is
+[kept out](#what-an-update-keeps-out).
 
 1. Take a lock, so that two runs come one after the other.
 2. Check the server: version 16 or later, UTF-8, C collation, `fsync` on. Check the socket's
@@ -364,11 +366,12 @@ is on the old version or the new one.
 3. Check the service role: it exists, may log in, and is not a superuser, not the owner, **not a member
    of any role**, and may not make roles, make databases or replicate. If the role is
    missing, print the `CREATE ROLE` statement.
-4. Look at what is there:
+4. Look at what is there, after refusing if another role owns anything in warden's schemas:
    - Nothing of warden's, and no table of anybody's: make the three schemas, `warden_standalone`,
      `warden_catalog` and the deployment's `warden_<id>`.
    - `warden_standalone` with exactly one deployment in use, whose schema is there: apply the
-     migrations that it lacks, in order. This refuses while a service holds the lease, as each
+     migrations that it lacks, in order, once the service's role is
+     [kept out](#what-an-update-keeps-out). This refuses while a service holds the lease, as each
      migration does today. If its schema is newer than the program, refuse.
    - Anything else: refuse, and change nothing. That is a deployment of today, somebody's tables, or a
      damaged layout.
@@ -382,7 +385,39 @@ is on the old version or the new one.
    leaves what another role granted, the object's owner too. Last, ask the server what the role can
    do on the audit log and on the tables that an earlier `audit accept` kept, whatever gave it the
    right: if it can `UPDATE`, `DELETE`, `TRUNCATE` or add a trigger, refuse and change nothing.
-7. Print what was done: made, brought from one version to another, or nothing to do.
+7. Where the service may run beside the command, on a new database or for the grants alone, wait up to
+   10 seconds for each transaction of another role that began before the grants were committed, and
+   look at the rights once more. Nobody sees a right that an open transaction gives. If one does not
+   end, or gave such a right, fail and say so: the grants are set, but are not all there is.
+8. Print what was done: made, brought from one version to another, or nothing to do.
+
+##### What an update keeps out
+
+An update writes to warden's tables as the owner of the database. Code of another role would run with
+that owner's rights if a statement found it by name, or if it were attached to a table that the
+statement touches: a trigger, a policy, a check, a foreign key from a table elsewhere. The service's
+role gets no right to make any of these, but a right given by hand once is enough. So, in the first
+transaction, which changes nothing if it refuses:
+
+1. Refuse if another role that is no superuser owns anything in the database, in any schema. All code
+   but a trigger has an owner, and the server lists the owners of every kind of object in one place.
+   Large objects and default rights do not count: they hold no code, and any role can make them.
+2. Refuse if a table of warden's has a trigger that is not one of those that warden's files make,
+   compared whole. A trigger has no owner, and its condition can hold any expression.
+3. Refuse while the service holds the lease, and, after up to 10 seconds, while another role that is no
+   superuser has a session on the database, starting ones included, or a prepared transaction. The
+   owner of the database may not end another role's session, so the command names it.
+4. Take every right of the service's role and of `PUBLIC`, `CONNECT` included. Refuse if the role could
+   still connect, or if another role holds `CREATE`, `TRIGGER` or `REFERENCES` on warden's schemas.
+   Commit.
+
+The second transaction does 3 and then 1 and 2 again, as the role could connect until the first was
+committed. From there on no role can add anything, so what it finds is all there is. It takes the
+lease, migrates, sets the grants, looks at what the role can do, and only then commits, `CONNECT`
+included.
+
+The owner of the database needs no more than being that: it owns the schemas, and any role may read the
+lists of sessions, locks and owners. This was checked on PostgreSQL 16, 17 and 18.
 
 `--administrator` says who may start over and link a first phone: see
 [The administrator](#the-administrator). It is required the first time and stored. Later it may be
@@ -463,9 +498,14 @@ lies below directories of root's. So root says it, in the service's settings.
 
 The order is: stop the service, `prepare-database` with the new program, start the new service.
 
-- A new service that starts first waits with `database_older` and goes on by itself.
+- A new service that starts first waits with `database_older`, then with `database_unreachable` while
+  its role is kept out, and goes on by itself.
 - An old service that still runs makes the command refuse, and nothing changed.
-- If the command fails, nothing changed, and the old program still runs on the database.
+- If the command refuses before the update begins, nothing changed, and the old program still runs on
+  the database.
+- **If the update fails once it has begun, the schema and the data are as they were, but the service's
+  role stays out.** Running the command again recovers. So does `prepare-database` of the old program,
+  to go back to it: it gives the role its rights again. The error says both.
 - **If the migration succeeded and the new program then does not run, the old one refuses with
   `database_newer`.** Going back then needs the database as it was. So whoever updates makes a
   dump before `prepare-database`.
