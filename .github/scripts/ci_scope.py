@@ -32,7 +32,6 @@ PROSE = {
     "docs/ssh-targets.md",
     "docs/threat-model.md",
     "docs/trusted-devices.md",
-    "docs/upgrading.md",
     "docs/verifying-releases.md",
 }
 
