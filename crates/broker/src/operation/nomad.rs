@@ -123,8 +123,8 @@ pub(crate) fn address(request: Request<'_>, origin: &str) -> Result<url::Url, Re
 }
 
 /// Rebuild the operation from actual bytes and trusted catalog state. A failure to log in or
-/// set the call up sends nothing and is [`Sent::Never`]. Any other failure says nothing of how
-/// far the call got, so the spend stays uncertain.
+/// set the call up sends nothing and is [`Sent::Never`]. A withheld job was answered.
+/// Other failures leave the spend uncertain.
 pub async fn execute(guard: Guard<'_>, request: Request<'_>) -> Sent<Reply> {
     if is_stream(request) {
         return Sent::Unknown;
@@ -133,12 +133,10 @@ pub async fn execute(guard: Guard<'_>, request: Request<'_>) -> Sent<Reply> {
         Ok(prepared) => prepared,
         Err(why) => return why.into(),
     };
-    send(guard, prepared)
-        .await
-        .map_or(Sent::Unknown, Sent::Answered)
+    send(guard, prepared).await.unwrap_or(Sent::Unknown)
 }
 
-async fn send(guard: Guard<'_>, prepared: Prepared) -> Option<Reply> {
+async fn send(guard: Guard<'_>, prepared: Prepared) -> Option<Sent<Reply>> {
     let state = guard.state();
     let Prepared {
         client,
