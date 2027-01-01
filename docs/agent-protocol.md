@@ -1211,6 +1211,11 @@ the rule, and ends at once when the owner pauses, removes, edits or replaces the
 - `target`, `project` and `repository` (in lower case): those of a launcher policy of this agent.
 - `action`: what the calls do. A `400` for a name that the broker does not know lists those it knows.
   `{"nomad":{"unclassified":{"method":"…","path":"…"}}}` is any other call, by its exact method and path.
+  For AWS it is `{"aws":{"service":"ec2","operation":"DescribeInstances"}}`, with `endpoint` if the name of the
+  service means several. It has [names only](aws.md#ask-for-calls-ahead): the broker finds out what limits the calls from
+  its own catalog and the target. `provider` is `{"aws":{"region":"…"}}`, and without the region it is the first of the target. The
+  broker adds the account and the role of the target, also of one that it does not list. They can be given too, as
+  `"account"` and `"role"`, and are then compared with the target. The `fingerprint` is of the request as it was sent.
 - `resource`: the job, the node by its full ID or the variable by its path that the action names.
   Nomad's `read_node_status` names a single lowercase UUID and applies
   only to the bodyless `GET /v1/node/<uuid>?warden_status=1`.
@@ -1566,8 +1571,8 @@ approval link then shows "Cancelled by the agent." and cannot be approved.
 
 What the agent would get if it asked now. Signed like every agent route. It only
 reads the agent's own grants, pending requests and rules, and the reads enrolled
-for a device: it notifies nobody, stores and counts nothing, and reads no secret
-backend.
+for a device: it notifies nobody, and stores and counts nothing. It reads the secret
+backend only for the target of calls to AWS, and only if the agent may launch there.
 
 ```json
 {"needs":[{"access":{"kind":"commit_signing"},"secs":28800}]}
@@ -1588,7 +1593,11 @@ ignores it: the answer would be about something else. `secs` is whole minutes, f
   the need carries that grant's `public_key`.
 - `pending`: a request like it waits for the owner.
 - `needs_approval`: ask with `POST /v1/requests`.
-- `impossible`: a request now would not give it, for the `reason` stated.
+- `impossible`: a request now would not give it, for the `reason` stated. With `"misnamed":true` the
+  need is wrong, such as an operation of AWS that warden does not know: name it as the `reason` says.
+
+The answer has `notes` if there is more to say of a need: `{"need":0,"text":"…"}`, with its place in the
+list from 0. They say which calls to AWS would be sent with the whole role, and why.
 
 For a `release_permission`, `allowed` means that a rule has at least `count` releases left and lasts long
 enough. For a `release` it can mean that such a rule would approve it. The check reads only the database, so
@@ -1717,6 +1726,10 @@ is. There is no limit on how often an agent asks, so this call is never answered
     {"name":"tailnet-01","tailnet":"example.ts.net","scopes":["devices:core","dns:read"],
      "tags":["tag:ci"],"read_at":1798362000}
   ],
+  "aws": [
+    {"name":"build","destination":{"account":"123456789012","role":"warden-build","regions":["eu-west-1"]}}
+  ],
+  "aws_launches": ["build"],
   "unavailable": ["api_secrets"]
 }
 ```
@@ -1730,6 +1743,12 @@ is. There is no limit on how often an agent asks, so this call is never answered
   An older `read_at` means that warden cannot read them any more, and they may have changed. While
   `read_at` is `null` it has not read them yet, and both lists are empty, which means unknown.
   The field is left out when there is no such target, and by older brokers. A call to one is a [launch operation](proxy-operation.md#tailscale-calls).
+- `aws` lists each [AWS target](1password-items.md#aws-target) that is not hidden. Its `destination` is its account, the
+  name of its role and its regions, of which the first is the default. warden does not log in to say it. The field is left
+  out when there is none, and by older brokers. A call to one is a [launch operation](proxy-operation.md#aws-calls).
+- `aws_launches` has the names of the AWS targets that this agent, with this key, is [enrolled to launch
+  at](postgres.md#trusted-launchers), also of those that are not listed. It says nothing else of them, comes from the
+  enrolment alone, and is left out when there is none.
 - A target or secret the owner marked `list=name` appears with `destination` or
   `origin` set to `null`; one marked `list=hidden`, or with an invalid `list` value, is
   absent. Hiding changes only what
@@ -1759,7 +1778,7 @@ is. There is no limit on how often an agent asks, so this call is never answered
 - `releases.available` is true when a release signing key and a release GitHub App
   both exist. No repository is named.
 - `unavailable` names the parts that could not be read (`ssh_targets`, `api_secrets`,
-  `github`, `commit_signing`, `releases`, `tailscale`). The other parts are complete, and a part
+  `github`, `commit_signing`, `releases`, `tailscale`, `aws`). The other parts are complete, and a part
   named there is empty or `false`, which means unknown, not absent.
 - `503` `{"error":"secret backend unavailable"}` when SSH targets, API secrets and
   commit signing all failed, and section 5.

@@ -15,6 +15,7 @@ use super::{address, digest};
 use crate::policy::AwsTarget;
 use crate::upstream::aws::only;
 
+mod ahead;
 mod danger;
 mod routes;
 mod send;
@@ -23,16 +24,12 @@ mod sent;
 pub(crate) mod tests;
 mod wire;
 mod words;
+pub(crate) use ahead::{asked, asked_at};
 pub use danger::{Group, Warning};
 pub(crate) use send::execute;
 pub(crate) use sent::{Body, Excerpt, Sent};
+pub use warden_broker_proto::aws::{SCOPE_REGION, SCOPE_SERVICE};
 pub use words::{Call, Limit};
-
-/// The header in which the launcher says the region that the tool signed for. Like
-/// [`SCOPE_SERVICE`], it is only for [`classify`] and must never be forwarded.
-pub const SCOPE_REGION: &str = "x-warden-aws-region";
-/// The header in which the launcher says the service that the tool signed for.
-pub const SCOPE_SERVICE: &str = "x-warden-aws-service";
 
 /// The region that the calls to a global host are signed for.
 const GLOBAL_REGION: &str = "us-east-1";
@@ -169,18 +166,23 @@ struct Limits<'a> {
     whole_role: &'a [String],
 }
 
+impl<'a> Limits<'a> {
+    fn of(target: &'a AwsTarget) -> Self {
+        Self {
+            name: &target.name,
+            role: &target.role,
+            regions: &target.regions,
+            whole_role: &target.whole_role,
+        }
+    }
+}
+
 /// Determine what `request` does at `target`.
 ///
 /// # Errors
 /// The words for a call that warden does not send, said to the agent.
 pub fn classify(request: Request<'_>, target: &AwsTarget) -> Result<Classification, String> {
-    let limits = Limits {
-        name: &target.name,
-        role: &target.role,
-        regions: &target.regions,
-        whole_role: &target.whole_role,
-    };
-    within(request, limits)
+    within(request, Limits::of(target))
 }
 
 /// The session policy of `narrowing`, or `None` for the whole role.

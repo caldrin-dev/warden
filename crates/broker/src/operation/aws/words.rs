@@ -152,6 +152,19 @@ impl Call {
         self.groups.contains(&Group::WholeRole)
     }
 
+    /// For the agent that asks for such calls in `place` ahead: that they have the whole role, and
+    /// why.
+    pub(crate) fn whole_role_note(&self, place: &Place) -> Option<String> {
+        let Limit::WholeRole(why) = self.limit else {
+            return None;
+        };
+        let (name, role) = (self.name(), place.role());
+        Some(format!(
+            "{name} would be sent with the whole {role}: {}",
+            why.reason()
+        ))
+    }
+
     fn catalog(&self) -> Option<&'static Service> {
         catalog::service(&self.service)
     }

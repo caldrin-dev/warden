@@ -35,7 +35,7 @@ use crate::check::{self, held_or_new_key};
 use crate::client::{CallError, Client};
 use crate::config::Config;
 use crate::interruption::Interruption;
-use crate::needs::{Launches, describe, from_file, offered_tailnets};
+use crate::needs::{Launches, describe, from_file, offered};
 use crate::request_context::RequestContext;
 use crate::{
     EXIT_ERROR, EXIT_INTERRUPTED, EXIT_NO_GRANT, EXIT_USAGE, Exit, client, guidance, local_time,
@@ -135,12 +135,13 @@ pub(crate) async fn request_set(args: SetArgs) -> Result<()> {
     let (config, client) = client()?;
     // Also finds what is allowed by an SSH grant whose key is here, as each request below has a
     // key of its own.
-    let Some((_, answers)) = check::ask(&client, &needs).await? else {
+    let Some((_, checked)) = check::ask(&client, &needs).await? else {
         bail!(Exit::new(EXIT_ERROR, TOO_OLD));
     };
-    let mut outcomes = Vec::with_capacity(answers.len());
+    check::tell_notes(&checked.notes);
+    let mut outcomes = Vec::with_capacity(checked.answers.len());
     let mut members = Vec::new();
-    for (at, (need, answer)) in needs.as_slice().iter().zip(answers).enumerate() {
+    for (at, (need, answer)) in needs.as_slice().iter().zip(checked.answers).enumerate() {
         if let Answer::Allowed { until } = answer {
             outcomes.push(Some(Outcome::Allowed { until }));
             continue;
@@ -225,7 +226,7 @@ async fn read(file: &str) -> Result<Needs> {
         found.insert(key.clone());
         Ok(key)
     };
-    let needs = from_file(file, key_for, Launches::here, offered_tailnets).await?;
+    let needs = from_file(file, key_for, Launches::here, offered).await?;
     for (at, need) in needs.as_slice().iter().enumerate() {
         ensure!(
             !matches!(need.access, Access::Call(_)),
@@ -533,8 +534,8 @@ impl Asking<'_> {
             return;
         };
         match check::ask(self.client, &needs).await {
-            Ok(Some((_, answers))) => {
-                for (covers, answer) in covers.into_iter().zip(answers) {
+            Ok(Some((_, checked))) => {
+                for (covers, answer) in covers.into_iter().zip(checked.answers) {
                     *covers = Some(matches!(answer, Answer::Allowed { .. }));
                 }
             }

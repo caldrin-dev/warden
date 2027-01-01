@@ -9,8 +9,8 @@ use warden_broker_proto::{Access, AgentName, Id, RequestStatus, Window};
 use super::operation::CallType;
 use super::standing::NOT_ENROLLED;
 use super::{
-    ENABLED, OperationScope, PreparedRules, Revoked, Rule, RulePlan, RuleTarget, enrolled_key,
-    refused,
+    ENABLED, OperationScope, PreparedRules, Revoked, Rule, RulePlan, RuleScope, RuleTarget,
+    enrolled_key, refused,
 };
 use crate::approver::display::new_rule_in_words;
 use crate::approver::proof::{Approver, Enrolled, Proof};
@@ -94,17 +94,30 @@ impl PermissionTerms {
     }
 }
 
+/// The calls that the version of a rule with the `stored` scope approves, or `None` if that is not a
+/// readable scope for calls of `warden launch`.
+pub(in crate::requests) fn approved_calls(stored: &str) -> Option<Box<OperationScope>> {
+    match RuleScope::decode(stored).ok()?.target {
+        RuleTarget::Operation(scope) => Some(scope),
+        RuleTarget::Installation { .. }
+        | RuleTarget::Github(_)
+        | RuleTarget::Exact(_)
+        | RuleTarget::Releases(_)
+        | RuleTarget::Call(_) => None,
+    }
+}
+
 /// The slot of a pending request of `agent` for `wanted`, or `None` if no call can need it.
 pub(in crate::requests) fn permission_slot(
     agent: &AgentName,
     wanted: &OperationPermission,
 ) -> Option<String> {
-    let permission = Permission::asked(wanted).ok()?;
+    let (permission, place) = Permission::asked(wanted).ok()?;
     let call = CallType {
         target: &wanted.target,
         project: &wanted.project,
         repository: &wanted.repository,
-        place: &permission.action.place(&wanted.provider),
+        place: &place,
         permission: &permission,
         logs: wanted.logs,
     };
@@ -228,7 +241,8 @@ impl PreparedRules<'_> {
 }
 
 impl Requests {
-    /// Check that the owner can be asked for `wanted` for `window`.
+    /// Check that the owner can be asked for `wanted` for `window`, and give what approving it saves
+    /// now.
     ///
     /// # Errors
     /// [`RequestError::Rejected`] if no approval could give it, or if a rule of `agent` allows
@@ -239,7 +253,7 @@ impl Requests {
         agent: &AgentName,
         wanted: &OperationPermission,
         window: Window,
-    ) -> Result<(), RequestError> {
+    ) -> Result<PermissionTerms, RequestError> {
         let key = enrolled_key(&mut *self.pool.acquire().await?, agent)
             .await?
             .ok_or(RequestError::AgentRevoked)?;
@@ -251,7 +265,7 @@ impl Requests {
             Err(limited @ RequestError::Limited(_)) => return Err(refused(&limited.to_string())),
             answer => answer?,
         };
-        self.permission_terms(agent, wanted).await.map(drop)
+        self.permission_terms(agent, wanted).await
     }
 
     /// What approving `wanted` for `agent` saves now.
@@ -264,8 +278,12 @@ impl Requests {
         agent: &AgentName,
         wanted: &OperationPermission,
     ) -> Result<PermissionTerms, RequestError> {
-        let permission = Permission::asked(wanted).map_err(refused)?;
-        let place = permission.action.place(&wanted.provider);
+        let asked = self.asked_ahead(wanted).await.map_err(|e| match e {
+            // The names were right when the agent asked, and the target changed.
+            RequestError::Misnamed(why) => RequestError::Rejected(why),
+            e => e,
+        });
+        let (permission, place, _) = asked?;
         let to = (&wanted.project, &wanted.repository, &wanted.target);
         let launches = self.launches_to(agent, to, &place, &permission).await?;
         let (policy_revision, origin, destination) =

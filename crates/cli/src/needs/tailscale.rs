@@ -1,7 +1,7 @@
 //! The calls to Tailscale that `warden launch` will make, named before it makes one. The broker
 //! says which tailnet a target is, as a checkout knows only the name of the target.
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use clap::Args;
 use serde_json::json;
 use warden_broker_proto::offers::{OfferPart, Offers, TailscaleOffer};
@@ -12,9 +12,8 @@ use warden_broker_proto::{Access, Id, TargetName, Window};
 
 use super::{
     calls::{Launches, lower_case},
-    usage,
+    readable, usage,
 };
-use crate::{EXIT_ERROR, Exit, client, list};
 
 /// Calls to Tailscale through `warden launch`.
 #[derive(Debug, Args)]
@@ -42,12 +41,12 @@ pub(crate) struct TailscaleNeed {
 
 impl TailscaleNeed {
     /// # Errors
-    /// Those of `tailnets`, which the broker offers, and of `here`, asked only if the need does
+    /// Those of `offers`, which the broker makes, and of `here`, asked only if the need does
     /// not say where the calls come from and go to. A usage error if they do not say it either.
     pub(crate) async fn asked(
         self,
         here: impl FnOnce() -> Result<Launches>,
-        tailnets: impl AsyncFnOnce() -> Result<Vec<TailscaleOffer>>,
+        offers: impl AsyncFnOnce() -> Result<Offers>,
     ) -> Result<(Access, Window)> {
         let (project, repository, here) = match (self.project, self.repository, &self.target) {
             (Some(project), Some(repository), Some(_)) => (project, repository, None),
@@ -60,8 +59,8 @@ impl TailscaleNeed {
                 )
             }
         };
-        let offered = tailnets().await?;
-        let tailnet = choose(self.target.as_ref(), here.as_ref(), &offered)?;
+        let offers = offers().await?;
+        let tailnet = choose(self.target.as_ref(), here.as_ref(), &offers)?;
         let access = Access::Permission(Box::new(OperationPermission {
             target: tailnet.name.clone(),
             project,
@@ -77,35 +76,18 @@ impl TailscaleNeed {
     }
 }
 
-/// The tailnets that the broker offers this agent.
-///
-/// # Errors
-/// If the broker cannot be asked, or cannot say it.
-pub(crate) async fn offered() -> Result<Vec<TailscaleOffer>> {
-    let (_, client) = client()?;
-    let Some(body) = client.offers().await? else {
-        bail!(Exit::new(EXIT_ERROR, list::too_old_message()));
-    };
-    let offers: Offers = client::read_offer(&body)?;
-    if offers.unavailable.contains(&OfferPart::Tailscale) {
-        bail!(Exit::new(
-            EXIT_ERROR,
-            "the broker cannot read its tailnets now. `warden-server doctor` tells the owner why"
-        ));
-    }
-    Ok(offers.tailscale)
-}
-
-/// The one of the `offered` tailnets that calls go to: the target `named`, or else the only one
+/// The one of the tailnets in `offers` that calls go to: the target `named`, or else the only one
 /// that `here` can launch to.
 ///
 /// # Errors
-/// A usage error if that is none, or several.
+/// A usage error if that is none, or several, and if the broker cannot read them.
 pub(super) fn choose<'a>(
     named: Option<&TargetName>,
     here: Option<&Launches>,
-    offered: &'a [TailscaleOffer],
+    offers: &'a Offers,
 ) -> Result<&'a TailscaleOffer> {
+    readable(offers, OfferPart::Tailscale, "tailnets")?;
+    let offered = &offers.tailscale;
     let is_meant = |offer: &&TailscaleOffer| {
         named.map_or_else(
             || here.is_some_and(|here| here.go_to(&offer.name)),
@@ -144,9 +126,10 @@ mod tests {
     use clap::Parser as _;
 
     use super::*;
-    use crate::EXIT_USAGE;
     use crate::needs::calls::tests::{here, words};
     use crate::needs::calls::{command, describe};
+    use crate::needs::tests::offers;
+    use crate::{EXIT_USAGE, Exit};
 
     #[derive(Debug, clap::Parser)]
     struct Words {
@@ -171,7 +154,8 @@ mod tests {
         tailnets: &[&str],
     ) -> Result<OperationPermission> {
         let words = Words::try_parse_from(words(line)).unwrap();
-        let offers = tailnets.iter().map(|name| offer(name)).collect();
+        let mut offers = offers();
+        offers.tailscale = tailnets.iter().map(|name| offer(name)).collect();
         let (access, _) = words.need.asked(here, async || Ok(offers)).await?;
         let Access::Permission(permission) = access else {
             panic!("{access:?}")

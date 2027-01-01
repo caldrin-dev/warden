@@ -7,7 +7,13 @@ use crate::common::own_database::OwnDatabase;
 #[cfg(test)]
 mod hosted;
 #[cfg(test)]
+mod last_look;
+#[cfg(test)]
+mod others;
+#[cfg(test)]
 mod prepare;
+#[cfg(test)]
+mod update;
 
 /// Run `prepare-database` for `role` on `database`, with the real binary, and give its exit
 /// code and all that it said.

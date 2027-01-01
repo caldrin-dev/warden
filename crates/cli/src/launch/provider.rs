@@ -10,8 +10,7 @@ pub(super) const PLACEHOLDER: &str = "tskey-api-warden-placeholder";
 
 /// CLI calls go directly to the same TLS listener that curl reaches by CONNECT.
 pub(super) fn cloudflare(account: &str, port: u16, trust: &Path) -> Vec<(&'static str, OsString)> {
-    let mut env = environment(None, port, trust);
-    env.retain(|(key, _)| !key.starts_with("NOMAD_"));
+    let mut env = shared(port, trust);
     env.extend([
         ("NO_PROXY", "127.0.0.1".into()),
         ("no_proxy", "127.0.0.1".into()),
@@ -39,16 +38,11 @@ pub(super) fn cloudflare(account: &str, port: u16, trust: &Path) -> Vec<(&'stati
     env
 }
 
-/// The environment of the tool, and all of it: that of the launcher is not passed on. `port` is
-/// where the launcher listens and `trust` the certificate to trust there. The calls go to
-/// `tailnet`, or to a Nomad cluster without one.
-pub(super) fn environment(
-    tailnet: Option<&str>,
-    port: u16,
-    trust: &Path,
-) -> Vec<(&'static str, OsString)> {
+/// What the tool of every launch has in its environment. `port` is where the launcher listens and
+/// `trust` the certificate to trust there.
+pub(super) fn shared(port: u16, trust: &Path) -> Vec<(&'static str, OsString)> {
     let proxy = format!("http://127.0.0.1:{port}");
-    let mut environment: Vec<(&'static str, OsString)> = vec![
+    vec![
         ("CURL_CA_BUNDLE", trust.into()),
         ("SSL_CERT_FILE", trust.into()),
         ("REQUESTS_CA_BUNDLE", trust.into()),
@@ -56,7 +50,17 @@ pub(super) fn environment(
         ("HTTPS_PROXY", proxy.clone().into()),
         ("http_proxy", proxy.clone().into()),
         ("https_proxy", proxy.into()),
-    ];
+    ]
+}
+
+/// The environment of the tool, and all of it: that of the launcher is not passed on. The calls go
+/// to `tailnet`, or to a Nomad cluster without one.
+pub(super) fn environment(
+    tailnet: Option<&str>,
+    port: u16,
+    trust: &Path,
+) -> Vec<(&'static str, OsString)> {
+    let mut environment = shared(port, trust);
     if let Some(tailnet) = tailnet {
         // Tools and scripts read one pair or the other.
         environment.extend([
@@ -97,6 +101,15 @@ pub(super) enum Auth {
     None,
     Tailscale,
     Cloudflare,
+    Aws,
+}
+
+impl Auth {
+    /// Whether a tool may upload in chunks, or ask first whether to go on. Hyper answers and
+    /// decodes both, so neither describes the call that the broker gets.
+    pub(super) const fn takes_uploads(self) -> bool {
+        matches!(self, Self::Cloudflare | Self::Aws)
+    }
 }
 
 const NOMAD: Rules = Rules {
@@ -117,6 +130,26 @@ pub(super) const CLOUDFLARE: Rules = Rules {
     auth: Auth::Cloudflare,
     any_compression: true,
     returned: &["content-type", "etag", "retry-after"],
+    withholds: false,
+};
+
+/// Those that start with `x-amz` are returned too, and the length of the answer to a HEAD.
+pub(super) const AWS: Rules = Rules {
+    auth: Auth::Aws,
+    any_compression: true,
+    returned: &[
+        "accept-ranges",
+        "cache-control",
+        "content-disposition",
+        "content-encoding",
+        "content-range",
+        "content-type",
+        "etag",
+        "expires",
+        "last-modified",
+        "location",
+        "retry-after",
+    ],
     withholds: false,
 };
 

@@ -1,3 +1,4 @@
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use warden_broker_proto::launch::{Request, Transport};
 
 use super::{Call, NAME};
@@ -24,6 +25,88 @@ fn a_name_has_no_query_and_is_bounded() {
     );
     assert_eq!(long.name.chars().count(), NAME + 1);
     assert!(long.name.ends_with('…'), "{}", long.name);
+}
+
+#[test]
+fn a_call_to_aws_is_named_by_its_operation() {
+    const FORM: (&str, &str) = ("content-type", "application/x-www-form-urlencoded");
+    for (host, method, target, header, body, name) in [
+        (
+            "ec2.eu-west-1.amazonaws.com",
+            "POST",
+            "/",
+            FORM,
+            "Action=DescribeInstances&Token=secret",
+            "DescribeInstances",
+        ),
+        (
+            "iam.amazonaws.com",
+            "GET",
+            "/?Action=ListUsers",
+            ("accept", "*/*"),
+            "",
+            "ListUsers",
+        ),
+        (
+            "dynamodb.eu-west-1.amazonaws.com",
+            "POST",
+            "/",
+            ("x-amz-target", "DynamoDB_20120810.Unknown"),
+            "{}",
+            "Unknown",
+        ),
+        (
+            "events.eu-west-1.amazonaws.com",
+            "POST",
+            "/",
+            ("x-amz-target", "AWSEvents.CreateEventBus"),
+            "{}",
+            "CreateEventBus",
+        ),
+        (
+            "cognito-idp.eu-west-1.amazonaws.com",
+            "POST",
+            "/",
+            (
+                "x-amz-target",
+                "AWSCognitoIdentityProviderService.InitiateAuth",
+            ),
+            "{}",
+            "InitiateAuth",
+        ),
+        (
+            "s3.eu-west-1.amazonaws.com",
+            "GET",
+            "/bucket/key?secret",
+            ("accept", "*/*"),
+            "Action=ListUsers",
+            "GET /bucket/key",
+        ),
+    ] {
+        let called = Call::of(&Request {
+            transport: Transport::Http,
+            method: method.to_owned(),
+            host: Some(host.to_owned()),
+            path_and_query: target.to_owned(),
+            headers: vec![(header.0.to_owned(), STANDARD.encode(header.1))],
+            body_b64: STANDARD.encode(body),
+        });
+        assert_eq!(called.name, format!("{name} at AWS ({host})"));
+        let ahead = match name {
+            "DescribeInstances" => Some("ec2:DescribeInstances"),
+            "ListUsers" => Some("iam:ListUsers"),
+            // No service has it, so the name of the service has to say which one is meant.
+            "Unknown" => Some("dynamodb:Unknown --endpoint dynamodb"),
+            // IAM has the same name for eventsv2, which has it too.
+            "CreateEventBus" => Some("events:CreateEventBus --endpoint events"),
+            // A path is no name that it is asked for by, and AWS takes the other without a
+            // credential, so no rule covers it.
+            _ => None,
+        };
+        assert_eq!(called.ahead.as_deref(), ahead, "{name}");
+        // Also of one that reads by its name or its method: the launcher cannot know.
+        assert!(called.can_change, "{name}");
+    }
 }
 
 #[test]

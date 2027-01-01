@@ -206,6 +206,10 @@ fn kept(offers: &Offers) -> HashSet<Section> {
             Section::Tailscale,
             unknown(OfferPart::Tailscale) || !offers.tailscale.is_empty(),
         ),
+        (
+            Section::Aws,
+            unknown(OfferPart::Aws) || !offers.aws.is_empty(),
+        ),
     ]
     .into_iter()
     .filter_map(|(section, offered)| offered.then_some(section))
@@ -274,6 +278,12 @@ fn brief_offers(offers: &Offers) -> String {
             .map(|tailnet| tailnet.name.to_string())
             .collect();
         lines.push(format!("Tailscale: {}", names.join(", ")));
+    }
+    if unreadable(OfferPart::Aws) {
+        lines.push("AWS: could not be read".to_owned());
+    } else if !offers.aws.is_empty() {
+        let names: Vec<&str> = offers.aws.iter().map(|one| one.name.as_str()).collect();
+        lines.push(format!("AWS: {}", names.join(", ")));
     }
     if unreadable(OfferPart::Unknown) {
         lines.push("Other offers: could not be read".to_owned());

@@ -32,6 +32,7 @@ use warden_broker_proto::cloudflare::{
     r2,
     upload::{MARKER, VERSION},
 };
+mod aws;
 mod progress;
 #[cfg(test)]
 mod tests;
@@ -98,13 +99,11 @@ fn kept(headers: &HeaderMap, ws: bool, rules: &Rules) -> Result<Vec<(String, Str
         match name.as_str() {
             "upgrade" | "connection" | "sec-websocket-version" | "sec-websocket-key" if ws => {}
             "host" | "content-length" => {}
-            // Hyper handles the continue handshake and decodes the chunks locally.
-            // Neither hop-by-hop field describes the reconstructed Cloudflare call.
             "expect"
-                if rules.auth == Auth::Cloudflare
+                if rules.auth.takes_uploads()
                     && value.as_bytes().eq_ignore_ascii_case(b"100-continue") => {}
             "transfer-encoding"
-                if rules.auth == Auth::Cloudflare
+                if rules.auth.takes_uploads()
                     && !headers.contains_key("content-length")
                     && headers.get_all("transfer-encoding").iter().count() == 1
                     && value.as_bytes().eq_ignore_ascii_case(b"chunked") => {}
@@ -162,6 +161,10 @@ async fn capture(
     (ws, interactive): (bool, bool),
     rules: &Rules,
 ) -> Result<(launch::Request, Option<upload::Upload>)> {
+    if rules.auth == Auth::Aws {
+        ensure!(!ws, "unsupported upgrade");
+        return Ok((aws::capture(req, to, rules).await?, None));
+    }
     let path = target(&req, to.expected)?;
     let mut headers = kept(req.headers(), ws, rules)?;
     if path.starts_with("/r2-s3/") && rules.auth == Auth::Cloudflare {
@@ -255,8 +258,13 @@ pub(super) async fn preview(channel: Channel) -> Result<launch::Request> {
 
 fn response(reply: Reply, rules: &Rules, method: &str, target: &str) -> Result<Response<Bytes>> {
     let status = StatusCode::from_u16(reply.status)?;
+    let of_aws = rules.auth == Auth::Aws;
+    // S3 answers so for an object that has not changed, and for a bucket in another region.
     ensure!(
-        status.is_success() || status.is_client_error() || status.is_server_error(),
+        status.is_success()
+            || status.is_client_error()
+            || status.is_server_error()
+            || (of_aws && status.is_redirection()),
         "invalid response status"
     );
     let body = STANDARD.decode(reply.body_b64)?;
@@ -268,14 +276,19 @@ fn response(reply: Reply, rules: &Rules, method: &str, target: &str) -> Result<R
         let value = HeaderValue::from_bytes(&STANDARD.decode(value)?)?;
         ensure!(
             rules.returned.contains(&name.as_str())
+                || (of_aws
+                    && (name.starts_with("x-amz")
+                        || (method == "HEAD" && name == "content-length")))
                 || (object
                     && r2::field(method, reply.status) == Some(name.as_str())
                     && r2::valid(method, reply.status, value.to_str()?, result.body().len())),
             "unapproved response header"
         );
         let name = HeaderName::from_bytes(name.as_bytes())?;
+        let is_repeated = result.headers_mut().append(&name, value);
+        // AWS repeats some of its own, and only the tool can say what that means.
         ensure!(
-            result.headers_mut().insert(name, value).is_none(),
+            !is_repeated || (of_aws && name.as_str().starts_with("x-amz")),
             "duplicate response header"
         );
     }
@@ -501,8 +514,10 @@ async fn dispatch(
     if generation.sent.look().await {
         return Err(Gone::Afterwards.into());
     }
-    let streaming =
-        upgrade.is_some() || (request.method == "GET" && stream::logs(&request.path_and_query));
+    let streaming = upgrade.is_some()
+        || (generation.broker.rules().auth == Auth::None
+            && request.method == "GET"
+            && stream::logs(&request.path_and_query));
     let terminal = match &generation.step {
         Step::Logs(_) => streaming,
         Step::Cleanup(job, _) => {
@@ -602,8 +617,9 @@ fn observe_step(generation: &Generation<'_>, target: &str, reply: &Response<Byte
 }
 
 /// What the tool gets for a call that failed because of `why`. It learns the reason only from
-/// the broker. `is_sent` says that a call was sent whose outcome is not known.
-fn denial(why: &anyhow::Error, is_sent: bool) -> Response<Body> {
+/// the broker. `is_sent` says that a call was sent whose outcome is not known, and `auth` which
+/// launch it is of.
+fn denial(why: &anyhow::Error, is_sent: bool, auth: Auth) -> Response<Body> {
     let refused = why.downcast_ref::<Refused>();
     let mut denial = Response::new(match refused {
         Some(refused) => Full::new(format!("warden: {refused}").into()).boxed_unsync(),
@@ -613,10 +629,11 @@ fn denial(why: &anyhow::Error, is_sent: bool) -> Response<Body> {
         .filter(|refused| refused.status == StatusCode::TOO_MANY_REQUESTS && !refused.may_be_sent);
     *denial.status_mut() = if limited.is_some() {
         StatusCode::TOO_MANY_REQUESTS
-    } else if is_sent && !why.is::<Gone>() {
+    } else if is_sent && !why.is::<Gone>() && auth != Auth::Aws {
         StatusCode::BAD_GATEWAY
     } else {
-        // Many tools repeat a call by themselves after a bad gateway.
+        // Many tools repeat a call by themselves after a bad gateway, as do the usual client
+        // libraries for AWS.
         StatusCode::FORBIDDEN
     };
     let headers = denial.headers_mut();
@@ -652,7 +669,8 @@ pub(super) async fn serve(
             Err(anyhow::anyhow!("unexpected pipelining"))
         };
         let response = result.unwrap_or_else(|e| {
-            let denial = denial(&e, generation.sent.is_open());
+            let auth = generation.broker.rules().auth;
+            let denial = denial(&e, generation.sent.is_open(), auth);
             failed
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)

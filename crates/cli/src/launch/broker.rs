@@ -27,6 +27,7 @@ use zeroize::Zeroizing;
 
 use super::{call::Call, provider::Rules, supervisor::controller::Channel};
 use crate::{config::Config, sign::Signer, unix_now};
+mod offers;
 mod refused;
 pub(super) mod stream;
 pub(super) use refused::Refused;
@@ -98,6 +99,8 @@ pub(super) struct Proposal {
     call: Call,
     /// As `warden request` names it.
     provider: &'static str,
+    /// As a person names it.
+    service: &'static str,
 }
 
 impl Proposal {
@@ -120,12 +123,21 @@ impl Proposal {
             1..120 => format!(", for up to {seconds} seconds"),
             _ => format!(", for up to {} minutes", (seconds + 30) / 60),
         };
-        let provider = self.provider;
-        format!(
+        let ask = match scope.on_target() {
+            // Its command names what no other does, and not every call can be asked for so.
+            Some((target, Provider::Aws { region, .. })) => {
+                let ahead = self.call.ahead.as_ref();
+                ahead.map(|name| format!("aws {target} {name} --region {region}"))
+            }
+            _ => Some(self.provider.to_owned()),
+        };
+        let ask = ask.map_or_else(String::new, |ask| {
+            format!(". `warden request {ask}` asks for such calls before you start long work")
+        });
+        sanitize(&format!(
             "warden: {what} waits for the owner's approval{time}. Let this command run: once it \
-             stops waiting, the request is over. `warden request {provider}` asks for such calls \
-             before you start long work"
-        )
+             stops waiting, the request is over{ask}"
+        ))
     }
 }
 
@@ -146,6 +158,8 @@ pub(super) struct Broker {
     /// The tailnet that the target is, once the broker said so.
     tailnet: OnceLock<String>,
     account: OnceLock<String>,
+    /// Set if the target is at AWS.
+    aws: OnceLock<()>,
 }
 
 impl Broker {
@@ -193,6 +207,7 @@ impl Broker {
             credential: OnceLock::new(),
             tailnet: OnceLock::new(),
             account: OnceLock::new(),
+            aws: OnceLock::new(),
         })
     }
 
@@ -348,6 +363,10 @@ impl Broker {
                     ensure!(!tailnet.is_empty(), "the broker named no tailnet");
                     self.tailnet.get_or_init(|| tailnet.clone());
                 }
+                if registered.origin == aws::ORIGIN {
+                    ensure!(registered.tailnet.is_none(), "invalid AWS launch");
+                    self.aws.get_or_init(|| ());
+                }
                 return Ok(registered);
             }
         };
@@ -366,6 +385,8 @@ impl Broker {
     pub(super) fn rules(&self) -> &'static Rules {
         if self.cloudflare_account().is_some() {
             &super::provider::CLOUDFLARE
+        } else if self.is_aws() {
+            &super::provider::AWS
         } else {
             Rules::of(self.tailnet())
         }
@@ -373,6 +394,11 @@ impl Broker {
 
     pub(super) fn cloudflare_account(&self) -> Option<&str> {
         self.account.get().map(String::as_str)
+    }
+
+    /// Whether the calls of this launch go to AWS.
+    pub(super) fn is_aws(&self) -> bool {
+        self.aws.get().is_some()
     }
 
     async fn info(&self) -> Result<InfoResponse> {
@@ -518,6 +544,11 @@ impl Broker {
             account == self.cloudflare_account(),
             "wrong Cloudflare launch account"
         );
+        ensure!(
+            matches!(provider, Provider::Aws { .. }) == self.is_aws(),
+            "broker returned a different launch"
+        );
+        let service = provider.name();
         let (provider, tailnet) = match provider {
             Provider::Tailscale { tailnet } => ("tailscale", Some(tailnet.as_str())),
             Provider::Aws { .. } => ("aws", None),
@@ -543,6 +574,7 @@ impl Broker {
             status: created.status,
             call: Call::of(request),
             provider,
+            service,
         })
     }
 
@@ -564,7 +596,7 @@ impl Broker {
             poll.tick().await;
             ensure!(
                 unix_now() < proposal.operation.scope().dispatch_before,
-                unsent(Status::Expired, None)
+                unsent(Status::Expired, None, proposal.service)
             );
             // Asking changes nothing, so it is the one exchange that is repeated.
             let updated: Entry = match self.exchange("/v1/launch/status", reference).await {
@@ -578,7 +610,10 @@ impl Broker {
             status = updated.status;
             ended = updated.ended;
         }
-        ensure!(status == Status::Approved, unsent(status, ended.as_ref()));
+        ensure!(
+            status == Status::Approved,
+            unsent(status, ended.as_ref(), proposal.service)
+        );
         Ok(())
     }
 
@@ -640,9 +675,9 @@ fn is_credential(text: &str) -> bool {
     })
 }
 
-/// Why an operation in `status` is not sent, and what to do next. `ended` is what the broker
-/// says ended it. An older broker does not say, and then every possible cause is named.
-fn unsent(status: Status, ended: Option<&Ended>) -> String {
+/// Why an operation at `provider` in `status` is not sent, and what to do next. `ended` is what the
+/// broker says ended it. An older broker does not say, and then every possible cause is named.
+fn unsent(status: Status, ended: Option<&Ended>, provider: &str) -> String {
     let (what, causes, next) = match status {
         Status::Expired => (
             "operation expired",
@@ -670,7 +705,7 @@ fn unsent(status: Status, ended: Option<&Ended>) -> String {
                     way or another"
                 .to_owned();
         }
-        Status::NeverSent { status } => return not_sent("the provider", status),
+        Status::NeverSent { status } => return not_sent(provider, status),
         Status::Approved | Status::Pending | Status::Uncertain | Status::Completed => {
             return "the operation was sent already, so it is not sent again. Find out what it \
                     did before you run the command again"

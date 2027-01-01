@@ -13,6 +13,7 @@ use warden_broker_proto::{
 
 mod agent;
 mod asked_ahead;
+mod aws;
 mod caller;
 mod cloudflare;
 mod controller;

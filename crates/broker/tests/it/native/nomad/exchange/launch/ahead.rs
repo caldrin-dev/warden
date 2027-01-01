@@ -110,7 +110,7 @@ async fn a_rule_used_up_for_today_refuses_the_check_as_it_does_the_call() {
         assert_eq!(answer, Answer::Allowed { until: None });
     }
     assert_eq!(asked(&f, "create", &body).await, "approved");
-    let Answer::Impossible { reason } = check(&f, &access, DAY).await else {
+    let Answer::Impossible { reason, .. } = check(&f, &access, DAY).await else {
         panic!("the rule has no call left")
     };
     let refused = f.post("create", &body).await;

@@ -1,11 +1,13 @@
 //! What an agent would get if it asked now, for an agent that checks before it starts. It
 //! goes by the functions that decide a real request and the use of a grant, and it only
 //! reads the database: nobody is told, nothing is counted, and nothing is stored. The secret
-//! backend is not read either, so what only that can tell, such as whether a target exists,
-//! needs approval as far as this knows.
+//! backend is read only for the target of calls to AWS, which decides what limits them. What only
+//! the backend can tell of anything else, such as whether a target exists, needs approval as far as
+//! this knows.
 
 use sqlx::Row as _;
-use warden_broker_proto::permissions::{Answer, Need, Needs};
+use warden_broker_proto::operation::Provider;
+use warden_broker_proto::permissions::{Answer, CheckResponse, Need, Needs, Note};
 use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
 use warden_broker_proto::{
     Access, AgentName, ApiGrant, CreateRequest, GithubTokenAccess, GrantAccess, GrantView, Id,
@@ -16,6 +18,7 @@ use super::create::{check_form, is_device};
 use super::github_token::StoredGithubGrant;
 use super::insert::check_key_unbound;
 use super::{DailyUse, RequestError, Requests, stored_view};
+use crate::operation::permission::Action;
 use crate::policy::check_path_prefix;
 
 /// The most that a grant or a rule may end before the asked time is over, and still cover it.
@@ -126,17 +129,27 @@ impl Requests {
         agent: &AgentName,
         key: &str,
         needs: &Needs,
-    ) -> Result<Vec<Answer>, RequestError> {
+    ) -> Result<CheckResponse, RequestError> {
+        let once = self.reading_once();
         let grants = self.live_grants(agent, needs).await?;
         let mut answers = Vec::with_capacity(needs.as_slice().len());
-        for need in needs.as_slice() {
-            let answer = match Box::pin(self.check_need(agent, key, need, &grants)).await {
+        let mut notes = Vec::new();
+        for (at, need) in needs.as_slice().iter().enumerate() {
+            let (need, found) = once.check_sent(agent, key, need, &grants).await;
+            let answer = match found {
+                Err(RequestError::Misnamed(reason)) => Answer::Impossible {
+                    reason,
+                    misnamed: true,
+                },
                 Err(
                     refusal @ (RequestError::Rejected(_)
                     | RequestError::KeyInUse
-                    | RequestError::Limited(_)),
+                    | RequestError::Limited(_)
+                    // Of AWS, as no other target is read here.
+                    | RequestError::TargetInvalid { .. }),
                 ) => Answer::Impossible {
                     reason: refusal.to_string(),
+                    misnamed: false,
                 },
                 // Here and not in `check_need`, which also spares a set its request: a release
                 // that this rule approves takes one of its count, so the set must make it.
@@ -147,9 +160,50 @@ impl Requests {
                 }
                 answer => answer?,
             };
+            // A refusal can be of an agent that may not launch there, for which nothing is read.
+            if !matches!(answer, Answer::Impossible { .. })
+                && let Some(text) = once.whole_role_note(&need.access).await?
+            {
+                notes.push(Note { need: at, text });
+            }
             answers.push(answer);
         }
-        Ok(answers)
+        Ok(CheckResponse { answers, notes })
+    }
+
+    /// [`Self::check_need`] for `need` as the agent sent it, and the need with what it left out.
+    async fn check_sent(
+        &self,
+        agent: &AgentName,
+        key: &str,
+        need: &Need,
+        grants: &Grants,
+    ) -> (Need, Result<Answer, RequestError>) {
+        let (access, secs) = (need.access.clone(), need.secs);
+        match self.with_role(agent, Some(key), access).await {
+            Ok(access) => {
+                let need = Need { access, secs };
+                let answer = Box::pin(self.check_need(agent, key, &need, grants)).await;
+                (need, answer)
+            }
+            Err(error) => (need.clone(), Err(error)),
+        }
+    }
+
+    /// What an agent should know of a permission for calls to AWS that nothing but the role of
+    /// their target limits.
+    async fn whole_role_note(&self, access: &Access) -> Result<Option<String>, RequestError> {
+        let Access::Permission(wanted) = access else {
+            return Ok(None);
+        };
+        if !matches!(wanted.provider, Provider::Aws { .. }) {
+            return Ok(None);
+        }
+        let (permission, place, _) = self.asked_ahead(wanted).await?;
+        Ok(match &permission.action {
+            Action::Aws(call) => call.whole_role_note(&place),
+            _ => None,
+        })
     }
 
     /// What `agent` with `key` would get for `need` now.

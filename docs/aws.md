@@ -6,7 +6,8 @@ Token Service (STS) for a credential that lasts 15 minutes. The credential is li
 role and a session policy for the operation both allow. It stays in the broker's memory and is
 dropped after the operation.
 
-Only [native controllers](native-controller.md#aws) can use AWS so far. `warden launch` cannot.
+An agent uses it with [the stock AWS CLI under `warden launch`](#use-the-aws-cli), and a [native
+controller](native-controller.md#aws) with operations of its own.
 
 You set up two things in the AWS account, once: an identity provider, and a role for each target.
 The examples use the issuer `https://issuer.example.org`, the account `123456789012`, the target
@@ -97,9 +98,106 @@ For any other failure, the check says which step it was and the status that AWS 
 to the login without a usable credential, or a refusal to say whose session it is. If the targets cannot be read, it
 names the item to correct, which can be another one with a key: the issuer's key is compared with those.
 
-## What you are told of a call
+## Use the AWS CLI
 
-This is what an approval page and a rule will say once `warden launch` can call AWS.
+This works on macOS, like every `warden launch`. [Enroll the launcher](postgres.md#trusted-launchers) for the target `build`
+with the origin `https://amazonaws.com`, and add the target and the tool to [`launch.toml`](agent-usage.md#standalone-launcher):
+
+```toml
+target = "build"
+
+[tools]
+aws = { path = "/opt/aws-cli/aws", args = ["--cli-read-timeout", "0"] }
+```
+
+A tool is a path, or a path with `args` that always come first. **`--cli-read-timeout 0` lets the CLI wait for your
+approval**: without it, it gives up after 60 seconds. The path is the program itself, not a link to it. The tool can read the
+whole folder of that program, so keep only the AWS CLI there, where the agent cannot write. A folder that holds the checkout,
+your home folder or warden's configuration is refused.
+
+An agent then runs, in the root of the checkout:
+
+```sh
+warden launch --goal 'Find the stopped instances' -- \
+  aws --profile build ec2 describe-instances --region eu-west-1
+```
+
+**The profile is the name of the target.** It comes from `--profile` or `AWS_PROFILE`, and no profile of the AWS CLI is read.
+With one enrolled AWS target it can be left out. With several and no name, or with a name that is none of them, the
+command exits 64 and lists them, also those with `list=hidden`. If the broker does not answer which targets are of AWS and the
+command does not name one of the checkout, nothing is started. A tool that is not named `aws` in `launch.toml` goes to the
+target of `--target`, or else to the `target` of `launch.toml`. If that one is of AWS, a profile names another for it in the same
+way, but beside `--target` a profile with another name is refused. Without `--region`, a call goes to the first region of the
+target if `warden list` shows its regions. If it does not, name the region.
+
+**For plain `aws`**, make a folder and have `warden setup launch-links <folder>` put a link to warden in it for each tool of
+`launch.toml`. Put the folder first on the agent's `PATH`, and set `WARDEN_GOAL` to what the session is for:
+
+```sh
+export WARDEN_GOAL='Find the stopped instances'
+aws ec2 describe-instances --region eu-west-1
+```
+
+Without `WARDEN_GOAL` the command exits 64. The setup replaces only links to warden: anything else of that name in the folder
+stays, and the setup fails.
+
+What to know about it:
+
+- **The tool gets no credential.** It signs with the placeholder `warden-placeholder`. The launcher reads the region and the
+  service from that signature and removes it. A call without a signature is refused, and so is a presigned URL.
+- **One command can be several calls**, and each needs an approval or a rule. The CLI asks for a long list page by page, and
+  each page is a call: `--max-items` or `--no-paginate` makes fewer, and a rule covers them all.
+- **Give the command no time limit.** It waits for you for up to 30 minutes, and once it stops, the request is over. A
+  `--cli-read-timeout` in the command counts instead of the one in `launch.toml`, so leave it out.
+- **A call sends and returns at most 1 MiB.** A larger upload is refused before you are asked. A larger answer is withheld
+  after the call was sent, and the command says so and fails: ask for less, such as a smaller page with `--page-size`.
+- **Most S3 commands for objects do not work yet.** Warden cannot tell some calls of S3 from others, and refuses them
+  before you are asked: `ListBuckets`, `GetObject`, `PutObject`, `CopyObject`, `DeleteObject` and those for the parts of an upload. So `aws s3 ls` without a bucket, `aws s3 cp`
+  in either direction, `aws s3 mv`, `aws s3 rm` and `aws s3 sync` fail. `aws s3 cp` from a bucket can ask you for its
+  `HeadObject` first, and then fail. Also refused are the calls of `aws s3api` for a bucket's lifecycle and notifications, for
+  annotations of objects, and those that read its analytics, intelligent tiering, inventory or metrics configuration. Other
+  commands work, such as `aws s3 ls s3://<bucket>` and, of `aws s3api`, `list-objects-v2`, `head-object`, `get-object-tagging`,
+  `get-bucket-acl`, `get-bucket-policy` and `get-bucket-versioning`.
+- **The command can write no file.** One that saves to a path fails, after its call was sent. Print the output and redirect it.
+- **A command that makes no call fails**, because the launch was not used: `aws --version`, `aws configure`, `aws help` and
+  `aws s3 presign`, whose URL is signed with the placeholder and opens nothing. Run the first three with the AWS CLI itself.
+- **Nothing is sent twice.** The CLI's own retries are off. If a call was or may have been sent and its outcome is unknown, or its answer was
+  withheld, the command says which and why, and fails: check at AWS before you repeat a call that changes something.
+- **Long work can ask first.** See [Ask for calls ahead](#ask-for-calls-ahead).
+
+### Ask for calls ahead
+
+An agent can ask before long work, so that its calls do not wait for you:
+
+```sh
+warden check aws build ec2:DescribeInstances --region eu-west-1 --for 8h
+warden request aws build ec2:DescribeInstances --region eu-west-1 --for 8h --goal "Watch the build hosts tonight"
+```
+
+`check` asks nobody and says whether a rule allows the calls already. `request` asks you, and your approval saves a rule for
+every call of that operation in that region, whatever it sends. The page says what the page of a real call says, except for
+the body, which nobody knows yet.
+
+- **The agent sends names only.** The broker reads the target and finds out what the credential will allow and what the call
+  can do, as it does for a real call. If the target changes after that, such as its `whole_role`, the rule stops and the next
+  call asks you.
+- **The service is named as in IAM**, such as `ec2`, or by the start of its host names. If the name means several services that
+  have the operation, the command exits 64 and names them: pick one with `--endpoint`.
+- **The operation is named as in AWS's API**, such as `DescribeInstances`. For the name of the CLI's command, such as
+  `describe-instances`, the command exits 64 and says the right one.
+- **The region** is the first of the target without `--region`. Another than those of the target exits 64 and names them. A
+  service without regions, such as IAM, is asked for in any region of the target.
+- **An operation that warden does not know** can be asked for by the name that the page of its call gives. For a REST service
+  that is the method, the path and the names of the query fields, such as `'lambda:GET /2031-01-01/new?a&b'`. The command says
+  that it would be sent with the whole role. Any other name exits 64: make the call, and decide on it then.
+- **An operation that AWS takes without a credential cannot be asked for**, as no rule can cover it. You are asked for each
+  call when it is made.
+- **Nor can one that warden cannot tell from another**, such as `s3:GetObject`. Warden refuses the call itself too, for now.
+- **The line of the request**, in the notification, the pending list and History, says when calls would be sent with the whole role.
+  It says "up to the whole role" when warden cannot read the target, and in History for a request that was not approved, as
+  warden keeps what limits the calls only with an approval.
+
+## What you are told of a call
 
 **The page of a call** names the operation, such as `ec2:StopInstances`, the account, the role and the
 region, or "every region" for a global service such as IAM. It shows the request and the actions that the credential for the

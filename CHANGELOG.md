@@ -6,6 +6,22 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `warden launch` [runs the stock AWS CLI](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#use-the-aws-cli)
+  without an AWS key. `--profile` or `AWS_PROFILE` names the target. `warden list` and `warden prime` show the targets
+  that the owner does not hide. [Some calls of
+  S3](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#use-the-aws-cli), such as those of `aws s3 cp`, do not
+  work yet.
+- If AWS's answer is withheld, such as one over 1 MiB, or its connection is lost, `warden launch` says that the call was
+  or may have been sent, why there is no answer and what to do next.
+- `warden setup launch-links <folder>` links the tools of `launch.toml` to warden on macOS, so that an agent can type
+  plain `aws`. `WARDEN_GOAL` gives the goal.
+- A tool in `launch.toml` can have arguments that always come first.
+- `warden check aws` and `warden request aws` [ask ahead for calls to
+  AWS](https://github.com/caldrin-dev/warden/blob/main/docs/aws.md#ask-for-calls-ahead), by operation and region. The broker
+  finds out what the calls can do and what limits them, and an approval saves a rule.
+
 ## [0.48.0] - 2027-01-01
 
 [Upgrade the broker first, then the CLI](https://github.com/caldrin-dev/warden/blob/v0.48.0/docs/upgrading.md#upgrading-from-0471).

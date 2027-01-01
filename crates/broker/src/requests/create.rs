@@ -3,8 +3,9 @@
 
 use sqlx::Row as _;
 use url::Url;
+use warden_broker_proto::operation::Provider;
 use warden_broker_proto::{
-    Access, AgentName, CreateRequest, CreatedResponse, GithubTokenAccess, Id,
+    Access, AgentName, CreateRequest, CreatedResponse, GithubTokenAccess, Id, fingerprint,
 };
 
 use super::automatic::{permission_slot, release_permission_slot};
@@ -106,9 +107,14 @@ pub(super) fn check_form(access: &Access) -> Result<(), RequestError> {
         | Access::Release { .. }
         | Access::ReleasePermission { .. }
         | Access::TrustedApp(_) => Ok(()),
-        Access::Permission(wanted) => Permission::asked(wanted)
-            .map(drop)
-            .map_err(|reason| RequestError::Rejected(reason.to_owned())),
+        Access::Permission(wanted) => Permission::asked(wanted).map(drop).map_err(|reason| {
+            let reason = reason.into_owned();
+            if matches!(wanted.provider, Provider::Aws { .. }) {
+                RequestError::Misnamed(reason)
+            } else {
+                RequestError::Rejected(reason)
+            }
+        }),
         Access::Operation(_) => Err(made_by_launch()),
         Access::Call(_) => Err(made_by_app()),
     }
@@ -188,11 +194,14 @@ impl Requests {
     pub(crate) async fn create_authenticated(
         &self,
         agent: &AgentName,
-        req: CreateRequest,
+        mut req: CreateRequest,
         key: Option<&str>,
         accepts_partial: bool,
     ) -> Result<CreatedResponse, RequestError> {
         self.link_hosts.check(req.link.as_ref())?;
+        // The agent knows the request by what it sent.
+        let sent = fingerprint(agent, &req);
+        req.access = self.with_role(agent, key, req.access).await?;
         let place = match self.admit(agent, &req.access, key).await? {
             Admission::Answered(existing) => return Ok(existing),
             Admission::New(place) => place,
@@ -220,13 +229,7 @@ impl Requests {
             let change = self.recorded_change.lock().await;
             // Checked here so a request that stores nothing writes nothing; the
             // transaction that stores one checks again.
-            if let Access::Ssh {
-                target, public_key, ..
-            } = &req.access
-            {
-                let mut conn = self.pool.acquire().await?;
-                check_key_unbound(&mut conn, agent, target, public_key, self.clock.now()).await?;
-            }
+            self.check_ssh_key(agent, &req.access).await?;
             if let Some(existing) = self.pending_in_slot(&dedupe_key).await? {
                 return Ok(existing);
             }
@@ -235,10 +238,11 @@ impl Requests {
             // Insert and ring as one detached unit: a caller dropped while the
             // insert commits must not leave a pending row nobody was told about.
             let inserted = {
-                let (this, agent, req, key, subject, release, permissions) = (
+                let (this, agent, req, sent, key, subject, release, permissions) = (
                     self.clone(),
                     agent.clone(),
                     req.clone(),
+                    sent.clone(),
                     dedupe_key.clone(),
                     subject.clone(),
                     release.clone(),
@@ -261,6 +265,7 @@ impl Requests {
                                 app: None,
                                 accepts_partial,
                                 call: None,
+                                sent: Some(&sent),
                             },
                         )
                         .await;
@@ -350,6 +355,18 @@ impl Requests {
             check_key_unbound(&mut conn, agent, target, public_key, self.clock.now()).await?;
         }
         Ok(existing)
+    }
+
+    /// Refuse the SSH key that `access` names, if it names one that another live request or grant has.
+    async fn check_ssh_key(&self, agent: &AgentName, access: &Access) -> Result<(), RequestError> {
+        let Access::Ssh {
+            target, public_key, ..
+        } = access
+        else {
+            return Ok(());
+        };
+        let mut conn = self.pool.acquire().await?;
+        check_key_unbound(&mut conn, agent, target, public_key, self.clock.now()).await
     }
 
     /// The pending request of `agent` that a new one for `access` would join. A read.
@@ -586,8 +603,8 @@ impl Requests {
                 count.next_of(repository)
             }
             Access::Permission(wanted) => {
-                self.check_permission(agent, wanted, req.window).await?;
-                summary_ahead(wanted)
+                let terms = self.check_permission(agent, wanted, req.window).await?;
+                summary_ahead(wanted, Some((&terms.scope.permission, &terms.scope.place)))
             }
             // `repeated` checked it, and the transaction that approves it does so again.
             Access::TrustedApp(asked) => asked.summary(),

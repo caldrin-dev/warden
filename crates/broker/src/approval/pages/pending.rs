@@ -20,9 +20,9 @@ use crate::launcher::words::{
 use crate::operation::permission::{Permission, summary, summary_ahead};
 use crate::requests::{Destination, LinkHosts, PendingEntry, PendingList, PendingSet, is_unusable};
 
-/// What `access` is for, in one line.
-fn subject(access: &Access) -> Html {
-    let text = match access {
+/// What `entry` is for, in one line.
+fn subject(entry: &PendingEntry) -> Html {
+    let text = match &entry.request.access {
         Access::Ssh { target, user, .. } => format!("ssh {user}@{target}"),
         Access::Api { secret, .. } => format!("api {secret}"),
         Access::CommitSigning {} => "commit signing".to_owned(),
@@ -39,7 +39,15 @@ fn subject(access: &Access) -> Html {
                 }
             };
         }
-        Access::Permission(permission) => summary_ahead(permission),
+        Access::Permission(permission) => {
+            let found = match &entry.destination {
+                Some(Destination::Permission(terms)) => {
+                    Some((&terms.scope.permission, &terms.scope.place))
+                }
+                _ => None,
+            };
+            summary_ahead(permission, found)
+        }
         Access::TrustedApp(asked) => asked.summary(),
     };
     html! { (text) }
@@ -50,7 +58,7 @@ fn subject(access: &Access) -> Html {
 /// that once it can read the policy, and refuses until then.
 fn stored_access(entry: &PendingEntry) -> Html {
     html! {
-        code { bdi { (subject(&entry.request.access)) } }
+        code { bdi { (subject(entry)) } }
         span.detail { "Its current policy could not be read right now." }
     }
 }
@@ -286,7 +294,7 @@ fn set_card(
             ul.asked-together.field #(list) {
                 @for entry in &set.entries {
                     li data-member=(entry.id) {
-                        code #{ "member-" (entry.id) } { bdi { (subject(&entry.request.access)) } }
+                        code #{ "member-" (entry.id) } { bdi { (subject(entry)) } }
                         span.gone { " no longer waits" }
                         // A screen reader reads the line as one text: the space keeps words apart.
                         " "

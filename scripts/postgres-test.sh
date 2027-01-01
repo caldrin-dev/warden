@@ -74,7 +74,7 @@ fi
 "$bindir/initdb" -D "$data" -U "$PGUSER" --auth-host=reject --auth-local=trust \
     -E UTF8 --no-locale >/dev/null
 "$bindir/pg_ctl" -D "$data" -l "$root/log" \
-    -o "-k $root -h '' -c max_connections=200" -w start >/dev/null
+    -o "-k $root -h '' -c max_connections=200 -c max_prepared_transactions=10" -w start >/dev/null
 # The doctor fixture pins this metadata and serves a disposable key through wiremock.
 "$bindir/psql" -Xq -v ON_ERROR_STOP=1 -f crates/broker/postgres/0002_catalog.sql \
     -f crates/broker/postgres/0013_federation_kinds.sql \
