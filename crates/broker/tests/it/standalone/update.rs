@@ -237,6 +237,7 @@ async fn a_second_run_that_waits_too_long_says_why() {
         .execute(&mut *other)
         .await
         .unwrap();
+    let _briefly = fixture::wait_briefly_for_other_run();
     let error = prepare(&role, ROOT).await.unwrap_err();
     assert!(error.to_string().contains("another run"), "{error:#}");
     other.rollback().await.unwrap();

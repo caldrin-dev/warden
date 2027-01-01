@@ -58,6 +58,10 @@ pub fn postgres_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)
         .into_iter()
         .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
         .chain([(SETTLE_SOONER, "1".into())])
+        .chain(
+            crate::store::fixture::short_run_wait()
+                .map(|_| (crate::store::fixture::SHORT_RUN_WAIT, "1".into())),
+        )
 }
 
 /// In a server that a test started with [`postgres_env`]: do not wait for an earlier broker to
