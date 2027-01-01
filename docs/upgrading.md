@@ -15,6 +15,17 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading from 0.47.1
+
+No database migration is needed. Upgrade the broker first, then the CLI
+on the launch host to use `warden launch` with `nomad worker`.
+Existing `read_nodes` permissions do not grant the new worker view.
+
+Check the new broker before saving a rule for `read_node_status` or
+AWS launch calls. An older broker can fail to start if it encounters
+a rule it cannot read. The new broker puts such rules in review and
+asks the owner about calls they would have covered.
+
 ## Upgrading from 0.47.0
 
 No migration is needed. Upgrade the CLI on the launch host for the Wrangler
@@ -34,7 +45,7 @@ Check that `broker_identity` shows `19|`. [Verify the release](verifying-release
 or binary. Get the file from that same tag.
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.47.1/crates/broker/postgres/0029_request_limits.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.48.0/crates/broker/postgres/0029_request_limits.sql"
 ```
 
 1. Let launches and calls finish. Stop the broker, check the audit log and back up the database and settings
@@ -360,9 +371,9 @@ pull it, or with systemd [install the new binary](deployment-systemd.md#9-upgrad
 one without moving the link. Get the migrations at the new release tag, before you stop anything:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.47.1/crates/broker/postgres/0022_launcher_rules.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.47.1/crates/broker/postgres/0023_cloudflare_tokens.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.47.1/crates/broker/postgres/0024_cloudflare_catalog.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.48.0/crates/broker/postgres/0022_launcher_rules.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.48.0/crates/broker/postgres/0023_cloudflare_tokens.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.48.0/crates/broker/postgres/0024_cloudflare_catalog.sql"
 ```
 
 **1. Stop the broker, check the log and back up**, as in steps 1 and 2 of [Upgrading from
@@ -438,10 +449,10 @@ and functions, `runtime` included. There, `broker_identity` must show `12|` inst
 0.39.0 for 0.36.0. [Verify the new image](verifying-releases.md) and pull it, or with systemd [install the
 new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Stop the
 broker and back up, as in steps 1 and 2 there. Review [the new launcher
-permissions](#upgrading-from-0400). Get the migration at the tag of 0.47.1, where it is the same file as in 0.40.0:
+permissions](#upgrading-from-0400). Get the migration at the tag of 0.48.0, where it is the same file as in 0.40.0:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.47.1/crates/broker/postgres/0021_launch_call_uses.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.48.0/crates/broker/postgres/0021_launch_call_uses.sql"
 ```
 
 Apply it, once, as the schema owner, with the grant that [the documents of 0.39.0
@@ -795,7 +806,7 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0026_launch_asks.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0027_dedupe_key_index.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0028_agent_launch_credentials.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.47.1/crates/broker/postgres/0029_request_limits.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.48.0/crates/broker/postgres/0029_request_limits.sql"
 ```
 
 **1. Stop, and check the log.** Close traffic. Turn off whatever starts the broker again or runs
@@ -1150,7 +1161,7 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0026_launch_asks.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0027_dedupe_key_index.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0028_agent_launch_credentials.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.47.1/crates/broker/postgres/0029_request_limits.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.48.0/crates/broker/postgres/0029_request_limits.sql"
 ```
 
 **1. Stop, and check the old log.** Close traffic. Stop the broker and everything that
