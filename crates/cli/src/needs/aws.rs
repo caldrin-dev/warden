@@ -145,7 +145,7 @@ mod tests {
             assert_eq!(wanted.repository.as_str(), "example/service");
             assert_eq!(describe(&wanted), said);
             let again = command(&wanted);
-            assert_eq!(asked(&again, nowhere).unwrap(), wanted, "{again}");
+            assert_eq!(asked(&again, nowhere).unwrap(), wanted, "{line}");
 
             // As the broker lists it once it was asked.
             wanted.provider = Provider::Aws {

@@ -272,7 +272,7 @@ fn only_names_are_read_of_what_is_asked_for() {
             role: role.to_owned(),
             region: "eu-west-1".to_owned(),
         };
-        assert!(asked_at(&other, &target()).is_err(), "{account} {role}");
+        assert!(asked_at(&other, &target()).is_err());
     }
 }
 
@@ -322,6 +322,6 @@ fn a_line_says_what_is_asked_for_as_whom_and_where() {
             .as_ref()
             .map(|(permission, place)| (permission, place));
         let line = summary_ahead(&wanted, found);
-        assert!(line.contains(said), "{line}");
+        assert!(line.contains(said), "{said}");
     }
 }

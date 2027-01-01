@@ -238,11 +238,11 @@ fn render_shows_an_aws_target_with_its_regions_and_how_to_call_it() {
         "warden check aws build <service>:<Operation> --region <region>",
         "warden request aws build <service>:<Operation> --region <region>",
     ] {
-        assert!(text.contains(part), "{text}");
+        assert!(text.contains(part), "{part}");
     }
     offers.aws[0].destination = None;
     let text = render(&offers, None);
-    assert!(text.contains("AWS: build\n  call: "), "{text}");
+    assert!(text.contains("AWS: build\n  call: "));
     offers.unavailable = vec![OfferPart::Aws];
     assert_eq!(render(&offers, None), "AWS: could not be read\n");
 }
