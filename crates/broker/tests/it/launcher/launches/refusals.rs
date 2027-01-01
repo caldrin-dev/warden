@@ -6,9 +6,7 @@ use serde_json::json;
 use ssh_key::Algorithm;
 use warden_broker::requests::{Clock as _, remove_app};
 use warden_broker::testkit::wait::within_hang;
-use warden_broker::testkit::{
-    TestBroker, TestLaunch, TestLauncher, TrustedAppKey, hold_write_lock,
-};
+use warden_broker::testkit::{TestBroker, TestLaunch, TestLauncher, TrustedAppKey};
 use warden_broker_proto::{AppRole, Id};
 
 use super::{
@@ -16,7 +14,7 @@ use super::{
     nothing_is_registered, plainly_refused, refused, renew, stored, until_waiting,
 };
 use crate::common::logs::Logs;
-use crate::launcher::{StatusCode, trust};
+use crate::launcher::{StatusCode, lock_when_idle, trust};
 
 /// It was enrolled when the call came, and is not when the call has the write lock.
 #[tokio::test]
@@ -25,7 +23,7 @@ async fn an_enrolment_withdrawn_while_a_renewal_waits_counts() {
     let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     broker.clock.advance(300);
-    let mut lock = hold_write_lock(&broker.state().pool).await;
+    let mut lock = lock_when_idle(&broker).await;
     let withdrawal_waits = tokio::sync::Notify::new();
     // The lock goes to those who wait in the order in which they came.
     let (answer, (), ()) = tokio::join!(

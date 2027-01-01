@@ -143,13 +143,23 @@ async fn an_entry_longer_than_the_log_can_read_back_is_refused_unwritten() {
     assert_eq!(verify(&pool).await.unwrap().seq, 2);
 }
 
+/// Append `event` as [`AuditLog::append`] does, but in a transaction without its limits: 2 s for
+/// each statement, and 10 s between two. A test build on a busy machine can take longer than
+/// that to work out a line of 16 MiB, nearly all of it to serialize it.
+async fn append_unhurried(pool: &PgPool, log: &AuditLog, event: &AuditEvent) {
+    let mut tx = crate::testkit::hold_write_lock(pool).await;
+    let appended = log.append_in(&mut tx, event).await.unwrap();
+    tx.commit().await.unwrap();
+    appended.log();
+}
+
 /// The bound is per line, not per log: an entry after one of 16 MiB is read too.
 #[tokio::test]
 async fn an_entry_exactly_as_long_as_the_bound_is_written_and_reads_back() {
     let (dir, pool, log) = log().await;
     log.set_clock(Arc::new(At(5)));
     let longest = error_event_of_line_len(&KnownEntry::genesis(), MAX_LINE_BYTES);
-    log.append(longest).await.unwrap();
+    append_unhurried(&pool, &log, &longest).await;
     assert_eq!(verify(&pool).await.unwrap().seq, 1);
     let stored: i32 = sqlx::query_scalar("SELECT octet_length(line) FROM audit_entries")
         .fetch_one(&pool)
@@ -164,6 +174,26 @@ async fn an_entry_exactly_as_long_as_the_bound_is_written_and_reads_back() {
     let mut out = tokio::fs::File::create(&path).await.unwrap();
     assert_eq!(export(&pool, &mut out).await.unwrap(), end);
     assert_eq!(verify_file(&path).unwrap(), end);
+}
+
+/// A small bound, set by the test, through [`AuditLog::append`] and its limits.
+#[tokio::test]
+async fn an_entry_exactly_as_long_as_a_set_bound_is_appended_and_a_longer_one_is_not() {
+    const BOUND: usize = 4096;
+    let (_dir, pool, log) = log().await;
+    log.set_clock(Arc::new(At(5)));
+    log.set_max_line(BOUND);
+    let longest = error_event_of_line_len(&KnownEntry::genesis(), BOUND);
+    log.append(longest).await.unwrap();
+    let before = verify(&pool).await.unwrap();
+    assert_eq!(before.seq, 1);
+
+    let too_long = error_event_of_line_len(&before, BOUND + 1);
+    assert!(matches!(
+        log.append(too_long).await,
+        Err(AuditError::EntryTooLarge { bytes, .. }) if bytes == BOUND + 1
+    ));
+    assert_eq!(verify(&pool).await.unwrap(), before);
 }
 
 /// Something else stored a row that warden could not have written.

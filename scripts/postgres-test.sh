@@ -23,6 +23,11 @@ cleanup() {
         # checkpoint for thousands of test relations, still wait before removal.
         "$bindir/pg_ctl" -D "$data" -m immediate -w stop >/dev/null || return 1
     fi
+    # The hosted macOS runner is thrown away with its disk, and unlinking the files of a
+    # full run there takes minutes.
+    if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == macOS ]]; then
+        return 0
+    fi
     if [[ $OSTYPE == darwin* && -d "$root/volume" ]]; then
         # Never recurse into a mounted filesystem, including after a failed attach.
         local volume_device root_device
