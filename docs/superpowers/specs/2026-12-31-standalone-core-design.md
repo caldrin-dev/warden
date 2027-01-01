@@ -545,9 +545,12 @@ the audit log is open.
    refuses.
 5. The service's role has no way to change the audit log, is a member of no role, and has the rights
    that the log needs, by the queries that doctor uses today, which also look at `warden_standalone`
-   from now on. Doctor only reports this for the deployments of today. Here it stops the start, as
-   nobody reads doctor on a Mac. The rights on the other tables are not checked one by one:
-   `prepare-database` sets them all, and a missing one makes the call that needs it fail.
+   from now on, and by the query of `prepare-database`, which sees every relation that
+   [leads to the log](#what-the-command-says-about-the-audit-log) and the tables that an earlier
+   `audit accept` kept. It waits for no transaction, so it says what holds at that moment. Doctor
+   only reports this for the deployments of today. Here it stops the start, as nobody reads doctor on a
+   Mac. The rights on the other tables are not checked one by one: `prepare-database` sets them all, and a
+   missing one makes the call that needs it fail.
 
 **Why the first check needs a setting.** A program of the owner's own user could serve a database of
 its own, with a row that says its key is the owner's phone. The service would believe it. The
@@ -687,15 +690,30 @@ to start over.
 service stopped. Without `--confirm <deployment id>` it changes nothing and prints what would be
 forgotten (how many phones, agents, rules and live grants) and the ID to confirm with.
 
-With it, and with the [administrator's word](#the-administrator), in one transaction:
+With it, and with the [administrator's word](#the-administrator), it starts over. It deletes and writes
+as the owner of the database, so it has the [protection of an update](#what-an-update-keeps-out), in two
+transactions. **The first** changes nothing but rights. It does step 1, and takes every right of the
+service's role, `CONNECT` included. Until it is committed, a role can still use a right that it takes, so
+it finds no name in the state schema: it names each table with its schema. **The second** looks for
+other roles again, checks the lease, the version and the word again, and does steps 2 to 5. It takes the
+[last look](#what-the-command-says-about-the-audit-log) at what the role can do to the log, and only its
+commit lets the role in.
 
-1. Refuse if a service holds the lease, if the schema is not the program's version, or if the
-   audit log does not verify. For the last, it names `audit accept`, which exists for that.
+1. Refuse if a service holds the lease, if the schema is not the program's version, if another role uses
+   the database, left code in it or can add any, or if the audit log does not verify. For the last, it
+   names `audit accept`, which exists for that. A refusal here changes nothing: the role keeps its rights.
 2. Make a new deployment: a new ID, a new audience, an empty schema, an empty catalog.
 3. Move the audit log into it: the entries, the last entry recorded, the entries that wait, and
    the tables that an earlier `audit accept` kept.
 4. Add the entry `started_over` with the old ID and the counts.
 5. Drop the old schema and the old catalog, mark the old deployment, and set the grants.
+
+**A failure in the second transaction** leaves the old deployment in use, with its data, its log and its
+keys, and the service's role kept out: a service that is started waits with `database_unreachable`. Two
+commands let the role in again, and the error names both. `start-over`, run again with the same ID, starts
+over. It needs a new word once the old one is too old. `prepare-database` gives the role its rights on the
+old deployment, and nothing is started over. If the answer to the last commit is lost, it is not known
+which deployment is in use, and `start-over` without `--confirm` shows it.
 
 **The files follow at the next start.** The command runs as the database's user, which cannot open
 the service's directory. The service finds a directory whose deployment is marked as started over,
@@ -935,10 +953,29 @@ A command run on the host still must not give access: a phone does.
   `audit verify`, `audit export`, `audit accept`, `doctor`. Those that read or end access work on an
   older schema too, as today. **On a newer one they are refused, as today**: the program does not know
   its tables. The error says that the database is newer, and to use the newer program, which the update
-  brought. `store::standalone::look()` tells which it is. It reads the version by the schema's full name,
-  on a connection of its own, and does not go through `store::connect`, which shows no table of a version
-  that it does not know.
+  brought. `look_for_a_command()` tells which it is. As `look()` does, it reads the version by the schema's
+  full name, on a connection of its own, and does not go through `store::connect`, which shows no table of
+  a version that it does not know.
 - `seal-policy`, `relay-key` and `receipt-key` need no setting and stay as they are.
+
+**Who runs a command that works decides what is checked first**, before any table is found by name:
+
+- **The owner of the database**, which `audit accept` needs. Code of another role would run with the
+  owner's rights. These commands run beside the service, to end access at once, so they do not keep its
+  role out. They refuse if another role that is no superuser owns anything in the database, may add code
+  to warden's schemas, or may pass on a right there, or if a table of warden's has a trigger that warden
+  does not make. Before that they wait up to 10 seconds for the transactions that were open. Then what
+  they find is all there is, and the sessions that stay can add nothing.
+- **A superuser, or a member of the owner, that is not the owner itself** is refused. The checks take who
+  runs them for the owner of everything, so they would name the real owner's objects as another role's,
+  and a table that `audit accept` makes would belong to the wrong role.
+- **The service's role** is not checked, as nothing runs with more than its own rights. So it can still
+  end access when the owner's command refuses.
+
+`audit accept` and doctor also check that no role that may connect can change the log, directly or through
+a role that it can become with `SET ROLE` or by a membership that it can give itself. `audit accept` does
+so before it changes anything and once more after it accepted a log, as it makes a table of the log.
+Superusers, and roles that can become the owner, are trusted and left out. The service's role never is.
 
 Refusing is a matter of consistency, not a boundary. Whoever is root can write to the database.
 `approver-device remove` says, when it removed the last phone, that only the recovery key or starting
@@ -947,8 +984,8 @@ over links another.
 **Doctor** reports, in this mode: the settings, the state directory, the keys and the mark, the control
 socket's mode and whether it answers, the database, its directory and its role, the audit log, who the
 administrator is and what that gives up, and the setup with each fact. It fails if the service and the
-database run as the same user. A step that is not done is `could not check` with what to do. It is not
-a failure: a new warden is not broken.
+database run as the same user, and if the service's role is kept out of the database. A step that is
+not done is `could not check` with what to do. It is not a failure: a new warden is not broken.
 
 ### What is audited
 
