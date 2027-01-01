@@ -21,25 +21,35 @@ pub(super) struct Call {
     pub(super) name: String,
     /// Whether it can change something. What is not known to only read counts as such.
     pub(super) can_change: bool,
+    /// The name by which such calls to AWS are asked for ahead, if this one says it and a rule can
+    /// cover them.
+    pub(super) ahead: Option<String>,
 }
 
 impl Call {
     pub(super) fn of(request: &Request) -> Self {
         if let Some(host) = &request.host {
-            return aws(request, host);
+            let (name, ahead) = at_aws(request, host);
+            return Self {
+                name: shorten(&name, NAME),
+                // Only the page of the call says what it can do. A name or a method does not.
+                can_change: true,
+                ahead,
+            };
         }
         let path = request.path_and_query.split('?').next().unwrap_or_default();
         Self {
             name: shorten(&format!("{} {path}", request.method), NAME),
             can_change: request.transport == Transport::WebSocket
                 || !only_reads(&request.method, path),
+            ahead: None,
         }
     }
 }
 
-/// The call of `request` to `host`, which only a launch to AWS names. It is known by its operation
-/// where the request names one, and by its method and path otherwise.
-fn aws(request: &Request, host: &str) -> Call {
+/// The name of the call of `request` to `host`, which only a launch to AWS names: its operation where
+/// the request names one, and its method and path otherwise. With the one it is asked for by.
+fn at_aws(request: &Request, host: &str) -> (String, Option<String>) {
     let header = |name: &str| {
         let (_, value) = request.headers.iter().find(|(one, _)| one == name)?;
         String::from_utf8(STANDARD.decode(value).ok()?).ok()
@@ -69,11 +79,7 @@ fn aws(request: &Request, host: &str) -> Call {
         })
         .filter(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric()));
     let Some(operation) = operation else {
-        let name = format!("{} {path} at AWS ({host})", request.method);
-        return Call {
-            name: shorten(&name, NAME),
-            can_change: !matches!(request.method.as_str(), "GET" | "HEAD"),
-        };
+        return (format!("{} {path} at AWS ({host})", request.method), None);
     };
     let service = catalog::service_of_host(host).or_else(|| {
         let (prefix, _region) = host
@@ -82,15 +88,15 @@ fn aws(request: &Request, host: &str) -> Call {
             .rsplit_once('.')?;
         catalog::service(prefix)
     });
-    let known = service.map_or(&[][..], |service| catalog::operations(service, &operation));
-    let mut actions = known.iter().flat_map(|one| one.actions);
-    let is_read = known.iter().all(|one| !one.actions.is_empty())
-        && !known.is_empty()
-        && !actions.any(|action| action.write || action.permissions || action.tagging);
-    Call {
-        name: shorten(&format!("{operation} at AWS ({host})"), NAME),
-        can_change: !is_read,
-    }
+    let ahead = service
+        .filter(|service| match catalog::operations(service, &operation) {
+            [] => true,
+            [only] => !only.unsigned,
+            // Each of several APIs needs other permissions for it.
+            _ => false,
+        })
+        .map(|service| format!("{}:{operation}", service.prefix));
+    (format!("{operation} at AWS ({host})"), ahead)
 }
 
 fn only_reads(method: &str, path: &str) -> bool {

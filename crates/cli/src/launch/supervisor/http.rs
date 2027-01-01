@@ -594,8 +594,9 @@ fn observe_step(generation: &Generation<'_>, target: &str, reply: &Response<Byte
 }
 
 /// What the tool gets for a call that failed because of `why`. It learns the reason only from
-/// the broker. `is_sent` says that a call was sent whose outcome is not known.
-fn denial(why: &anyhow::Error, is_sent: bool) -> Response<Body> {
+/// the broker. `is_sent` says that a call was sent whose outcome is not known, and `auth` which
+/// launch it is of.
+fn denial(why: &anyhow::Error, is_sent: bool, auth: Auth) -> Response<Body> {
     let refused = why.downcast_ref::<Refused>();
     let mut denial = Response::new(match refused {
         Some(refused) => Full::new(format!("warden: {refused}").into()).boxed_unsync(),
@@ -605,10 +606,11 @@ fn denial(why: &anyhow::Error, is_sent: bool) -> Response<Body> {
         .filter(|refused| refused.status == StatusCode::TOO_MANY_REQUESTS && !refused.may_be_sent);
     *denial.status_mut() = if limited.is_some() {
         StatusCode::TOO_MANY_REQUESTS
-    } else if is_sent && !why.is::<Gone>() {
+    } else if is_sent && !why.is::<Gone>() && auth != Auth::Aws {
         StatusCode::BAD_GATEWAY
     } else {
-        // Many tools repeat a call by themselves after a bad gateway.
+        // Many tools repeat a call by themselves after a bad gateway, as do the usual client
+        // libraries for AWS.
         StatusCode::FORBIDDEN
     };
     let headers = denial.headers_mut();
@@ -644,9 +646,8 @@ pub(super) async fn serve(
             Err(anyhow::anyhow!("unexpected pipelining"))
         };
         let response = result.unwrap_or_else(|e| {
-            // The usual client libraries for AWS repeat a call after a bad gateway.
-            let may_say = generation.broker.rules().auth != Auth::Aws;
-            let denial = denial(&e, may_say && generation.sent.is_open());
+            let auth = generation.broker.rules().auth;
+            let denial = denial(&e, generation.sent.is_open(), auth);
             failed
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)

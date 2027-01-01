@@ -16,8 +16,15 @@ pub(super) fn calls<'a>(
     name: &str,
     routes: &'a str,
 ) -> Vec<(Option<&'a str>, Call)> {
-    let host = format!("{}.eu-west-1.amazonaws.com", service.prefix);
-    let scope = (service.signing_name, "eu-west-1");
+    // A tool calls a global service nowhere else.
+    let (host, region) = match service.global_host.filter(|_| service.global) {
+        Some(host) => (host.to_owned(), "us-east-1"),
+        None => (
+            format!("{}.eu-west-1.amazonaws.com", service.prefix),
+            "eu-west-1",
+        ),
+    };
+    let scope = (service.signing_name, region);
     let mut calls = Vec::new();
     for route in routes.split('|').filter(|route| *route != "-") {
         let (method, template) = route.split_once(' ').unwrap();

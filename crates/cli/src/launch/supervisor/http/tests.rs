@@ -8,7 +8,7 @@ use tokio::io::AsyncWriteExt as _;
 use warden_broker_proto::launch::Reply;
 
 use super::{Gone, Refused, Rules, denial, kept, preview, response};
-use crate::launch::tls;
+use crate::launch::{provider::Auth, tls};
 
 const NOMAD: Option<&str> = None;
 const TAILNET: Option<&str> = Some("example.ts.net");
@@ -135,7 +135,11 @@ async fn a_tool_reads_why_the_broker_refused_its_call_and_nothing_of_other_failu
         (unsent(), true, denied, None),
     ] {
         let has_reason = why.is::<Refused>();
-        let answer = denial(&why, is_sent);
+        // The client libraries for AWS would repeat a call that may have been sent.
+        let at_aws = denial(&why, is_sent, Auth::Aws).status();
+        let expected = Some(status).filter(|status| *status != StatusCode::BAD_GATEWAY);
+        assert_eq!(at_aws, expected.unwrap_or(denied), "{why}");
+        let answer = denial(&why, is_sent, Auth::None);
         assert_eq!(answer.status(), status, "{why}");
         let told = answer.headers().get("retry-after").cloned();
         assert_eq!(told.as_ref().and_then(|v| v.to_str().ok()), wait, "{why}");

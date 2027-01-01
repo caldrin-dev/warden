@@ -42,8 +42,12 @@ async fn a_tool_that_ended_has_left_whatever_its_connection_shows() {
 /// Send the call `name` of a new caller.
 async fn sent_by(sent: &Sent, name: &str, can_change: bool) -> Arc<Caller> {
     let (caller, _) = caller(watch::channel(false).1).await;
-    let name = name.to_owned();
-    caller.call.set(Call { name, can_change }).unwrap();
+    let call = Call {
+        name: name.to_owned(),
+        can_change,
+        ahead: None,
+    };
+    caller.call.set(call).unwrap();
     sent.begin(&caller);
     caller
 }

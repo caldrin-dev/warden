@@ -53,7 +53,7 @@ impl OperationPermission {
     /// # Errors
     /// The first field that fails, without quoting it.
     pub fn check_new(&self) -> Result<(), ParseError> {
-        self.provider.check()?;
+        self.provider.check_ahead()?;
         if self
             .repository
             .as_str()
@@ -290,6 +290,17 @@ mod tests {
                     "provider",
                     json!({"nomad": {"namespace": "a b", "region": "global"}}),
                 ),
+                false,
+            ),
+            // The broker has what is left out from the target.
+            (set("provider", json!({"aws": {}})), true),
+            (
+                set("provider", json!({"aws": {"region": "eu-west-1"}})),
+                true,
+            ),
+            (set("provider", json!({"aws": {"region": "EU"}})), false),
+            (
+                set("provider", json!({"aws": {"account": "123456789012"}})),
                 false,
             ),
             (set("other", json!(1)), false),

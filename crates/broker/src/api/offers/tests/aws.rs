@@ -19,12 +19,19 @@ async fn an_aws_target_is_listed_with_its_role_and_regions() {
     let regions = ("regions", "eu-west-1 us-east-1");
     let listed = fake.target_with("build", &[regions]);
     broker.backend.set_aws("build", Some(listed));
-    let hidden = fake.target_with("quiet", &[("list", "hidden")]);
-    broker.backend.set_aws("quiet", Some(hidden));
-    let listed = offers(&broker, &key).await.aws;
-    let build = json!([{"name": "build", "account": "123456789012", "role": "warden-build",
-        "regions": ["eu-west-1", "us-east-1"]}]);
-    assert_eq!(serde_json::to_value(listed).unwrap(), build);
+    for (name, list) in [("quiet", "hidden"), ("reserved", "name")] {
+        let target = fake.target_with(name, &[("list", list)]);
+        broker.backend.set_aws(name, Some(target));
+    }
+    let listed = offers(&broker, &key).await;
+    // Of a target listed as `name` nothing else is said.
+    let of_build = json!({"account": "123456789012", "role": "warden-build",
+        "regions": ["eu-west-1", "us-east-1"]});
+    let shown = json!([{"name": "build", "destination": of_build},
+        {"name": "reserved", "destination": null}]);
+    assert_eq!(serde_json::to_value(listed.aws).unwrap(), shown);
+    // This agent may launch at none of them.
+    assert_eq!(listed.aws_launches, []);
 
     let fault = PolicyError::Unavailable(BACKEND_DOWN.to_owned());
     broker.backend.set_aws_fault(fault);

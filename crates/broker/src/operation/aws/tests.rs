@@ -573,6 +573,34 @@ fn rest_prefers_the_longest_literal_match() {
     }
 }
 
+/// `docs/aws.md` and `warden prime` say which commands work.
+#[test]
+fn the_calls_of_s3_that_the_docs_name_are_told_apart_or_refused() {
+    for (method, uri, name) in [
+        ("GET", "/", None),
+        ("GET", "/bucket/key", None),
+        ("PUT", "/bucket/key", None),
+        ("DELETE", "/bucket/key", None),
+        ("GET", "/bucket?list-type=2&prefix=a", Some("ListObjectsV2")),
+        ("HEAD", "/bucket/key", Some("HeadObject")),
+        ("GET", "/bucket?acl", Some("GetBucketAcl")),
+        ("GET", "/bucket?tagging", Some("GetBucketTagging")),
+        ("GET", "/bucket/key?tagging", Some("GetObjectTagging")),
+        ("GET", "/bucket/key?acl", Some("GetObjectAcl")),
+    ] {
+        let call = call(
+            method,
+            "s3.eu-west-1.amazonaws.com",
+            uri,
+            ("s3", "eu-west-1"),
+        );
+        let found = call.at_target(&target());
+        let found = found.map(|found| operation(&found)).ok();
+        let name = name.map(|name| format!("s3:{name}"));
+        assert_eq!(found, name, "{method} {uri}");
+    }
+}
+
 #[test]
 fn a_call_that_two_routes_match_equally_is_refused_naming_both() {
     for (templates, uri) in [

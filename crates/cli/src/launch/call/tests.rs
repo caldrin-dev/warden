@@ -30,7 +30,7 @@ fn a_name_has_no_query_and_is_bounded() {
 #[test]
 fn a_call_to_aws_is_named_by_its_operation() {
     const FORM: (&str, &str) = ("content-type", "application/x-www-form-urlencoded");
-    for (host, method, target, header, body, name, can_change) in [
+    for (host, method, target, header, body, name) in [
         (
             "ec2.eu-west-1.amazonaws.com",
             "POST",
@@ -38,16 +38,6 @@ fn a_call_to_aws_is_named_by_its_operation() {
             FORM,
             "Action=DescribeInstances&Token=secret",
             "DescribeInstances",
-            false,
-        ),
-        (
-            "ec2.eu-west-1.amazonaws.com",
-            "POST",
-            "/",
-            FORM,
-            "Action=TerminateInstances",
-            "TerminateInstances",
-            true,
         ),
         (
             "iam.amazonaws.com",
@@ -56,7 +46,6 @@ fn a_call_to_aws_is_named_by_its_operation() {
             ("accept", "*/*"),
             "",
             "ListUsers",
-            false,
         ),
         (
             "dynamodb.eu-west-1.amazonaws.com",
@@ -65,16 +54,25 @@ fn a_call_to_aws_is_named_by_its_operation() {
             ("x-amz-target", "DynamoDB_20120810.Unknown"),
             "{}",
             "Unknown",
-            true,
+        ),
+        (
+            "cognito-idp.eu-west-1.amazonaws.com",
+            "POST",
+            "/",
+            (
+                "x-amz-target",
+                "AWSCognitoIdentityProviderService.InitiateAuth",
+            ),
+            "{}",
+            "InitiateAuth",
         ),
         (
             "s3.eu-west-1.amazonaws.com",
-            "PUT",
+            "GET",
             "/bucket/key?secret",
             ("accept", "*/*"),
             "Action=ListUsers",
-            "PUT /bucket/key",
-            true,
+            "GET /bucket/key",
         ),
     ] {
         let called = Call::of(&Request {
@@ -86,7 +84,17 @@ fn a_call_to_aws_is_named_by_its_operation() {
             body_b64: STANDARD.encode(body),
         });
         assert_eq!(called.name, format!("{name} at AWS ({host})"));
-        assert_eq!(called.can_change, can_change, "{name}");
+        let ahead = match name {
+            "DescribeInstances" => Some("ec2:DescribeInstances"),
+            "ListUsers" => Some("iam:ListUsers"),
+            "Unknown" => Some("dynamodb:Unknown"),
+            // A path is no name that it is asked for by, and AWS takes the other without a
+            // credential, so no rule covers it.
+            _ => None,
+        };
+        assert_eq!(called.ahead.as_deref(), ahead, "{name}");
+        // Also of one that reads by its name or its method: the launcher cannot know.
+        assert!(called.can_change, "{name}");
     }
 }
 

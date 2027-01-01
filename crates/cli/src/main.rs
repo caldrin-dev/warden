@@ -448,10 +448,7 @@ async fn run_request(set: SetArgs, kind: Option<RequestKind>) -> Result<()> {
             need,
             goal,
             context,
-        } => {
-            let asked = need.asked(Launches::here, offered).await?;
-            request_permission(asked, goal, context).await
-        }
+        } => request_permission(need.asked(Launches::here)?, goal, context).await,
         RequestKind::Cloudflare {
             need,
             goal,

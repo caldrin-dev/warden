@@ -4,6 +4,7 @@
 use std::fs;
 
 use tokio::process::Child;
+use warden_broker::policy::PolicyError;
 use warden_broker::testkit::{
     TestBroker,
     aws::{FakeAws, ROLE, Seen},
@@ -93,14 +94,17 @@ async fn plain_aws_makes_its_call_after_approval() {
         "<Instances/>",
     );
     let session = [goal, ("AWS_PROFILE", "build")];
+    // curl says what it knows of the variable, which is the launcher's.
+    let known = ["--variable", "%AWS_PROFILE=no", "--expand-write-out"];
+    let args = [&args[..], &known, &["[{{AWS_PROFILE}}]"]].concat();
     let asking = agent.start_as(&link, &args, &session);
     let token = agent.rung().await;
     assert_eq!(sent(&fake, "ec2").len(), 0);
     agent.approve(&token, Window::M15).await;
     let (answer, said) = ended(asking, 0).await;
-    assert_eq!(answer, "<Instances/>");
+    assert_eq!(answer, "<Instances/>[no]");
     assert!(said.contains("DescribeInstances at AWS"), "{said}");
-    let ahead = "`warden request aws build <service>:<Operation> --region eu-west-1`";
+    let ahead = "`warden request aws build ec2:DescribeInstances --region eu-west-1`";
     assert!(said.contains(ahead), "{said}");
     let calls = sent(&fake, "ec2");
     assert_eq!(calls.len(), 1);
@@ -111,6 +115,84 @@ async fn plain_aws_makes_its_call_after_approval() {
     for name in ["x-warden-aws-region", "x-warden-aws-service"] {
         assert!(!headers.contains_key(name), "{name}");
     }
+    agent.end().await;
+}
+
+/// The owner hides the target from the list, not from the agent that is enrolled for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hidden_target_is_named_like_any_other() {
+    let (agent, fake) = enrolled("ec2").await;
+    let hidden = fake.target_with("build", &[("list", "hidden")]);
+    agent.broker.backend.set_aws("build", Some(hidden));
+    let (said, _) = agent.run(&["list"], 0).await;
+    assert!(!said.contains("AWS"), "{said}");
+
+    let wrong = launch(&agent, &["--profile", "other", "-d", DESCRIBE, EC2]);
+    let (_, said) = ended(wrong, EXIT_USAGE).await;
+    assert!(said.contains("It has: build"), "{said}");
+
+    let ask = ["request", "aws", "build", "ec2:DescribeInstances"];
+    let asking = agent.start(&[&ask[..], &["--goal", "Look", "--for", "1h"]].concat());
+    agent.approve(&agent.rung().await, Window::H1).await;
+    ended(asking, 0).await;
+    fake.answer_next(200, "<Instances/>");
+    let named = launch(&agent, &["--profile", "build", "-d", DESCRIBE, EC2]);
+    assert_eq!(ended(named, 0).await.0, "<Instances/>");
+    agent.end().await;
+}
+
+/// The name that the tool is enrolled as is the owner's choice, and the same tool calls R2.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_target_decides_whether_a_launch_is_of_aws() {
+    let (agent, fake) = enrolled("ec2").await;
+    let profile = agent.cli.config_path().with_file_name("launch.toml");
+    let text = fs::read_to_string(&profile).unwrap();
+    fs::write(&profile, text.replace("\naws = ", "\ncloud = ")).unwrap();
+    let cloud = [
+        "launch", "--goal", "Look", "--target", "build", "--", "cloud",
+    ];
+    let args = ["--profile", "build", "-d", DESCRIBE, EC2];
+    fake.answer_next(200, "<Instances/>");
+    let asking = agent.start(&[&cloud[..], &args].concat());
+    agent.approve(&agent.rung().await, Window::M15).await;
+    assert_eq!(ended(asking, 0).await.0, "<Instances/>");
+    let args = ["--profile", "other", "-d", DESCRIBE, EC2];
+    let (_, said) = ended(agent.start(&[&cloud[..], &args].concat()), EXIT_USAGE).await;
+    assert!(said.contains("not the target build"), "{said}");
+    agent.end().await;
+
+    // A broker that has read them keeps them for a minute, so this is another.
+    let (agent, _fake) = enrolled("ec2").await;
+    let down = PolicyError::Unavailable("down".to_owned());
+    agent.broker.backend.set_aws_fault(down);
+    let at = |target| {
+        [
+            "launch", "--goal", "Look", "--target", target, "--", "aws", EC2,
+        ]
+    };
+    for (target, is_said) in [("build", true), ("cluster", false)] {
+        let (_, said) = ended(agent.start(&at(target)), 1).await;
+        assert_eq!(said.contains("cannot read"), is_said, "{target}: {said}");
+    }
+    agent.end().await;
+}
+
+/// The tool may read all of its folder, so one beside the checkout is not started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_beside_the_checkout_is_not_started() {
+    let (agent, fake) = enrolled("ec2").await;
+    let beside = agent.checkout.parent().unwrap().join("aws");
+    fs::write(&beside, "").unwrap();
+    let profile = agent.cli.config_path().with_file_name("launch.toml");
+    let text = fs::read_to_string(&profile).unwrap();
+    let text = text.replace(
+        "aws = { path = '/usr/bin/curl'",
+        &format!("aws = {{ path = '{}'", beside.display()),
+    );
+    fs::write(profile, text).unwrap();
+    let (_, said) = ended(launch(&agent, &["-d", DESCRIBE, EC2]), 1).await;
+    assert!(said.contains("in a folder of its own"), "{said}");
+    assert!(fake.calls().is_empty());
     agent.end().await;
 }
 
@@ -145,8 +227,7 @@ async fn a_launch_makes_the_calls_that_were_approved_ahead() {
         &["--goal", "Look at night"],
     ]
     .concat();
-    let what = "aws ec2:DescribeInstances on build, AWS account 123456789012, role warden-build, \
-                region eu-west-1";
+    let what = "aws ec2:DescribeInstances on build, region eu-west-1";
     let (said, _) = agent.run(&check, EXIT_NO_GRANT).await;
     assert_eq!(said, format!("needs the owner's approval: {what}\n"));
 
@@ -186,12 +267,23 @@ async fn calls_that_cannot_be_asked_for_ahead_exit_64_saying_why() {
         (
             "cognito-idp:InitiateAuth",
             ["--region", "eu-west-1"],
-            "without a credential",
+            "no rule can cover it",
+        ),
+        (
+            "s3:GetObject",
+            ["--region", "eu-west-1"],
+            "no rule can change that",
+        ),
+        (
+            "ec2:describe-instances",
+            ["--region", "eu-west-1"],
+            "Did you mean ec2:DescribeInstances?",
         ),
     ] {
         let check = [&["check", "aws", "build", call][..], &flags].concat();
-        let (said, _) = agent.run(&check, EXIT_USAGE).await;
+        let (said, why) = agent.run(&check, EXIT_USAGE).await;
         assert!(said.contains(named), "{said}");
+        assert!(why.contains("do what the answer says"), "{why}");
         let ask = [
             &["request", "aws", "build", call][..],
             &flags,
@@ -201,10 +293,9 @@ async fn calls_that_cannot_be_asked_for_ahead_exit_64_saying_why() {
         let (_, said) = agent.run(&ask, EXIT_USAGE).await;
         assert!(said.contains(named), "{said}");
     }
-    let (_, said) = agent
-        .run(&["check", "aws", "other", "ec2:RunInstances"], EXIT_USAGE)
-        .await;
-    assert!(said.contains("It offers: build"), "{said}");
+    let other = ["check", "aws", "other", "ec2:RunInstances"];
+    let (said, _) = agent.run(&other, EXIT_NO_GRANT).await;
+    assert!(said.contains("not possible"), "{said}");
 
     let unknown = ["check", "aws", "build", "lambda:PUT /2015-03-31/new?acl&b"];
     let (said, _) = agent.run(&unknown, EXIT_NO_GRANT).await;
@@ -282,13 +373,38 @@ async fn a_caller_timeout_fails_the_launch_even_when_the_tool_exits_zero() {
 async fn a_call_that_was_not_answered_is_not_repeated_and_names_aws() {
     let (agent, fake) = enrolled("ec2").await;
     let args = ["--retry", "2", "-d", DESCRIBE, EC2];
-    fake.cut_next();
-    let asking = launch(&agent, &args);
-    agent.approve(&agent.rung().await, Window::M15).await;
-    let (_, said) = ended(asking, 1).await;
-    let unknown = "the outcome is unknown for DescribeInstances at AWS";
-    assert!(said.contains(unknown), "{said}");
-    assert_eq!(sent(&fake, "ec2").len(), 1);
+    let too_large = "a".repeat(1024 * 1024 + 1);
+    for (index, causes) in [
+        ["its outcome is unknown", "connection was lost"],
+        ["withheld: the answer is larger than 1 MiB", "smaller page"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        if index == 0 {
+            fake.cut_next();
+        } else {
+            fake.answer_next(200, &too_large);
+        }
+        let asking = launch(&agent, &args);
+        agent.approve(&agent.rung().await, Window::M15).await;
+        let (_, said) = ended(asking, 1).await;
+        for part in [
+            "The call was sent to AWS",
+            "check the state before you repeat it",
+            "the outcome is unknown for DescribeInstances at AWS",
+        ]
+        .iter()
+        .chain(causes)
+        {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        // Warden does not know it better than the page of the call.
+        for part in ["launch state unavailable", "only reads)"] {
+            assert!(!said.contains(part), "{part}: {said}");
+        }
+        assert_eq!(sent(&fake, "ec2").len(), index + 1);
+    }
 
     fake.refuse_login(403);
     let asking = launch(&agent, &args);
@@ -296,6 +412,6 @@ async fn a_call_that_was_not_answered_is_not_repeated_and_names_aws() {
     let (_, said) = ended(asking, 1).await;
     let refused = "Not sent: AWS refused warden's own login (403)";
     assert!(said.contains(refused), "{said}");
-    assert_eq!(sent(&fake, "ec2").len(), 1);
+    assert_eq!(sent(&fake, "ec2").len(), 2);
     agent.end().await;
 }

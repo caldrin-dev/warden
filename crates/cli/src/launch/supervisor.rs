@@ -19,6 +19,7 @@ use tokio::{net::TcpStream, sync::watch, time::timeout};
 use warden_broker_proto::{
     Goal, Id, TargetName,
     launch::{LAUNCH_PROTOCOL, Reference, Register, Request},
+    offers::OfferPart,
     release::RepoName,
 };
 
@@ -232,19 +233,32 @@ fn broker_ca(path: Option<&Path>, checkout: &Path) -> Result<Option<Vec<u8>>> {
 }
 
 /// Have `broker` register the target that the AWS CLI with `args` names, and give the arguments that
-/// it gets. `target` is that of the launch, if it names one.
+/// it gets. `target` is that of the launch, if it names one. The CLI is `tool` if it is enrolled as
+/// that, and under any other name it is a tool whose launch goes to AWS and that names a profile.
 async fn aim(
     broker: &mut Broker,
+    tool: &str,
     target: Option<&TargetName>,
     enrolled: &[TargetName],
     args: &[String],
 ) -> Result<Vec<String>> {
     let session = std::env::var("AWS_PROFILE").ok();
+    let is_named = tool == aws::TOOL;
+    if !is_named && !aws::names_profile(args, session.as_deref()) {
+        return Ok(args.to_vec());
+    }
+    // The same tool calls R2, for which the broker need not answer this. A launch that turns out to
+    // go to AWS asks again, and fails then.
+    let offers = broker.offers().await.ok();
+    let at_aws = offers.map_or_default(|offers| offers.aws_launches);
+    if !is_named && !at_aws.contains(&broker.registration.target) {
+        return Ok(args.to_vec());
+    }
     let choice = aws::Choice {
         target,
         profile: session.as_deref(),
         enrolled: &enrolled.iter().collect::<Vec<_>>(),
-        offered: &broker.aws_offers().await?,
+        at_aws: &at_aws,
     };
     let (chosen, rest) = choice.of(args)?;
     if let Some(chosen) = chosen {
@@ -258,12 +272,18 @@ async fn at_aws(broker: &Broker, tool: &Tool<'_>) -> Result<Option<aws::Session>
     if !broker.is_aws() {
         return Ok(None);
     }
-    let home = std::env::home_dir();
-    aws::check_folder(&tool.client, &tool.checkout, home.as_deref())?;
+    aws::check_folder(&tool.client, &aws::private_folders(&tool.checkout)?)?;
     let target = &broker.registration.target;
-    let offers = broker.aws_offers().await?;
-    let offer = offers.into_iter().find(|offer| offer.name == *target);
-    let region = offer.and_then(|offer| offer.regions.into_iter().next());
+    let offers = broker.offers().await;
+    let offers = offers.context("the launch did not start, and nothing was sent for it")?;
+    ensure!(
+        !offers.unavailable.contains(&OfferPart::Aws),
+        "the broker cannot read its AWS targets now: nothing was sent, so try again"
+    );
+    let mut offers = offers.aws.into_iter();
+    let offer = offers.find(|offer| offer.name == *target);
+    let shown = offer.and_then(|offer| offer.destination);
+    let region = shown.and_then(|shown| shown.regions.into_iter().next());
     Ok(Some(aws::Session { region }))
 }
 
@@ -308,11 +328,7 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
     };
     let ca = broker_ca(profile.broker_ca.as_deref(), &profile.checkout)?;
     let mut broker = Broker::new(&config::load()?, registration, ca.as_deref(), control).await?;
-    let args = if tool == aws::TOOL {
-        aim(&mut broker, options.target.as_ref(), &enrolled, args).await?
-    } else {
-        args.to_vec()
-    };
+    let args = aim(&mut broker, tool, options.target.as_ref(), &enrolled, args).await?;
     let tool = Tool {
         client,
         checkout: profile.checkout,
@@ -458,7 +474,9 @@ async fn supervise(
     sent: &Sent,
     deployment: Option<deploy::Workflow>,
 ) -> Result<()> {
-    let registration = broker.register().await?;
+    let registration = broker.register().await;
+    let registration =
+        registration.context("the launch did not start, and nothing was sent for it")?;
     ensure!(
         registration.tailnet.is_none() || deployment.is_none(),
         "only a Nomad cluster takes a deployment, and this target is a tailnet"

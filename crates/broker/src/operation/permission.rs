@@ -403,14 +403,25 @@ const OTHER_PROVIDER: &str = "this action is of another provider than these call
 const USUAL_REGION: &str = "global";
 
 /// What an agent asks for ahead, in one line, as [`summary`] is for a call. The region is named
-/// if it is not the usual one, and the log if the agent gets one.
+/// if it is not the usual one, and the log if the agent gets one. `found` is what approving it saves
+/// or saved. Without it nothing says what limits calls to AWS, so the line warns of the whole role.
 #[must_use]
-pub fn summary_ahead(wanted: &OperationPermission) -> String {
-    let Ok((Permission { action, resource }, place)) = Permission::asked(wanted) else {
+pub fn summary_ahead(wanted: &OperationPermission, found: Option<(&Permission, &Place)>) -> String {
+    let is_found = found.is_some();
+    let asked = match found {
+        Some((permission, place)) => Ok((permission.clone(), place.clone())),
+        None => Permission::asked(wanted),
+    };
+    let Ok((Permission { action, resource }, place)) = asked else {
         return wanted.kind();
     };
     if let Action::Aws(operation) = &action {
-        let (name, at) = named_at(operation, &place);
+        let with = match operation.has_whole_role() {
+            true => WHOLE,
+            false if is_found => "as",
+            false => "with up to the whole",
+        };
+        let (name, at) = named_at(operation, &place, with);
         let new = if operation.is_known() {
             ""
         } else {
@@ -442,14 +453,12 @@ pub fn summary_ahead(wanted: &OperationPermission) -> String {
     line
 }
 
-/// The name of `operation` for one line, cut short if it is long, and as whom and where such a call
-/// in `place` is made.
-fn named_at(operation: &aws::Call, place: &Place) -> (String, String) {
-    let with = if operation.has_whole_role() {
-        "with the whole"
-    } else {
-        "as"
-    };
+/// How a call is made that nothing but the role limits.
+const WHOLE: &str = "with the whole";
+
+/// The name of `operation` for one line, cut short if it is long, and `with` which role and where
+/// such a call in `place` is made.
+fn named_at(operation: &aws::Call, place: &Place, with: &str) -> (String, String) {
     let account = place.account.as_deref().unwrap_or("unknown");
     let (role, region) = (place.role(), operation.region(place.region.as_deref()));
     let shortened = operation.shortened_name().map(|start| format!("{start}…"));
@@ -464,7 +473,12 @@ fn named_at(operation: &aws::Call, place: &Place) -> (String, String) {
 pub fn summary(call: &OperationAccess) -> String {
     let action = Action::of(call);
     if let Action::Aws(operation) = &action {
-        let (name, place) = named_at(operation, &action.place(&call.provider));
+        let with = if operation.has_whole_role() {
+            WHOLE
+        } else {
+            "as"
+        };
+        let (name, place) = named_at(operation, &action.place(&call.provider), with);
         let does = if !operation.is_known() {
             format!("send, {place}, a call that warden does not know: {name}")
         } else if operation.is_unsigned() {

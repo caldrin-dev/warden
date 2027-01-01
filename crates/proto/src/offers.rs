@@ -37,6 +37,10 @@ pub struct Offers {
     /// The AWS roles that warden can make calls with. A broker without one leaves this out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aws: Vec<AwsOffer>,
+    /// The names of the AWS targets that this agent is enrolled to launch at, also of those that
+    /// are not listed: a launch chooses its target by them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aws_launches: Vec<TargetName>,
     /// The parts that could not be read; the rest of the answer is complete.
     pub unavailable: Vec<OfferPart>,
 }
@@ -162,11 +166,18 @@ pub struct CloudflareOffer {
     pub account: String,
 }
 
-/// One AWS role, by what an agent needs to choose it and to ask for a call.
+/// One AWS role. `destination` is `None` for a target listed as `name`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AwsOffer {
     /// The target's name, which a tool gives as its profile.
     pub name: TargetName,
+    /// Where its calls go, when the listing shows it.
+    pub destination: Option<AwsDestination>,
+}
+
+/// Where the calls of an AWS target go.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwsDestination {
     /// The number of the account.
     pub account: String,
     /// The role's name.

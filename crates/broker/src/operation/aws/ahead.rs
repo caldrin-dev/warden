@@ -96,6 +96,10 @@ fn derived(
     }
     let service = service(&asked)?;
     let name = asked.operation.as_str();
+    // Another spelling is another operation, which no call would ever be.
+    if catalog::operations(service, name).is_empty() && catalog::like(service, name).is_some() {
+        return Err(unknown(service, name));
+    }
     let mut found: Vec<(Permission, Place)> = Vec::new();
     let mut refused = None;
     for call in Sample::each(service, name)? {
@@ -115,27 +119,31 @@ fn derived(
         (Some(one), None) => one,
         (Some(_), Some(_)) => {
             return Err(format!(
-                "several APIs of {} have {}, and need other permissions for it, so it cannot be \
-                 asked for ahead. {LATER}",
+                "several APIs of {} have {}, and need other permissions for it, so no rule can \
+                 cover it. {LATER}",
                 service.prefix,
                 shown(name)
             ));
         }
         (None, _) => return Err(refused.unwrap_or_else(|| unknown(service, name))),
     };
-    check(service, name, &one.0)?;
+    check(name, &one.0)?;
     Ok(one)
 }
 
 /// What an agent does about calls that it cannot ask for ahead.
-const LATER: &str = "The owner can approve each call when you make it";
+const LATER: &str = "Make the call when you need it: the owner is then asked for each one";
 
 fn unknown(service: &Service, name: &str) -> String {
-    let like = catalog::like(service, name).map_or_else(String::new, |known| {
-        format!(". Did you mean {}:{}?", service.prefix, known.name)
-    });
+    let next = catalog::like(service, name).map_or_else(
+        || LATER.to_owned(),
+        |known| {
+            let prefix = service.prefix;
+            format!("Did you mean {prefix}:{known}? That is its name at AWS")
+        },
+    );
     format!(
-        "warden does not know the operation {} of {}{like}. {LATER}",
+        "warden does not know the operation {} of {}. {next}",
         shown(name),
         service.prefix
     )
@@ -143,7 +151,7 @@ fn unknown(service: &Service, name: &str) -> String {
 
 /// Refuse the `found` permission if it is not for calls of exactly the operation `name`, or if
 /// nothing of the target limits them.
-fn check(service: &Service, name: &str, found: &Permission) -> Result<(), String> {
+fn check(name: &str, found: &Permission) -> Result<(), String> {
     let Action::Aws(call) = &found.action else {
         return Err(not_of_aws());
     };
@@ -156,14 +164,10 @@ fn check(service: &Service, name: &str, found: &Permission) -> Result<(), String
                 .to_owned()
         });
     }
-    // Another spelling is another operation, which no call would ever be.
-    if !call.is_known() && catalog::like(service, name).is_some() {
-        return Err(unknown(service, name));
-    }
     if call.is_unsigned() {
         return Err(format!(
-            "AWS takes {} without a credential, so nothing of the target limits it and it cannot be \
-             asked for ahead. {LATER}",
+            "AWS takes {} without a credential, so nothing of the target limits it and no rule can \
+             cover it. {LATER}",
             call.name()
         ));
     }
@@ -201,8 +205,13 @@ fn service(asked: &AskedCalls) -> Result<&'static Service, String> {
     }
     let has_it =
         |service: &&&'static Service| !catalog::operations(service, &asked.operation).is_empty();
+    let has_like = |service: &&&'static Service| catalog::like(service, &asked.operation).is_some();
     let with_it: Vec<_> = named.iter().filter(has_it).copied().collect();
-    let meant = if with_it.is_empty() { &named } else { &with_it };
+    let with_like: Vec<_> = named.iter().filter(has_like).copied().collect();
+    let meant = [&with_it, &with_like]
+        .into_iter()
+        .find(|one| !one.is_empty());
+    let meant = meant.unwrap_or(&named);
     if let [one] = meant.as_slice() {
         return Ok(one);
     }

@@ -72,7 +72,9 @@ pub(super) async fn capture(
 }
 
 fn too_large() -> anyhow::Error {
-    anyhow::anyhow!("warden sends at most 1 MiB to AWS in one call, and this one has more")
+    anyhow::anyhow!(
+        "warden sends at most 1 MiB to AWS in one call, and this one has more: send less in each"
+    )
 }
 
 /// The one value of the header `name`, if there is one.
@@ -94,7 +96,8 @@ fn unsigned(headers: &HeaderMap, query: Option<&str>, rules: &Rules) -> Result<H
         .any(|(name, _)| name.trim().to_ascii_lowercase().starts_with("x-amz-"));
     ensure!(
         !presigned,
-        "a call to AWS that is signed in its query is not taken: warden signs the call itself"
+        "a call to AWS that is signed in its query is not taken: warden signs the call itself. \
+         Have the AWS CLI make the call, without a presigned URL"
     );
     let is_of_warden = |name: &HeaderName| {
         let name = name.as_str();
@@ -103,8 +106,10 @@ fn unsigned(headers: &HeaderMap, query: Option<&str>, rules: &Rules) -> Result<H
             .starts_with("warden-")
     };
     ensure!(!headers.keys().any(is_of_warden), "reserved header");
-    let signature = single(headers, "authorization")?
-        .context("a call to AWS without a signature does not say its region and service")?;
+    let signature = single(headers, "authorization")?.context(
+        "a call to AWS without a signature does not say its region and service: have the AWS CLI \
+         make the call, without --no-sign-request",
+    )?;
     let scope = signed_for(signature).map_err(anyhow::Error::msg)?;
     let mut rest: Headers = kept(headers, false, rules)?
         .into_iter()
@@ -147,7 +152,8 @@ fn whole(body: Vec<u8>, headers: &mut Headers) -> Result<Vec<u8>> {
     }
     ensure!(
         hash.as_deref() == Some(UNSIGNED) && is_framed(headers),
-        "warden does not read the way in which this upload is framed for its signature"
+        "warden does not read the way in which this upload is framed for its signature: make it \
+         with the AWS CLI, which warden sets up for this"
     );
     let found = unframed(&body).map_err(anyhow::Error::msg)?;
     let length: usize = length

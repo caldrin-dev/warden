@@ -9,8 +9,8 @@ use warden_broker_proto::{Access, AgentName, Id, RequestStatus, Window};
 use super::operation::CallType;
 use super::standing::NOT_ENROLLED;
 use super::{
-    ENABLED, OperationScope, PreparedRules, Revoked, Rule, RulePlan, RuleTarget, enrolled_key,
-    refused,
+    ENABLED, OperationScope, PreparedRules, Revoked, Rule, RulePlan, RuleScope, RuleTarget,
+    enrolled_key, refused,
 };
 use crate::approver::display::new_rule_in_words;
 use crate::approver::proof::{Approver, Enrolled, Proof};
@@ -91,6 +91,19 @@ impl PermissionTerms {
     /// Of everything that the owner is shown, for the passkey to commit to.
     pub(crate) fn digest(&self) -> &str {
         &self.digest
+    }
+}
+
+/// The calls that the version of a rule with the `stored` scope approves, or `None` if that is not a
+/// readable scope for calls of `warden launch`.
+pub(in crate::requests) fn approved_calls(stored: &str) -> Option<Box<OperationScope>> {
+    match RuleScope::decode(stored).ok()?.target {
+        RuleTarget::Operation(scope) => Some(scope),
+        RuleTarget::Installation { .. }
+        | RuleTarget::Github(_)
+        | RuleTarget::Exact(_)
+        | RuleTarget::Releases(_)
+        | RuleTarget::Call(_) => None,
     }
 }
 
@@ -228,7 +241,8 @@ impl PreparedRules<'_> {
 }
 
 impl Requests {
-    /// Check that the owner can be asked for `wanted` for `window`.
+    /// Check that the owner can be asked for `wanted` for `window`, and give what approving it saves
+    /// now.
     ///
     /// # Errors
     /// [`RequestError::Rejected`] if no approval could give it, or if a rule of `agent` allows
@@ -239,7 +253,7 @@ impl Requests {
         agent: &AgentName,
         wanted: &OperationPermission,
         window: Window,
-    ) -> Result<(), RequestError> {
+    ) -> Result<PermissionTerms, RequestError> {
         let key = enrolled_key(&mut *self.pool.acquire().await?, agent)
             .await?
             .ok_or(RequestError::AgentRevoked)?;
@@ -251,7 +265,7 @@ impl Requests {
             Err(limited @ RequestError::Limited(_)) => return Err(refused(&limited.to_string())),
             answer => answer?,
         };
-        self.permission_terms(agent, wanted).await.map(drop)
+        self.permission_terms(agent, wanted).await
     }
 
     /// What approving `wanted` for `agent` saves now.

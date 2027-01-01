@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, path::Path};
 
-use warden_broker_proto::{TargetName, offers::AwsOffer};
+use warden_broker_proto::TargetName;
 
-use super::{CONFIG, Choice, Tool, check_folder, environment};
+use super::{CONFIG, Choice, Tool, check_folder, environment, private_folders, sandbox};
 use crate::{EXIT_USAGE, Exit};
 
 /// The target and the arguments of `aws` with `args` in a checkout that is enrolled for `cluster`
@@ -14,16 +14,7 @@ fn chosen(
     args: &[&str],
 ) -> Result<(Option<String>, Vec<String>), String> {
     let names: Vec<TargetName> = enrolled.iter().map(|name| name.parse().unwrap()).collect();
-    let offered: Vec<AwsOffer> = names
-        .iter()
-        .chain([&"elsewhere".parse().unwrap()])
-        .map(|name| AwsOffer {
-            name: name.clone(),
-            account: "123456789012".to_owned(),
-            role: "warden-build".to_owned(),
-            regions: vec!["eu-west-1".to_owned()],
-        })
-        .collect();
+    let at_aws = [&names[..], &["elsewhere".parse().unwrap()]].concat();
     let cluster = "cluster".parse().unwrap();
     let enrolled: Vec<&TargetName> = [&cluster].into_iter().chain(&names).collect();
     let target = target.map(|name| name.parse().unwrap());
@@ -32,7 +23,7 @@ fn chosen(
         target: target.as_ref(),
         profile,
         enrolled: &enrolled,
-        offered: &offered,
+        at_aws: &at_aws,
     };
     match choice.of(&args) {
         Ok((target, args)) => Ok((target.map(|name| name.to_string()), args)),
@@ -88,6 +79,7 @@ fn an_unknown_profile_exits_64_naming_the_targets() {
         let said = chosen(TWO, None, Some(profile), &["sts"]).unwrap_err();
         assert!(said.contains("build, audit"), "{said}");
         assert!(said.contains(profile), "{said}");
+        assert!(said.contains("unset AWS_PROFILE"), "{said}");
     }
 }
 
@@ -189,17 +181,71 @@ fn a_tool_as_a_plain_path_still_parses() {
     assert!(toml::from_str::<BTreeMap<String, Tool>>(other).is_err());
 }
 
+/// macOS applies the rules here. Programs of the system stand in for the tool, as no copy of one
+/// starts: the folder that they may read is that of `aws`, where a launch has the tool itself.
+#[test]
+fn the_tool_reads_its_folder_and_its_configuration_and_nothing_beside_them() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let own = root.join("aws-cli");
+    std::fs::create_dir_all(own.join("lib")).unwrap();
+    for name in ["aws-cli/aws", "aws-cli/lib/data", "config", "beside"] {
+        std::fs::write(root.join(name), name).unwrap();
+    }
+    let run = |client: &str, args: &[&std::ffi::OsStr]| {
+        let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
+        let mut profile = crate::launch::PROFILE.to_owned();
+        let config = root.join("config");
+        sandbox(&own.join("aws"), &config, &mut command, &mut profile).unwrap();
+        for (name, value) in [
+            ("CLIENT", client),
+            ("TRUST", "/dev/null"),
+            ("INPUT", "/dev/null"),
+            ("RELAY", "localhost:9"),
+        ] {
+            command.arg("-D").arg(format!("{name}={value}"));
+        }
+        command.arg("-p").arg(profile).arg(client).args(args);
+        let output = command.env_clear().current_dir("/").output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for (name, is_read) in [
+        ("aws-cli/lib/data", true),
+        ("config", true),
+        ("beside", false),
+    ] {
+        let read = run("/bin/cat", &[root.join(name).as_os_str()]);
+        assert_eq!(read, if is_read { name } else { "" }, "{name}");
+    }
+    let kind = |path: &Path| run("/usr/bin/stat", &["-f%HT".as_ref(), path.as_os_str()]);
+    for above in own.ancestors().skip(1) {
+        assert_eq!(kind(above), "Directory\n", "{}", above.display());
+    }
+    assert_eq!(kind(&root.join("beside")), "");
+    // To look one up is not to list what is in it.
+    assert_eq!(run("/bin/ls", &[root.as_os_str()]), "");
+}
+
 #[test]
 fn a_tool_beside_private_files_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let (home, own) = (root.join("home"), root.join("home/aws-cli"));
     std::fs::create_dir_all(&own).unwrap();
+    let linked = root.join("linked");
+    std::os::unix::fs::symlink(&home, &linked).unwrap();
     for (folder, is_taken) in [(&own, true), (&home, false), (&root, false)] {
         let client = folder.join("aws");
         std::fs::write(&client, "").unwrap();
-        let checkout = home.join("checkout");
-        let checked = check_folder(&client, &checkout, Some(&home));
-        assert_eq!(checked.is_ok(), is_taken, "{}", folder.display());
+        // Whichever name the home has, and for a checkout that is not there.
+        for private in [&home, &linked, &home.join("checkout")] {
+            let checked = check_folder(&client, std::slice::from_ref(private));
+            assert_eq!(checked.is_ok(), is_taken, "{client:?} {private:?}");
+        }
     }
+    // The session does not choose what is private.
+    let private = private_folders(&own).unwrap();
+    let user = nix::unistd::User::from_uid(nix::unistd::Uid::current());
+    assert!(private.contains(&user.unwrap().unwrap().dir), "{private:?}");
+    assert!(private.contains(&own), "{private:?}");
 }

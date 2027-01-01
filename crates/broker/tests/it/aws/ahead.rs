@@ -4,8 +4,9 @@
 use http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::testkit::{CapturingNotifier, TestResponse};
-use warden_broker_proto::Window;
+use warden_broker_proto::offers::Offers;
 use warden_broker_proto::permissions::{Answer, CheckResponse};
+use warden_broker_proto::{Window, fingerprint};
 
 use super::WHOLE_ROLE;
 use super::calls::{Calls, EC2, ec2, instances, request, users};
@@ -65,6 +66,70 @@ async fn comes_to(calls: &Calls, raw: &Value) -> String {
         .as_str()
         .unwrap()
         .to_owned()
+}
+
+/// The agent names the target alone, which its owner can have hidden: the broker knows the role.
+#[tokio::test]
+async fn the_name_of_the_target_is_enough() {
+    for listed in ["full", "name", "hidden"] {
+        let fields = [("list", listed), TWO_REGIONS];
+        let calls = Box::pin(Calls::new(&fields)).await;
+        let offers = calls
+            .broker
+            .api_signed(&calls.key, "launcher", "GET", "/v1/offers", &[])
+            .await;
+        let offers: Offers = serde_json::from_value(offers.json()).unwrap();
+        // Only who may launch there knows a hidden one, and by its name alone.
+        assert_eq!(offers.aws_launches, ["build".parse().unwrap()]);
+        assert_eq!(offers.aws.is_empty(), listed == "hidden");
+        let shown = offers.aws.iter().any(|one| one.destination.is_some());
+        assert_eq!(shown, listed == "full");
+        let mut access = describe(&calls);
+        access["provider"] = json!({"aws": {}});
+        assert_eq!(check(&calls, &access).await.0, Answer::NeedsApproval);
+
+        let asked = ask(&calls, &access).await;
+        assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+        // The agent compares it with what it sent.
+        let sent = json!({"goal":"Watch the instances at night","access":access,"window":"1h"});
+        let sent = serde_json::from_value(sent).unwrap();
+        let of = fingerprint(&"launcher".parse().unwrap(), &sent);
+        assert_eq!(asked.json()["fingerprint"], of.as_str());
+
+        let token = CapturingNotifier::token(&calls.broker.capture.next().await);
+        let page = calls.broker.get(&format!("/approve/{token}")).await.body;
+        for said in ["123456789012", "warden-build", "eu-west-1"] {
+            assert!(page.contains(said), "{said}: {page}");
+        }
+        let done = calls.broker.approve(&token, Window::H1).await;
+        assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+        // However it is named from now on.
+        for access in [&access, &describe(&calls)] {
+            let (answer, _) = check(&calls, access).await;
+            assert!(matches!(answer, Answer::Allowed { .. }), "{access}");
+        }
+        assert_eq!(comes_to(&calls, &instances()).await, "approved");
+        assert_eq!(comes_to(&calls, &elsewhere()).await, "pending");
+
+        let mut other = access.clone();
+        other["provider"] = json!({"aws": {"region": "eu-central-1"}});
+        let both = json!({"goal":"Watch the instances at night","needs":[
+            {"access": access, "secs": 3600}, {"access": other, "secs": 3600}]});
+        let asked = post(&calls, "/v1/permissions/request", &both).await;
+        assert!(asked.status.is_success(), "{}", asked.body);
+        let results = &asked.json()["results"];
+        assert_eq!(results.as_array().unwrap().len(), 2, "{results}");
+        assert!(results[1].to_string().contains("waiting"), "{results}");
+
+        // Who may not launch there learns nothing of the target.
+        access["repository"] = json!("example/other");
+        let (answer, _) = check(&calls, &access).await;
+        let Answer::Impossible { reason, .. } = answer else {
+            panic!("{access}")
+        };
+        assert!(!reason.contains("warden-build"), "{reason}");
+        assert!(!ask(&calls, &access).await.status.is_success());
+    }
 }
 
 /// The same read as [`instances`], in the other region.
@@ -170,6 +235,42 @@ async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
         ] {
             assert!(ahead.contains(said), "{said}: {ahead}");
         }
+    }
+}
+
+/// The notification, the pending list and History say whether anything but the role limits them, and
+/// the worst if nobody knows.
+#[tokio::test]
+async fn every_line_says_what_limits_the_calls() {
+    const WHOLE: &str = "with the whole role warden-build";
+    const MAYBE: &str = "with up to the whole role warden-build";
+    for (fields, said) in [
+        (&[][..], "DescribeInstances, as role warden-build"),
+        (WHOLE_ROLE, WHOLE),
+    ] {
+        let calls = Box::pin(Calls::new(fields)).await;
+        let asked = ask(&calls, &describe(&calls)).await;
+        assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+        let bell = calls.broker.capture.next().await;
+        assert!(bell.title.contains(said), "{}", bell.title);
+        let pending = calls.broker.get("/pending").await.body;
+        assert!(pending.contains("warden-build"), "{pending}");
+        let token = CapturingNotifier::token(&bell);
+        let done = calls.broker.approve(&token, Window::H1).await;
+        assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+        // Also when the target cannot be read any more: this is what was approved.
+        calls.broker.backend.set_aws("build", None);
+        let history = calls.history().await;
+        assert!(history.contains(said), "{history}");
+        assert!(!history.contains(MAYBE), "{history}");
+    }
+    let calls = Box::pin(Calls::new(&[])).await;
+    let asked = ask(&calls, &describe(&calls)).await;
+    assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+    calls.broker.backend.set_aws("build", None);
+    for path in ["/pending", "/history"] {
+        let page = calls.broker.get(path).await.body;
+        assert!(page.contains(MAYBE), "{path}: {page}");
     }
 }
 

@@ -135,7 +135,8 @@ impl Requests {
         let mut answers = Vec::with_capacity(needs.as_slice().len());
         let mut notes = Vec::new();
         for (at, need) in needs.as_slice().iter().enumerate() {
-            let answer = match Box::pin(once.check_need(agent, key, need, &grants)).await {
+            let (need, found) = once.check_sent(agent, key, need, &grants).await;
+            let answer = match found {
                 Err(RequestError::Misnamed(reason)) => Answer::Impossible {
                     reason,
                     misnamed: true,
@@ -168,6 +169,25 @@ impl Requests {
             answers.push(answer);
         }
         Ok(CheckResponse { answers, notes })
+    }
+
+    /// [`Self::check_need`] for `need` as the agent sent it, and the need with what it left out.
+    async fn check_sent(
+        &self,
+        agent: &AgentName,
+        key: &str,
+        need: &Need,
+        grants: &Grants,
+    ) -> (Need, Result<Answer, RequestError>) {
+        let (access, secs) = (need.access.clone(), need.secs);
+        match self.with_role(agent, Some(key), access).await {
+            Ok(access) => {
+                let need = Need { access, secs };
+                let answer = Box::pin(self.check_need(agent, key, &need, grants)).await;
+                (need, answer)
+            }
+            Err(error) => (need.clone(), Err(error)),
+        }
     }
 
     /// What an agent should know of a permission for calls to AWS that nothing but the role of

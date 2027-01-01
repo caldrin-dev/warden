@@ -785,7 +785,8 @@ It prints one line for each need, or with `--json` the broker's answer:
 | `not possible` | Asking the owner now would not give it; the line says why. |
 
 It exits 0 only if every need is allowed, 5 if not, 1 on an error or a broker too
-old to check, and 64 for wrong arguments or for calls to AWS that you have to name in another way.
+old to check, and 64 for wrong arguments or for calls to AWS that cannot be asked for as you named them: the answer says
+which name to use, or that there is none.
 
 A grant or a rule covers a need if it ends no earlier than the asked time less a
 tenth of it, and at most 5 minutes early. So a grant just approved for an hour
@@ -890,11 +891,13 @@ warden check aws build ec2:DescribeInstances --region eu-west-1 --for 8h
 warden request aws build ec2:DescribeInstances --region eu-west-1 --for 8h --goal "Watch the build hosts tonight"
 ```
 
-Without `--region` it is the first region that `warden list` shows for the target. The command exits 64 for a name or a region
-that the broker cannot take, and says what to write instead, such as `--endpoint` for a service whose name means several. If
+Without `--region` it is the first region of the target, which `warden list` need not show. The command exits 64 for a name or a region
+that the broker cannot take, and says what to write instead, such as `--endpoint` for a service whose name means several. For
+an operation that no rule can cover it says whether to make the call, for which the owner is then asked, or to leave it. If
 warden would send the calls with the whole role, the command says so. [Ask for calls ahead](aws.md#ask-for-calls-ahead) has the
 rules for the names. In a file, name the `target`, and the action is
-`{"aws": {"service": "ec2", "operation": "DescribeInstances"}}`.
+`{"aws": {"service": "ec2", "operation": "DescribeInstances"}}`. For another region than the first, add
+`"provider": {"aws": {"region": "eu-central-1"}}`.
 
 ## Asking for several permissions at once
 

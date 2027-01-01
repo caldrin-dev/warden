@@ -127,10 +127,19 @@ does the same. The profile or `AWS_PROFILE` is the name of the target, and can b
 is one. No AWS key is needed: warden signs each call with a credential that only it has. Never look
 for another one.
 
-Each call waits for the person, unless they allowed that kind of call before, and one command can
-make several: `aws s3 cp` of a large file makes one per part. A call sends and returns at most 1 MiB. The
-command cannot write files: print the result, and redirect it. If warden says that the outcome of a
-call is unknown, check what it did before you run the command again.
+Each call waits for the person, for up to 30 minutes, unless they allowed that kind of call before.
+Give the command no time limit, and no `--cli-read-timeout`. One command can make several calls: a
+long list is one for each page, so ask for no more than you need, with filters or `--max-items`. The
+command cannot write files: print the result, and redirect it.
+
+A call sends and returns at most 1 MiB. If an answer was withheld because it is larger, ask for a
+smaller page with `--page-size`. If the outcome of a call is unknown, check the state before you
+repeat a call that can change something.
+
+These do not work yet, so do not try them: `aws s3 ls` without a bucket, `aws s3 cp`, `mv`, `rm` and
+`sync`, and whatever else needs `GetObject`, `PutObject`, `DeleteObject` or `ListBuckets` of S3. `aws s3 ls
+s3://<bucket>` works, and so do `aws s3api` calls such as `get-object-tagging` and `get-bucket-acl`.
+`aws --version`, `configure`, `help` and `s3 presign` make no call, and fail.
 
 Before long work, ask for each operation that it calls, in each region, or each one stops to ask:
 
@@ -140,8 +149,9 @@ warden check aws <target> ec2:DescribeInstances --region eu-west-1 --for 8h || \
 ```
 
 The service is named as in IAM and the operation as in AWS's API, not as the CLI's command. An
-approval covers every call of the operation there, whatever it sends. Exit code 64 says how to name
-it. If warden does not know an operation, make the call itself while the person is there.
+approval covers every call of the operation there, whatever it sends. With exit code 64 the answer
+says what to do: use the name that it gives, make the call itself while the person is there, or do
+not make it at all.
 <!-- warden:end -->
 
 <!-- warden:section tailscale -->

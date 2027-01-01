@@ -9,14 +9,18 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use nix::unistd::{Uid, User};
 use tempfile::NamedTempFile;
-use warden_broker_proto::{TargetName, offers::AwsOffer};
+use warden_broker_proto::TargetName;
 
 use super::{node::param, provider};
-use crate::{EXIT_USAGE, Exit};
+use crate::{EXIT_USAGE, Exit, config::config_path};
 
 /// The name of the tool whose arguments and environment choose a target.
 pub(super) const TOOL: &str = "aws";
+
+/// The argument of the tool that names a target.
+const FLAG: &str = "--profile";
 
 /// The key that the tool is given, because it does not sign without one. It opens nothing: the
 /// launcher takes the signature out of each call, and the broker signs with a credential of its own.
@@ -33,7 +37,7 @@ pub(super) const REGION_VAR: &str = "WARDEN_LAUNCH_AWS_REGION";
 
 /// What a launch to AWS knows of its target.
 pub(super) struct Session {
-    /// The region of a call that names none, if the broker lists the target.
+    /// The region of a call that names none, if the broker shows where the target goes.
     pub(super) region: Option<String>,
 }
 
@@ -100,14 +104,28 @@ pub(super) fn sandbox(
     Ok(())
 }
 
-/// Refuse a tool whose folder, which it may read, has `checkout` or the home of the user in it.
-pub(super) fn check_folder(client: &Path, checkout: &Path, home: Option<&Path>) -> Result<()> {
+/// The folders of this user that no tool reads, with `checkout`. The session chooses the variables
+/// that say where its home and its configuration are, so the home that the system has is there too.
+///
+/// # Errors
+/// If one of them is not known.
+pub(super) fn private_folders(checkout: &Path) -> Result<Vec<PathBuf>> {
+    let user = User::from_uid(Uid::current())?.context("this user has no home folder")?;
+    let home = dirs::home_dir().context("cannot determine the home directory")?;
+    let config = config_path()?;
+    let config = config.parent().context("missing configuration folder")?;
+    Ok(vec![checkout.into(), user.dir, home, config.into()])
+}
+
+/// Refuse a tool whose folder, which it may read, has one of `private` in it.
+pub(super) fn check_folder(client: &Path, private: &[PathBuf]) -> Result<()> {
     let client = client.canonicalize()?;
     let folder = client.parent().context("missing tool folder")?;
-    let is_private = [Some(checkout), home]
-        .into_iter()
-        .flatten()
-        .any(|private| private.starts_with(folder));
+    let is_private = private.iter().any(|private| {
+        // One that is not there has nothing to read yet, and is where its name says.
+        let real = private.canonicalize();
+        real.as_ref().unwrap_or(private).starts_with(folder)
+    });
     ensure!(
         !is_private,
         "the folder of this tool holds more than the tool: install the AWS CLI in a folder of its \
@@ -118,7 +136,6 @@ pub(super) fn check_folder(client: &Path, checkout: &Path, home: Option<&Path>) 
 
 /// The profile that `args` name, and the others. The tool has no profile of that name.
 fn without_profile(args: &[String]) -> Result<(Option<&str>, Vec<String>)> {
-    const FLAG: &str = "--profile";
     let (mut named, mut rest) = (None, Vec::new());
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -146,8 +163,17 @@ pub(super) struct Choice<'a> {
     pub(super) profile: Option<&'a str>,
     /// Those that the checkout is enrolled for.
     pub(super) enrolled: &'a [&'a TargetName],
-    /// Those of AWS that the broker lists.
-    pub(super) offered: &'a [AwsOffer],
+    /// Those of AWS that this agent may launch at, whether or not the broker lists them.
+    pub(super) at_aws: &'a [TargetName],
+}
+
+/// Whether a profile of `args`, or that of the session, could name a target.
+pub(super) fn names_profile(args: &[String], session: Option<&str>) -> bool {
+    session.is_some_and(|name| !name.is_empty())
+        || args.iter().any(|arg| {
+            arg.strip_prefix(FLAG)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+        })
 }
 
 impl Choice<'_> {
@@ -162,20 +188,26 @@ impl Choice<'_> {
             .enrolled
             .iter()
             .copied()
-            .filter(|name| self.offered.iter().any(|offer| offer.name == **name))
+            .filter(|name| self.at_aws.contains(name))
             .collect();
         let names: Vec<&str> = known.iter().map(|name| name.as_str()).collect();
         let names = names.join(", ");
         let usage = |message: String| Err(Exit::new(EXIT_USAGE, message).into());
         let (flag, rest) = without_profile(args)?;
         let profile = flag.or(self.profile.filter(|name| !name.is_empty()));
+        // One left over from the shell of the user has nothing to do with warden.
+        let or_unset = if flag.is_none() {
+            ", or unset AWS_PROFILE"
+        } else {
+            ""
+        };
         let has = |name: &str| self.enrolled.iter().find(|one| one.as_str() == name);
         match (self.target, profile) {
             (Some(target), Some(profile)) if profile != target.as_str() => {
                 if known.contains(&target) {
                     return usage(format!(
                         "the profile {profile:?} is not the target {target} that the launch \
-                         names: name one of them"
+                         names: name one of them{or_unset}"
                     ));
                 }
                 Ok((Some(target.clone()), args.to_vec()))
@@ -186,7 +218,7 @@ impl Choice<'_> {
                 None if known.is_empty() => Ok((None, args.to_vec())),
                 None => usage(format!(
                     "no AWS target of this checkout has the name of the profile {profile:?}. It \
-                     has: {names}"
+                     has: {names}. Name one of them{or_unset}"
                 )),
             },
             (None, None) => match known.as_slice() {

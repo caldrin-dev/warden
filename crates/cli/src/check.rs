@@ -68,7 +68,7 @@ impl Kind {
             Self::Github(need) => need.asked()?,
             Self::Release(need) => need.asked()?,
             Self::Nomad(need) => need.asked(Launches::here)?,
-            Self::Aws(need) => need.asked(Launches::here, offered).await?,
+            Self::Aws(need) => need.asked(Launches::here)?,
             Self::Cloudflare(need) => need.asked()?,
             Self::Tailscale(need) => need.asked(Launches::here, offered).await?,
         })
@@ -113,7 +113,7 @@ pub(crate) async fn run(check: Check) -> Result<()> {
             .any(|a| matches!(a, Answer::Impossible { misnamed: true, .. })),
         Exit::new(
             EXIT_USAGE,
-            "warden cannot tell what is asked for: name it as the answer says"
+            "not all of this can be asked for as it is named: do what the answer says"
         )
     );
     ensure!(

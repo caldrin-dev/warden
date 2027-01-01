@@ -119,11 +119,20 @@ pub fn services() -> &'static [Service] {
     &SERVICES
 }
 
-/// The operation of `service` whose name differs from `name` only in upper and lower case.
+/// The one name of an operation of `service` that differs from `name` only in upper and lower case
+/// and in the hyphens with which the AWS CLI writes it.
 #[must_use]
-pub fn like(service: &Service, name: &str) -> Option<&'static Operation> {
-    let mut all = service.operations.iter();
-    all.find(|o| o.name != name && o.name.eq_ignore_ascii_case(name))
+pub fn like(service: &Service, name: &str) -> Option<&'static str> {
+    let letters = |of: &str| -> Vec<u8> {
+        let letters = of.bytes().filter(|byte| *byte != b'-');
+        letters.map(|byte| byte.to_ascii_lowercase()).collect()
+    };
+    let given = letters(name);
+    let all = service.operations.iter().map(|operation| operation.name);
+    let mut like = all.filter(|known| *known != name && letters(known) == given);
+    let first = like.next()?;
+    // An operation of several APIs is there once for each.
+    like.all(|other| other == first).then_some(first)
 }
 
 /// The service with this exact global host.

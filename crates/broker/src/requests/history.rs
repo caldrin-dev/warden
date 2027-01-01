@@ -8,7 +8,9 @@ use warden_broker_proto::release::{ReleaseCount, RepoName};
 use warden_broker_proto::{Access, AgentName, AppName, CreateRequest, Id, fingerprint};
 
 use super::app_call::asker;
-use super::automatic::{NO_RULE, approved_count, asks_permission, check_neither};
+use super::automatic::{
+    NO_RULE, OperationScope, approved_calls, approved_count, asks_permission, check_neither,
+};
 use super::call_outcome::CallOutcome;
 use super::ended::Ended;
 use super::operation::is_call_of_rule;
@@ -82,6 +84,8 @@ pub(crate) struct Details {
     pub saved_rule: Option<LinkedRule>,
     /// How many releases the owner approved with that rule, if it is for releases and can be read.
     pub saved_releases: Option<ReleaseCount>,
+    /// Which calls the owner approved with that rule, if it is for calls and can be read.
+    pub saved_calls: Option<Box<OperationScope>>,
     pub grant: Option<Id>,
     pub grant_request: Option<Id>,
     pub refused: Option<String>,
@@ -555,12 +559,15 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
     } else {
         None
     };
-    let saved_releases = if matches!(request.access, Access::ReleasePermission { .. }) {
-        let scope: Option<&str> = row.try_get("saved_scope")?;
-        scope.and_then(approved_count)
-    } else {
-        None
-    };
+    let (mut saved_releases, mut saved_calls) = (None, None);
+    if request.access.asks_ahead()
+        && let Some(scope) = row.try_get::<Option<&str>, _>("saved_scope")?
+    {
+        match &request.access {
+            Access::ReleasePermission { .. } => saved_releases = approved_count(scope),
+            _ => saved_calls = approved_calls(scope),
+        }
+    }
     let device_read: bool = row.try_get("device_read")?;
     let by_owner = automatic.is_none() && !device_read && row.try_get("was_approved")?;
     let approved_by = by_owner.then(|| ApprovedBy::read(row)).transpose()?;
@@ -593,6 +600,7 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
             denied_in,
             saved_rule,
             saved_releases,
+            saved_calls,
             grant,
             grant_request,
             revoked_at,

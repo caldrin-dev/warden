@@ -8,25 +8,26 @@
 //! calls give.
 //!
 //! Reading the sources reads every target and API secret item, so the answer, which
-//! is the same for every agent, is [`Kept`](crate::kept::Kept) in memory: a whole one
-//! for a minute, any other for a few seconds. No call is refused for asking too
-//! often. An item the owner hides or removes can so be listed for up to a minute
-//! more, but only listed: a request, an approval and a use each read the policy.
+//! is the same for every agent but for the names in `aws_launches`, is
+//! [`Kept`](crate::kept::Kept) in memory: a whole one for a minute, any other for a
+//! few seconds. No call is refused for asking too often. An item the owner hides or
+//! removes can so be listed for up to a minute more, but only listed: a request, an approval
+//! and a use each read the policy.
 //!
 //! The listing view of a target or secret has no field for a host key, a relay
 //! credential or a secret value, so none of them can reach the response.
 
-use axum::Json;
 use axum::extract::State;
+use axum::{Extension, Json};
 use warden_broker_proto::TargetName;
 use warden_broker_proto::offers::{
-    ApiSecretOffer, Availability, AwsOffer, Destination, GithubOffer, OfferPart, Offers,
-    SshModeName, SshTargetOffer, TailscaleOffer,
+    ApiSecretOffer, Availability, AwsDestination, AwsOffer, Destination, GithubOffer, OfferPart,
+    Offers, SshModeName, SshTargetOffer, TailscaleOffer,
 };
 
 use super::Failure;
 use crate::AppState;
-use crate::identity::AuthedAgent;
+use crate::identity::{AuthedAgent, RuleIdentity};
 use crate::policy::{
     ApiSecretPolicy, AwsTarget, GithubPermissionPolicy, PolicyError, SecretBackend, SshMode,
     SshTarget, TailscaleTarget,
@@ -37,8 +38,10 @@ use crate::tailscale::Ceilings;
 pub(super) async fn list(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
+    Extension(identity): Extension<RuleIdentity>,
 ) -> Result<Json<Offers>, Failure> {
-    let offers = detached(&state.requests.background(), async move {
+    let launches = state.requests.aws_launches(&agent, &identity.0).await?;
+    let mut offers = detached(&state.requests.background(), async move {
         let whole = |found: &Result<Offers, String>| {
             found
                 .as_ref()
@@ -56,6 +59,7 @@ pub(super) async fn list(
             .map_err(RequestError::Unavailable)
     })
     .await?;
+    offers.aws_launches = launches;
     tracing::info!(agent = %agent, "offers listed");
     Ok(Json(offers))
 }
@@ -141,6 +145,8 @@ async fn read(backend: &dyn SecretBackend, ceilings: &Ceilings) -> Result<Offers
         tailscale: tailscale.unwrap_or_default(),
         cloudflare,
         aws: aws.unwrap_or_default(),
+        // Of one agent, and this is the same for all.
+        aws_launches: Vec::new(),
         unavailable,
     })
 }
@@ -269,9 +275,11 @@ fn aws_offers(targets: Vec<(TargetName, AwsTarget)>) -> Vec<AwsOffer> {
         .filter(|(_, target)| target.listing.is_listed())
         .map(|(name, target)| AwsOffer {
             name,
-            account: target.role.account().to_owned(),
-            role: target.role.name().to_owned(),
-            regions: target.regions,
+            destination: target.listing.shows_destination().then(|| AwsDestination {
+                account: target.role.account().to_owned(),
+                role: target.role.name().to_owned(),
+                regions: target.regions,
+            }),
         })
         .collect();
     offers.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));

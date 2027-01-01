@@ -4,8 +4,9 @@ use std::process::Command;
 use warden_broker_proto::Window;
 use warden_broker_proto::github_permissions::GrantedPermissions;
 use warden_broker_proto::offers::{
-    ApiSecretOffer, Availability, AwsOffer, Destination, GithubOffer, GithubTokenStatus, OfferPart,
-    Offers, ReleaseStatus, RepositoryOffer, SshModeName, SshTargetOffer, TailscaleOffer,
+    ApiSecretOffer, Availability, AwsDestination, AwsOffer, Destination, GithubOffer,
+    GithubTokenStatus, OfferPart, Offers, ReleaseStatus, RepositoryOffer, SshModeName,
+    SshTargetOffer, TailscaleOffer,
 };
 use zeroize::Zeroizing;
 
@@ -52,6 +53,7 @@ fn empty() -> Offers {
         tailscale: Vec::new(),
         cloudflare: Vec::new(),
         aws: Vec::new(),
+        aws_launches: Vec::new(),
         unavailable: Vec::new(),
     }
 }
@@ -223,9 +225,11 @@ fn render_shows_an_aws_target_with_its_regions_and_how_to_call_it() {
     let mut offers = empty();
     offers.aws = vec![AwsOffer {
         name: "build".parse().unwrap(),
-        account: "123456789012".to_owned(),
-        role: "warden-build".to_owned(),
-        regions: vec!["eu-west-1".to_owned(), "us-east-1".to_owned()],
+        destination: Some(AwsDestination {
+            account: "123456789012".to_owned(),
+            role: "warden-build".to_owned(),
+            regions: vec!["eu-west-1".to_owned(), "us-east-1".to_owned()],
+        }),
     }];
     let text = render(&offers, None);
     for part in [
@@ -236,6 +240,9 @@ fn render_shows_an_aws_target_with_its_regions_and_how_to_call_it() {
     ] {
         assert!(text.contains(part), "{text}");
     }
+    offers.aws[0].destination = None;
+    let text = render(&offers, None);
+    assert!(text.contains("AWS: build\n  call: "), "{text}");
     offers.unavailable = vec![OfferPart::Aws];
     assert_eq!(render(&offers, None), "AWS: could not be read\n");
 }

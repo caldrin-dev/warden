@@ -14,14 +14,16 @@ use warden_broker_proto::output;
 use crate::cli::{Cli, Cmd};
 use crate::{EXIT_ERROR, EXIT_USAGE, Exit, exe_path, launch, tell};
 
-/// The name of this program. A name that starts with it is never one of a tool.
+/// The name of this program. A name that starts with it, in any case, is never one of a tool: most
+/// file systems of macOS start it by any of them.
 const PROGRAM: &str = "warden";
 const GOAL: &str = "WARDEN_GOAL";
 
 /// The tool that this program was started as by `program`, its first argument.
 pub(crate) fn tool(program: Option<&OsStr>) -> Option<String> {
     let name = Path::new(program?).file_name()?.to_str()?;
-    (!name.starts_with(PROGRAM)).then(|| name.to_owned())
+    let is_own = name.to_ascii_lowercase().starts_with(PROGRAM);
+    (!is_own).then(|| name.to_owned())
 }
 
 /// The launch of `tool` with `args`.
@@ -136,6 +138,9 @@ mod tests {
             ("aws", Some("aws")),
             ("/usr/local/bin/warden", None),
             ("warden-0.47", None),
+            ("Warden", None),
+            // No tool is enrolled so here, which refuses it.
+            ("AWS", Some("AWS")),
         ] {
             assert_eq!(tool(Some(program.as_ref())).as_deref(), name, "{program}");
         }

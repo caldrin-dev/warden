@@ -1,16 +1,17 @@
 //! Which roles at AWS the broker has, by which a launch chooses its target before it registers.
 
-use anyhow::{Result, ensure};
-use warden_broker_proto::offers::{AwsOffer, OfferPart, Offers};
+use anyhow::Result;
+use warden_broker_proto::offers::Offers;
 
 use super::{Broker, Login};
 
 impl Broker {
-    /// The AWS targets that the broker lists. One that has none, or is too old for any, lists none.
+    /// What the broker offers this agent. One that has no AWS target, or is too old for any, names
+    /// none.
     ///
     /// # Errors
-    /// If it cannot be asked, or cannot tell.
-    pub(in crate::launch) async fn aws_offers(&self) -> Result<Vec<AwsOffer>> {
+    /// If it cannot be asked.
+    pub(in crate::launch) async fn offers(&self) -> Result<Offers> {
         let path = format!("/{}", Offers::path());
         let req = self.http.get(self.server.join(&path)?);
         let req = match &self.login {
@@ -23,11 +24,6 @@ impl Broker {
             }
         };
         self.check_controller()?;
-        let offers: Offers = Self::decode(Self::send(req).await?).await?;
-        ensure!(
-            !offers.unavailable.contains(&OfferPart::Aws),
-            "the broker cannot read its AWS targets now: try again, or name another tool"
-        );
-        Ok(offers.aws)
+        Self::decode(Self::send(req).await?).await
     }
 }

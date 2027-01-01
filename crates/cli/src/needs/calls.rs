@@ -71,7 +71,7 @@ pub(super) fn lower_case(repository: &RepoName) -> Result<RepoName> {
 ///
 /// # Errors
 /// Those of `here` and of `offers`, each asked only if it is needed, and a usage error if they
-/// do not say which tailnet or AWS role the calls go to.
+/// do not say which tailnet or AWS target the calls go to.
 pub(super) async fn fill_in<'a>(
     access: &mut Map<String, Value>,
     here: impl FnOnce() -> Result<Launches>,
@@ -91,27 +91,26 @@ pub(super) async fn fill_in<'a>(
         action.is_some_and(|action| action.get(provider).is_some())
     };
     let (is_tailscale, is_aws) = (is_for("tailscale"), is_for("aws"));
-    if !has_place && (is_tailscale || is_aws) {
+    if is_aws {
+        if !access.contains_key("target") {
+            return Err(usage(
+                &"a permission for calls to AWS has to name its target",
+            ));
+        }
+        access
+            .entry("provider")
+            .or_insert_with(|| json!(aws::provider(None)));
+    } else if !has_place && is_tailscale {
         let named = access.get("target").map(|name| {
             let name = name.as_str().unwrap_or_default().to_owned();
             TargetName::try_from(name).map_err(|e| usage(&e))
         });
         let named = named.transpose()?;
-        if is_tailscale {
-            let tailnet = tailscale::choose(named.as_ref(), here.as_ref(), offers().await?)?;
-            access.entry("target").or_insert(json!(tailnet.name));
-            access
-                .entry("provider")
-                .or_insert_with(|| json!({"tailscale": {"tailnet": tailnet.tailnet}}));
-        } else {
-            let named = named.ok_or_else(|| {
-                usage(
-                    &"a permission for calls to AWS has to name its target, as `warden list` does",
-                )
-            })?;
-            let role = aws::provider(aws::role(&named, offers().await?)?, None);
-            access.entry("provider").or_insert(json!(role));
-        }
+        let tailnet = tailscale::choose(named.as_ref(), here.as_ref(), offers().await?)?;
+        access.entry("target").or_insert(json!(tailnet.name));
+        access
+            .entry("provider")
+            .or_insert_with(|| json!({"tailscale": {"tailnet": tailnet.tailnet}}));
     }
     if let Some(here) = here {
         let repository = lower_case(&here.repository)?;
@@ -145,11 +144,23 @@ pub(super) fn describe(wanted: &OperationPermission) -> String {
     let kind = kind(&wanted.provider);
     let place = match &wanted.provider {
         Provider::Nomad { namespace, region } => format!("namespace {namespace}, region {region}"),
+        // What an agent leaves out, the broker has from the target.
         Provider::Aws {
             account,
             role,
             region,
-        } => format!("AWS account {account}, role {role}, region {region}"),
+        } => {
+            let region = if region.is_empty() {
+                "in the first region of the target".to_owned()
+            } else {
+                format!("region {region}")
+            };
+            if account.is_empty() {
+                region
+            } else {
+                format!("AWS account {account}, role {role}, {region}")
+            }
+        }
         Provider::Tailscale { tailnet } => format!("tailnet {tailnet}"),
         Provider::Cloudflare { account } => format!("Cloudflare account {account}"),
     };
@@ -210,11 +221,12 @@ pub(crate) fn command(wanted: &OperationPermission) -> String {
     {
         let endpoint = call.endpoint.as_deref().map(word);
         let endpoint = endpoint.map(|endpoint| format!(" --endpoint {endpoint}"));
+        let region = (!region.is_empty()).then(|| format!(" --region {}", word(region)));
         return format!(
-            "aws {} {} --region {}{} --project {project} --repository {repository}",
+            "aws {} {}{}{} --project {project} --repository {repository}",
             wanted.target,
             word(&format!("{}:{}", call.service, call.operation)),
-            word(region),
+            region.unwrap_or_default(),
             endpoint.unwrap_or_default(),
         );
     }

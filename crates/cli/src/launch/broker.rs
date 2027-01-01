@@ -124,16 +124,19 @@ impl Proposal {
             _ => format!(", for up to {} minutes", (seconds + 30) / 60),
         };
         let ask = match scope.on_target() {
-            // Its command names what no other does.
+            // Its command names what no other does, and not every call can be asked for so.
             Some((target, Provider::Aws { region, .. })) => {
-                format!("aws {target} <service>:<Operation> --region {region}")
+                let ahead = self.call.ahead.as_ref();
+                ahead.map(|name| format!("aws {target} {name} --region {region}"))
             }
-            _ => self.provider.to_owned(),
+            _ => Some(self.provider.to_owned()),
         };
+        let ask = ask.map_or_else(String::new, |ask| {
+            format!(". `warden request {ask}` asks for such calls before you start long work")
+        });
         sanitize(&format!(
             "warden: {what} waits for the owner's approval{time}. Let this command run: once it \
-             stops waiting, the request is over. `warden request {ask}` asks for such calls \
-             before you start long work"
+             stops waiting, the request is over{ask}"
         ))
     }
 }

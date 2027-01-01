@@ -43,6 +43,8 @@ pub(super) struct Attached<'a> {
     pub call: Option<Call<'a>>,
     /// The trusted app that asks for the call, if no agent does.
     pub app: Option<AskedBy<'a>>,
+    /// The fingerprint of what the agent sent, if warden filled in what it left out.
+    pub sent: Option<&'a Fingerprint>,
 }
 
 /// The trusted app that asks for a call, and how it names the call.
@@ -250,7 +252,8 @@ impl Requests {
         let id = attached
             .call
             .map_or_else(Id::random, |call| call.request.clone());
-        let fp = fingerprint(agent, req);
+        let fp = attached.sent.cloned();
+        let fp = fp.unwrap_or_else(|| fingerprint(agent, req));
         let asker = attached.asker();
         let Attached {
             release,
@@ -261,6 +264,7 @@ impl Requests {
             accepts_partial,
             call,
             app,
+            sent: _,
         } = attached;
         if app.is_none() {
             // Checked here so a refused request writes nothing; the transaction that

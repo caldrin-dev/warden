@@ -336,8 +336,6 @@ mod tests {
             "commit_signing": {"available": false}, "releases": {"available": false},
             "tailscale": [{"name": "tailnet-01", "tailnet": "example.ts.net", "scopes": [],
                 "tags": [], "read_at": null}],
-            "aws": [{"name": "build", "account": "123456789012", "role": "warden-build",
-                "regions": ["eu-west-1", "eu-central-1"]}],
             "unavailable": [],
         }))
         .unwrap()
@@ -349,9 +347,12 @@ mod tests {
             "action": {"aws": {"service": "ec2", "operation": "DescribeInstances"}}});
         let needs = read(&json!([{"access": calls, "secs": 60}])).await.unwrap();
         let needs = serde_json::to_value(needs).unwrap();
-        let role = json!({"aws": {"account": "123456789012", "role": "warden-build",
-            "region": "eu-west-1"}});
-        assert_eq!(needs[0]["access"]["provider"], role);
+        assert_eq!(needs[0]["access"]["provider"], json!({"aws": {}}));
+        let mut elsewhere = calls.clone();
+        elsewhere["provider"] = json!({"aws": {"region": "eu-central-1"}});
+        let needs = read(&json!([{"access": elsewhere, "secs": 60}])).await;
+        let needs = serde_json::to_value(needs.unwrap()).unwrap();
+        assert_eq!(needs[0]["access"]["provider"], elsewhere["provider"]);
 
         // A checkout can be enrolled for several, so the file says which.
         let mut unnamed = calls;

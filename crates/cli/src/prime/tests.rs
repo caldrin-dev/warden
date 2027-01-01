@@ -46,6 +46,7 @@ fn empty() -> Offers {
         tailscale: Vec::new(),
         cloudflare: Vec::new(),
         aws: Vec::new(),
+        aws_launches: Vec::new(),
         unavailable: Vec::new(),
     }
 }
@@ -386,9 +387,11 @@ async fn the_aws_section_shows_with_a_target() {
     let mut offers = empty();
     offers.aws = vec![warden_broker_proto::offers::AwsOffer {
         name: "build".parse().unwrap(),
-        account: "123456789012".to_owned(),
-        role: "warden-build".to_owned(),
-        regions: vec!["eu-west-1".to_owned()],
+        destination: Some(warden_broker_proto::offers::AwsDestination {
+            account: "123456789012".to_owned(),
+            role: "warden-build".to_owned(),
+            regions: vec!["eu-west-1".to_owned()],
+        }),
     }];
     assert_eq!(brief_offers(&offers), "AWS: build");
     assert_eq!(kept(&offers), HashSet::from([Section::Aws]));
