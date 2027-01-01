@@ -61,6 +61,18 @@ pub(super) async fn until(database: &OwnDatabase, condition: &str) {
     .await;
 }
 
+/// Close `conn`, a session of `role`, and wait until the server no longer lists any session of
+/// that role: the server ends one some time after the client closed it, and a command that does
+/// not wait for sessions would be refused for that one.
+pub(super) async fn closed(database: &OwnDatabase, role: &RoleName, conn: PgConnection) {
+    conn.close().await.unwrap();
+    let gone = format!(
+        "SELECT NOT EXISTS (SELECT FROM pg_stat_activity \
+         WHERE datname = current_database() AND usename = '{role}')"
+    );
+    until(database, &gone).await;
+}
+
 pub(super) async fn command_waits_for_a_lock(database: &OwnDatabase) {
     until(
         database,
@@ -251,7 +263,7 @@ async fn a_session_that_is_idle_or_starting_stops_an_update() {
         said.contains(&format!("a session of the role {role}")),
         "{said}"
     );
-    conn.close().await.unwrap();
+    closed(&database, &role, conn).await;
 
     // A session that starts holds a lock on the database, as this does.
     let mut other = database.options(None).connect().await.unwrap();
@@ -281,7 +293,7 @@ async fn a_prepared_transaction_of_the_roles_stops_an_update() {
         format!("BEGIN; SELECT pg_current_xact_id(); PREPARE TRANSACTION '{role}'"),
     )
     .await;
-    conn.close().await.unwrap();
+    closed(&database, &role, conn).await;
     let said = refused_at_once(&database, &role).await;
     assert!(
         said.contains(&format!("the prepared transaction '{role}'")),
@@ -513,10 +525,10 @@ async fn an_owner_that_is_no_superuser_updates_and_is_refused_as_any() {
     updates(&database, &role, &deployment).await;
 }
 
-/// To read a table of another role's runs the policies that this role gave it.
-#[tokio::test]
-async fn a_policy_of_the_roles_is_never_run() {
-    let (database, role, _, owner) = prepared_by_a_plain_owner().await;
+/// A database where the service's role owns a table of warden's, with a policy of its own, to
+/// which this process connects as an owner that is no superuser. To read the table runs the policy.
+pub(super) async fn with_a_policy_of_the_roles() -> (OwnDatabase, RoleName, Deployment) {
+    let (database, role, deployment, owner) = prepared_by_a_plain_owner().await;
     plant(
         &database,
         &role,
@@ -540,7 +552,13 @@ async fn a_policy_of_the_roles_is_never_run() {
         ),
     )
     .await;
-    conn.close().await.unwrap();
+    closed(&database, &role, conn).await;
+    (database, role, deployment)
+}
+
+#[tokio::test]
+async fn a_policy_of_the_roles_is_never_run() {
+    let (_database, role, _) = with_a_policy_of_the_roles().await;
     let error = prepare(&role).await.unwrap_err();
     let said = format!("{error:#}");
     assert!(

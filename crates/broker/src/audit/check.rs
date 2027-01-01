@@ -48,7 +48,7 @@ async fn export_within(
     // The limits here are those of `read_chain`, not that of the server's connections.
     let unlimited = sqlx::raw_sql("SET LOCAL lock_timeout = 0").execute(&mut *tx);
     within(wait, unlimited).await?;
-    let end = read_chain(&mut tx, out, wait).await?;
+    let end = read_chain(&mut tx, "", out, wait).await?;
     if within(wait, tx.rollback()).await.is_ok() {
         conn.give_back();
     }
@@ -59,18 +59,23 @@ async fn export_within(
 const SNAPSHOT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 
 /// [`export_within`] on `conn`, a transaction where nothing may change the log between two
-/// statements. Later statements in it have no limit.
+/// statements. Later statements in it have no limit. `prefix` is what the tables of the log are
+/// named with: nothing if their schema is on the search path, and otherwise it and a dot.
 pub(super) async fn read_chain(
     conn: &mut PgConnection,
+    prefix: &str,
     out: &mut (impl AsyncWrite + Unpin),
     wait: Duration,
 ) -> Result<KnownEntry, AuditError> {
     within(wait, limit_statements(&mut *conn, wait)).await?;
-    let recorded = within(wait, known::recorded(&mut *conn)).await?;
+    let recorded = within(wait, known::recorded(&mut *conn, prefix)).await?;
     within(wait, limit_statements(&mut *conn, Duration::ZERO)).await?;
     let mut end = KnownEntry::genesis();
-    let mut rows =
-        sqlx::query("SELECT seq, hash, line FROM audit_entries ORDER BY seq").fetch(&mut *conn);
+    // The prefix holds only the name of a state schema, which needs no quoting.
+    let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT seq, hash, line FROM {prefix}audit_entries ORDER BY seq"
+    )))
+    .fetch(&mut *conn);
     while let Some(row) = tokio::time::timeout(ENTRY_WAIT, rows.try_next())
         .await
         .map_err(|_| AuditError::Late)??

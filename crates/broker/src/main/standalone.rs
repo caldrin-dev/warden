@@ -2,12 +2,14 @@
 
 use std::path::Path;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use clap::Subcommand;
 use warden_broker::standalone::check_offered;
 use warden_broker::store::standalone::prepare::{Prepared, prepare};
+use warden_broker::store::standalone::start_over::{start_over, what_is_forgotten};
 use warden_broker::store::standalone::{Found, RoleName, look};
-use warden_broker_proto::output;
+use warden_broker_proto::output::{self, eprintln};
+use warden_broker_proto::{Id, ParseError};
 
 #[derive(Subcommand)]
 pub(crate) enum StandaloneCommand {
@@ -18,26 +20,81 @@ pub(crate) enum StandaloneCommand {
         #[arg(long, value_name = "ROLE")]
         service_role: RoleName,
     },
+    /// Delete the deployment and begin a new one in the same database. Every phone, agent, rule
+    /// and grant is forgotten, and the audit log is kept. What else in the database depends on
+    /// what is deleted, such as a view of yours over warden's requests, goes too. Stop the
+    /// service first, and run this as the owner of the database. Without --confirm it changes
+    /// nothing and says what would be forgotten.
+    StartOver {
+        /// The PostgreSQL role that the service logs in as.
+        #[arg(long, value_name = "ROLE")]
+        service_role: RoleName,
+        /// The ID of the deployment to delete, as this command shows it without this option.
+        #[arg(long, value_name = "ID", value_parser = parse_id)]
+        confirm: Option<Id>,
+    },
+}
+
+fn parse_id(id: &str) -> Result<Id, ParseError> {
+    Id::try_from(id.to_owned())
 }
 
 pub(crate) async fn run(command: StandaloneCommand) -> Result<()> {
     check_offered()?;
-    match command {
-        StandaloneCommand::PrepareDatabase { service_role } => {
-            prepare_database(&service_role).await
-        }
-    }
-}
-
-async fn prepare_database(role: &RoleName) -> Result<()> {
     ensure!(
         std::env::var_os("PGHOST").is_some_and(|host| Path::new(&host).is_absolute()),
         "PGHOST must be the absolute path of the directory of the database's socket: this \
          command runs on the host of the database"
     );
+    match command {
+        StandaloneCommand::PrepareDatabase { service_role } => {
+            prepare_database(&service_role).await
+        }
+        StandaloneCommand::StartOver {
+            service_role,
+            confirm: Some(id),
+        } => begin_again(&id, &service_role).await,
+        StandaloneCommand::StartOver {
+            service_role,
+            confirm: None,
+        } => say_what_is_forgotten(&service_role).await,
+    }
+}
+
+async fn begin_again(confirmed: &Id, role: &RoleName) -> Result<()> {
+    let (deployment, forgotten) = start_over(confirmed, role).await?;
+    eprintln!(
+        "start the service now: the old keys stay on the disk until it runs, and only then is \
+         this done."
+    );
+    eprintln!(
+        "certificates and tokens that were already handed out work until they end. If warden had \
+         a 1Password token, revoke the 1Password token on 1Password's website."
+    );
+    output::result(format_args!(
+        "started over: {forgotten} of deployment {confirmed} are forgotten, and the new \
+         deployment is {}, which has the audit log",
+        deployment.id()
+    ))
+    .context("warden was started over, but the result could not be written")
+}
+
+async fn say_what_is_forgotten(role: &RoleName) -> Result<()> {
+    let (deployment, forgotten) = what_is_forgotten().await?;
+    let id = deployment.id();
+    bail!(
+        "nothing was changed. To start over deletes deployment {id}, with {forgotten}, and keeps \
+         only its audit log. What else in the database depends on what is deleted, such as a \
+         view of yours over warden's requests, goes too. That cannot be undone. To do it, stop \
+         the service and run \
+         `warden-server standalone start-over --service-role {role} --confirm {id}`"
+    )
+}
+
+async fn prepare_database(role: &RoleName) -> Result<()> {
     let prepared = prepare(role).await?;
     let Found::Current(deployment) = look().await? else {
-        anyhow::bail!("the database was prepared, but it is not found as it was made");
+        bail!("the database was prepared, but it is not found as it was made");
     };
     let id = deployment.id();
     let line = match prepared {

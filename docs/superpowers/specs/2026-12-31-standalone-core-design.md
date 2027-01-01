@@ -708,6 +708,10 @@ commit lets the role in.
 4. Add the entry `started_over` with the old ID and the counts.
 5. Drop the old schema and the old catalog, mark the old deployment, and set the grants.
 
+The drop takes with it what else in the database depends on what is dropped, such as a view, or a
+materialized view with its data, of the owner's in another schema over the old requests. A view over
+the audit log alone stays, as the log moves. The command says so before it is confirmed.
+
 **A failure in the second transaction** leaves the old deployment in use, with its data, its log and its
 keys, and the service's role kept out: a service that is started waits with `database_unreachable`. Two
 commands let the role in again, and the error names both. `start-over`, run again with the same ID, starts
