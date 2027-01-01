@@ -60,7 +60,7 @@ fn url(path: &str) -> String {
 }
 
 /// A running service.
-struct Service {
+pub(super) struct Service {
     _dir: TempDir,
     socket: PathBuf,
     child: Child,
@@ -69,7 +69,7 @@ struct Service {
 }
 
 impl Service {
-    async fn start(database: &OwnDatabase, role: &str) -> Self {
+    pub(super) async fn start(database: &OwnDatabase, role: &str) -> Self {
         Self::start_with(database, role, &[]).await
     }
 
@@ -104,7 +104,7 @@ impl Service {
     }
 
     /// Wait until the service is in `state`, for `reason` if it does not run.
-    async fn until(&self, state: &str, reason: Option<&str>) -> Value {
+    pub(super) async fn until(&self, state: &str, reason: Option<&str>) -> Value {
         within_hang(&format!("{state} {reason:?}"), async {
             loop {
                 let status = self.status().await;
@@ -119,7 +119,7 @@ impl Service {
     }
 
     /// Read its log up to the next line that has `needle`, which it returns.
-    async fn logged(&mut self, needle: &str) -> String {
+    pub(super) async fn logged(&mut self, needle: &str) -> String {
         within_hang(needle, async {
             loop {
                 let line = self.log.next_line().await.unwrap().expect("more log");
@@ -137,6 +137,20 @@ impl Service {
 
     fn is_alive(&mut self) -> bool {
         self.child.try_wait().unwrap().is_none()
+    }
+
+    /// Wait until it has ended, and give its exit code.
+    pub(super) async fn ended(&mut self) -> Option<i32> {
+        let ended = within_hang("the end of the service", self.child.wait()).await;
+        ended.unwrap().code()
+    }
+
+    /// Stop it as a system does, and see that it ends well and takes its socket away.
+    pub(super) async fn stop(&mut self) {
+        let pid = Pid::from_raw(i32::try_from(self.pid()).unwrap()).unwrap();
+        kill_process(pid, Signal::TERM).unwrap();
+        assert_eq!(self.ended().await, Some(0));
+        assert!(!self.socket.exists());
     }
 }
 
@@ -162,6 +176,7 @@ async fn it_starts_with_nothing_and_says_so() {
             "instance": instance,
             "started_at": status["started_at"],
             "service": {"state": "running"},
+            "audit_log_takes_entries": true,
             "you": "user",
         })
     );
@@ -179,11 +194,7 @@ async fn it_starts_with_nothing_and_says_so() {
     let answer = service.get("/v1/status").await;
     assert_eq!(answer.headers()[header::CACHE_CONTROL], "no-store");
 
-    let pid = Pid::from_raw(i32::try_from(service.pid()).unwrap()).unwrap();
-    kill_process(pid, Signal::TERM).unwrap();
-    let ended = within_hang("the end of the service", service.child.wait()).await;
-    assert_eq!(ended.unwrap().code(), Some(0));
-    assert!(!service.socket.exists());
+    service.stop().await;
 }
 
 /// The TCP and UDP sockets that the process `pid` has open.
@@ -329,6 +340,27 @@ async fn it_waits_while_its_role_is_kept_out() {
     service.until("running", None).await;
 }
 
+/// The status has the same reason for both causes, so only the log tells that the first is over.
+#[tokio::test]
+async fn a_new_cause_of_the_same_reason_is_logged() {
+    let (database, role, _) = prepared().await;
+    let role = role.to_string();
+    let name = database.options(None);
+    let name = name.get_database().unwrap();
+    database.change(format!("ALTER ROLE {role} NOLOGIN")).await;
+    let mut service = Service::start(&database, &role).await;
+    let line = service.logged("database_unreachable").await;
+    assert!(line.contains("refused with code 28000"), "{line}");
+    database
+        .change(format!(
+            "REVOKE CONNECT ON DATABASE {name} FROM {role}, PUBLIC; ALTER ROLE {role} LOGIN"
+        ))
+        .await;
+    let line = service.logged("database_unreachable").await;
+    assert!(line.contains("refused with code 42501"), "{line}");
+    service.until("waiting", Some("database_unreachable")).await;
+}
+
 #[tokio::test]
 async fn it_waits_for_an_older_schema_and_refuses_a_newer_one() {
     let (database, role, deployment) = prepared().await;
@@ -345,10 +377,12 @@ async fn it_waits_for_an_older_schema_and_refuses_a_newer_one() {
             .await;
     };
     set(current - 1).await;
-    let first = Service::start(&database, &role).await;
+    let mut first = Service::start(&database, &role).await;
     first.until("waiting", Some("database_older")).await;
     set(current).await;
     first.until("running", None).await;
+    // It holds the lease, so another one would only wait.
+    first.stop().await;
 
     set(current + 1).await;
     let mut newer = Service::start(&database, &role).await;

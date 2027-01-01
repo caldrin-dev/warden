@@ -49,6 +49,7 @@ mod tailscale;
 
 pub use self::audit_log::AuditLogProbe;
 pub use self::audit_table::AuditTable;
+pub(crate) use self::audit_table::audit_log_rights;
 pub use self::github::GithubAccess;
 
 /// Where the settings are documented, for the release this binary is from.

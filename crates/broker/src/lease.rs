@@ -29,6 +29,11 @@ const _: () = assert!(
 /// [`SETTLE`] in milliseconds. A test that starts a server lowers it.
 pub(crate) static SETTLE_MS: Limit = Limit::new(SETTLE.as_secs() * 1000);
 
+/// Another broker holds the lock.
+#[derive(Debug, thiserror::Error)]
+#[error("another broker owns this deployment")]
+pub(crate) struct AnotherBroker;
+
 /// The session that holds the lock.
 trait Session {
     /// Whether the database answers it.
@@ -116,7 +121,7 @@ async fn take_lock(pool: &PgPool) -> Result<PgConnection> {
         "a new connection no longer finds this deployment in the database that PGHOST and \
          PGDATABASE name",
     )?;
-    ensure!(held, "another broker owns this deployment");
+    ensure!(held, AnotherBroker);
     Ok(session)
 }
 

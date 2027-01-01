@@ -419,7 +419,7 @@ async fn serve_standalone(activation: Option<&Path>) -> Result<()> {
         tracing::warn!(target: TARGET, "{warning}");
     }
     let mut termination = Termination::install()?;
-    start::run(settings, termination.requested()).await
+    start::run(settings, lease_lost, termination.requested()).await
 }
 
 pub(super) async fn serve(activation: Option<&Path>, mode: Mode) -> Result<()> {

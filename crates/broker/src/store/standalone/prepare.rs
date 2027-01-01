@@ -426,6 +426,33 @@ pub(super) async fn check_others(
     others::check_code(conn, &schemas).await
 }
 
+/// That the role that connects cannot change the audit log of `deployment` or what an earlier
+/// `audit accept` kept of it, nor the stored administrator, through any relation in any schema. It
+/// waits for no transaction and changes nothing, so it says what holds at that moment.
+///
+/// # Errors
+/// One that holds an `sqlx::Error` is a database that failed. Any other is a refusal.
+pub(crate) async fn check_own_way_to_log(deployment: &Deployment) -> Result<()> {
+    let mut conn = connection_options().await?.connect().await?;
+    let mut tx = begin(&mut conn).await?;
+    // The one that logged in, which it can always return to. The name is only bound and shown.
+    let role = sqlx::query_scalar("SELECT session_user::text")
+        .fetch_one(&mut *tx)
+        .await?;
+    rights::check_what_is_kept(&mut tx, deployment.schema(), &RoleName(role))
+        .await
+        .map_err(|error| {
+            if error.is::<sqlx::Error>() {
+                error
+            } else {
+                next_run::of_service(&error)
+            }
+        })?;
+    tx.rollback().await?;
+    conn.close().await?;
+    Ok(())
+}
+
 /// The second transaction of an update, after [`keep_out`]: see that the stored administrator is
 /// still `administrator`, as the first found it. Give the database of `deployment`,
 /// which an earlier program made, what it lacks, which is the migrations up to the state version
