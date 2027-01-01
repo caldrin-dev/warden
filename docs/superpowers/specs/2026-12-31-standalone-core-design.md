@@ -251,7 +251,7 @@ does not. The reasons are fixed codes, each with a sentence for people:
 | `keys_refused` | refused | See [Keys](#keys) |
 | `database_restored` | refused | It lacks something that this service saw in it: see [below](#a-database-that-was-restored) |
 
-The service logs one line each time the reason changes. No sentence names a path, a user or a
+The service logs one line each time the reason or its cause changes. No sentence names a path, a user or a
 database.
 
 A control socket that is in use or cannot be made safe ends the process with the reason on
