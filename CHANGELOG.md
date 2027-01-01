@@ -14,6 +14,11 @@ All notable changes to this project are recorded here. The format follows
   certificates are checked as before. A bearer-key login now refuses to replace a configuration file that it cannot
   open, or that it cannot load and that names `server_key`.
 
+### Fixed
+
+- `warden-server` no longer says that migration 0013 is missing if it starts, or runs a command, at the moment that
+  migration 0024 is applied.
+
 ## [0.49.0] - 2027-01-01
 
 [Upgrade the broker first, then the CLI](https://github.com/caldrin-dev/warden/blob/v0.49.0/docs/upgrading.md#upgrading-from-0480).
