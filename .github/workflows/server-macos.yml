@@ -126,25 +126,8 @@ jobs:
           host+='|launcher::rules::found|launcher::ssh|native::ssh|release::manifest'
           filter="not (binary(it) & test(/^($slow)::/)) | (binary(it) & test(/^($host)::/))"
           [[ $FULL == true ]] && filter='all()'
-          filter="not (binary(it) & test(/^($slow)::/)) | (binary(it) & test(/^($host)::/))"
-          export filter
-          cat > "$RUNNER_TEMP/both.sh" <<'E'
-          bin=$(cargo nextest list -p warden-broker --all-features --locked --message-format json | jq -r '."rust-suites"[]."binary-path"' | grep '/it-')
-          cargo nextest run -p warden-broker --all-features --locked --status-level fail --final-status-level fail -E "$filter" &
-          suite=$!
-          copies() {
-            n=0; bad=0
-            while kill -0 "$suite" 2>/dev/null; do
-              n=$((n + 1))
-              (cd crates/broker && "$bin" --exact audit_unwritable::an_append_that_hangs_is_found_by_the_check --nocapture) > "$RUNNER_TEMP/out.$1" 2>&1 ||
-                { bad=$((bad + 1)); echo "COPY FAILED"; cat "$RUNNER_TEMP/out.$1"; }
-            done
-            echo "COPIES $1: $n run, $bad failed"
-          }
-          for c in 1 2 3 4; do copies "$c" & done
-          wait
-          E
-          bash scripts/postgres-test.sh bash "$RUNNER_TEMP/both.sh"
+          bash scripts/postgres-test.sh cargo nextest run -p warden-broker --all-features --locked \
+            -E "$filter"
 
   # Keep one issue open while this fails on main, apart from the one of ci.yml: main is
   # not red for it.

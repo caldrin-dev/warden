@@ -420,7 +420,6 @@ impl Requests {
         }
         // Its end was right, and so was the rest when it was last read.
         let is_whole = matches!(end, Ok(Ok(()) | Err(AuditError::Unwritable(_))));
-        eprintln!("PROBE end={end:?} now={now} {:?}", watch.unavailable);
         let found = match end {
             Ok(Ok(())) => None,
             Ok(Err(e)) => {

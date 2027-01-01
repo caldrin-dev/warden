@@ -161,11 +161,8 @@ impl AuditLog {
     /// [`AuditError::Unwritable`].
     pub(crate) async fn check_end(&self) -> Result<(), AuditError> {
         self.refuse_if_broken()?;
-        eprintln!("PROBE {:?} check_end starts", std::time::SystemTime::now());
         self.settled().await;
-        eprintln!("PROBE {:?} settled", std::time::SystemTime::now());
         self.read_end().await?;
-        eprintln!("PROBE {:?} end read", std::time::SystemTime::now());
         self.try_again().await
     }
 

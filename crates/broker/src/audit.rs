@@ -404,10 +404,6 @@ impl AuditLog {
             let _turn = turn;
             let ending = Ending::Commit(log.statement_wait());
             let written = log.write(&event, ending).await;
-            eprintln!(
-                "PROBE append {:?}",
-                written.as_ref().map(Vec::len).map_err(|e| &e.error)
-            );
             log.report(written)
         })
         .await
@@ -517,7 +513,6 @@ impl AuditLog {
     }
 
     fn set_unwritable(&self, why: Option<Unwritable>) {
-        eprintln!("PROBE unwritable {:?}", why.as_ref().map(|w| &w.why));
         *self
             .unwritable
             .write()
