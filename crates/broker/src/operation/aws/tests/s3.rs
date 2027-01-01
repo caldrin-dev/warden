@@ -12,6 +12,8 @@ use super::{Action, Call, actions, call, operation, target};
 
 const COPY: &str = "x-amz-copy-source";
 const FROM: &str = "build-artifacts/a/one.txt";
+/// What is said of a key with such a part, in a path and in a source.
+const DOTS: &str = "leave out the path segments . and ..";
 
 fn s3(method: &str, uri: &str) -> Call {
     let host = "s3.eu-west-1.amazonaws.com";
@@ -135,6 +137,11 @@ fn a_copy_is_only_from_an_object_of_a_general_purpose_bucket() {
         ("build-artifacts/key?acl", "<bucket>/<key>"),
         ("build-artifacts/a%zz", "<bucket>/<key>"),
         ("build-artifacts/a b", "<bucket>/<key>"),
+        ("build-artifacts/a/../b", DOTS),
+        ("build-artifacts/..", DOTS),
+        ("/build-artifacts/a/./b", DOTS),
+        ("build-artifacts/%2e%2E/b", DOTS),
+        ("build-artifacts/a/.?versionId=v1", DOTS),
     ];
     for (index, (source, said)) in refused.into_iter().enumerate() {
         for call in copies(source) {
@@ -169,7 +176,7 @@ fn a_key_with_slashes_and_escapes_is_one_key() {
     // The client would send another path than the owner sees.
     for key in ["a/../b", "..", "a/./b", "%2e%2e/b"] {
         let why = s3("DELETE", &format!("/build-artifacts/{key}")).refused();
-        assert!(why.contains("exactly"), "{why}");
+        assert!(why.contains("exactly") && why.contains(DOTS), "{why}");
     }
     let why = s3("GET", "/build-artifacts/%zz").refused();
     assert!(why.contains("percent"), "{why}");

@@ -187,7 +187,7 @@ fn the_aws_environment_is_complete_and_nothing_else() {
     assert_eq!(
         CONFIG,
         "[default]\ns3 =\n  preferred_transfer_client = classic\n  addressing_style = path\n  \
-         multipart_threshold = 5368709121\n"
+         multipart_threshold = 5368709121\n  multipart_chunksize = 5368709120\n"
     );
 }
 

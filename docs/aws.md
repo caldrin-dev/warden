@@ -212,7 +212,8 @@ call allows. Above all that, it says what the call can do. Each line that applie
 - **The body is there to read, marked as the agent's.** A form is one line for each field, such as `UserName = nightly`, and
   other text is as it was sent. Of a body that is compressed or no text, the page gives only the size. It shows the first
   1,000 bytes and says when there are more. Headers that tools do not send with every call are above the body, also up to 1,000
-  bytes. Those that say what a call to S3 copies and who may read the object come first. Technical details has all of the request.
+  bytes. Before these, those that decide most, such as what a call to S3 copies and who may read the object, are each shown on
+  their own, with the first 200 bytes of the value, so none can hide another. Technical details has all of the request.
 - **A read is never called harmless.** Which answers hold a secret comes from what AWS marks and from a list that is
   written by hand. Neither is complete.
 - **A call is sent with the whole role** when warden does not know the operation, when AWS does not say which actions it
@@ -263,7 +264,7 @@ upload: standard input is empty, and so would the object be: the launcher refuse
 | `aws s3 ls s3://<bucket>` | `ListObjectsV2`, once for each page |
 | `aws s3 cp` of a file to a bucket | `PutObject` |
 | `aws s3 cp` from a bucket | `HeadObject`, then `GetObject` |
-| `aws s3 cp` between buckets | `HeadObject`, then `CopyObject`. Over 5 GiB, the most that S3 copies in one call: `HeadObject`, `GetObjectTagging`, `CreateMultipartUpload`, `UploadPartCopy` for each part and `CompleteMultipartUpload` |
+| `aws s3 cp` between buckets | `HeadObject`, then `CopyObject`. Over 5 GiB, the most that S3 copies in one call: `HeadObject`, `GetObjectTagging`, `CreateMultipartUpload`, `UploadPartCopy` for each part of up to 5 GiB and `CompleteMultipartUpload` |
 | `aws s3 mv` | Those of `cp`, then `DeleteObject` if it moves from a bucket |
 | `aws s3 rm` | `DeleteObject` |
 | `aws s3 sync`, and `cp`, `mv` or `rm` with `--recursive` | `ListObjectsV2` for each side that is a bucket, then the calls for each object, without `HeadObject` unless it copies an object over 5 GiB |
@@ -279,7 +280,8 @@ such as `list-objects-v2`, makes one for each page.
 - **The bucket must be in the path**, as in `s3.eu-west-1.amazonaws.com/build-artifacts/key`. A host with the bucket in its name is refused.
 - **A key is everything after the bucket, as it is.** Only a key with `.` or `..` as a whole part between slashes is refused:
   the URL would be rewritten before it is sent, and name another object than the page does.
-- **The source of a copy** must be `<bucket>/<key>`, with `?versionId=<id>` after it or not. The same buckets are refused there.
+- **The source of a copy** must be `<bucket>/<key>`, with `?versionId=<id>` after it or not. The same buckets are refused there, and
+  so is a key with `.` or `..` as a whole part.
 - **Refused too:** presigned URLs, S3 Control, directory buckets (S3 Express) and `RenameObject`, which only they have, access points,
   also of Outposts, Object Lambda and accelerated buckets, and buckets with a name that S3 no longer allows, such as one with capital letters.
 - **Objects encrypted with a KMS key may need `whole_role`.** The credential allows only the actions that AWS lists for the operation,

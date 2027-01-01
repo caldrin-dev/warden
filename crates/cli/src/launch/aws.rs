@@ -30,10 +30,11 @@ const PLACEHOLDER: &str = "warden-placeholder";
 /// the host name would be another host for each bucket, which the broker does not call. The
 /// threshold is one byte over the 5 GiB that S3 takes in one call, so that up to there nothing goes
 /// in parts: an upload that is too large for warden is refused before it starts, where one in parts
-/// would be left unfinished in the bucket.
+/// would be left unfinished in the bucket. A part is as large as S3 takes, 5 GiB, so that a copy of
+/// a larger object is few calls to approve.
 const CONFIG: &str = "[default]\n\
                       s3 =\n  preferred_transfer_client = classic\n  addressing_style = path\n  \
-                      multipart_threshold = 5368709121\n";
+                      multipart_threshold = 5368709121\n  multipart_chunksize = 5368709120\n";
 
 /// How the isolated child is told where the configuration is, and the default region.
 pub(super) const CONFIG_VAR: &str = "WARDEN_LAUNCH_AWS_CONFIG";

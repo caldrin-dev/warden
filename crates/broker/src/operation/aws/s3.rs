@@ -255,6 +255,16 @@ fn check_source(source: &str) -> Result<(), String> {
             "the bucket in the header {COPY_SOURCE} must be {ONLY}"
         ));
     }
+    // In a path they would name another object, so a key has none anywhere.
+    let is_dots = |part: &str| {
+        routes::decoded(part).is_some_and(|part| matches!(part.as_slice(), b"." | b".."))
+    };
+    if key.split('/').any(is_dots) {
+        return Err(format!(
+            "warden does not send the header {COPY_SOURCE} as it is written: leave out the path \
+             segments . and .."
+        ));
+    }
     let is_escaped = |text: &str| !text.is_empty() && routes::decoded(text).is_some();
     let is_version = |query: &str| {
         let version = query.strip_prefix("versionId=");
