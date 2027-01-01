@@ -859,8 +859,9 @@ The owner's, made before and copied from the overall design:
    warden linked to somebody else's vault. It is no proof: it fails against a program that can already use the owner's 1Password.
    The cost is one look at another app, once.
 4. **One more throwaway service account** on the owner's 1Password, as for the prototypes: a vault of its own without real
-   secrets, read-only, ending after 7 days. Recommended: yes, with [the whole list](#to-be-tried-before-building). One of its trials
-   uses up the account's 1,000 service-account requests for a day. The owner is needed at the Mac.
+   secrets, read-only, ending after 7 days. Recommended: yes, with [the whole list](#to-be-tried-before-building). The owner is needed
+   at the Mac. **Trial 7, the request limit, is a yes or no of its own,** because it uses up the account's 1,000
+   service-account requests for a day. Recommended: yes. Without it the pause after repeated failures has to hold.
 5. **How the token is stored.** Recommended: in a file that only the service can read, and before the Mac app is released a trial of
    wrapping it with a key in the Mac's Secure Enclave. 1Password advises against plaintext. The alternative waits with this part
    until the wrapping works.

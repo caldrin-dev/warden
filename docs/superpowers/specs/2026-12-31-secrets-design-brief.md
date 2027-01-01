@@ -17,7 +17,7 @@ None is decided. The design assumes each recommendation.
 1. **Where should 1Password's code run?** Recommended: in a small separate program with its own system user. It then cannot read warden's keys.
 2. **Should warden's token expire?** Recommended: after one year, with reminders from 30 days before. An old copy then stops working. If you ignore them, warden hands out nothing.
 3. **Should linking ask you to find three words in 1Password on your phone?** Recommended: yes, once. It makes linking a false vault harder. It fails against a program that can already use your 1Password.
-4. **May I make one more throwaway service account?** Recommended: yes, with a test vault, read-only, for 7 days. It needs you at the Mac, and one trial uses up that day's 1,000 requests. Building waits for it.
+4. **May I make one more throwaway service account?** Recommended: yes, with a test vault, read-only, for 7 days. It needs you at the Mac, and one trial (refusable alone) uses up that day's 1,000 requests. Building waits for it.
 5. **May the token lie unencrypted in a folder that your user cannot read?** Recommended: yes for now. 1Password advises against it, and a backup would hold a working token. Encrypting it with the Mac's security chip is tried before the Mac app ships.
 6. **May warden itself keep the list of what it can hand out?** Recommended: yes. Nothing outside would notice a false list, but whoever takes over warden can read the vault anyway.
 
