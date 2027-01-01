@@ -2,6 +2,18 @@
 # Run a test command against an empty PostgreSQL cluster with no TCP listener.
 set -euo pipefail
 umask 077
+# A remote runner provisions this same fixture beside the tests. Hand off
+# before probing local PostgreSQL, even when the queue is unavailable.
+if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run && ${HOME:-} == /* ]]; then
+    runner=$HOME/.config/warden/nextest-runner
+    if [[ -e $runner || -L $runner ]]; then
+        if [[ -L $runner || ! -f $runner || ! -O $runner || ! -x $runner ]]; then
+            echo "Invalid nextest runner" >&2
+            exit 1
+        fi
+        exec "$runner" "$@"
+    fi
+fi
 bindir=$(pg_config --bindir)
 # Each test schema creates many small files. Keep this disposable cluster
 # on the hosted Linux runner's tmpfs when it has room for data and WAL.

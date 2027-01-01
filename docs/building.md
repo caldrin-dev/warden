@@ -25,6 +25,15 @@ On Macs with more than ten CPUs, workspace runs default to ten workers to
 limit database contention. Set `NEXTEST_TEST_THREADS` to override this.
 Prefix individual nextest examples below with `bash scripts/postgres-test.sh`.
 
+If a remote worker already runs this wrapper, the submitting machine can
+install a private executable at `~/.config/warden/nextest-runner`. It must
+be a regular file owned by the user. The wrapper hands it the entire
+`cargo nextest run` command before starting PostgreSQL. The runner must
+forward the arguments unchanged, wait for the worker and return its exit
+status. Leave the runner absent on the worker so the worker starts its
+own cluster. Submission failures stop the gate. Other commands still use
+the local fixture.
+
 For the managed database transport test, build `warden-server` and set
 `WARDEN_TEST_SERVER` to the binary. Run
 `uv run --python 3.13 --with 'psycopg[binary]==3.3.11' scripts/test_postgres_tls.py`.

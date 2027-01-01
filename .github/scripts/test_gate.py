@@ -182,6 +182,28 @@ class GateTest(unittest.TestCase):
         )
         self.assertEqual((status, calls), (0, [*TEST[:4], run]))
 
+    def test_nextest_runner_owns_postgres_even_when_submission_fails(self) -> None:
+        """warden-5fr2.5: the gate must not create a second cluster on the submitter."""
+        runner = ".config/warden/nextest-runner"
+        path = self.root / runner
+        path.parent.mkdir(parents=True)
+        self.tool(runner)
+        for failure, success in (("pg_config", True), ("nextest-runner", False)):
+            with self.subTest(failure=failure):
+                status, calls, _ = self.gate(
+                    "nextest", HOME=str(self.root), WARDEN_TEST_PART="slice:2/3", FAIL_ON=failure
+                )
+                expected = (
+                    "nextest-runner cargo nextest run --workspace --all-features --locked"
+                    " --partition slice:2/3"
+                )
+                self.assertEqual(calls, [expected])
+                self.assertEqual(status == 0, success)
+        path.chmod(0o600)
+        status, calls, _ = self.gate("nextest", HOME=str(self.root), FAIL_ON="pg_config")
+        self.assertNotEqual(status, 0)
+        self.assertEqual(calls, [])
+
     def test_deny_runs_from_the_image_ci_built(self) -> None:
         """Both manifests are checked with the same arguments as a local run."""
         status, calls, _ = self.gate("deny", WARDEN_DENY_IMAGE="built")
