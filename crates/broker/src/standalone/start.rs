@@ -9,6 +9,7 @@ use anyhow::Result;
 use sqlx::PgPool;
 use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
+use warden_broker_proto::Id;
 
 use super::control::router;
 use super::keys::{self, Keys, KeysError};
@@ -21,7 +22,9 @@ use crate::lease::{AnotherBroker, BrokerLease, settle_wait};
 use crate::limit::Limit;
 use crate::policy::local::files::Refusal;
 use crate::serve::{ServeLimits, serve};
-use crate::store::standalone::next_run::{of_faults, of_unknown_keys};
+use crate::store::standalone::next_run::{
+    of_faults, of_keys_to_correct, of_lost_keys, of_unknown_keys,
+};
 use crate::store::standalone::prepare::check_own_way_to_log;
 use crate::store::standalone::{Found, directory, look};
 use crate::store::{Deployment, MissingMigration, WrongDatabase, open_serving};
@@ -121,8 +124,14 @@ impl Kept {
 
 impl From<AuditError> for Kept {
     fn from(error: AuditError) -> Self {
+        // An append can be what finds that the log does not verify.
+        let by = if error.is_refusal() {
+            Reason::AuditRefused
+        } else {
+            Reason::AuditUnreadable
+        };
         Self {
-            by: Reason::AuditUnreadable,
+            by,
             why: audit_error(&error),
         }
     }
@@ -133,7 +142,8 @@ impl From<KeysError> for Kept {
         let (by, why) = match error {
             KeysError::Database(error) => return Self::unreachable(database_error(&error)),
             KeysError::Audit(error) => return error.into(),
-            KeysError::Refused(why) => (Reason::KeysRefused, why.to_owned()),
+            KeysError::Refused(_) => (Reason::KeysRefused, of_keys_to_correct(&error)),
+            KeysError::Lost(_) => (Reason::KeysRefused, of_lost_keys(&error)),
             KeysError::Unknown(ref id) => (Reason::KeysRefused, of_unknown_keys(&error, id)),
             KeysError::Files(_) => (Reason::StateUnwritable, error.to_string()),
         };
@@ -155,8 +165,10 @@ async fn start(
     audit: &watch::Sender<Option<AuditLog>>,
 ) -> Option<Held> {
     let mut logged = None;
+    let mut announced = Vec::new();
     loop {
-        let kept = match go_through_steps(database_uid, state_dir, lost, audit).await {
+        let tried = go_through_steps(database_uid, state_dir, lost, audit, &mut announced);
+        let kept = match tried.await {
             Ok(held) => {
                 tracing::info!("running");
                 state.send_replace(ServiceState::Running);
@@ -181,11 +193,13 @@ async fn start(
 }
 
 /// Every step, once. Where one does not pass, nothing that an earlier one took is still held.
+/// `announced` is that of [`keys::open`], for all tries of this process.
 async fn go_through_steps(
     database_uid: u32,
     state_dir: &Path,
     lost: fn(),
     audit: &watch::Sender<Option<AuditLog>>,
+    announced: &mut Vec<Id>,
 ) -> Result<Held, Kept> {
     let taken = async {
         let deployment = check_database(database_uid).await?;
@@ -198,7 +212,7 @@ async fn go_through_steps(
     };
     let opened = async {
         let log = open_log(&deployment, &pool, audit).await?;
-        let keys = keys::open(state_dir, &deployment, &pool, &log).await?;
+        let keys = keys::open(state_dir, &deployment, &pool, &log, announced).await?;
         Ok((log, keys))
     };
     match opened.await {
@@ -389,10 +403,7 @@ async fn open_log(
 ) -> Result<AuditLog, Kept> {
     let log = AuditLog::open(pool).await?;
     audit.send_replace(Some(log.clone()));
-    log.refuse_if_broken().map_err(|error| Kept {
-        by: Reason::AuditRefused,
-        why: error.to_string(),
-    })?;
+    log.refuse_if_broken()?;
     match timeout(LOOK_TAKES, audit_log_rights(deployment)).await {
         Ok(Ok(faults)) if faults.is_empty() => {}
         Ok(Ok(faults)) => return Err(Kept::refused(of_faults(&faults).to_string())),

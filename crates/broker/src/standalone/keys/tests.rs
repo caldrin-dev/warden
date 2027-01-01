@@ -1,16 +1,22 @@
 //! Tests of the state directory without a database. `tests/it/standalone/keys.rs` has the rest.
 
 use std::fs::{self, Permissions};
+use std::io;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use serde_json::json;
 use tempfile::TempDir;
 use warden_broker_proto::Id;
 
 use super::files::StateDirectory;
-use super::{KeysError, has_any};
+use super::{KeysError, forget, has_any};
+use crate::audit::AuditLog;
+use crate::store::fixture;
+use crate::testkit::audit_entries;
 
 /// A state directory as the installer makes it, at its real path.
 fn state_directory() -> (TempDir, PathBuf) {
@@ -83,6 +89,72 @@ fn a_change_that_fails_is_no_refusal() {
     state.remove_unfinished().unwrap();
     assert_eq!(state.deployments().unwrap(), [id]);
     assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+}
+
+/// The service gives itself the rights on its own directory before it says that it deletes it, and
+/// not halfway.
+#[test]
+fn a_former_directory_of_any_mode_is_deleted_or_refused_before_that() {
+    let (_dir, path) = state_directory();
+    let state = StateDirectory::open(&path).unwrap();
+    for mode in [0o700, 0o755, 0o600, 0o500, 0o400, 0o300, 0o000] {
+        let id = Id::random();
+        let former = path.join(id.as_str());
+        fs::create_dir(&former).unwrap();
+        fs::write(former.join("receipt.key"), "not a key").unwrap();
+        chmod(&former, mode);
+        // To list it takes the right to read it.
+        if mode & 0o400 == 0 {
+            let error = state.check_former(&id).unwrap_err();
+            assert!(matches!(error, KeysError::Refused(_)), "{mode:o}: {error}");
+            assert!(error.to_string().contains("can read"), "{mode:o}: {error}");
+            chmod(&former, 0o700);
+            assert!(former.join("receipt.key").exists(), "{mode:o}");
+        }
+        state.check_former(&id).unwrap();
+        assert!(former.join("receipt.key").exists(), "{mode:o}");
+        state.remove_former(&id).unwrap();
+        assert!(!former.exists(), "{mode:o}");
+    }
+}
+
+/// As on a faulty disk, which cannot be had here: each try of the same process begins again.
+#[tokio::test]
+async fn a_deletion_that_fails_again_and_again_has_one_entry() {
+    let (_dir, path) = state_directory();
+    let database = tempfile::tempdir().unwrap();
+    let pool = fixture::open(&database.path().join("warden.db"))
+        .await
+        .unwrap();
+    let audit = AuditLog::open(&pool).await.unwrap();
+    let (first, second) = (Id::random(), Id::random());
+    for id in [&first, &second] {
+        fs::create_dir(path.join(id.as_str())).unwrap();
+    }
+    let state = Arc::new(StateDirectory::open(&path).unwrap());
+    let mut announced = Vec::new();
+    let fails =
+        |_: &StateDirectory, _: &Id| Err(KeysError::Files(io::ErrorKind::ResourceBusy.into()));
+    for id in [&first, &first, &second, &first] {
+        let error = forget(&state, id.clone(), &audit, &mut announced, fails)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, KeysError::Files(_)), "{error}");
+    }
+    for id in [&first, &second] {
+        let remove = StateDirectory::remove_former;
+        forget(&state, id.clone(), &audit, &mut announced, remove)
+            .await
+            .unwrap();
+    }
+    assert_eq!(state.deployments().unwrap(), []);
+    let removing: Vec<_> = audit_entries(&pool)
+        .await
+        .into_iter()
+        .map(|entry| entry["event"].clone())
+        .collect();
+    let of = |id: &Id| json!({"type": "former_secrets_removing", "deployment": id});
+    assert_eq!(removing, [of(&first), of(&second)]);
 }
 
 /// What is behind a link is neither read nor deleted.

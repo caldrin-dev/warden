@@ -16,7 +16,7 @@ use warden_broker::audit::AuditLog;
 use warden_broker::standalone::administrator::Word;
 use warden_broker::standalone::keys::{Keys, KeysError, open};
 use warden_broker::store::standalone::prepare::prepare;
-use warden_broker::store::standalone::start_over::start_over;
+use warden_broker::store::standalone::start_over::{start_over, what_is_forgotten};
 use warden_broker::store::standalone::{Found, RoleName, look};
 use warden_broker::store::{self, Deployment, fixture};
 use warden_broker::testkit::{break_audit_log, repair_audit_log};
@@ -32,7 +32,7 @@ use crate::common::own_database::OwnDatabase;
 
 /// The keys of `deployment`, opened as the service does, as `role`. This process connects as the
 /// owner of the database again afterwards.
-async fn opened(
+pub(super) async fn opened(
     database: &OwnDatabase,
     role: &RoleName,
     deployment: &Deployment,
@@ -53,7 +53,7 @@ async fn opened_after(
     let pool = store::open_existing(deployment).await.unwrap();
     let log = AuditLog::open(&pool).await.unwrap();
     then(&pool).await;
-    let keys = open(state, deployment, &pool, &log).await;
+    let keys = open(state, deployment, &pool, &log, &mut Vec::new()).await;
     pool.close().await;
     fixture::connect_with(database.options(None));
     keys
@@ -78,7 +78,11 @@ async fn rows(database: &OwnDatabase) -> Vec<(String, String, String)> {
 }
 
 /// The events of the log of `deployment` that are of the type `kind`.
-async fn events(database: &OwnDatabase, deployment: &Deployment, kind: &str) -> Vec<Value> {
+pub(super) async fn events(
+    database: &OwnDatabase,
+    deployment: &Deployment,
+    kind: &str,
+) -> Vec<Value> {
     let lines: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT line FROM {}.audit_entries ORDER BY seq",
         deployment.schema()
@@ -95,7 +99,7 @@ async fn events(database: &OwnDatabase, deployment: &Deployment, kind: &str) -> 
 
 /// Every path in `directory` with its mode, and for a file the hash of its content: no test shows
 /// a key.
-fn contents(directory: &Path) -> BTreeMap<PathBuf, String> {
+pub(super) fn contents(directory: &Path) -> BTreeMap<PathBuf, String> {
     let mut seen = BTreeMap::new();
     for entry in fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
@@ -113,12 +117,12 @@ fn contents(directory: &Path) -> BTreeMap<PathBuf, String> {
     seen
 }
 
-fn chmod(path: &Path, mode: u32) {
+pub(super) fn chmod(path: &Path, mode: u32) {
     fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
 }
 
 /// A directory `name` in `state` as the service makes one, with a file in it.
-fn put_directory(state: &Path, name: &str) -> PathBuf {
+pub(super) fn put_directory(state: &Path, name: &str) -> PathBuf {
     let directory = state.join(name);
     fs::create_dir(&directory).unwrap();
     chmod(&directory, 0o700);
@@ -127,9 +131,12 @@ fn put_directory(state: &Path, name: &str) -> PathBuf {
 }
 
 /// What `opened` was refused for, whose text names no path.
-fn refusal(opened: Result<Keys, KeysError>, state: &Path) -> String {
+pub(super) fn refusal(opened: Result<Keys, KeysError>, state: &Path) -> String {
     let error = opened.unwrap_err();
-    assert!(matches!(error, KeysError::Refused(_)), "{error}");
+    assert!(
+        matches!(error, KeysError::Refused(_) | KeysError::Lost(_)),
+        "{error}"
+    );
     let said = error.to_string();
     assert!(!said.contains(state.to_str().unwrap()), "{said}");
     said
@@ -193,6 +200,19 @@ async fn the_first_start_makes_both_keys_once() {
 /// A way to lose the keys, and its name.
 type Case<'a> = (&'a str, &'a dyn Fn());
 
+/// The cases that only a backup helps against.
+const LOST: [&str; 9] = [
+    "no directory",
+    "no receipt key",
+    "no listener key",
+    "another receipt key",
+    "another listener key",
+    "one key for both",
+    "an empty receipt key",
+    "an empty listener key",
+    "a file that is too large",
+];
+
 #[tokio::test]
 async fn lost_keys_are_never_made_again() {
     let (database, role, deployment) = prepared().await;
@@ -254,7 +274,9 @@ async fn lost_keys_are_never_made_again() {
         let error = opened(&database, &role, &deployment, &state)
             .await
             .expect_err(what);
-        assert!(matches!(error, KeysError::Refused(_)), "{what}: {error}");
+        // What a mode or a link keeps away is not lost, and nobody is told to start over for it.
+        let is_lost = matches!(error, KeysError::Lost(_));
+        assert_eq!(is_lost, LOST.contains(&what), "{what}: {error}");
         refusal(Err(error), &state);
         if let Some(lost) = lost {
             assert_eq!(contents(&state), lost, "{what}");
@@ -547,6 +569,10 @@ async fn an_id_that_the_database_knows_is_not_forgotten_again() {
         let said = refused(&database, &role, &new, Some(&word), Some(known.id())).await;
         assert!(said.contains("knows the deployment"), "{said}");
         assert!(said.contains(known.id().as_str()), "{said}");
+        // Nor does the command without `--confirm` name one that would be refused.
+        let error = what_is_forgotten(Some(known.id())).await.unwrap_err();
+        let said = format!("{error:#}");
+        assert!(said.contains("knows the deployment"), "{said}");
     }
 }
 

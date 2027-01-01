@@ -22,7 +22,8 @@ pub(crate) enum Reason {
     /// The audit log does not verify, so it takes no entry.
     AuditRefused,
     /// The service's keys are lost, damaged, not its alone, or those of a deployment that the
-    /// database does not know.
+    /// database does not know. Or its state directory is missing or not its alone, or has something
+    /// that it has to delete and does not.
     KeysRefused,
     /// As [`Self::DatabaseNotPrepared`], but the service has keys: it had a database before.
     DatabaseLost,
@@ -79,10 +80,10 @@ impl Reason {
                  service's log says which. It keeps trying."
             }
             Self::KeysRefused => {
-                "Warden's keys are missing, damaged or open to others, or they belong to another \
-                 database than this one. Warden never makes new ones in their place. Its log says \
-                 what is wrong. Put them back from a backup or bring back the right database, and \
-                 start warden again. Without either, warden has to be started over."
+                "Warden cannot use its keys, or the directory where it keeps them. It never makes \
+                 new keys in place of lost ones. Its log says what is wrong and what helps. Once \
+                 that is corrected, start warden again. To start over forgets every phone and \
+                 agent, so do that only if the log says so."
             }
             Self::DatabaseLost => {
                 "The database is empty, and warden had another one before. Bring that one back, or \

@@ -563,7 +563,7 @@ async fn a_database_from_before_the_choice_is_refused() {
         helper.administrator(),
         helper.word(&deployment, deployment.id()),
     );
-    let mut errors = vec![what_is_forgotten().await.unwrap_err()];
+    let mut errors = vec![what_is_forgotten(None).await.unwrap_err()];
     for given in [None, Some(&key), ROOT] {
         errors.push(prepare(&role, given).await.unwrap_err());
         errors.push(

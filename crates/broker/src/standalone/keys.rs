@@ -71,10 +71,10 @@ impl Keys {
             .ok()
             .filter(|key| !key.is_encrypted() && key.algorithm() == Algorithm::Ed25519)
             .map(ReceiptKey::new)
-            .ok_or(KeysError::Refused(
+            .ok_or(KeysError::Lost(
                 "receipt.key does not hold an OpenSSH Ed25519 key",
             ))?;
-        let listener = ListenerKey::parse(listener).ok_or(KeysError::Refused(
+        let listener = ListenerKey::parse(listener).ok_or(KeysError::Lost(
             "listener.key does not hold a PKCS#8 key for ECDSA P-256",
         ))?;
         Ok(Self { receipt, listener })
@@ -128,9 +128,14 @@ struct Fingerprints {
 /// Why there are no keys. No text has a path, or anything from a file.
 #[derive(Debug, thiserror::Error)]
 pub enum KeysError {
-    /// They are lost, damaged or not the service's alone. Trying again does not help.
+    /// A file or directory is not as the service needs it, which can be corrected. No key is known
+    /// to be lost.
     #[error("{0}")]
     Refused(&'static str),
+    /// The keys of this deployment are missing, damaged or others than it had. Only a backup
+    /// brings them back, and without one warden has to be started over.
+    #[error("{0}")]
+    Lost(&'static str),
     /// The state directory has the keys of a deployment that the database does not know.
     #[error(
         "the state directory has the keys of the deployment {0}, which the database does not know"
@@ -151,6 +156,9 @@ pub enum KeysError {
 /// the secrets of each deployment that was started over. The caller holds the lease of
 /// `deployment`, so nobody else does this at the same time.
 ///
+/// `announced` has the former deployments whose deletion the log has an entry of, by this process.
+/// Each gets one, also where the deletion fails and every try begins it again.
+///
 /// # Errors
 /// As [`KeysError`] says. No key was made in place of a lost one. A key that was made is used only
 /// once the database has its fingerprint and the audit log its entry, and the next call goes on
@@ -160,14 +168,11 @@ pub async fn open(
     deployment: &Deployment,
     pool: &PgPool,
     audit: &AuditLog,
+    announced: &mut Vec<Id>,
 ) -> Result<Keys, KeysError> {
     let path = state_dir.to_owned();
     let state = Arc::new(blocking(move || StateDirectory::open(&path)).await?);
-    let there = on(&state, |state| {
-        state.remove_unfinished()?;
-        state.deployments()
-    })
-    .await?;
+    let there = on(&state, StateDirectory::deployments).await?;
     let own = deployment.id();
     let started_over = started_over(pool).await?;
     let former: Vec<_> = there.iter().filter(|id| *id != own).collect();
@@ -175,8 +180,10 @@ pub async fn open(
     if let Some(unknown) = former.iter().find(|id| !started_over.contains(id)) {
         return Err(KeysError::Unknown((*unknown).clone()));
     }
+    on(&state, StateDirectory::remove_unfinished).await?;
     for id in former {
-        forget(&state, id.clone(), audit).await?;
+        let remove = StateDirectory::remove_former;
+        forget(&state, id.clone(), audit, announced, remove).await?;
     }
 
     let stored = stored(pool, own).await?;
@@ -198,7 +205,7 @@ pub async fn open(
     match stored {
         Some(stored) if stored == found => {}
         Some(_) => {
-            return Err(KeysError::Refused(
+            return Err(KeysError::Lost(
                 "the keys in the state directory are others than this deployment had",
             ));
         }
@@ -219,18 +226,29 @@ pub(crate) async fn are_there(state_dir: &Path) -> Result<bool, KeysError> {
     blocking(move || has_any(&path)).await
 }
 
-/// Delete the secrets of the deployment `id`, which was started over, once the log says so.
-async fn forget(state: &Arc<StateDirectory>, id: Id, audit: &AuditLog) -> Result<(), KeysError> {
+/// Delete the secrets of the deployment `id`, which was started over, once the log says so. That is
+/// once for each ID in this process, which `announced` has from then on. `remove` is
+/// [`StateDirectory::remove_former`], but in a test.
+async fn forget(
+    state: &Arc<StateDirectory>,
+    id: Id,
+    audit: &AuditLog,
+    announced: &mut Vec<Id>,
+    remove: impl FnOnce(&StateDirectory, &Id) -> Result<(), KeysError> + Send + 'static,
+) -> Result<(), KeysError> {
     let former = id.clone();
-    // What would stop the deletion each time does so before the entry, and not after one more.
+    // What the service would not delete is refused before the entry, which would not be true.
     on(state, move |state| state.check_former(&former)).await?;
-    let event = FormerSecretsRemoving {
-        deployment: id.clone(),
-    };
-    audit
-        .append(AuditEvent::FormerSecretsRemoving(event))
-        .await?;
-    on(state, move |state| state.remove_former(&id)).await
+    if !announced.contains(&id) {
+        let event = FormerSecretsRemoving {
+            deployment: id.clone(),
+        };
+        audit
+            .append(AuditEvent::FormerSecretsRemoving(event))
+            .await?;
+        announced.push(id.clone());
+    }
+    on(state, move |state| remove(state, &id)).await
 }
 
 /// Store the fingerprints `found` of the keys of `deployment`, with the entry that says so.

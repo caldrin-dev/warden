@@ -60,25 +60,33 @@ impl fmt::Display for Forgotten {
 }
 
 /// The deployment in use, what [`start_over`] would forget of it, and who the database says may
-/// do that. Changes nothing, and may run beside the service.
+/// do that. `also_forget` is that of [`start_over`]. Changes nothing, and may run beside the
+/// service.
 ///
 /// # Errors
 /// Somebody else can have made the database's socket, this is not run by the owner of the
 /// database, the database is not one of this mode and version, another role owns something of
-/// warden's there, or it cannot be read.
-pub async fn what_is_forgotten() -> Result<(Deployment, Forgotten, Administrator)> {
-    read_what_is_forgotten()
+/// warden's there, it knows `also_forget`, or it cannot be read.
+pub async fn what_is_forgotten(
+    also_forget: Option<&Id>,
+) -> Result<(Deployment, Forgotten, Administrator)> {
+    read_what_is_forgotten(also_forget)
         .await
         .map_err(|error| next_run::of_start_over(&error, None))
 }
 
 /// The administrator is the last that it reads, so an error comes before that.
-async fn read_what_is_forgotten() -> Result<(Deployment, Forgotten, Administrator)> {
+async fn read_what_is_forgotten(
+    also_forget: Option<&Id>,
+) -> Result<(Deployment, Forgotten, Administrator)> {
     let mut conn = connect_as_the_owner().await?;
     let mut tx = begin(&mut conn).await?;
     check_server(&mut tx).await?;
     others::check_warden_is_the_owners(&mut tx).await?;
     let deployment = in_use(&mut tx).await?;
+    if let Some(lost) = also_forget {
+        check_unknown(&mut tx, lost).await?;
+    }
     let forgotten = count(&mut tx, &deployment).await?;
     let administrator = super::administrator(&mut tx).await?;
     tx.rollback().await?;
@@ -221,11 +229,7 @@ async fn shut_out(
     let administrator = super::administrator(&mut *conn).await?;
     *seen = Some(administrator.clone());
     if let Some(lost) = asked.also_forget {
-        ensure!(
-            !knows(&mut *conn, lost).await?,
-            "the database knows the deployment {lost}, so its keys need no `--also-forget`: leave \
-             that out, or give the ID that the service's log names"
-        );
+        check_unknown(&mut *conn, lost).await?;
     }
     let about = asked.also_forget.unwrap_or(old.id());
     let operation = Operation::StartOver(about.clone());
@@ -243,13 +247,21 @@ async fn shut_out(
     Ok((old, administrator))
 }
 
-/// Whether the database has the deployment `id`, in use or started over. To read the table can run
-/// code of its owner, so this comes after the check that it is nobody else's.
-async fn knows(conn: &mut PgConnection, id: &Id) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT FROM warden_standalone.deployments WHERE id = $1)")
-        .bind(id.as_str())
-        .fetch_one(conn)
-        .await
+/// That the database does not have the deployment `lost`, in use or started over. To read the table
+/// can run code of its owner, so this comes after the check that it is nobody else's.
+async fn check_unknown(conn: &mut PgConnection, lost: &Id) -> Result<()> {
+    let is_known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM warden_standalone.deployments WHERE id = $1)",
+    )
+    .bind(lost.as_str())
+    .fetch_one(conn)
+    .await?;
+    ensure!(
+        !is_known,
+        "the database knows the deployment {lost}, so its keys need no `--also-forget`: leave \
+         that out, or give the ID that the service's log names"
+    );
+    Ok(())
 }
 
 /// Why starting over is refused where the check of the log ended with `error`.

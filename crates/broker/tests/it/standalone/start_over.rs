@@ -218,7 +218,7 @@ async fn starting_over_forgets_everything_but_the_log() {
     fill(&database, &old).await;
     let (log, old_audience) = (exported(&old).await, audience(&old).await);
     assert_eq!(
-        what_is_forgotten().await.unwrap(),
+        what_is_forgotten(None).await.unwrap(),
         (old.clone(), ONE_OF_EACH, Administrator::Root)
     );
 
@@ -315,7 +315,7 @@ async fn the_same_phone_and_agent_name_can_come_again() {
     let new = starts_over(&database, &role, &old, None).await;
     fill(&database, &new).await;
     assert_eq!(
-        what_is_forgotten().await.unwrap(),
+        what_is_forgotten(None).await.unwrap(),
         (new, ONE_OF_EACH, Administrator::Root)
     );
 }
@@ -457,7 +457,7 @@ async fn it_refuses_while_a_service_runs_or_when_the_log_is_broken() {
         .await;
     let said = refused(&database, &role, &deployment).await;
     assert!(said.contains("prepare-database"), "{said}");
-    let error = what_is_forgotten().await.unwrap_err();
+    let error = what_is_forgotten(None).await.unwrap_err();
     assert!(error.to_string().contains("prepare-database"), "{error:#}");
     database
         .change(format!(
@@ -579,7 +579,7 @@ async fn start_over_never_runs_a_function_of_the_roles() {
         let said = refused(&database, &role, &deployment).await;
         assert!(said.contains(&format!("the function {name}(")), "{said}");
         let before = snapshot(&database.pool).await;
-        let looked = what_is_forgotten().await;
+        let looked = what_is_forgotten(None).await;
         assert_eq!(snapshot(&database.pool).await, before);
         if is_in_public {
             looked.unwrap();
@@ -595,7 +595,7 @@ async fn start_over_never_runs_a_function_of_the_roles() {
 async fn start_over_never_runs_a_policy_of_the_roles() {
     let (database, role, deployment) = with_a_policy_of_the_roles("layout").await;
     let said = refused(&database, &role, &deployment).await;
-    let looked = format!("{:#}", what_is_forgotten().await.unwrap_err());
+    let looked = format!("{:#}", what_is_forgotten(None).await.unwrap_err());
     for said in [said, looked] {
         assert!(
             said.contains("the table warden_standalone.layout"),

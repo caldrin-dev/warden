@@ -32,6 +32,8 @@ mod serve;
 #[cfg(test)]
 mod start_over;
 #[cfg(test)]
+mod state_directory;
+#[cfg(test)]
 mod unconfirmed;
 #[cfg(test)]
 mod update;

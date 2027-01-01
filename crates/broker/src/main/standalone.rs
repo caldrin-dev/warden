@@ -122,7 +122,7 @@ async fn begin_again(
 }
 
 async fn say_what_is_forgotten(role: &RoleName, also_forget: Option<&Id>) -> Result<()> {
-    let (deployment, forgotten, administrator) = what_is_forgotten().await?;
+    let (deployment, forgotten, administrator) = what_is_forgotten(also_forget).await?;
     let id = deployment.id();
     let (also, other) = also_forget.map_or_else(Default::default, |lost| {
         (

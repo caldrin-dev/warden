@@ -127,16 +127,44 @@ pub(crate) fn of_faults(faults: &[String]) -> Error {
     ))
 }
 
+/// `error` of a start of the service, for a file or directory of its keys that is not as it must
+/// be. Nothing is known to be lost.
+pub(crate) fn of_keys_to_correct(error: &impl fmt::Display) -> String {
+    format!(
+        "{error}. Correct that, then start warden again. For this it does not need to be started \
+         over"
+    )
+}
+
+/// `error` of a start of the service, which lost the keys of its deployment.
+pub(crate) fn of_lost_keys(error: &impl fmt::Display) -> String {
+    format!(
+        "{error}. Put the keys of this deployment back from a backup, and start warden again. Only \
+         if there is none, start warden over, which forgets every phone and agent: {}",
+        to_start_over(None)
+    )
+}
+
 /// `error` of a start of the service, which has the keys of the deployment `id` and a database that
-/// does not know it. The service read no administrator. `start-over` without `--confirm` changes
-/// nothing, and says what comes next.
+/// does not know it.
 pub(crate) fn of_unknown_keys(error: &impl fmt::Display, id: &Id) -> String {
     format!(
-        "{error}: it is another database, or one from before warden was started over. Bring back \
-         the right one. If that is lost for good, first run `warden-server standalone \
-         prepare-database` with {CHOSEN}. Then `warden-server standalone start-over{}`, with \
-         `--service-role`, says what it would forget and how to go on",
-        also(Some(id))
+        "{error}: it is another database, or one from before warden was started over, or another \
+         warden keeps its keys here. Bring back the right database, or give each warden a state \
+         directory of its own with its own keys in it. Only if the database of that deployment is \
+         lost for good, and no other warden uses it, {}",
+        to_start_over(Some(id))
+    )
+}
+
+/// How to start over, for a service that cannot run and read no administrator. `start-over`
+/// without `--confirm` changes nothing, and says what comes next.
+fn to_start_over(also_forget: Option<&Id>) -> String {
+    format!(
+        "first run `warden-server standalone prepare-database` with {CHOSEN}. Then `warden-server \
+         standalone start-over{}`, with `--service-role`, says what it would forget and how to go \
+         on",
+        also(also_forget)
     )
 }
 
@@ -187,8 +215,8 @@ mod tests {
     use warden_broker_proto::Id;
 
     use super::{
-        InDoubt, SaysAll, of_faults, of_prepare, of_service, of_start_over, of_unknown_keys,
-        ways_back,
+        InDoubt, SaysAll, of_faults, of_lost_keys, of_prepare, of_service, of_start_over,
+        of_unknown_keys, ways_back,
     };
     use crate::standalone::administrator::Administrator;
 
@@ -237,6 +265,7 @@ mod tests {
             of_start_over(&in_doubt(), Some(&root)).to_string(),
             ways_back(Some(&in_doubt()), &id, None, &role, &root),
             of_unknown_keys(&"these keys are not known", &id),
+            of_lost_keys(&"a key is missing"),
             of_service(&in_doubt()).to_string(),
             of_faults(&["it has DELETE".to_owned()]).to_string(),
         ] {

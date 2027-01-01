@@ -37,6 +37,11 @@ fn what_keeps_the_keys_away_is_told_apart_without_names() {
     let full = io::Error::new(io::ErrorKind::StorageFull, "/somewhere");
     for (error, by) in [
         (KeysError::Refused("a text"), Reason::KeysRefused),
+        (KeysError::Lost("a text"), Reason::KeysRefused),
+        (
+            KeysError::Audit(AuditError::Refused("an entry is gone".to_owned())),
+            Reason::AuditRefused,
+        ),
         (KeysError::Unknown(id.clone()), Reason::KeysRefused),
         (KeysError::Database(named()), Reason::DatabaseUnreachable),
         (
