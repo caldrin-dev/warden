@@ -45,8 +45,8 @@ async fn exchange(
         client.read_to_string(&mut received).await.unwrap();
         received
     };
-    let (served, received) = tokio::join!(connection, read);
-    served.unwrap();
+    let (connection_result, received) = tokio::join!(connection, read);
+    connection_result.unwrap();
     received
 }
 
@@ -111,8 +111,8 @@ async fn stalled_progress_closes_the_connection_without_appending_a_reply() {
             Full::new(Bytes::from_static(b"denied")).boxed_unsync(),
         ))
     });
-    let (served, received) = tokio::join!(connection, request);
-    assert!(served.is_err());
+    let (connection_result, received) = tokio::join!(connection, request);
+    assert!(connection_result.is_err());
     assert!(cleaned.load(std::sync::atomic::Ordering::Acquire));
     assert_eq!(received, b"HTTP/1.1");
 }
