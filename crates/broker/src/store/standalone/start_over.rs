@@ -1,0 +1,312 @@
+//! `standalone start-over`: delete the deployment in use and begin a new one in the same
+//! database, as its owner. Only the audit log is taken over, so nothing else has to be listed to
+//! be forgotten.
+//!
+//! It is two transactions, as an update is, and for the same reason: see [`super::prepare`]. The
+//! first takes every right of the service's role and changes nothing else. The second looks for
+//! other roles again, starts over and lets the role in.
+
+use std::fmt;
+
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use serde::{Deserialize, Serialize};
+use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
+use warden_broker_proto::Id;
+
+use super::prepare::{
+    Look, be_the_only_run, begin, check_others, check_server, keep_out, others, rights, unchanged,
+};
+use super::{Found, RoleName, found, search_no_schema_of_users};
+use crate::audit::{Appended, AuditError, AuditEvent, StartedOver, check_log, move_log};
+use crate::requests::{Clock as _, SystemClock, lock_writes};
+use crate::store::migrations::{CATALOG, MIGRATIONS, STATE_VERSION, make_state, use_schema};
+use crate::store::{Deployment, claim_stopped, connection_options, open_existing};
+
+/// What a deployment holds that starting over forgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Forgotten {
+    /// Approver devices that were not removed.
+    pub phones: u64,
+    /// Agents that were not revoked.
+    pub agents: u64,
+    /// Automatic rules that were not deleted.
+    pub rules: u64,
+    /// Grants that were live at that moment.
+    pub grants: u64,
+}
+
+impl fmt::Display for Forgotten {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let counted = |count: u64, what: &str| {
+            let plural = if count == 1 { "" } else { "s" };
+            format!("{count} {what}{plural}")
+        };
+        write!(
+            f,
+            "{}, {}, {} and {}",
+            counted(self.phones, "phone"),
+            counted(self.agents, "agent"),
+            counted(self.rules, "rule"),
+            counted(self.grants, "live grant")
+        )
+    }
+}
+
+/// The deployment in use, and what [`start_over`] would forget of it. Changes nothing, and may
+/// run beside the service.
+///
+/// # Errors
+/// This is not run by the owner of the database, the database is not one of this mode and version,
+/// another role owns something of warden's there, or it cannot be read.
+pub async fn what_is_forgotten() -> Result<(Deployment, Forgotten)> {
+    let mut conn = connection_options().await?.connect().await?;
+    let mut tx = begin(&mut conn).await?;
+    check_server(&mut tx).await?;
+    others::check_warden_is_the_owners(&mut tx).await?;
+    let deployment = in_use(&mut tx).await?;
+    let forgotten = count(&mut tx, &deployment).await?;
+    tx.rollback().await?;
+    conn.close().await?;
+    Ok((deployment, forgotten))
+}
+
+/// Delete the deployment `confirmed`, which must be the one in use, and begin a new one with its
+/// audit log. `role` gets its rights on the new one. Returns the new deployment, and what the old
+/// one held.
+///
+/// # Errors
+/// Nothing was changed: another deployment is in use, the service or another role uses the
+/// database, another role left code there or can add any, `role` could change the audit log, or
+/// the log does not verify. Or, where the error says so, nothing was deleted, but `role` has no
+/// right left and may not connect until this or `prepare-database` succeeds. Or the last commit
+/// was not confirmed, and the error says that it is not known what became of it.
+pub async fn start_over(confirmed: &Id, role: &RoleName) -> Result<(Deployment, Forgotten)> {
+    let mut conn = connection_options().await?.connect().await?;
+    be_the_only_run(&mut conn).await?;
+    let ways_back = format!(
+        "Two commands let the role in again: `warden-server standalone start-over --service-role \
+         {role} --confirm {confirmed}` starts over, and `warden-server standalone \
+         prepare-database --service-role {role}` keeps the deployment as it was"
+    );
+
+    let mut tx = begin(&mut conn).await.map_err(|error| unchanged(&error))?;
+    let old = shut_out(&mut tx, confirmed, role)
+        .await
+        .map_err(|error| unchanged(&error))?;
+    tx.commit().await.map_err(|error| {
+        anyhow!(
+            "the database did not confirm that it took the rights of the role {role}: {error}. \
+             Nothing was deleted, but the role may be kept out of the database. {ways_back}"
+        )
+    })?;
+
+    let kept_out = |error: anyhow::Error| {
+        anyhow!(
+            "{error:#}. Nothing was deleted: the deployment {confirmed} is still in use, but the \
+             role {role} is kept out of the database. {ways_back}"
+        )
+    };
+    let mut tx = begin(&mut conn).await.map_err(kept_out)?;
+    let (new, forgotten, appended) = replace(&mut tx, &old, role).await.map_err(kept_out)?;
+    tx.commit().await.map_err(|error| {
+        anyhow!(
+            "the database did not confirm the last step, so it is not known whether warden was \
+             started over: {error}. `warden-server standalone start-over --service-role {role}`, \
+             without `--confirm`, shows the deployment in use. If that is still {confirmed}, \
+             nothing was deleted, and the role {role} has no rights. {ways_back}"
+        )
+    })?;
+    appended.log();
+    // It is done, whatever becomes of the connection.
+    if let Err(error) = conn.close().await {
+        tracing::warn!(%error, "closing the connection to the database failed");
+    }
+    Ok((new, forgotten))
+}
+
+/// The first transaction. Once it is committed, `role` has no right on the database and cannot
+/// connect to it. What can be refused is refused here, where nothing was changed yet.
+///
+/// Until then any role can still use a right that this takes, and add a function or an operator to
+/// the state schema. So no statement here looks a name up in it: this transaction never has it on
+/// its search path, and opens no pool, which would.
+async fn shut_out(conn: &mut PgConnection, confirmed: &Id, role: &RoleName) -> Result<Deployment> {
+    check_server(&mut *conn).await?;
+    rights::check_role(&mut *conn, role).await?;
+    others::check_warden_is_the_owners(&mut *conn).await?;
+    let old = in_use(&mut *conn).await?;
+    ensure!(
+        old.id() == confirmed,
+        "the deployment in use is {}, and not {confirmed}",
+        old.id()
+    );
+    keep_out(&mut *conn, &old, role).await?;
+    // As `lock_writes` does, which reads the schema off the search path.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(old.schema())
+        .execute(&mut *conn)
+        .await
+        .context("waiting until nothing else writes to the deployment")?;
+    check_log(conn, &old)
+        .await
+        .map_err(|error| unchecked(&error))?;
+    Ok(old)
+}
+
+/// Why starting over is refused where the check of the log ended with `error`.
+fn unchecked(error: &AuditError) -> anyhow::Error {
+    if error.is_refusal() {
+        anyhow!(
+            "the audit log, which starting over keeps, does not verify: {error}. \
+             `warden-server audit accept` keeps the damaged log and starts a new one: run it \
+             first"
+        )
+    } else {
+        anyhow!("the audit log, which starting over keeps, could not be checked: {error}")
+    }
+}
+
+/// The deployment in use, of this program's version.
+async fn in_use(conn: &mut PgConnection) -> Result<Deployment> {
+    match found(conn, STATE_VERSION).await? {
+        Found::Current(deployment) => Ok(deployment),
+        Found::Older(_) => bail!(
+            "an earlier version of warden made this database: update it with `warden-server \
+             standalone prepare-database` first"
+        ),
+        Found::Newer => bail!(
+            "a later version of warden made this database: run this with that version, or with a \
+             newer one"
+        ),
+        Found::NotPrepared => bail!(
+            "the database is empty, so there is no deployment to start over: make one with \
+             `warden-server standalone prepare-database`"
+        ),
+        Found::Refused(why) => bail!("the database cannot be used: {why}"),
+    }
+}
+
+/// What `deployment` holds now. This names each table with its schema, so the search path need
+/// not have it.
+async fn count(conn: &mut PgConnection, deployment: &Deployment) -> Result<Forgotten> {
+    let schema = deployment.schema();
+    let counts: (i64, i64, i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT (SELECT count(*) FROM {schema}.approver_devices WHERE removed_at IS NULL), \
+             (SELECT count(*) FROM {schema}.agents WHERE revoked_at IS NULL), \
+             (SELECT count(*) FROM {schema}.automatic_rules WHERE state <> 'deleted'), \
+             (SELECT count(*) FROM {schema}.grants WHERE revoked_at IS NULL AND not_after > $1)"
+    )))
+    .bind(SystemClock.now())
+    .fetch_one(conn)
+    .await
+    .context("counting what would be forgotten")?;
+    let (phones, agents, rules, grants) = counts;
+    Ok(Forgotten {
+        phones: phones.unsigned_abs(),
+        agents: agents.unsigned_abs(),
+        rules: rules.unsigned_abs(),
+        grants: grants.unsigned_abs(),
+    })
+}
+
+/// The second transaction, after [`shut_out`]: put a new deployment in the place of `old`, and let
+/// `role` in. Nothing may come between its end and the commit, which makes it so.
+///
+/// No other role has a right to add anything by then, so once [`check_others`] found no code of
+/// one, the state schema may be on the search path.
+async fn replace(
+    conn: &mut PgConnection,
+    old: &Deployment,
+    role: &RoleName,
+) -> Result<(Deployment, Forgotten, Appended)> {
+    check_others(&mut *conn, old, role, Look::Second).await?;
+    ensure!(
+        found(&mut *conn, STATE_VERSION).await? == Found::Current(old.clone()),
+        "the deployment in use is no longer as it was a moment ago"
+    );
+    use_schema(&mut *conn, old).await?;
+    ensure!(
+        claim_stopped(&mut *conn).await?,
+        "another session holds the place of the service: stop it"
+    );
+    lock_writes(&mut *conn).await?;
+    let forgotten = count(&mut *conn, old).await?;
+
+    search_no_schema_of_users(&mut *conn).await?;
+    sqlx::raw_sql("DROP SCHEMA warden_catalog CASCADE")
+        .execute(&mut *conn)
+        .await?;
+    for file in CATALOG {
+        sqlx::raw_sql(file)
+            .execute(&mut *conn)
+            .await
+            .context("making an empty policy catalog")?;
+    }
+    let new = Deployment::standalone(Id::random());
+    make_state(&mut *conn, &new, &MIGRATIONS, STATE_VERSION)
+        .await
+        .context("making the new deployment")?;
+
+    use_schema(&mut *conn, old).await?;
+    let event = AuditEvent::StartedOver(StartedOver {
+        deployment: old.id().clone(),
+        forgotten,
+    });
+    let pool = open_existing(old).await?;
+    let moved = move_log(&pool, &mut *conn, old, &new, &event).await;
+    pool.close().await;
+    let appended = moved.context("moving the audit log")?;
+
+    search_no_schema_of_users(&mut *conn).await?;
+    let now = SystemClock.now();
+    sqlx::query("UPDATE warden_standalone.deployments SET started_over_at = $1 WHERE id = $2")
+        .bind(now)
+        .bind(old.id().as_str())
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("INSERT INTO warden_standalone.deployments (id, made_at) VALUES ($1, $2)")
+        .bind(new.id().as_str())
+        .bind(now)
+        .execute(&mut *conn)
+        .await?;
+    // The schema's name is a fixed prefix and an ID, so it needs no quoting.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP SCHEMA {} CASCADE",
+        old.schema()
+    )))
+    .execute(&mut *conn)
+    .await
+    .context("deleting the old deployment")?;
+    ensure!(
+        found(&mut *conn, STATE_VERSION).await? == Found::Current(new.clone()),
+        "the new deployment is not found as it was made"
+    );
+    rights::set_grants(&mut *conn, &new, role).await?;
+    rights::check_settled(conn, &new, role).await?;
+    Ok((new, forgotten, appended))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unchecked;
+    use crate::audit::AuditError;
+
+    /// `audit accept` gives up a log, so nothing names it where the log may be whole.
+    #[test]
+    fn only_a_log_that_does_not_verify_is_one_to_accept() {
+        let said = unchecked(&AuditError::BrokenChain { seq: 2 }).to_string();
+        assert!(said.contains("does not verify"), "{said}");
+        assert!(said.contains("audit accept"), "{said}");
+        for error in [
+            AuditError::Late,
+            AuditError::LockTimeout,
+            AuditError::Database(sqlx::Error::PoolTimedOut),
+        ] {
+            let said = unchecked(&error).to_string();
+            assert!(said.contains("could not be checked"), "{said}");
+            assert!(said.contains(&error.to_string()), "{said}");
+            assert!(!said.contains("audit accept"), "{said}");
+        }
+    }
+}

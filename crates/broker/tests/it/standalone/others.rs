@@ -513,10 +513,10 @@ async fn an_owner_that_is_no_superuser_updates_and_is_refused_as_any() {
     updates(&database, &role, &deployment).await;
 }
 
-/// To read a table of another role's runs the policies that this role gave it.
-#[tokio::test]
-async fn a_policy_of_the_roles_is_never_run() {
-    let (database, role, _, owner) = prepared_by_a_plain_owner().await;
+/// A database where the service's role owns a table of warden's, with a policy of its own, to
+/// which this process connects as an owner that is no superuser. To read the table runs the policy.
+pub(super) async fn with_a_policy_of_the_roles() -> (OwnDatabase, RoleName, Deployment) {
+    let (database, role, deployment, owner) = prepared_by_a_plain_owner().await;
     plant(
         &database,
         &role,
@@ -541,6 +541,12 @@ async fn a_policy_of_the_roles_is_never_run() {
     )
     .await;
     conn.close().await.unwrap();
+    (database, role, deployment)
+}
+
+#[tokio::test]
+async fn a_policy_of_the_roles_is_never_run() {
+    let (_database, role, _) = with_a_policy_of_the_roles().await;
     let error = prepare(&role).await.unwrap_err();
     let said = format!("{error:#}");
     assert!(

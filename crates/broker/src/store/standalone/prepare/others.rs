@@ -1,6 +1,6 @@
 //! What the other roles of the server have in the database: what they own, the rights to add to
-//! warden's schemas, their sessions and their transactions. An update writes as the owner of the
-//! database, and nothing of theirs may run then.
+//! warden's schemas, their sessions and their transactions. An update and a start-over write as
+//! the owner of the database, and nothing of theirs may run then.
 //!
 //! Code runs as the owner if a statement finds it by its name, or if it is attached to a table
 //! that the statement uses. The first needs an object that such a role owns. So does the second,
@@ -47,7 +47,9 @@ ORDER BY 1";
 
 /// That no other role owns anything in warden's schemas, which are about to be read: to read a
 /// view or a table of such a role's can run its code.
-pub(super) async fn check_warden_is_the_owners(conn: &mut PgConnection) -> Result<()> {
+pub(in crate::store::standalone) async fn check_warden_is_the_owners(
+    conn: &mut PgConnection,
+) -> Result<()> {
     let owned = named(conn, OWNED, false).await?;
     ensure!(
         owned.is_empty(),
@@ -107,7 +109,7 @@ pub(super) async fn check_code(conn: &mut PgConnection, schemas: &[&str; 3]) -> 
     found.extend(triggers);
     ensure!(
         found.is_empty(),
-        "an update could run the code of another role as the owner of the database: there is \
+        "this command could run the code of another role as the owner of the database: there is \
          {}. {NOT_MADE}",
         found.join(", ")
     );
@@ -147,8 +149,8 @@ pub(super) async fn check_rights_to_add(
         .await?;
     ensure!(
         held.is_empty(),
-        "another role could add code that an update runs as the owner of the database, or pass \
-         on a right, with {}. Take that back as who granted it, then run this again",
+        "another role could add code that this command runs as the owner of the database, or \
+         pass on a right, with {}. Take that back as who granted it, then run this again",
         held.join(", ")
     );
     Ok(())

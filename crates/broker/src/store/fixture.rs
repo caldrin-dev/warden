@@ -56,6 +56,13 @@ pub fn wait_for_no_session() -> crate::limit::Lowered {
     super::standalone::prepare::SESSIONS_END_MS.lower(0)
 }
 
+/// Until the result is dropped, a command in this process does not wait for a service that was
+/// just stopped to settle. For a test that ran none, or has seen it end.
+#[cfg(feature = "testkit")]
+pub fn wait_for_no_service() -> crate::limit::Lowered {
+    crate::lease::SETTLE_MS.lower(0)
+}
+
 /// Initialize a database and write its deployment to `path`.
 ///
 /// # Errors

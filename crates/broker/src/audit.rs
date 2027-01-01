@@ -27,6 +27,7 @@ mod import;
 mod known;
 mod late;
 mod limits;
+mod moved;
 #[cfg(feature = "testkit")]
 mod stall;
 mod waiting;
@@ -34,6 +35,7 @@ mod waiting;
 pub(crate) use self::ending::{Log, commit_waiting};
 use self::limits::{APPEND_WAIT, limit_statements, within};
 pub(crate) use self::limits::{Checkout, GRACE, STATEMENT_WAIT};
+pub(crate) use self::moved::{check_log, move_log};
 #[cfg(feature = "testkit")]
 pub(crate) use self::waiting::MAX_WAITING;
 pub(crate) use self::waiting::{Keep, log_waiting, store_waiting};

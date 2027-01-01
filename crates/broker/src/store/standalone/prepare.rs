@@ -21,8 +21,8 @@ use crate::store::migrations::{
 };
 use crate::store::{Deployment, claim_stopped, connection_options};
 
-mod others;
-mod rights;
+pub(super) mod others;
+pub(super) mod rights;
 
 #[cfg(feature = "testkit")]
 pub(crate) use others::SESSIONS_END_MS;
@@ -75,10 +75,7 @@ pub(crate) async fn prepare_with(
     to: i64,
 ) -> Result<Prepared> {
     let mut conn = connection_options().await?.connect().await?;
-    be_the_only_run(&mut conn).await.context(
-        "nothing was changed, as another run of this command may hold the database: let it end, \
-         then run this again",
-    )?;
+    be_the_only_run(&mut conn).await?;
     let mut tx = begin(&mut conn).await?;
     check_server(&mut tx).await?;
     rights::check_role(&mut tx, role).await?;
@@ -131,10 +128,17 @@ pub(crate) async fn prepare_with(
     Ok(prepared)
 }
 
-/// Hold, until the session on `conn` ends, the lock of this command: no other run comes between
-/// the transactions of this one. Each try is a short transaction, as the run that holds the lock
-/// waits for the open ones of the owner to end.
-async fn be_the_only_run(conn: &mut PgConnection) -> Result<()> {
+/// Hold, until the session on `conn` ends, the lock that `prepare-database` and `start-over`
+/// share: no other run comes between the transactions of this one. Each try is a short
+/// transaction, as the run that holds the lock waits for the open ones of the owner to end.
+pub(super) async fn be_the_only_run(conn: &mut PgConnection) -> Result<()> {
+    take_the_run(conn).await.context(
+        "nothing was changed, as another run of `prepare-database` or `start-over` may hold the \
+         database: let it end, then run this again",
+    )
+}
+
+async fn take_the_run(conn: &mut PgConnection) -> Result<()> {
     let end = Instant::now() + OTHER_RUN_ENDS;
     loop {
         let mut tx = begin(&mut *conn).await?;
@@ -164,8 +168,8 @@ fn is_lock_timeout(error: &sqlx::Error) -> bool {
         .is_some_and(|code| code == "55P03")
 }
 
-/// Begin a transaction of this command.
-async fn begin(conn: &mut PgConnection) -> Result<Transaction<'_, Postgres>> {
+/// Begin a transaction of a command that runs as the owner of the database.
+pub(super) async fn begin(conn: &mut PgConnection) -> Result<Transaction<'_, Postgres>> {
     // Read committed, so that each statement sees what others have committed by then.
     let mut tx = conn
         .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE")
@@ -181,7 +185,7 @@ async fn begin(conn: &mut PgConnection) -> Result<Transaction<'_, Postgres>> {
 }
 
 /// `error`, which ended the first transaction.
-fn unchanged(error: &anyhow::Error) -> anyhow::Error {
+pub(super) fn unchanged(error: &anyhow::Error) -> anyhow::Error {
     anyhow!("nothing was changed: {error:#}")
 }
 
@@ -196,7 +200,7 @@ async fn set_only_grants(
 }
 
 /// What the server and the database must be, and who runs this.
-async fn check_server(conn: &mut PgConnection) -> Result<()> {
+pub(super) async fn check_server(conn: &mut PgConnection) -> Result<()> {
     let is_recent: bool =
         sqlx::query_scalar("SELECT current_setting('server_version_num')::integer >= 160000")
             .fetch_one(&mut *conn)
@@ -251,18 +255,23 @@ async fn check_server(conn: &mut PgConnection) -> Result<()> {
     Ok(())
 }
 
-/// Which transaction of an update looks at the other roles.
+/// Which transaction of an update, or of a start-over, looks at the other roles.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Look {
+pub(super) enum Look {
     /// The one that takes the rights of the service's role.
     First,
-    /// The one that migrates, once the first is committed.
+    /// The one that migrates or starts over, once the first is committed.
     Second,
 }
 
-/// The first transaction of an update. Once it is committed, `role` has no right on the
-/// database and cannot connect to it, and no other role can add anything to warden's schemas.
-async fn keep_out(conn: &mut PgConnection, deployment: &Deployment, role: &RoleName) -> Result<()> {
+/// The first transaction of an update, and most of that of a start-over. Once it is committed,
+/// `role` has no right on the database and cannot connect to it, and no other role can add
+/// anything to warden's schemas.
+pub(super) async fn keep_out(
+    conn: &mut PgConnection,
+    deployment: &Deployment,
+    role: &RoleName,
+) -> Result<()> {
     // As `claim_stopped` does, which the second transaction waits with.
     let is_stopped: bool =
         sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 1))")
@@ -271,19 +280,20 @@ async fn keep_out(conn: &mut PgConnection, deployment: &Deployment, role: &RoleN
             .await?;
     ensure!(
         is_stopped,
-        "the database needs an update and the service is running on it: stop it, then run this \
-         again"
+        "the service is running on the database, and has to be stopped for this: stop it, then \
+         run this again"
     );
     check_others(&mut *conn, deployment, role, Look::First).await?;
     // What decides is the last look. But it refuses a way to the log that is not in warden's
-    // schemas too, which an update does not take away: better before anything is changed.
+    // schemas too, which neither command takes away: better before anything is changed.
     rights::check_audit_log(conn, deployment.schema(), role).await
 }
 
 /// That no other role uses the database, left code in it or can add any. Both transactions of
-/// an update begin with all of this: what the first finds ends the update before anything is
-/// changed, and `role` could connect until the first was committed.
-async fn check_others(
+/// an update, and of a start-over, do all of this before they change anything else: what the
+/// first finds ends the command with nothing changed, and `role` could connect until the first
+/// was committed.
+pub(super) async fn check_others(
     conn: &mut PgConnection,
     deployment: &Deployment,
     role: &RoleName,
@@ -293,7 +303,7 @@ async fn check_others(
     others::wait_for_sessions(&mut *conn).await?;
     others::wait_until_nothing_older_can_commit(&mut *conn).await?;
     // Another role can use its right until the transaction that takes it is committed, and the
-    // second migrates before that. So a right that the second finds ends it.
+    // second does its work before that. So a right that the second finds ends it.
     if look == Look::First {
         rights::take_rights(&mut *conn, &schemas, role).await?;
     }
@@ -306,7 +316,7 @@ async fn check_others(
     ensure!(
         !connects,
         "the role {role} can connect to the database with a right that another role than its \
-         owner gave, so it cannot be kept out during an update. Take that right back as who \
+         owner gave, so it cannot be kept out while this runs. Take that right back as who \
          gave it, then run this again"
     );
     // After the rights to add, so that nothing can be added once this has looked.
