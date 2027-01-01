@@ -184,8 +184,10 @@ async fn nothing_is_approved_or_asked_for_a_target_that_is_not_there_yet() {
     let access = describe(&calls);
     let (answer, _) = check(&calls, &access).await;
     assert!(matches!(answer, Answer::Impossible { .. }));
-    assert!(!ask(&calls, &access).await.status.is_success());
-    assert!(!calls.create(&instances()).await.status.is_success());
+    let asked = ask(&calls, &access).await;
+    assert_eq!(asked.status, StatusCode::BAD_REQUEST);
+    let launched = calls.create(&instances()).await;
+    assert_eq!(launched.status, StatusCode::FORBIDDEN);
     assert_eq!(calls.request_ids().await.len(), 0);
 
     calls.change(&[]);

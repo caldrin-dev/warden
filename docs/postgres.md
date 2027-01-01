@@ -810,7 +810,9 @@ A replacement field or item requires explicit rebinding.
 ### Adding to a pinned catalog
 
 `--extend` adds entries and leaves everything that you approved in force: grants, saved rules and
-pending requests keep their scopes and expiration times. It takes these kinds, one or several at once:
+pending requests for access keep their scopes and expiration times. A call of `warden launch` that waits for your
+approval when you stop the broker is not kept: the next start cancels it, as after any restart, and the launch can ask
+again. `--extend` takes these kinds, one or several at once:
 
 - Nomad management targets: `warden:nomad` entries with `mode` set to `management`, each with dedicated
   keys, authentication method and audience. This creates no cluster binding.

@@ -76,8 +76,8 @@ Create an item tagged `warden:aws-target`, titled `build`. It holds no secret.
 
 [AWS target](1password-items.md#aws-target) lists every field, with those that a native controller needs.
 Then [add it to the catalog](postgres.md#adding-to-a-pinned-catalog) with `warden-server stage-catalog --from FILE
---extend OLD_DIGEST`, while the broker is stopped. Your grants, rules and pending requests stay. The catalog needs the
-issuer already, or the same document adds it.
+--extend OLD_DIGEST`, while the broker is stopped. Your grants, rules and pending requests for access stay. The
+catalog needs the issuer already, or the same document adds it.
 
 `--extend` refuses a target with `service`, `custom`, `policy` or `return_body`, the fields for a native controller,
 whatever they say. It also refuses an issuer and any target that needs one where the catalog has an AWS or Tailscale target and no issuer.

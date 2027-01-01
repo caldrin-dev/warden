@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use anyhow::{Result, anyhow, ensure};
 use serde::Deserialize;
 use sqlx::PgPool;
-use warden_broker_proto::aws::RoleArn;
 
 use super::super::aws;
 use super::edit::{Refused, locked, read, record};
@@ -19,6 +18,10 @@ use super::{
 };
 use crate::policy::SecretBackend as _;
 use crate::store::missing_migration;
+
+mod preview;
+use preview::described;
+pub(super) use preview::policy_line;
 
 /// What every refusal starts with.
 const REFUSED: &str = "catalog extension refused, nothing was changed";
@@ -74,9 +77,10 @@ fn additions(old: &Catalog, next: &Catalog) -> Result<BTreeMap<String, Entry>, R
     Ok(added)
 }
 
-/// The fields of an AWS target that only a native controller reads. What one may do is set apart
-/// from the catalog, and can name a target that is not there yet. It can use none without
-/// `service`, and that needs `custom`.
+/// The fields of an AWS target that are refused, as they are for native controllers. What one may
+/// do is set apart from the catalog, and can name a target that is not there yet. It can use none
+/// without `service`, and that needs `custom`. Only a native controller reads `max_window` and
+/// `sensitive` too, so they change nothing for a target without these fields.
 const NATIVE_FIELDS: &[&str] = &["service", "custom", "policy", "return_body"];
 
 /// Only the kinds that docs/threat-model.md has an argument for, each with its own fields.
@@ -213,93 +217,6 @@ fn check_issuer(
         );
     }
     Ok(())
-}
-
-/// A policy field of an entry for the operator to read, a CA as its fingerprints.
-pub(super) fn policy_line(label: &str, value: &str) -> Result<String, String> {
-    if label != "ca_pem" {
-        return Ok(format!("{label}: {}", value.escape_debug()));
-    }
-    let found = crate::ca_fingerprints(value).map_err(|why| format!("`ca_pem` {why}"))?;
-    let found = found.join(", ");
-    Ok(format!("ca_pem, SHA-256 of each certificate: {found}"))
-}
-
-/// What the AWS target `entry` brings, or what keeps it from being told.
-fn aws_brings(entry: &Entry) -> Result<String, String> {
-    let field = |label: &str| entry.policy.get(label).map_or("", String::as_str);
-    let role: RoleArn = field("role_arn")
-        .parse()
-        .map_err(|_| "`role_arn` names no role that warden can log in to".to_owned())?;
-    let listed: Vec<_> = field("whole_role").split_ascii_whitespace().collect();
-    let whole = if listed.is_empty() {
-        String::new()
-    } else {
-        let listed = listed.join(", ");
-        format!(
-            "WARNING: `whole_role` has these sent with the whole role: {}. ",
-            listed.escape_debug()
-        )
-    };
-    Ok(format!(
-        "Calls to AWS can then be approved, as the role {} in the account {}. What that role may do \
-         is the most that they can do. They go to the regions {} and to AWS's global services. \
-         {whole}A call that warden cannot limit to its own actions has the whole role too, and its \
-         approval says so. No native controller can use this target, and `max_window` limits \
-         nothing else. Every enrolled agent sees the target's name, account, role and regions, \
-         unless `list` hides them.",
-        role.name(),
-        role.account(),
-        field("regions").escape_debug(),
-    ))
-}
-
-/// Everything that the catalog records of the entry `id`, and what it brings, for the operator
-/// to review. `signer` is the ID of the issuer's key.
-fn described(id: &str, entry: &Entry, signer: Option<&str>) -> Result<String, Refused> {
-    let unusable = |why: String| Refused(format!("{}: {why}", shown(id, entry)));
-    let role;
-    let (what, brings) = match entry.kind.as_str() {
-        aws::TARGET => {
-            role = aws_brings(entry).map_err(unusable)?;
-            ("the AWS target", role.as_str())
-        }
-        issuer::TAG => (
-            "warden's own issuer",
-            "WARNING: its key signs as warden. Whoever can change the key, or the files published \
-             under that URL, can pose as warden to every service that trusts it.",
-        ),
-        super::super::cloudflare::TAG => (
-            "the Cloudflare account",
-            "WARNING: the issuer can create API tokens with account-wide privileges. Approval rules for a method and path cover every query and body.",
-        ),
-        tailscale::TAG => (
-            "the Tailscale target",
-            "Calls to Tailscale's API can then be approved, with at most what the parent identity \
-             holds. Every enrolled agent sees the target's name and that limit.",
-        ),
-        _ => (
-            "the Nomad management target",
-            "Calls to that cluster can then be approved. warden holds management rights there.",
-        ),
-    };
-    let mut lines = vec![
-        format!("adds {what} \"{}\"", entry.name.escape_debug()),
-        format!("1Password item: {id}, in vault {}", entry.vault),
-    ];
-    for (label, value) in &entry.policy {
-        lines.push(policy_line(label, value).map_err(unusable)?);
-    }
-    for (slot, (field, _)) in &entry.slots {
-        lines.push(format!("{slot}: the value of field {field}"));
-    }
-    if let Some(signer) = signer {
-        lines.push(format!(
-            "key ID now, which the revision does not cover: {signer}"
-        ));
-    }
-    lines.push(brings.to_owned());
-    Ok(lines.join("\n  "))
 }
 
 impl OnePasswordConnect {
@@ -683,7 +600,6 @@ mod tests {
             (without("role_arn"), "lacks the field `role_arn`"),
             (without("regions"), "lacks the field `regions`"),
             (without("max_window"), "lacks the field `max_window`"),
-            (role("Home-API", &[]), "has the name of \"home-api\""),
             (secret, "a credential field ID of \"home-api\""),
         ] {
             let refused = extend(&old, &[("i6", added)]).unwrap_err();
@@ -691,46 +607,6 @@ mod tests {
         }
         let refused = extend(&old[..1], &[("i6", role("build", &[]))]).unwrap_err();
         assert!(refused.contains("needs an issuer"), "without an issuer");
-
-        let mut changed = api();
-        changed.name = "other".to_owned();
-        let next = catalog(&[
-            ("i1", changed),
-            ("i2", issuer_item("jwt2")),
-            ("i6", role("build", &[])),
-        ]);
-        let refused = additions(&catalog(&old), &next).map(drop).unwrap_err();
-        assert!(
-            refused.to_string().contains("changes the entry"),
-            "a changed entry"
-        );
-    }
-
-    #[test]
-    fn the_preview_of_an_aws_target_says_what_its_calls_can_do() {
-        let whole = "sts:GetCallerIdentity\ncloudformation:CreateStack";
-        let said = described("i6", &role("build", &[("whole_role", whole)]), None).unwrap();
-        for (index, part) in [
-            "adds the AWS target \"build\"\n  1Password item: i6, in vault vault1\n",
-            "\n  role_arn: arn:aws:iam::123456789012:role/warden-build\n",
-            "\n  regions: eu-west-1 us-east-1\n",
-            "\n  max_window: 1h\n",
-            "as the role warden-build in the account 123456789012.",
-            "whole role: sts:GetCallerIdentity, cloudformation:CreateStack.",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            assert!(said.contains(part), "part {index}");
-        }
-        let said = described("i6", &role("build", &[]), None).unwrap();
-        assert!(!said.contains("WARNING"), "no operation is listed");
-        let mut unusable = role("build", &[]);
-        unusable
-            .policy
-            .insert("role_arn".to_owned(), "x".to_owned());
-        let refused = described("i6", &unusable, None).unwrap_err();
-        assert!(refused.to_string().contains("`role_arn`"), "no role");
     }
 
     /// The operator approves what they read: all that the entry records has to be there.

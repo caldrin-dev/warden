@@ -143,6 +143,10 @@ async fn what_is_approved_survives_a_new_issuer_tailnet_role_and_cluster() {
         "parent: TexampleCNTRL-k1CNTRL",
         "tailnet: example.ts.net",
         "AWS target \"build\"\n  1Password item: aws1, in vault vault1",
+        "role warden-build in the account 123456789012",
+        "most that a signed call can do",
+        "neither the role nor warden limits",
+        "`max_window` and `sensitive` change nothing",
         "Nomad management target \"second\"\n  1Password item: nomad2, in vault vault1",
         "origin: https://cluster.example:4646",
         "rolled back 8 catalog entries",
@@ -150,6 +154,7 @@ async fn what_is_approved_survives_a_new_issuer_tailnet_role_and_cluster() {
     for (index, part) in parts.into_iter().enumerate() {
         assert!(text.contains(part), "part {index}");
     }
+    assert!(!text.contains("`whole_role`"), "no operation is listed");
     assert_eq!(deployment.pinned().await, deployment.pin);
 
     assert_eq!(revision(&deployment.extend(&all, &["--commit"])), next);
@@ -175,9 +180,20 @@ async fn what_is_approved_survives_a_new_issuer_tailnet_role_and_cluster() {
         deployment.document["entries"][item["id"].as_str().unwrap()] = entry(item);
     }
     let another = tailnet("tailnet2", "tailnet-02");
-    let whole = [("d", "whole_role", "sts:GetCallerIdentity")];
-    let role_2 = role("aws2", "deploy", &whole);
+    // AWS looks at no credential of the first operation, so it does not get the whole role.
+    let listed = "sts:AssumeRoleWithWebIdentity ec2:RunInstances";
+    let role_2 = role("aws2", "deploy", &[("d", "whole_role", listed)]);
     let added = deployment.extend(&[&another, &role_2], &["--commit"]);
+    let text = said(&added);
+    for (index, part) in [
+        "with the whole role: ec2:RunInstances.",
+        "without a credential whatever `whole_role` says: sts:AssumeRoleWithWebIdentity.",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(text.contains(part), "part {index}");
+    }
     assert_eq!(deployment.pinned().await, revision(&added));
     assert_eq!(self::approved(&deployment).await, approved);
 }

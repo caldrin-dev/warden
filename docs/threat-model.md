@@ -1839,14 +1839,18 @@ not, because it only adds, and only what cannot change the meaning of anything y
   operation of a controller on a target without `service`, which in turn needs `custom`. `--extend` refuses a target that has
   either, or `policy` or `return_body`, which only a controller's operation reads. Of the fields that it takes, `whole_role` says
   which operations are sent without a session policy: each still needs an approval, which says so, and the preview names
-  them. `sensitive` can only make an approval stricter, and `list` and `description` allow nothing.
+  them. It does not change how an operation is sent that AWS takes without a credential. Neither the role nor warden limits
+  such a call: the preview and its approval say that. `sensitive` and `max_window` change nothing for such a target, as only a
+  controller's operation reads them, and `list` and `description` allow nothing.
 - **No approval for an AWS target can be there before the target.** warden reads the target to ask you about a call, to save a rule,
   and to resume or edit a paused one, and refuses if there is none. The approval is bound to the item's ID, the issuer's URL,
   the role, the regions and `whole_role`. If `--replace` took a target out and `--extend` brings the very same one back, with the same item,
   a rule that you had paused stays paused until you resume it. A launcher can be enrolled for a name that no target has: that lets
   it ask, and approves nothing.
 - **A new target gives nobody access.** Each call to it still needs an approval or a rule, and a [launcher
-  enrolled](postgres.md#trusted-launchers) for it. Every enrolled agent sees a tailnet's name and ceiling.
+  enrolled](postgres.md#trusted-launchers) for it. Every enrolled agent sees a tailnet's name and ceiling,
+  and the name, account, role and regions of an AWS target, unless its `list` is `name`, which shows the name alone, or
+  `hidden`. An agent that is enrolled to launch there can name a hidden one all the same.
 
 One addition would change something, so `--extend` refuses it: an issuer for a catalog that has a Tailscale
 target already. You can approve a call or save a rule for a target without an issuer, but the call cannot be

@@ -509,6 +509,25 @@ fn is_listed(listed: &[String], service: &Service, operation: &str) -> bool {
     })
 }
 
+/// Whether AWS takes without a credential every operation that `entry` of `whole_role` lists.
+pub(crate) fn is_listed_unsigned(entry: &str) -> bool {
+    let Some((_, operation)) = entry.split_once(':') else {
+        return false;
+    };
+    let listed = [entry.to_owned()];
+    // One name of IAM can be that of several services, of which not all have the operation.
+    let mut services = catalog::services()
+        .iter()
+        .filter(|service| is_listed(&listed, service, operation))
+        .filter(|service| !catalog::operations(service, operation).is_empty())
+        .peekable();
+    services.peek().is_some()
+        && services.all(|service| {
+            let danger = danger::of(service.prefix, operation, true);
+            danger.iter().any(|w| w.group == Group::Unsigned)
+        })
+}
+
 /// The narrowing to `actions`, which a known operation needs.
 ///
 /// # Errors

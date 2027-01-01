@@ -44,10 +44,18 @@ pub(crate) async fn regional(
     (server, connect.with_aws(aws))
 }
 
-/// [`regional`], with a target that has no field for native controllers.
-pub(crate) async fn plain(aws: &FakeAws) -> (wiremock::MockServer, OnePasswordConnect) {
+/// [`regional`], with a target that has no `service`, and of the other fields for native
+/// controllers only `custom`, if `custom`.
+pub(crate) async fn without_service(
+    aws: &FakeAws,
+    custom: bool,
+) -> (wiremock::MockServer, OnePasswordConnect) {
     let mut role = target();
-    role["fields"].as_array_mut().unwrap().remove(2);
+    let fields = role["fields"].as_array_mut().unwrap();
+    fields.remove(2);
+    if custom {
+        fields.push(json!({"label":"custom","value":"allow"}));
+    }
     let (server, connect) = with_items(&[&issuer(), &role]).await;
     (server, connect.with_aws(aws))
 }

@@ -188,7 +188,7 @@ you take it out of the catalog, `connect.items` in `warden-server doctor` fails 
 | `custom` | Only `allow` opts into custom requests. |
 | `return_body` | Defaults to `no`. Set `yes` only if callers may read the service output, including secrets or newly issued credentials. |
 | `service` | For native operations only. Regional endpoint prefix and signing name such as `ec2`. Requires `custom=allow` and no preset policy. |
-| `sensitive` | Set `yes` to force sensitive approval. Omitting the policy, using `Allow` with `NotAction`, or allowing anything beyond `sts:GetCallerIdentity` and `ec2:DescribeInstances` always counts as sensitive. |
+| `sensitive` | For native controllers only: it changes nothing for the calls of a launch. Set `yes` to force sensitive approval. Omitting the policy, using `Allow` with `NotAction`, or allowing anything beyond `sts:GetCallerIdentity` and `ec2:DescribeInstances` always counts as sensitive. |
 | `list` | Optional `full`, `name` or `hidden`. With `name`, agents do not see the account, the role and the regions, and with `hidden` they do not see the target. An agent that is enrolled to launch there can still name it. |
 | `description` | Optional single line of up to 500 bytes. |
 
@@ -323,7 +323,7 @@ change the item, and before you restart.
 
 To add the item to a catalog that is pinned already, export the catalog, add the item's entry and run
 `warden-server stage-catalog --from FILE --extend OLD_DIGEST` while the broker is stopped: see [Adding to a
-pinned catalog](postgres.md#adding-to-a-pinned-catalog). Your grants, rules and pending requests stay. Add
+pinned catalog](postgres.md#adding-to-a-pinned-catalog). Your grants, rules and pending requests for access stay. Add
 the issuer before any Tailscale or [AWS target](#aws-target), or with the first one: `--extend` refuses it after that, and
 you need `--replace`.
 
