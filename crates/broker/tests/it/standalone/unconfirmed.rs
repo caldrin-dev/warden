@@ -1,7 +1,7 @@
 //! `standalone start-over`, where the database does not confirm a commit: what is said then does
 //! not claim to know what became of it.
 
-use sqlx::{ConnectOptions as _, Connection as _};
+use sqlx::Connection as _;
 use warden_broker::store::fixture;
 use warden_broker::store::standalone::{Found, look};
 

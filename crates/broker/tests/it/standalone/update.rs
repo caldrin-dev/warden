@@ -1,6 +1,6 @@
 //! `standalone prepare-database`, on a database that an earlier or a later program made.
 
-use sqlx::{ConnectOptions as _, Connection as _};
+use sqlx::ConnectOptions as _;
 use warden_broker::lease::BrokerLease;
 use warden_broker::store::standalone::prepare::{Prepared, prepare};
 use warden_broker::store::standalone::{Found, RoleName, look};
