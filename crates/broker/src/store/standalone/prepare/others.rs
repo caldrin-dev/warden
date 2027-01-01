@@ -211,46 +211,67 @@ async fn sessions(conn: &mut PgConnection) -> Result<Vec<Session>, sqlx::Error> 
 /// Wait until no other role has a session on the database, and nobody a prepared transaction.
 /// The owner of the database may not end another role's session.
 pub(super) async fn wait_for_sessions(conn: &mut PgConnection) -> Result<()> {
-    wait(conn, |session| session.is_anothers).await
+    wait(conn, Instant::now(), |session| session.is_anothers).await
 }
 
-/// Wait until no transaction that began before this was called can still commit a change of
-/// rights or objects in the database: those that were open have ended, and none is prepared.
+/// Wait until no transaction of this database that began before this was called can still commit
+/// a change of rights or objects: those that were open have ended, and none is prepared or being
+/// committed.
 ///
 /// Called right before the look at the rights that decides what the command reports, this
-/// is enough for that look to hold, whoever is connected:
+/// is enough for that look to hold, whoever is connected to this database:
 ///
 /// - A change is made by a transaction. One that began before and has ended is seen by the look.
 ///   One that was open is waited for. If it is prepared instead of ended, it leaves its session
 ///   but is listed, whoever prepared it and whenever.
 /// - One that begins later has only the rights that are committed by then. The command takes
-///   the service's role every right to pass on before it calls this, and has that committed or,
-///   in an update, has the role locked out. The look itself refuses a right that any other role
-///   may pass on, and anything that the service's role owns.
-/// - So only the owner, whoever has its rights, and the superusers can still change what the
-///   service's role may do. What they begin after this is their decision, as it is once the
+///   the service's role every right to pass on in warden's schemas before it calls this, and has
+///   that committed or, in an update, has the role locked out. The look itself refuses a right
+///   there that any other role may pass on, and anything there that the service's role owns.
+/// - So what can still change what the service's role may do is the decision of the owner,
+///   whoever has its rights, and the superusers, or of a role that they let change the log
+///   elsewhere or lend a membership. What they begin after this is as what they do once the
 ///   command has ended. Superusers are trusted throughout, so theirs is never waited for.
+///
+/// It does this twice, for the end of a prepared transaction. `COMMIT PREPARED` takes it off the
+/// list, then removes the files of the tables that it dropped, and only then tells the other
+/// sessions to forget the rights they remember. In between, a first wait finds nothing
+/// prepared, and the look would answer from what this session remembers. But `COMMIT PREPARED`
+/// runs in a transaction of its own session, which ends after all of that. So it is open when
+/// the first wait ends, and the second waits for it. A third would find nothing more: whatever
+/// was prepared by a transaction from before the call was off the list when the first wait
+/// ended, and what is prepared later began later. An ordinary commit tells the others before
+/// its transaction leaves the list. A superuser's session that commits a prepared transaction
+/// is not waited for either.
 ///
 /// Every user sees all sessions, their locks and the prepared transactions, on PostgreSQL 16,
 /// 17 and 18. If a superuser took that away, the queries fail, and the command with them.
 pub(super) async fn wait_until_nothing_older_can_commit(conn: &mut PgConnection) -> Result<()> {
-    let open: Vec<String> = sessions(&mut *conn)
-        .await?
-        .into_iter()
-        .filter_map(|session| session.transaction)
-        .collect();
-    wait(conn, |session| {
-        session
-            .transaction
-            .as_ref()
-            .is_some_and(|transaction| open.contains(transaction))
-    })
-    .await
+    let start = Instant::now();
+    for _ in 0..2 {
+        let open: Vec<String> = sessions(&mut *conn)
+            .await?
+            .into_iter()
+            .filter_map(|session| session.transaction)
+            .collect();
+        wait(&mut *conn, start, |session| {
+            session
+                .transaction
+                .as_ref()
+                .is_some_and(|transaction| open.contains(transaction))
+        })
+        .await?;
+    }
+    Ok(())
 }
 
-/// Wait until there is no session that `counts`, and no prepared transaction.
-async fn wait(conn: &mut PgConnection, counts: impl Fn(&Session) -> bool) -> Result<()> {
-    let start = Instant::now();
+/// Wait until there is no session that `counts`, and no prepared transaction. It fails once
+/// [`SESSIONS_END_MS`] have passed since `start`.
+async fn wait(
+    conn: &mut PgConnection,
+    start: Instant,
+    counts: impl Fn(&Session) -> bool,
+) -> Result<()> {
     loop {
         let mut left: Vec<String> = sessions(&mut *conn)
             .await?

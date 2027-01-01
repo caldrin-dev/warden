@@ -404,24 +404,36 @@ reaches the log with the rights of somebody else. A view of the log in one of wa
 always refused, as the grants cover every table there.
 
 **Why nothing older can undo that.** Nobody sees a right that an open transaction gives. So, right
-before the last look, the command waits for every transaction that was open then, of any role that is no
-superuser, the owner's other sessions too, and for every prepared transaction of such a role, whenever
-it was prepared: that one is in no session and can be committed at any time. What begins later has only
-the rights that are committed, and by then no role but the owner may pass one on. If a transaction does
-not end, the command fails and names it. Every user sees the lists of sessions, locks and prepared
-transactions on PostgreSQL 16, 17 and 18, and if that was taken away the command fails.
+before the last look, the command waits for every transaction that was open then in this database, of any
+role that is no superuser, the owner's other sessions too, and for every prepared transaction of such a
+role, whenever it was prepared: that one is in no session and can be committed at any time. What begins
+later has only the rights that are committed, and by then no role but the owner may pass one on in
+warden's schemas. If a transaction does not end, the command fails and names it. Every user sees the
+lists of sessions, locks and prepared transactions on PostgreSQL 16, 17 and 18, and if that was taken
+away the command fails.
+
+**It waits twice**, within the same 10 seconds. `COMMIT PREPARED` takes the transaction off the list
+before it tells the other sessions which rights changed. A look in between would answer from what the
+command's session remembers, and the role that commits can make that moment longer. But the session that
+commits is in a transaction of its own until all of that is done. So the command lists the open
+transactions again once nothing is prepared, and waits for those too.
 
 **What it does not say:**
 
 - **The owner and the superusers are trusted.** The owner is the person or installer that runs the
   command, and whoever can act as it needs no way around the command. Either can give the service's
   role any right after the command has ended, and so can a role that has the owner's rights. So the
-  command looks for no transaction or object of a superuser's.
-- A function that runs with its owner's rights (`SECURITY DEFINER`) can hold any statement, and the
-  server does not list what it touches. If the owner writes one that changes the log and lets the
-  service's role call it, the command does not see that.
-- Another role that the owner let change the log can do that, and can lend it with a view of its own
-  made later. The command looks at what the service's role can do at that time.
+  command looks for no transaction or object of a superuser's, and does not wait for a superuser's
+  session that commits a prepared transaction.
+- A function can hold any statement, and the server does not list what it touches. The command does not
+  see a function of the owner's that changes the log, if the service's role can have it run with the
+  owner's rights: one that is `SECURITY DEFINER`, or the function of a trigger that a cascading foreign
+  key reaches, as the cascade runs as the owner of the table.
+- Another role that the owner let change the log can do that, and can lend it: with a view of its own
+  made later, by passing on a right that it may pass on, on a view of the log outside warden's schemas,
+  or by making the service's role a member, if it may. The command looks at what the service's role can
+  do at that time. Roles and their members belong to the whole server, so a membership can also come
+  from a transaction in another database, which the command does not wait for.
 
 ##### What an update keeps out
 

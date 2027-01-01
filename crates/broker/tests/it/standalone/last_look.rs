@@ -137,6 +137,48 @@ async fn a_transaction_that_the_owner_left_open_or_prepared_is_not_overlooked() 
     updates(&database, &role, &deployment).await;
 }
 
+/// The session that commits a prepared transaction can begin to during the wait, and its own
+/// transaction is all that shows it once the prepared one is no longer listed. No test can hold
+/// it there. So this one holds any transaction that began during the wait.
+#[tokio::test]
+async fn a_transaction_that_began_during_the_wait_is_waited_for_too() {
+    let (database, role, deployment, owner) = prepared_by_a_plain_owner().await;
+    let log = format!("{}.audit_entries", deployment.schema());
+    let mut first = log_in(&database, &role).await;
+    run(&mut first, "BEGIN").await;
+    let mut second = log_in(&database, &owner).await;
+    let process: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut second)
+        .await
+        .unwrap();
+
+    let gives = async {
+        command_waits_for_transactions(&database, &role, &log).await;
+        run(
+            &mut second,
+            format!("BEGIN; GRANT UPDATE (seq) ON {log} TO {role}"),
+        )
+        .await;
+        run(&mut first, "ROLLBACK").await;
+        let ended: String = sqlx::query_scalar("SELECT clock_timestamp()::text")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        // The command still looks well after the first one ended, or it is gone.
+        let condition = format!(
+            "SELECT coalesce(bool_or(state_change > '{ended}'::timestamptz + interval '200 ms'), \
+                 true) FROM pg_stat_activity \
+             WHERE datname = current_database() AND usename = '{owner}' AND pid <> {process}"
+        );
+        until(&database, &condition).await;
+        run(&mut second, "COMMIT").await;
+    };
+    let (done, ()) = tokio::join!(prepare(&role), gives);
+    let said = format!("{:#}", done.unwrap_err());
+    assert!(said.contains("could still change"), "{said}");
+    assert!(said.contains(&log), "{said}");
+}
+
 /// Each waits for the open transactions of the owner, which the others are too.
 #[tokio::test]
 async fn runs_at_the_same_time_do_not_stop_each_other() {

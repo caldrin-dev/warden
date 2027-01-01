@@ -307,9 +307,9 @@ pub(super) async fn check_audit_log(
     ensure!(
         changeable.is_empty(),
         "the role {role} could still change or remove what is in the audit log, with a right to \
-         write to {}. Take that right back as who gave it, then run this again. This command \
-         grants rights on all that is in warden's schemas: drop what warden did not make there, \
-         without CASCADE",
+         write to {}. Take that right back as who gave it, or drop the view or table if warden \
+         did not make it, without CASCADE, then run this again. What warden did not make in its \
+         own schemas has to go, as this command grants rights on all that is there",
         changeable.join(", ")
     );
     Ok(())
