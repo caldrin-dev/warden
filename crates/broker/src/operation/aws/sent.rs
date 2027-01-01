@@ -12,11 +12,19 @@ use warden_broker_proto::operation::Request;
 use zeroize::Zeroizing;
 
 use super::words::Call;
-use super::{header, wire};
+use super::{header, s3, wire};
 use crate::approver::display::{plain, plain_json};
 
-/// The most that a page shows of the headers, and of the body, in bytes of what is sent.
+/// The most that a page shows of the headers that do not decide, and of the body, in bytes of what
+/// is sent.
 const SHOWN: usize = 1000;
+
+/// The most that a page shows of the value of one header that decides, in bytes.
+const VALUE: usize = 200;
+
+/// What the name of such a header has room for beside its value, in bytes. Every name that AWS has
+/// is shorter: only one that the session made up takes from the room of its value.
+const NAME: usize = 64;
 
 /// The fewest characters that a line counts for in the room that it takes: about as many as a phone
 /// has on one.
@@ -41,11 +49,28 @@ const USUAL: [&str; 14] = [
     "x-amzn-trace-id",
 ];
 
+/// The headers that decide most of what a call does, after those that say which call it is. The
+/// session orders the headers that it sends and chooses how long they are, so each of these is shown
+/// on its own and before the others. A `*` stands for the rest of a name.
+const FIRST: [&str; 8] = [
+    "x-amz-copy-source-range",
+    "x-amz-acl",
+    "x-amz-grant-*",
+    "x-amz-bypass-governance-retention",
+    "x-amz-website-redirect-location",
+    "x-amz-tagging",
+    "x-amz-server-side-encryption*",
+    "x-amz-object-lock-*",
+];
+
 /// What the page of a call shows of its headers and body.
 pub(crate) struct Sent {
-    /// Those that can change what the call does, one on each line.
+    /// Each header that decides most of what the call does. All of them are here: a call of a launch
+    /// has at most 100 headers.
+    pub(crate) deciding: Vec<Excerpt>,
+    /// The others that can change what the call does, one on each line.
     pub(crate) headers: Option<Excerpt>,
-    /// Whether it has others, which only the details show.
+    /// Whether it has the usual ones, which only the details show.
     has_usual: bool,
     pub(crate) body: Option<Body>,
 }
@@ -75,6 +100,22 @@ impl Excerpt {
         }
     }
 
+    /// The start of `sent`, lines of headers, up to `most` bytes.
+    fn of_headers(sent: &[u8], most: usize) -> Self {
+        let mut start = sent.get(..most).unwrap_or(sent);
+        if start.len() < sent.len() {
+            start = start.split_at(start.len() - unfinished(start)).0;
+        }
+        // No value has a line feed of its own.
+        let shown = start.strip_suffix(b"\n").unwrap_or(start);
+        let shown: Vec<_> = shown.split(|byte| *byte == b'\n').map(written).collect();
+        Self {
+            text: Zeroizing::new(shown.join("\n")),
+            shown: start.len(),
+            total: sent.len(),
+        }
+    }
+
     pub(crate) const fn is_cut(&self) -> bool {
         self.shown < self.total
     }
@@ -83,8 +124,10 @@ impl Excerpt {
 impl Sent {
     /// What is shown of `request`, which is a call of `call`.
     pub(crate) fn of(request: Request<'_>, call: &Call) -> Self {
+        let (deciding, headers) = headers(request, call);
         Self {
-            headers: headers(request),
+            deciding,
+            headers,
             has_usual: request.headers.iter().any(|(name, _)| is_usual(name)),
             body: (!request.body.is_empty()).then(|| body(request, call)),
         }
@@ -116,7 +159,7 @@ impl Sent {
             Some(Body::Text(text)) => Some(text),
             Some(Body::Bytes(_)) | None => None,
         };
-        self.headers.iter().chain(body)
+        self.deciding.iter().chain(&self.headers).chain(body)
     }
 }
 
@@ -124,27 +167,48 @@ fn is_usual(name: &HeaderName) -> bool {
     USUAL.contains(&name.as_str())
 }
 
-fn headers(request: Request<'_>) -> Option<Excerpt> {
-    let mut sent = Zeroizing::new(Vec::new());
+/// Where the header `name` of a `call` comes among those that decide, the first the lowest, or
+/// `None` if it is none of them.
+fn place(name: &HeaderName, call: &Call) -> Option<usize> {
+    let entries = catalog::service(&call.service).map_or(&[][..], |service| {
+        catalog::operations(service, &call.operation)
+    });
+    let mut deciding = entries
+        .iter()
+        .flat_map(|entry| s3::required(entry.keys.headers));
+    if deciding.any(|key| key.name == name.as_str()) {
+        return Some(0);
+    }
+    let is = |first: &&str| match first.strip_suffix('*') {
+        Some(start) => name.as_str().starts_with(start),
+        None => name.as_str() == *first,
+    };
+    FIRST.iter().position(is).map(|at| at + 1)
+}
+
+/// The headers that decide, each cut on its own so that none can hide another, and the others
+/// together. Those of one place stay in the order sent.
+fn headers(request: Request<'_>, call: &Call) -> (Vec<Excerpt>, Option<Excerpt>) {
+    let mut deciding = Vec::new();
+    let mut others = Zeroizing::new(Vec::new());
     for (name, value) in request.headers.iter().filter(|(name, _)| !is_usual(name)) {
-        if !sent.is_empty() {
-            sent.push(b'\n');
+        let name_of = name.as_str();
+        let line = [name_of.as_bytes(), b": ", value.as_bytes()];
+        if let Some(place) = place(name, call) {
+            let most = name_of.len().min(NAME) + 2 + VALUE;
+            let line = Zeroizing::new(line.concat());
+            deciding.push((place, Excerpt::of_headers(&line, most)));
+            continue;
         }
-        sent.extend(name.as_str().bytes().chain(*b": "));
-        sent.extend(value.as_bytes());
+        if !others.is_empty() {
+            others.push(b'\n');
+        }
+        others.extend(line.into_iter().flatten());
     }
-    let mut start = sent.get(..SHOWN).unwrap_or(&sent);
-    if start.len() < sent.len() {
-        start = start.split_at(start.len() - unfinished(start)).0;
-    }
-    // No value has a line feed of its own.
-    let shown = start.strip_suffix(b"\n").unwrap_or(start);
-    let shown: Vec<_> = shown.split(|byte| *byte == b'\n').map(written).collect();
-    (!sent.is_empty()).then(|| Excerpt {
-        text: Zeroizing::new(shown.join("\n")),
-        shown: start.len(),
-        total: sent.len(),
-    })
+    deciding.sort_by_key(|(place, _)| *place);
+    let deciding = deciding.into_iter().map(|(_, header)| header).collect();
+    let others = (!others.is_empty()).then(|| Excerpt::of_headers(&others, SHOWN));
+    (deciding, others)
 }
 
 fn body(request: Request<'_>, call: &Call) -> Body {

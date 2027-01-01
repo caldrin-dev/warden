@@ -2,7 +2,7 @@
 
 use http::{HeaderName, HeaderValue};
 
-use super::super::{Body, Sent};
+use super::super::{Body, Excerpt, Sent};
 use super::{Call, FORM, JSON, call, cbor, ec2, json};
 
 fn sent(call: &Call) -> Sent {
@@ -165,6 +165,114 @@ fn the_headers_that_a_tool_does_not_always_send_are_shown() {
     let headers = sent(&long).headers.unwrap();
     assert_eq!((headers.shown, headers.total), (1000, both.len() + 2023));
     assert_eq!(shown(&ec2("Action=DescribeInstances")), None);
+}
+
+/// The session orders its headers, and only the start of the others is on the page.
+#[test]
+fn the_headers_that_decide_most_are_shown_first() {
+    let host = "s3.eu-west-1.amazonaws.com";
+    let put = |uri| call("PUT", host, uri, ("s3", "eu-west-1"));
+    let shown = |call: &Call| {
+        let sent = sent(call);
+        let parts = sent.deciding.iter().chain(&sent.headers);
+        let texts: Vec<_> = parts.map(|part| part.text.to_string()).collect();
+        texts.join("\n")
+    };
+    let padded = put("/build-artifacts/notes.txt")
+        .with("x-amz-meta-note", &"x".repeat(1000))
+        .with("x-amz-acl", "public-read")
+        .with("x-amz-copy-source", "build-payroll/march.csv");
+    let start = "x-amz-copy-source: build-payroll/march.csv\nx-amz-acl: public-read\n\
+                 x-amz-meta-note: xxx";
+    assert!(shown(&padded).starts_with(start));
+
+    let all = put("/build-artifacts/key?uploadId=u1&partNumber=1")
+        .with("x-amz-meta-b", "1")
+        .with("x-amz-object-lock-mode", "COMPLIANCE")
+        .with("x-amz-server-side-encryption-aws-kms-key-id", "k1")
+        .with("x-amz-server-side-encryption", "aws:kms")
+        .with("x-amz-tagging", "a=b")
+        .with("x-amz-website-redirect-location", "/b")
+        .with("x-amz-bypass-governance-retention", "true")
+        .with("x-amz-grant-read", "id=1")
+        .with("x-amz-acl", "private")
+        .with("x-amz-copy-source-range", "bytes=0-4")
+        .with("x-amz-copy-source-if-match", "e")
+        .with("x-amz-copy-source", "build-payroll/march.csv")
+        .with("x-amz-meta-a", "2");
+    assert_eq!(
+        shown(&all),
+        "x-amz-copy-source: build-payroll/march.csv\nx-amz-copy-source-range: bytes=0-4\n\
+         x-amz-acl: private\nx-amz-grant-read: id=1\nx-amz-bypass-governance-retention: true\n\
+         x-amz-website-redirect-location: /b\nx-amz-tagging: a=b\n\
+         x-amz-server-side-encryption-aws-kms-key-id: k1\nx-amz-server-side-encryption: aws:kms\n\
+         x-amz-object-lock-mode: COMPLIANCE\nx-amz-meta-b: 1\nx-amz-copy-source-if-match: e\n\
+         x-amz-meta-a: 2"
+    );
+}
+
+/// The session chooses how long each header is, and how many there are. Each has the start of its
+/// value on the page, and one that is cut says so.
+#[test]
+fn no_header_that_decides_hides_another() {
+    let host = "s3.eu-west-1.amazonaws.com";
+    let put = || {
+        let uri = "/build-artifacts/notes.txt";
+        call("PUT", host, uri, ("s3", "eu-west-1"))
+    };
+    let long = "x".repeat(1000);
+    let source = format!("build-payroll/{long}");
+    for (first, value, then, short) in [
+        ("x-amz-copy-source", &source, "x-amz-acl", "public-read"),
+        (
+            "x-amz-grant-read",
+            &long,
+            "x-amz-grant-full-control",
+            "id=1",
+        ),
+        (
+            "x-amz-tagging",
+            &long,
+            "x-amz-object-lock-mode",
+            "COMPLIANCE",
+        ),
+    ] {
+        let sent = sent(&put().with(first, value).with(then, short));
+        let shown: Vec<_> = sent
+            .deciding
+            .iter()
+            .map(|part| part.text.as_str())
+            .collect();
+        let (start, _) = value.split_at(200);
+        assert_eq!(
+            shown,
+            [format!("{first}: {start}"), format!("{then}: {short}")]
+        );
+        let lengths = |part: &Excerpt| (part.shown, part.total);
+        let (cut, whole) = (lengths(&sent.deciding[0]), lengths(&sent.deciding[1]));
+        assert_eq!(cut, (first.len() + 202, first.len() + 2 + value.len()));
+        assert_eq!(whole.0, whole.1, "{then}");
+        assert!(sent.is_cut() && !sent.is_whole(), "{first}");
+    }
+
+    // The value of 200 bytes is whole, and one more byte is not.
+    for (length, is_cut) in [(200, false), (201, true)] {
+        let sent = sent(&put().with("x-amz-tagging", &"x".repeat(length)));
+        assert_eq!(sent.is_cut(), is_cut, "{length}");
+    }
+
+    // As many as a call can have, each as long as it likes, and a name that AWS does not have.
+    let mut many = put();
+    for index in 0..98 {
+        let name = format!("x-amz-grant-{index}-{long}").parse::<HeaderName>();
+        let value = HeaderValue::from_str(&long);
+        many.headers.push((name.unwrap(), value.unwrap()));
+    }
+    let sent = sent(&many.with("x-amz-object-lock-mode", "COMPLIANCE"));
+    assert_eq!(sent.deciding.len(), 99);
+    assert!(sent.deciding.iter().all(|part| part.shown <= 266));
+    let last = sent.deciding.last().unwrap();
+    assert_eq!(last.text.as_str(), "x-amz-object-lock-mode: COMPLIANCE");
 }
 
 /// Bytes of a header that are no text are written once, and counted as what is sent.

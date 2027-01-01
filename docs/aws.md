@@ -151,13 +151,7 @@ What to know about it:
   `--cli-read-timeout` in the command counts instead of the one in `launch.toml`, so leave it out.
 - **A call sends and returns at most 1 MiB.** A larger upload is refused before you are asked. A larger answer is withheld
   after the call was sent, and the command says so and fails: ask for less, such as a smaller page with `--page-size`.
-- **Most S3 commands for objects do not work yet.** Warden cannot tell some calls of S3 from others, and refuses them
-  before you are asked: `ListBuckets`, `GetObject`, `PutObject`, `CopyObject`, `DeleteObject` and those for the parts of an upload. So `aws s3 ls` without a bucket, `aws s3 cp`
-  in either direction, `aws s3 mv`, `aws s3 rm` and `aws s3 sync` fail. `aws s3 cp` from a bucket can ask you for its
-  `HeadObject` first, and then fail. Also refused are the calls of `aws s3api` for a bucket's lifecycle and notifications, for
-  annotations of objects, and those that read its analytics, intelligent tiering, inventory or metrics configuration. Other
-  commands work, such as `aws s3 ls s3://<bucket>` and, of `aws s3api`, `list-objects-v2`, `head-object`, `get-object-tagging`,
-  `get-bucket-acl`, `get-bucket-policy` and `get-bucket-versioning`.
+- **S3 has limits of its own.** Some `aws s3` commands work and some do not: see [S3](#s3).
 - **The command can write no file.** One that saves to a path fails, after its call was sent. Print the output and redirect it.
 - **A command that makes no call fails**, because the launch was not used: `aws --version`, `aws configure`, `aws help` and
   `aws s3 presign`, whose URL is signed with the placeholder and opens nothing. Run the first three with the AWS CLI itself.
@@ -192,7 +186,9 @@ the body, which nobody knows yet.
   that it would be sent with the whole role. Any other name exits 64: make the call, and decide on it then.
 - **An operation that AWS takes without a credential cannot be asked for**, as no rule can cover it. You are asked for each
   call when it is made.
-- **Nor can one that warden cannot tell from another**, such as `s3:GetObject`. Warden refuses the call itself too, for now.
+- **An operation of S3 is asked for by the name that AWS has for it now.** For an older one, such as `s3:GetBucketLifecycle`, the
+  command exits 64 and names the one to ask for. It also exits 64 for the calls of S3 that warden [refuses](#s3). Where S3
+  and S3 Control share a name, such as `s3:CreateBucket`, it means the one of S3.
 - **The line of the request**, in the notification, the pending list and History, says when calls would be sent with the whole role.
   It says "up to the whole role" when warden cannot read the target, and in History for a request that was not approved, as
   warden keeps what limits the calls only with an approval.
@@ -207,25 +203,27 @@ call allows. Above all that, it says what the call can do. Each line that applie
 | --- | --- |
 | Needs no signature, such as `sts:AssumeRoleWithWebIdentity` or most sign-in calls of Cognito user pools | In red: AWS takes this call without a credential. Neither the role nor warden limits it, so the page names no allowed actions |
 | Is sent with the whole role | In red: AWS limits this call only by the role, and why |
-| Can give access | In red: what it gives, or that it can give access that lives outside warden and that warden cannot end |
+| Can give access, or send data of a bucket elsewhere | In red: what it gives or sends, or that it can give access that lives outside warden and that warden cannot end |
 | Returns a secret | In red: what it returns, or that its answer has fields that AWS marks as sensitive |
 | Runs code | In red: what it runs |
-| Changes something | That it changes something in the account. In red if it deletes. If warden cannot tell, that it can change something |
+| Changes something | That it changes something in the account. In red if it deletes, or if it can have something deleted later or for good, such as a lifecycle rule of S3. If warden cannot tell, that it can change something |
 | Does none of these | That it reads data from the account and returns it to the session |
 
 - **The body is there to read, marked as the agent's.** A form is one line for each field, such as `UserName = nightly`, and
   other text is as it was sent. Of a body that is compressed or no text, the page gives only the size. It shows the first
-  1,000 bytes and says when there are more. Headers that tools do not send with every call are above the body. Technical
-  details has all of the request.
+  1,000 bytes and says when there are more. Headers that tools do not send with every call are above the body, also up to 1,000
+  bytes. Before these, those that decide most, such as what a call to S3 copies and who may read the object, are each shown on
+  their own, with the first 200 bytes of the value, so none can hide another. Technical details has all of the request.
 - **A read is never called harmless.** Which answers hold a secret comes from what AWS marks and from a list that is
   written by hand. Neither is complete.
 - **A call is sent with the whole role** when warden does not know the operation, when AWS does not say which actions it
   needs or these do not fit in a session policy, or when the target lists it in `whole_role`. Then only the role's own
-  permissions limit it.
+  permissions limit it. List an operation by the name that its page has: an older name of AWS, such as `s3:GetBucketLifecycle`,
+  matches nothing there.
 - **The allowed actions apply to anything that the role can reach.** The session policy names no instance or bucket. What the
   call names is in its body or path, and an approval once is for exactly those bytes.
 - **A call that warden does not know** has the name that the tool sent. Without one, it has the method, the path and the
-  names of the query's fields, such as `PUT /bucket/?acl`.
+  names of the query's fields, such as `PUT /2031-01-01/new?a&b`. A call to S3 that warden does not know is refused.
 
 **A rule** covers one operation, in one region, with one target, and so one account and role. For a global service it covers
 the whole account. It covers every such call, whatever else the call says: on any instance, with any values. Where a service
@@ -238,6 +236,61 @@ more about the operation or because you changed `whole_role`, the rule does not 
 
 A change of the target puts its rules in review, also paused ones. If you change a target and change it back before any call
 to it is proposed, warden does not notice, and its rules stand: the target is then what you approved.
+
+## S3
+
+In S3, one method and path can be several operations: `GET /build-artifacts/key` reads an object and
+`GET /build-artifacts/key?acl` reads who may use it. Warden tells them apart by the exact fields of the query and by headers
+such as `x-amz-copy-source`. **A call that is not exactly one operation that warden knows is refused** before you are asked,
+and never sent with the whole role instead. So is a query with a field that the operation does not have.
+
+**These commands of `aws s3` work** under `warden launch`:
+
+- `ls`, `rm`, `mb`, `rb` and `website`.
+- `cp`, `mv` and `sync` from a bucket to a bucket.
+- `cp` of one file of less than 1 MiB to a bucket. Name the file with `--input`, and by its absolute path in the command:
+  `warden launch --goal '…' --input one.txt -- aws s3 cp "$PWD/one.txt" s3://<bucket>/one.txt`.
+- `cp` of an object of up to 1 MiB to standard output: `aws s3 cp s3://<bucket>/one.txt -`.
+
+**These do not**, because the command can write no file and read only the one of `--input`: `cp`, `mv` and `sync` from a bucket to
+a file or folder, which can fail after their calls were sent, and `cp --recursive`, `mv` and `sync` from a folder. Do not use `cp -` to
+upload: standard input is empty, and so would the object be: the launcher refuses that command.
+
+**One command is often several calls**, and each needs your approval or a rule that covers it:
+
+| Command | Calls |
+| --- | --- |
+| `aws s3 ls` | `ListBuckets` |
+| `aws s3 ls s3://<bucket>` | `ListObjectsV2`, once for each page |
+| `aws s3 cp` of a file to a bucket | `PutObject` |
+| `aws s3 cp` from a bucket | `HeadObject`, then `GetObject` |
+| `aws s3 cp` between buckets | `HeadObject`, then `CopyObject`. Over 5 GiB, the most that S3 copies in one call: `HeadObject`, `GetObjectTagging`, `CreateMultipartUpload`, `UploadPartCopy` for each part of up to 5 GiB and `CompleteMultipartUpload` |
+| `aws s3 mv` | Those of `cp`, then `DeleteObject` if it moves from a bucket |
+| `aws s3 rm` | `DeleteObject` |
+| `aws s3 sync`, and `cp`, `mv` or `rm` with `--recursive` | `ListObjectsV2` for each side that is a bucket, then the calls for each object, without `HeadObject` unless it copies an object over 5 GiB |
+| `aws s3 mb`, `aws s3 rb` | `CreateBucket`, `DeleteBucket`. With `--force`, `rb` deletes each object first |
+
+The commands of `aws s3api` have the name of their call: `get-object-acl` is `GetObjectAcl`. Each is one call, but one that lists,
+such as `list-objects-v2`, makes one for each page.
+
+- **A call sends and returns at most 1 MiB**, so an upload of a larger file fails, and needs another way for now. The launcher has
+  the CLI send a file of up to 5 GiB in one call, which is refused before you are asked, so that no unfinished upload stays in the
+  bucket. Copies between buckets have no such limit, because the object does not pass through warden. An object over 1 MiB that you
+  allow the CLI to read is withheld after the call.
+- **The bucket must be in the path**, as in `s3.eu-west-1.amazonaws.com/build-artifacts/key`. A host with the bucket in its name is refused.
+- **A key is everything after the bucket, as it is.** Only a key with `.` or `..` as a whole part between slashes is refused:
+  the URL would be rewritten before it is sent, and name another object than the page does.
+- **The source of a copy** must be `<bucket>/<key>`, with `?versionId=<id>` after it or not. The same buckets are refused there, and
+  so is a key with `.` or `..` as a whole part.
+- **Refused too:** presigned URLs, S3 Control, directory buckets (S3 Express) and `RenameObject`, which only they have, access points,
+  also of Outposts, Object Lambda and accelerated buckets, and buckets with a name that S3 no longer allows, such as one with capital letters.
+- **Objects encrypted with a KMS key may need `whole_role`.** The credential allows only the actions that AWS lists for the operation,
+  and those of KMS are not among them. If AWS refuses such a call, list the operation there, such as `s3:GetObject`.
+- **Two more calls may be refused or answered differently**, for the same reason. A copy of an object with tags or annotations may
+  need actions that AWS does not list for `CopyObject`. `HeadObject` of a key that does not exist may answer 403 and not 404,
+  because the credential does not allow `s3:ListBucket`.
+- **An upload is shown in red** because the same call can also set who may read the object, which can be everyone. The request on
+  the page shows whether it does, in a header such as `x-amz-acl`.
 
 ## What CloudTrail shows
 

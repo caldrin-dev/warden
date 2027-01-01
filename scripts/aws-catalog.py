@@ -14,6 +14,15 @@ SHA-256 differs. This script never downloads anything.
    The tar depends only on the names and contents of the files. AWS changes them in
    place, so an older snapshot cannot be fetched again: keep the tar.
 
+The reference leaves out some actions that an operation needs. Those are in
+aws-catalog-additions.tsv, beside this script, on lines of
+
+    service of botocore:Operation<tab>action<tab>where AWS says so
+
+with the action as IAM names it. Lines that start with "#" are comments. The script fails
+for a line whose operation or action AWS does not have, and for one that the reference has
+by now: take that line out. Add only what AWS documents.
+
 Then set the new constants and run, with Python 3.12 or later:
 
     python3 -I scripts/aws-catalog.py <botocore.tar.gz> <reference.tar>
@@ -29,7 +38,7 @@ and the values of a list are in order:
     prefix, signing name, IAM service, protocols, X-Amz-Target prefixes,
         name in the rpc-v2-cbor path, host that is signed for us-east-1, properties
     <tab>operation, routes ("GET /path", separated by "|"), actions
-        [, X-Amz-Target prefixes[, markers]]
+        [, X-Amz-Target prefixes[, markers[, keys]]]
 
 A service has the property "global" if botocore has an aws-global endpoint for it and none
 of a region in the partition aws, so that its host is the one for all regions. The host of
@@ -56,6 +65,17 @@ without the marker can still hold a secret. "unsigned" is on a line if botocore 
 the operation needs no signature, so that AWS takes it from anyone. The script fails when
 only some of the services with the operation say so.
 
+The keys of an operation are only for S3, whose operations differ by more than their routes.
+They are what botocore's model has for the operation, in order, with a space between them:
+"?name" is a field of its query, and ":name" a header. One that is required has "!" after it.
+The headers are those that are required, and those whose names start with the name of one that
+is, such as x-amz-copy-source-range: no other header decides what a request to S3 is.
+"=Operation" is on a deprecated operation whose request is also the one of Operation, which
+is the name that AWS has for it now. "@other-host" is on an operation that S3 does not answer at
+its usual hosts, or that is only for its directory buckets. The script fails when a request
+could be two operations that have neither: one with every field and header that both need, none
+that either lacks, and a value for each that suits both.
+
 A service that botocore signs with signature version 2 is left out: warden cannot sign
 for it.
 """
@@ -64,6 +84,7 @@ import collections
 import gzip
 import hashlib
 import io
+import itertools
 import json
 from pathlib import Path
 import re
@@ -74,8 +95,9 @@ BOTOCORE = "1.45.8"
 BOTOCORE_DIGEST = "af24fc2f48b7219ebf327d277c0f1be9bced28151f8a3635e98a5c3c8f4f48b6"
 REFERENCE_DATE = "2026-12-30"
 REFERENCE_DIGEST = "258e975e57851ed31b374df32d6c26c0db86e407acbcd5a72d27cf72c55da03b"
-OUTPUT_DIGEST = "d3f745bc46ea6229fb65a6c60e54e9850c3b81d39a559855d550098bc99fd7d3"
+OUTPUT_DIGEST = "64c68d699246a87e58568f0e5d56bcf69347c91f009321d265ef6b144d899fe8"
 OUTPUT = Path(__file__).resolve().parents[1] / "crates/proto/src/aws/catalog.tsv"
+ADDITIONS = Path(__file__).with_name("aws-catalog-additions.tsv")
 
 ROOT = f"botocore-{BOTOCORE}"
 PROTOCOLS = {
@@ -92,7 +114,11 @@ REGION = re.compile(r"(fips-)?[a-z]+(-[a-z]+)+-\d+")
 HOST = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*")
 NAME = re.compile(r"[A-Za-z0-9_.-]+")
 ROUTE = re.compile(r"(GET|PUT|POST|PATCH|DELETE|HEAD) /[A-Za-z0-9{}/+._:@$?&=-]*")
+KEY = re.compile(r"[?:][A-Za-z0-9-]+!?|=[A-Za-z0-9]+|@other-host")
 ACTION = re.compile(r"[a-z0-9-]+:[A-Za-z0-9-]+")
+# Operations of S3 that only directory buckets have. botocore says it only in its documentation:
+# "RenameObject is only supported for objects stored in the S3 Express One Zone storage class."
+OF_DIRECTORY_BUCKETS = {"RenameObject"}
 
 
 def pack(folder, output):
@@ -132,8 +158,23 @@ def read_botocore(data):
     return {name: json.loads(text) for name, (_, text) in models.items()}, endpoints
 
 
-def read_reference(data):
-    """The IAM service and the actions of each operation, by botocore's names."""
+def read_additions(text):
+    """The actions that the reference leaves out, by botocore's names of each operation."""
+    additions = collections.defaultdict(set)
+    for line in text.splitlines():
+        if line.startswith("#"):
+            continue
+        name, action, source = line.split("\t")
+        service, operation = name.split(":")
+        if not source or action in additions[service, operation]:
+            raise ValueError(f"an addition without a source, or twice: {line!r}")
+        additions[service, operation].add(action)
+    return additions
+
+
+def read_reference(data, additions):
+    """The IAM service and the actions of each operation, by botocore's names, with those of
+    `additions`."""
     files = [json.load(file) for _, file in members(data)]
     properties = {}
     for file in files:
@@ -155,6 +196,16 @@ def read_reference(data):
                 if key in operations:
                     raise ValueError(f"the reference has {key} twice")
                 operations[key] = file["Name"], actions
+    for key, names in additions.items():
+        if key not in operations:
+            raise ValueError(f"the reference does not have {key}, which has an addition")
+        _, actions = operations[key]
+        for name in names:
+            if name not in properties:
+                raise ValueError(f"the reference does not describe {name}")
+            if (name, properties[name]) in actions:
+                raise ValueError(f"the reference has {name} for {key}: take the addition out")
+            actions.add((name, properties[name]))
     return operations
 
 
@@ -203,6 +254,93 @@ def has_sensitive_output(model, details):
     return False
 
 
+def has_other_host(operation, details, members):
+    """Whether S3 answers an operation elsewhere than at the host of a region."""
+    always = details.get("staticContextParams", {})
+    said = {name for name, value in always.items() if value["value"]}
+    return (
+        operation in OF_DIRECTORY_BUCKETS
+        or "hostPrefix" in details.get("endpoint", {})
+        or "UseObjectLambdaEndpoint" in said
+        # For a bucket it is on the operation that opens a session, which only directory buckets
+        # have. The copies of objects have it too.
+        or ("DisableS3ExpressSessionAuth" in said and "Key" not in members)
+        # With a bucket, the kind of the bucket decides.
+        or ("UseS3ExpressControlEndpoint" in said and "Bucket" not in members)
+    )
+
+
+def request_keys(model, operation):
+    """What tells an operation of S3 from the others with its method and path."""
+    details = model["operations"][operation]
+    shape = model["shapes"][details["input"]["shape"]] if "input" in details else {}
+    members, required = shape.get("members", {}), set(shape.get("required", []))
+    keys = {"query": {}, "header": {}}
+    for name, member in members.items():
+        if member.get("location") in ("querystring", "header"):
+            kind = "query" if member["location"] == "querystring" else "header"
+            said = member["locationName"]
+            keys[kind][said if kind == "query" else said.lower()] = name in required
+    deciding = tuple(name for name, is_required in keys["header"].items() if is_required)
+    headers = {name: must for name, must in keys["header"].items() if name.startswith(deciding)}
+    found = {f"?{name}{'!' * must}" for name, must in keys["query"].items()}
+    found |= {f":{name}{'!' * must}" for name, must in headers.items()}
+    if details.get("deprecated"):
+        found.add(f"={successor(model, operation)}")
+    if has_other_host(operation, details, members):
+        found.add("@other-host")
+    return found
+
+
+def successor(model, operation):
+    """The one operation that has the request of a deprecated one."""
+    http = model["operations"][operation]["http"]
+    same = {
+        name
+        for name, details in model["operations"].items()
+        if not details.get("deprecated")
+        and (details["http"]["method"], details["http"]["requestUri"])
+        == (http["method"], http["requestUri"])
+    }
+    if len(same) != 1:
+        raise ValueError(f"{operation} is deprecated, and {len(same)} operations have its request")
+    return same.pop()
+
+
+def check_told_apart(model, keys):
+    """Fail if one request can have all that two operations need and nothing that one lacks.
+
+    A field that is written in the URI has exactly that value, and one that is required any but
+    the empty one."""
+
+    def read(operation):
+        http = model["operations"][operation]["http"]
+        path, _, query = http["requestUri"].partition("?")
+        parts = (part.partition("=") for part in query.split("&") if part)
+        literal = {f"?{name}": value for name, _, value in parts}
+        own = {key for key in keys[operation] if key[0] in "?:"}
+        required = {key[:-1] for key in own if key.endswith("!")}
+        route = http["method"], re.sub(r"\{[^}+]*(\+?)\}", r"{\1}", path)
+        return route, literal, required, literal.keys() | {key.rstrip("!") for key in own}
+
+    def overlap(one, other):
+        (route, literal, required, known), (route_2, literal_2, required_2, known_2) = one, other
+        needed, needed_2 = literal.keys() | required, literal_2.keys() | required_2
+        if route != route_2 or not (needed <= known_2 and needed_2 <= known):
+            return False
+        filled = required | required_2
+        return all(
+            literal.get(name, value) == value and (value or name not in filled)
+            for name, value in (literal | literal_2).items()
+        )
+
+    current = [name for name in sorted(keys) if not any(key[0] in "=@" for key in keys[name])]
+    shapes = [(name, read(name)) for name in current]
+    for (one, shape), (other, shape_2) in itertools.combinations(shapes, 2):
+        if overlap(shape, shape_2):
+            raise ValueError(f"a request to S3 can be {one} and {other}")
+
+
 def only(what, prefix, values):
     if len(values) > 1:
         raise ValueError(f"{prefix} has more than one {what}: {sorted(values)}")
@@ -229,8 +367,9 @@ def wire_keys(spoken, routes, targets):
         yield "the operation name, in query or rpc-v2-cbor"
 
 
-def operation_lines(prefix, operation, sources):
-    """The lines of one operation: one for each set of actions that its services need."""
+def operation_lines(prefix, operation, sources, keys=()):
+    """The lines of one operation: one for each set of actions that its services need. Each has
+    the `keys` of the operation."""
     sets = collections.defaultdict(lambda: (set(), set(), set()))
     taken = {}
     if len({"unsigned" in said for *_, said in sources}) > 1:
@@ -266,6 +405,8 @@ def operation_lines(prefix, operation, sources):
             markers.discard("form")
         if markers:
             fields += ["-"] * (5 - len(fields)) + [field(NAME, markers)]
+        if keys:
+            fields += ["-"] * (6 - len(fields)) + [field(KEY, keys)]
         lines.append("\t".join(fields))
     return sorted(lines)
 
@@ -316,17 +457,25 @@ def service_lines(prefix, models, endpoints, reference):
             field(HOST, properties),
         )
     )
+    keys = {}
+    if prefix == "s3":
+        for model in models.values():
+            own = {operation: request_keys(model, operation) for operation in model["operations"]}
+            check_told_apart(model, own)
+            keys |= own
     for operation in sorted(sources):
-        yield from operation_lines(prefix, operation, sources[operation])
+        yield from operation_lines(
+            prefix, operation, sources[operation], keys.get(operation, ())
+        )
 
 
 def counted(services):
     return f"{len(services)} service{'s'[: len(services) != 1]}"
 
 
-def generate(botocore, reference):
+def generate(botocore, reference, additions=""):
     models, endpoints = read_botocore(botocore)
-    reference = read_reference(reference)
+    reference = read_reference(reference, read_additions(additions))
     unsigned = sorted(
         name for name, model in models.items() if model["metadata"].get("signatureVersion") == "v2"
     )
@@ -350,7 +499,7 @@ def generate(botocore, reference):
         else:
             operations[prefix, fields[1]] += 1
             bare += fields[3] == "-"
-            for marker in " ".join(fields[5:]).split():
+            for marker in " ".join(fields[5:6]).replace("-", "").split():
                 marked[marker].add((prefix, fields[1]))
     split = sum(count > 1 for count in operations.values())
     lacking = sorted({name for name, _ in reference} - models.keys())
@@ -387,6 +536,7 @@ def main(arguments):
     data = generate(
         pinned(arguments[0], BOTOCORE_DIGEST, f"botocore {BOTOCORE}"),
         pinned(arguments[1], REFERENCE_DIGEST, f"the Service Reference of {REFERENCE_DATE}"),
+        ADDITIONS.read_text(),
     ).encode()
     OUTPUT.parent.mkdir(exist_ok=True)
     OUTPUT.write_bytes(data)

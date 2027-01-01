@@ -8,7 +8,7 @@ use http::uri::PathAndQuery;
 use warden_broker_proto::aws::catalog::{Operation, Protocol, Service, operations};
 use warden_broker_proto::operation::Request;
 
-use super::{header, is_of_signature, routes, signs_itself};
+use super::{header, is_of_signature, routes, s3, signs_itself};
 
 /// Longest form that is read for its `Action`, in bytes.
 pub(super) const MAX_FORM: usize = 1024 * 1024;
@@ -233,7 +233,11 @@ fn by_route(service: &'static Service, request: Request<'_>, forms: bool) -> Res
             ));
         }
     }
-    let entry = routes::find(service, method.as_str(), uri)?;
+    let entry = if service.prefix == s3::PREFIX {
+        Some(s3::find(service, request)?)
+    } else {
+        routes::find(service, method.as_str(), uri)?
+    };
     let operation = match entry {
         Some(entry) => entry.name.to_owned(),
         None => path_name(method, uri)?,

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use http::uri::PathAndQuery;
 use http::{HeaderName, HeaderValue, Method};
-use warden_broker_proto::aws::catalog::{self, Operation};
+use warden_broker_proto::aws::catalog::{Keys, Operation};
 use warden_broker_proto::operation::{Provider, Request, Transport};
 use zeroize::Zeroizing;
 
@@ -21,6 +21,7 @@ mod approval;
 mod curated;
 mod misread;
 mod narrowing;
+mod s3;
 mod sent;
 mod whole_catalog;
 mod words;
@@ -533,6 +534,7 @@ fn route(name: &'static str, template: &'static str) -> (&'static Operation, &'s
         form: false,
         sensitive_output: false,
         unsigned: false,
+        keys: Keys::default(),
     };
     (Box::leak(Box::new(operation)), template)
 }
@@ -540,7 +542,7 @@ fn route(name: &'static str, template: &'static str) -> (&'static Operation, &'s
 /// The operation of `uri` among `templates`, each named by itself.
 fn chosen(templates: &[&'static str], uri: &str) -> Result<Option<&'static str>, String> {
     let given = templates.iter().map(|template| route(template, template));
-    let found = routes::choose(given, &uri.parse().unwrap(), routes::Parts::Filled)?;
+    let found = routes::choose(given, &uri.parse().unwrap())?;
     Ok(found.map(|operation| operation.name))
 }
 
@@ -573,80 +575,6 @@ fn rest_prefers_the_longest_literal_match() {
     }
 }
 
-/// `docs/aws.md` and `warden prime` say which commands work.
-#[test]
-fn the_calls_of_s3_that_the_docs_name_are_told_apart_or_refused() {
-    for (method, uri, name) in [
-        ("GET", "/", None),
-        ("GET", "/bucket/key", None),
-        ("PUT", "/bucket/key", None),
-        ("DELETE", "/bucket/key", None),
-        ("GET", "/bucket?list-type=2&prefix=a", Some("ListObjectsV2")),
-        ("HEAD", "/bucket/key", Some("HeadObject")),
-        ("GET", "/bucket?acl", Some("GetBucketAcl")),
-        ("GET", "/bucket?tagging", Some("GetBucketTagging")),
-        ("GET", "/bucket/key?tagging", Some("GetObjectTagging")),
-        ("GET", "/bucket/key?acl", Some("GetObjectAcl")),
-        ("GET", "/bucket?policy", Some("GetBucketPolicy")),
-        ("GET", "/bucket?versioning", Some("GetBucketVersioning")),
-        ("GET", "/bucket?lifecycle", None),
-        ("PUT", "/bucket?lifecycle", None),
-        ("GET", "/bucket?notification", None),
-        ("PUT", "/bucket?notification", None),
-        ("GET", "/bucket?analytics&id=a", None),
-        ("GET", "/bucket?intelligent-tiering&id=a", None),
-        ("GET", "/bucket?inventory&id=a", None),
-        ("GET", "/bucket?metrics&id=a", None),
-        ("GET", "/bucket/key?annotation", None),
-        ("PUT", "/bucket/key?partNumber=1&uploadId=a", None),
-        ("GET", "/bucket/key?uploadId=a", None),
-        ("DELETE", "/bucket/key?uploadId=a", None),
-    ] {
-        let found = of_s3(method, uri);
-        let name = name.map(|name| format!("s3:{name}"));
-        assert_eq!(found, name, "{method} {uri}");
-    }
-
-    // The docs name every kind that is refused, so another one has to be added there.
-    for entry in catalog::routes(catalog::service("s3").unwrap()) {
-        let is_told_apart = entry.routes.iter().all(|(method, template)| {
-            let uri = template.replace("{Bucket}", "b").replace("{Key+}", "k");
-            of_s3(method, &uri).is_some()
-        });
-        let is_named = match entry.name {
-            "GetObject"
-            | "PutObject"
-            | "CopyObject"
-            | "DeleteObject"
-            | "ListBuckets"
-            | "ListDirectoryBuckets"
-            | "AbortMultipartUpload"
-            | "ListParts"
-            | "UploadPart"
-            | "UploadPartCopy" => true,
-            name => [
-                "Lifecycle",
-                "Notification",
-                "Analytics",
-                "IntelligentTiering",
-                "Inventory",
-                "Metrics",
-                "Annotation",
-            ]
-            .iter()
-            .any(|kind| name.contains(kind)),
-        };
-        assert!(is_told_apart || is_named, "{}", entry.name);
-    }
-}
-
-/// The operation that a call to S3 is told to be, or `None` if it is refused.
-fn of_s3(method: &str, uri: &str) -> Option<String> {
-    let host = "s3.eu-west-1.amazonaws.com";
-    let found = call(method, host, uri, ("s3", "eu-west-1")).at_target(&target());
-    found.map(|found| operation(&found)).ok()
-}
-
 #[test]
 fn a_call_that_two_routes_match_equally_is_refused_naming_both() {
     for (templates, uri) in [
@@ -661,14 +589,6 @@ fn a_call_that_two_routes_match_equally_is_refused_naming_both() {
     // Which of the two values counts is for the server to say.
     let why = chosen(&["/a?k=v", "/a?k=w"], "/a?k=v&k=w").unwrap_err();
     assert!(why.contains("more than once"), "{why}");
-
-    // An object is deleted and an upload is ended by the same method and path.
-    let host = "s3.eu-west-1.amazonaws.com";
-    let why = call("DELETE", host, "/bucket/key", ("s3", "eu-west-1")).refused();
-    assert!(
-        why.contains("AbortMultipartUpload") && why.contains("DeleteObject"),
-        "{why}"
-    );
 }
 
 #[test]

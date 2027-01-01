@@ -1,6 +1,8 @@
 //! What the pages of a call to AWS show of its headers and its body.
 
-use super::{asked, create_stack, ec2, invoke, page, put_policy, rules, start_build, stop};
+use super::{
+    asked, call, create_stack, ec2, invoke, page, public_copy, put_policy, rules, start_build, stop,
+};
 
 #[test]
 fn what_a_call_sends_is_escaped() {
@@ -72,6 +74,57 @@ fn a_cut_body_says_how_much_is_shown_where_it_ends() {
     // It is never said to be all.
     assert!(!html.contains("Scroll to read all"), "{html}");
     assert_eq!(html.matches(&"logs-".repeat(400)).count(), 1, "{html}");
+}
+
+/// Who may read an object is on the page whatever else is sent, and the words that say what is cut
+/// are outside the bar that marks the words of the agent. A rule is decided on the same.
+#[test]
+fn no_header_hides_another_that_decides() {
+    let part = |heading: &str, text: &str| {
+        format!(
+            r#"<div class="field reason">{heading}<code class="request-bytes"><bdo class="said" dir="ltr">{text}</bdo></code></div>"#
+        )
+    };
+    let cut = |shown: usize, total: usize| {
+        format!(
+            r#"<div class="field tight"><strong>Only the first {shown} of {total} bytes of this header are shown here. Technical details has all of it.</strong></div>"#
+        )
+    };
+    let heading = "<span>Headers (from the agent)</span>";
+    let other = "<span>Other headers (from the agent)</span>";
+    let source = format!("build-payroll/{}", "reports/2031/january/".repeat(48));
+    let (source, _) = source.split_at(200);
+    let copy = [
+        part(heading, &format!("x-amz-copy-source: {source}")),
+        cut(219, 1046),
+        part("", "x-amz-acl: public-read"),
+        part(other, "x-amz-meta-team: build"),
+    ]
+    .concat();
+
+    let host = "s3.eu-west-1.amazonaws.com";
+    let object = "/build-artifacts/notes.txt";
+    let readers = "id=1,".repeat(300);
+    let granted = call("PUT", host, object, ("s3", "eu-west-1"))
+        .with("x-amz-grant-read", &readers)
+        .with("x-amz-grant-full-control", "id=2");
+    let (start, _) = readers.split_at(200);
+    let grants = [
+        part(heading, &format!("x-amz-grant-read: {start}")),
+        cut(218, 1518),
+        part("", "x-amz-grant-full-control: id=2"),
+    ]
+    .concat();
+
+    for (index, (call, sent)) in [(public_copy(), copy), (granted, grants)]
+        .into_iter()
+        .enumerate()
+    {
+        let [review, ..] = rules(&call);
+        for page in [page(&call), review] {
+            assert_eq!(page.into_string().matches(&sent).count(), 1, "row {index}");
+        }
+    }
 }
 
 /// The line about the length is for a call that a phone does not show whole. The headers that every

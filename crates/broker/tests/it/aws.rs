@@ -10,6 +10,7 @@ mod ahead;
 mod answers;
 mod calls;
 mod rules;
+mod s3;
 
 use calls::{Calls, EC2, body, ec2, headers, instances, request, users};
 

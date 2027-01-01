@@ -1,0 +1,6 @@
+PUT s3.eu-west-1.amazonaws.com /build-artifacts/key?uploadId=u1&partNumber=1
+x-warden-aws-service: s3
+x-warden-aws-region: eu-west-1
+x-amz-copy-source: build-artifacts/a
+x-amz-copy-source-range: bytes=0-4
+
