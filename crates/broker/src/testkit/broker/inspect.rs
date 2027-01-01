@@ -9,7 +9,7 @@ use crate::load::ApiLoad;
 use crate::proxy::CallInfo;
 use crate::requests::{Clock, RelayGrantRecord};
 
-/// Keeps a relay session or proxy call listed as live while it is held.
+/// Keeps a session, call or reservation live while it is held.
 #[derive(Debug)]
 #[must_use]
 pub struct LiveHold {
@@ -45,6 +45,24 @@ impl TestBroker {
     pub fn holds_calls(&self) -> bool {
         let held = &self.state.requests.reviews;
         !held.agents().is_empty() || !held.app_launches().is_empty()
+    }
+
+    /// Hold all but `free` call places for both the agent and the broker.
+    ///
+    /// # Panics
+    /// If the agent has never made a call, the count exceeds a limit or
+    /// the places are still in use.
+    pub fn hold_call_places(&self, agent: &str, free: usize) -> LiveHold {
+        let agent = AgentName::try_from(agent.to_owned()).expect("valid agent name");
+        let held = self
+            .state
+            .requests
+            .reviews
+            .hold_places(&agent, free)
+            .expect("reserve available call places");
+        LiveHold {
+            _held: Box::new(held),
+        }
     }
 
     /// The bytes `(to the target, from the target)` of each live relay
