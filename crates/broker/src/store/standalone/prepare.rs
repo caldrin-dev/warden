@@ -1,9 +1,12 @@
 //! `standalone prepare-database`: the one command that makes a database of this mode, or
-//! updates one, and sets the grants of the service's role, as the owner of the database, in one
-//! transaction.
+//! updates one, and sets the grants of the service's role, as the owner of the database.
+//!
+//! A new database, and the grants alone, are one transaction. An update is two: the first takes
+//! every right of the service's role, its right to connect too, and the second migrates and
+//! gives them again. So no other role can add code meanwhile that would run as the owner.
 
-use anyhow::{Context as _, Result, bail, ensure};
-use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use sqlx::{ConnectOptions as _, Connection as _, PgConnection, Postgres, Transaction};
 use warden_broker_proto::Id;
 
 use super::{Found, LAYOUT_VERSION, RoleName, found};
@@ -12,6 +15,11 @@ use crate::store::migrations::{
     CATALOG, MIGRATIONS, Migration, STATE_VERSION, make_state, use_schema,
 };
 use crate::store::{Deployment, claim_stopped, connection_options};
+
+mod others;
+
+#[cfg(feature = "testkit")]
+pub(crate) use others::SESSIONS_END_MS;
 
 const LAYOUT: &str = include_str!("../../../postgres/standalone/0001_layout.sql");
 
@@ -40,12 +48,16 @@ pub enum Prepared {
 }
 
 /// Make the database of this mode if it is empty, or update it if an earlier program made it,
-/// and set the grants of `role`. All of it is one transaction.
+/// and set the grants of `role`.
 ///
 /// # Errors
-/// The server or `role` does not meet what the mode needs, the database holds something else or
-/// was made by a later program, it needs an update while the service runs on it, or it cannot
-/// be changed. Then nothing was changed.
+/// The server or `role` does not meet what the mode needs, the database holds something else,
+/// or code that another role could have made, or was made by a later program, it needs an update
+/// while the service or another role uses it, or it cannot be changed. Then nothing was changed,
+/// but for two cases, which the error tells. Where an update fails once it has begun, `role` has
+/// no right left, and may not connect, until this or the earlier program prepares the database
+/// again. And where a transaction that began before the grants were set does not end, they are
+/// set, but what it does is not known.
 pub async fn prepare(role: &RoleName) -> Result<Prepared> {
     prepare_with(role, &MIGRATIONS, STATE_VERSION).await
 }
@@ -57,18 +69,9 @@ pub(crate) async fn prepare_with(
     to: i64,
 ) -> Result<Prepared> {
     let mut conn = connection_options().await?.connect().await?;
-    // Read committed, so that what follows the lock sees what an earlier run committed.
-    let mut tx = conn
-        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE")
-        .await?;
-    // First of all, so that no function or operator of anybody's stands in for PostgreSQL's
-    // own: what follows runs as the owner of the database.
-    super::search_no_schema_of_users(&mut tx).await?;
-    // A session that holds a lock ends this run, and what the run reports as done is kept.
-    sqlx::raw_sql("SET LOCAL lock_timeout = '10s'; SET LOCAL synchronous_commit = on")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('warden_standalone', 0))")
+    let mut tx = begin(&mut conn).await?;
+    // The session's, not the transaction's: no other run comes between the two of an update.
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended('warden_standalone', 0))")
         .execute(&mut *tx)
         .await
         .context(
@@ -77,12 +80,28 @@ pub(crate) async fn prepare_with(
         )?;
     check_server(&mut tx).await?;
     check_role(&mut tx, role).await?;
+    others::check_warden_is_the_owners(&mut tx)
+        .await
+        .map_err(|error| unchanged(&error))?;
     let (deployment, prepared) = match found(&mut tx, to).await? {
         Found::NotPrepared => (make(&mut tx, migrations, to).await?, Prepared::Made),
         Found::Current(deployment) => (deployment, Prepared::UpToDate),
         Found::Older(deployment) => {
-            let prepared = update(&mut tx, &deployment, migrations, to).await?;
-            (deployment, prepared)
+            keep_out(&mut tx, &deployment, role)
+                .await
+                .map_err(|error| unchanged(&error))?;
+            tx.commit().await?;
+            let prepared = update(&mut conn, &deployment, role, migrations, to)
+                .await
+                .map_err(|error| {
+                    anyhow!(
+                        "{error:#}. Until an update succeeds the role {role} is kept out of the \
+                         database, which is otherwise as it was: run this again, or with the \
+                         earlier version of warden to go back to it"
+                    )
+                })?;
+            conn.close().await?;
+            return Ok(prepared);
         }
         Found::Newer => bail!(
             "nothing was changed, as a later version of warden made this database: run this \
@@ -93,10 +112,50 @@ pub(crate) async fn prepare_with(
              database, which holds nothing else, with PGHOST and PGDATABASE"
         ),
     };
-    set_grants(&mut tx, &deployment, role).await?;
+    set_grants(&mut tx, &deployment, role)
+        .await
+        .map_err(|error| unchanged(&error))?;
     tx.commit().await?;
+    settle_grants(&mut conn, &deployment, role).await.context(
+        "the grants are set, but a transaction that began before could still change them",
+    )?;
     conn.close().await?;
     Ok(prepared)
+}
+
+/// Begin a transaction of this command.
+async fn begin(conn: &mut PgConnection) -> Result<Transaction<'_, Postgres>> {
+    // Read committed, so that each statement sees what others have committed by then.
+    let mut tx = conn
+        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE")
+        .await?;
+    // First of all, so that no function or operator of anybody's stands in for PostgreSQL's
+    // own: what follows runs as the owner of the database.
+    super::search_no_schema_of_users(&mut tx).await?;
+    // A session that holds a lock ends this run, and what the run reports as done is kept.
+    sqlx::raw_sql("SET LOCAL lock_timeout = '10s'; SET LOCAL synchronous_commit = on")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+/// `error`, which ended the first transaction.
+fn unchanged(error: &anyhow::Error) -> anyhow::Error {
+    anyhow!("nothing was changed: {error:#}")
+}
+
+/// Look at the rights again once every transaction has ended that began before they were set:
+/// nobody sees a right that an open transaction gives.
+async fn settle_grants(
+    conn: &mut PgConnection,
+    deployment: &Deployment,
+    role: &RoleName,
+) -> Result<()> {
+    let mut tx = begin(conn).await?;
+    others::wait_for_transactions(&mut tx).await?;
+    check_rights(&mut tx, &schemas(deployment.schema()), role).await?;
+    tx.rollback().await?;
+    Ok(())
 }
 
 /// What the server and the database must be, and who runs this.
@@ -198,99 +257,73 @@ async fn check_role(conn: &mut PgConnection, role: &RoleName) -> Result<()> {
     )
 }
 
-/// What stands in the way of an update of warden's schemas `$1`: first each object that
-/// another role than the one that runs this owns, and each trigger that runs such a role's
-/// function, then each right with which another role could add one while the update runs.
-const OTHERS_CODE: &str = "WITH me AS (
-    SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user
-), places AS (
-    SELECT oid, nspname, nspowner, nspacl FROM pg_catalog.pg_namespace WHERE nspname = ANY($1)
-), objects(kind, place, name, owner) AS (
-    SELECT CASE relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view'
-            WHEN 'S' THEN 'sequence' WHEN 'i' THEN 'index' WHEN 'c' THEN 'type'
-            ELSE 'table' END, relnamespace, quote_ident(relname), relowner
-        FROM pg_catalog.pg_class
-    UNION ALL SELECT 'function', pronamespace, quote_ident(proname), proowner
-        FROM pg_catalog.pg_proc
-    UNION ALL SELECT 'type', typnamespace, quote_ident(typname), typowner
-        FROM pg_catalog.pg_type
-    UNION ALL SELECT 'operator', oprnamespace, oprname::text, oprowner
-        FROM pg_catalog.pg_operator
-    UNION ALL SELECT 'operator class', opcnamespace, quote_ident(opcname), opcowner
-        FROM pg_catalog.pg_opclass
-    UNION ALL SELECT 'operator family', opfnamespace, quote_ident(opfname), opfowner
-        FROM pg_catalog.pg_opfamily
-    UNION ALL SELECT 'collation', collnamespace, quote_ident(collname), collowner
-        FROM pg_catalog.pg_collation
-    UNION ALL SELECT 'conversion', connamespace, quote_ident(conname), conowner
-        FROM pg_catalog.pg_conversion
-    UNION ALL SELECT 'statistics object', stxnamespace, quote_ident(stxname), stxowner
-        FROM pg_catalog.pg_statistic_ext
-    UNION ALL SELECT 'text search configuration', cfgnamespace, quote_ident(cfgname), cfgowner
-        FROM pg_catalog.pg_ts_config
-    UNION ALL SELECT 'text search dictionary', dictnamespace, quote_ident(dictname), dictowner
-        FROM pg_catalog.pg_ts_dict
-), found(rank, what) AS (
-    SELECT 1, format('the schema %I, which another role owns', p.nspname)
-        FROM places p, me WHERE p.nspowner <> me.oid
-    UNION ALL
-    SELECT 2, format('the %s %I.%s, which another role owns', o.kind, p.nspname, o.name)
-        FROM objects o JOIN places p ON p.oid = o.place, me WHERE o.owner <> me.oid
-    UNION ALL
-    SELECT 3, format('the trigger %I on %I.%I, which runs a function of another role',
-            t.tgname, p.nspname, c.relname)
-        FROM pg_catalog.pg_trigger t
-            JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
-            JOIN places p ON p.oid = c.relnamespace
-            JOIN pg_catalog.pg_proc f ON f.oid = t.tgfoid, me
-        WHERE NOT t.tgisinternal AND f.proowner <> me.oid
-    UNION ALL
-    SELECT 4, format('the right CREATE on the schema %I, which another role holds', p.nspname)
-        FROM places p, aclexplode(p.nspacl) a, me
-        WHERE a.privilege_type = 'CREATE' AND a.grantee <> me.oid
-    UNION ALL
-    SELECT 5, format('the right TRIGGER on %I.%I, which another role holds',
-            p.nspname, c.relname)
-        FROM pg_catalog.pg_class c JOIN places p ON p.oid = c.relnamespace,
-            aclexplode(c.relacl) a, me
-        WHERE a.privilege_type = 'TRIGGER' AND a.grantee <> me.oid
-)
-SELECT what FROM found ORDER BY rank, what LIMIT 1";
-
-/// That nothing of another role's runs when an update writes to warden's schemas as the owner
-/// of the database, and that no other role can add such a thing meanwhile.
-async fn check_others_code(conn: &mut PgConnection, schemas: &[&str]) -> Result<()> {
-    let found: Option<String> = sqlx::query_scalar(OTHERS_CODE)
-        .bind(schemas)
-        .fetch_optional(conn)
-        .await?;
-    if let Some(what) = found {
-        bail!(
-            "nothing was changed, as the database needs an update, which could run the code of \
-             another role as its owner: there is {what}. Remove it, or take that right back, \
-             then run this again"
-        );
-    }
+/// The first transaction of an update. Once it is committed, `role` has no right on the
+/// database and cannot connect to it, and no other role can add anything to warden's schemas.
+/// It refuses what the second would, so that a database that has such a thing is left as it is.
+async fn keep_out(conn: &mut PgConnection, deployment: &Deployment, role: &RoleName) -> Result<()> {
+    let schemas = schemas(deployment.schema());
+    others::check_code(&mut *conn, &schemas).await?;
+    // As `claim_stopped` does, which the second transaction waits with.
+    let is_stopped: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 1))")
+            .bind(deployment.schema())
+            .fetch_one(&mut *conn)
+            .await?;
+    ensure!(
+        is_stopped,
+        "the database needs an update and the service is running on it: stop it, then run this \
+         again"
+    );
+    others::wait_for_sessions(&mut *conn).await?;
+    take_rights(&mut *conn, &schemas, role).await?;
+    others::check_rights_to_add(&mut *conn, &schemas).await?;
+    let connects: bool =
+        sqlx::query_scalar("SELECT has_database_privilege($1, current_database(), 'CONNECT')")
+            .bind(&role.0)
+            .fetch_one(conn)
+            .await?;
+    ensure!(
+        !connects,
+        "the role {role} can connect to the database with a right that another role than its \
+         owner gave, so it cannot be kept out during an update. Take that right back as who \
+         gave it, then run this again"
+    );
     Ok(())
 }
 
-/// Give the database of `deployment`, which an earlier program made, what it lacks: the
-/// migrations up to the state version `to`, and the files of the policy catalog. No service may
-/// run on it meanwhile.
+/// The second transaction of an update, after [`keep_out`]: give the database of `deployment`,
+/// which an earlier program made, what it lacks, which is the migrations up to the state version
+/// `to` and the files of the policy catalog. Then let `role` in again.
 async fn update(
+    conn: &mut PgConnection,
+    deployment: &Deployment,
+    role: &RoleName,
+    migrations: &[Migration],
+    to: i64,
+) -> Result<Prepared> {
+    let mut tx = begin(conn).await?;
+    // A session that began before the rights were gone may have added something since the first
+    // look. Once there is none left, what this look finds is all there is.
+    others::wait_for_sessions(&mut tx).await?;
+    others::check_code(&mut tx, &schemas(deployment.schema())).await?;
+    let prepared = bring(&mut tx, deployment, migrations, to).await?;
+    set_grants(&mut tx, deployment, role).await?;
+    tx.commit().await?;
+    Ok(prepared)
+}
+
+/// Apply what the database of `deployment` lacks. No service may run on it meanwhile.
+async fn bring(
     conn: &mut PgConnection,
     deployment: &Deployment,
     migrations: &[Migration],
     to: i64,
 ) -> Result<Prepared> {
-    // Before the state schema is searched for anything.
-    check_others_code(&mut *conn, &schemas(deployment.schema())).await?;
     // The migrations name their tables without a schema, and so does what takes the lease.
     use_schema(&mut *conn, deployment).await?;
     ensure!(
         claim_stopped(&mut *conn).await?,
-        "nothing was changed, as the database needs an update and the service is running on \
-         it: stop it, then run this again"
+        "another session holds the place of the service: stop it"
     );
     // Read once the lease is held, so that no service and no migration by hand changes it.
     let (from, catalog_files): (i64, i32) = sqlx::query_as(
@@ -314,7 +347,7 @@ async fn update(
     // A migration that does not bring the version it says is not one to commit.
     ensure!(
         found(conn, to).await? == Found::Current(deployment.clone()),
-        "nothing was changed, as the migrations did not bring the database to version {to}"
+        "the migrations did not bring the database to version {to}"
     );
     Ok(Prepared::Migrated { from, to })
 }
@@ -359,8 +392,54 @@ fn schemas(state: &str) -> [&str; 3] {
     [state, "warden_catalog", "warden_standalone"]
 }
 
-/// Takes every right of `role` and of PUBLIC on warden's three schemas, on the database and on
-/// the schema `public`, then grants `role` the documented ones, and refuses if it can do more.
+/// Takes every right of `role` and of PUBLIC on warden's three `schemas`, on the database and on
+/// the schema `public`, and what `role` granted to others with them.
+async fn take_rights(conn: &mut PgConnection, schemas: &[&str; 3], role: &RoleName) -> Result<()> {
+    let role = quoted(role);
+    for schema in schemas {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "REVOKE ALL ON ALL TABLES IN SCHEMA {schema} FROM PUBLIC, {role} CASCADE; \
+             REVOKE ALL ON ALL SEQUENCES IN SCHEMA {schema} FROM PUBLIC, {role} CASCADE; \
+             REVOKE ALL ON ALL FUNCTIONS IN SCHEMA {schema} FROM PUBLIC, {role} CASCADE; \
+             REVOKE ALL ON SCHEMA {schema} FROM PUBLIC, {role} CASCADE"
+        )))
+        .execute(&mut *conn)
+        .await?;
+    }
+    let database = database(&mut *conn).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "REVOKE ALL ON DATABASE {database} FROM PUBLIC, {role} CASCADE"
+    )))
+    .execute(&mut *conn)
+    .await?;
+    let has_public: bool = sqlx::query_scalar("SELECT to_regnamespace('public') IS NOT NULL")
+        .fetch_one(&mut *conn)
+        .await?;
+    if has_public {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "REVOKE ALL ON SCHEMA public FROM PUBLIC, {role} CASCADE"
+        )))
+        .execute(conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// `role` as SQL names it: quoted, so that no name is taken for a word such as `current_user`.
+/// A `RoleName` holds no quote.
+fn quoted(role: &RoleName) -> String {
+    format!("\"{role}\"")
+}
+
+/// The name of the database, as SQL names it.
+async fn database(conn: &mut PgConnection) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar("SELECT quote_ident(current_database())")
+        .fetch_one(conn)
+        .await
+}
+
+/// Takes the rights of `role` and of PUBLIC, then grants `role` the documented ones, and refuses
+/// if it can do more.
 async fn set_grants(
     conn: &mut PgConnection,
     deployment: &Deployment,
@@ -371,20 +450,9 @@ async fn set_grants(
     super::search_no_schema_of_users(&mut *conn).await?;
     let schema = deployment.schema();
     let schemas = schemas(schema);
-    // Quoted, so that no name is taken for a word such as `current_user`. A `RoleName` holds
-    // no quote.
+    take_rights(&mut *conn, &schemas, role).await?;
     let name = role;
-    let role = format!("\"{name}\"");
-    for schema in schemas {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "REVOKE ALL ON ALL TABLES IN SCHEMA {schema} FROM PUBLIC, {role}; \
-             REVOKE ALL ON ALL SEQUENCES IN SCHEMA {schema} FROM PUBLIC, {role}; \
-             REVOKE ALL ON ALL FUNCTIONS IN SCHEMA {schema} FROM PUBLIC, {role}; \
-             REVOKE ALL ON SCHEMA {schema} FROM PUBLIC, {role}"
-        )))
-        .execute(&mut *conn)
-        .await?;
-    }
+    let role = quoted(name);
     let grants = GRANTS
         .replace("run_warden", &role)
         .replace("SCHEMA warden ", &format!("SCHEMA {schema} "))
@@ -410,25 +478,12 @@ async fn set_grants(
         .execute(&mut *conn)
         .await?;
     }
-    let database: String = sqlx::query_scalar("SELECT quote_ident(current_database())")
-        .fetch_one(&mut *conn)
-        .await?;
+    let database = database(&mut *conn).await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "REVOKE ALL ON DATABASE {database} FROM PUBLIC, {role}; \
-         GRANT CONNECT ON DATABASE {database} TO {role}"
+        "GRANT CONNECT ON DATABASE {database} TO {role}"
     )))
     .execute(&mut *conn)
     .await?;
-    let has_public: bool = sqlx::query_scalar("SELECT to_regnamespace('public') IS NOT NULL")
-        .fetch_one(&mut *conn)
-        .await?;
-    if has_public {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "REVOKE ALL ON SCHEMA public FROM PUBLIC, {role}"
-        )))
-        .execute(&mut *conn)
-        .await?;
-    }
     check_rights(conn, &schemas, name).await
 }
 
@@ -472,7 +527,7 @@ async fn check_rights(conn: &mut PgConnection, schemas: &[&str], role: &RoleName
         .await?;
     ensure!(
         beyond.is_empty(),
-        "nothing was changed, as the role {role} could still do more than the service may on: \
+        "the role {role} could still do more than the service may on: \
          {}. It owns that, or another role than the one that runs this granted it, to the role \
          or to PUBLIC. Take that back as who granted it, then run this again",
         beyond.join(", ")
@@ -500,8 +555,8 @@ async fn check_audit_log(conn: &mut PgConnection, schema: &str, role: &RoleName)
         .await?;
     ensure!(
         changeable.is_empty(),
-        "nothing was changed, as the role {role} could still change or remove what is in the \
-         audit log: {}. Take that right back as who gave it, then run this again",
+        "the role {role} could still change or remove what is in the audit log: {}. \
+         Take that right back as who gave it, then run this again",
         changeable.join(", ")
     );
     Ok(())

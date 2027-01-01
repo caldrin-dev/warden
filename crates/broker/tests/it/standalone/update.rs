@@ -10,24 +10,24 @@ use super::{run_prepare, snapshot};
 use crate::common::own_database::OwnDatabase;
 
 /// The migration of a later program. It adds a table and makes the next version.
-const NEXT: &str = "CREATE TABLE later (x INTEGER);
+pub(super) const NEXT: &str = "CREATE TABLE later (x INTEGER);
     ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check;
     UPDATE broker_identity SET version = version + 1;";
 
 /// [`NEXT`], which fails at its end.
-const FAILS: &str = "CREATE TABLE later (x INTEGER);
+pub(super) const FAILS: &str = "CREATE TABLE later (x INTEGER);
     ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check;
     UPDATE broker_identity SET version = version + 1;
     DO $$ BEGIN RAISE EXCEPTION 'it fails'; END $$;";
 
 /// The catalog as it was before its last file.
-const OLD_CATALOG: &str = "ALTER TABLE warden_catalog.entries
+pub(super) const OLD_CATALOG: &str = "ALTER TABLE warden_catalog.entries
         DROP CONSTRAINT entries_kind_check,
         ADD CONSTRAINT entries_kind_check CHECK (kind IN ('warden:issuer'));
     UPDATE warden_standalone.layout SET catalog = 2;";
 
 /// A database that this program prepared, to which this process connects as its owner.
-async fn prepared() -> (OwnDatabase, RoleName, Deployment) {
+pub(super) async fn prepared() -> (OwnDatabase, RoleName, Deployment) {
     let database = OwnDatabase::new().await;
     let role = database.service_role().await;
     fixture::connect_with(database.options(None));
@@ -38,7 +38,7 @@ async fn prepared() -> (OwnDatabase, RoleName, Deployment) {
     (database, role, deployment)
 }
 
-async fn version(database: &OwnDatabase, deployment: &Deployment) -> i64 {
+pub(super) async fn version(database: &OwnDatabase, deployment: &Deployment) -> i64 {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT version FROM {}.broker_identity",
         deployment.schema()
@@ -68,17 +68,19 @@ async fn a_failed_migration_changes_nothing() {
     assert!(error.contains("it fails"), "{error}");
     assert_eq!(version(&database, &deployment).await, from);
     assert!(!has_later_table(&database, &deployment).await);
-    assert_eq!(snapshot(&database.pool).await, before);
     assert_eq!(look().await.unwrap(), Found::Current(deployment.clone()));
+    // Only the role's rights are gone. The program that the database is still at gives them
+    // back, and then all is as it was.
+    assert_ne!(snapshot(&database.pool).await, before);
+    assert_eq!(prepare(&role).await.unwrap(), Prepared::UpToDate);
+    assert_eq!(snapshot(&database.pool).await, before);
 
-    // What a hand gave is taken back by an update too. A right to add a trigger is not: it
-    // stops the update.
+    // What a hand gave is taken back by an update too.
     let schema = deployment.schema();
     database
         .change(format!(
             "CREATE TABLE {schema}.audit_entries_archive_1 (seq bigint); \
-             GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA {schema} \
-             TO {role}, PUBLIC"
+             GRANT ALL ON ALL TABLES IN SCHEMA {schema} TO {role}, PUBLIC"
         ))
         .await;
 
@@ -111,7 +113,7 @@ async fn a_failed_migration_changes_nothing() {
 }
 
 /// A function that ends whatever runs it, for `arguments`.
-fn trap(name: &str, arguments: &str, returns: &str) -> String {
+pub(super) fn trap(name: &str, arguments: &str, returns: &str) -> String {
     format!(
         "CREATE FUNCTION {name}({arguments}) RETURNS {returns} LANGUAGE plpgsql AS \
          $$ BEGIN RAISE EXCEPTION 'the planted function ran'; END $$;"
@@ -119,7 +121,7 @@ fn trap(name: &str, arguments: &str, returns: &str) -> String {
 }
 
 /// Run `sql` as the service's role, while a hand lets it create in `schema`.
-async fn plant(database: &OwnDatabase, role: &RoleName, schema: &str, sql: String) {
+pub(super) async fn plant(database: &OwnDatabase, role: &RoleName, schema: &str, sql: String) {
     database
         .change(format!("GRANT USAGE, CREATE ON SCHEMA {schema} TO {role}"))
         .await;
@@ -140,7 +142,7 @@ async fn plant(database: &OwnDatabase, role: &RoleName, schema: &str, sql: Strin
 
 /// That an update of `database` is refused for `what`, runs nothing that was planted and
 /// changes nothing.
-async fn refuses_the_update(database: &OwnDatabase, role: &RoleName, what: &str) {
+pub(super) async fn refuses_the_update(database: &OwnDatabase, role: &RoleName, what: &str) {
     database.change(OLD_CATALOG).await;
     let before = snapshot(&database.pool).await;
     let (code, said) = run_prepare(database, &role.to_string());
@@ -206,36 +208,6 @@ async fn a_trigger_that_runs_a_function_of_the_roles_stops_an_update() {
     refuses_the_update(&database, &role, &what).await;
 }
 
-/// With such a right the role could add code while the update runs.
-#[tokio::test]
-async fn a_right_to_add_code_that_is_held_now_stops_an_update() {
-    let (database, role, deployment) = prepared().await;
-    let schema = deployment.schema();
-    for (given, taken, what) in [
-        (
-            format!("GRANT CREATE ON SCHEMA {schema} TO {role}"),
-            format!("REVOKE CREATE ON SCHEMA {schema} FROM {role}"),
-            format!("CREATE on the schema {schema}"),
-        ),
-        (
-            format!("GRANT TRIGGER ON {schema}.requests TO PUBLIC"),
-            format!("REVOKE TRIGGER ON {schema}.requests FROM PUBLIC"),
-            format!("TRIGGER on {schema}.requests"),
-        ),
-    ] {
-        database.change(given).await;
-        refuses_the_update(&database, &role, &what).await;
-        database.change(taken).await;
-    }
-    assert_eq!(
-        prepare(&role).await.unwrap(),
-        Prepared::Migrated {
-            from: version(&database, &deployment).await,
-            to: version(&database, &deployment).await
-        }
-    );
-}
-
 /// In `public` too, on a new database and on one that is up to date: an operator that takes
 /// two names is closer to what the command compares than PostgreSQL's own.
 #[tokio::test]
@@ -276,6 +248,7 @@ async fn a_migration_that_does_not_make_its_version_changes_nothing() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("did not bring"), "{error:#}");
+    assert_eq!(prepare(&role).await.unwrap(), Prepared::UpToDate);
     assert_eq!(snapshot(&database.pool).await, before);
 }
 

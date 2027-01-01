@@ -48,6 +48,14 @@ pub async fn prepare_with_next(role: &RoleName, sql: &'static str) -> Result<Pre
     prepare_with(role, &migrations, to).await
 }
 
+/// Until the result is dropped, `standalone prepare-database` in this process refuses at once
+/// while a session of another role is there, and does not wait for it to end. For a test that
+/// holds one.
+#[cfg(feature = "testkit")]
+pub fn wait_for_no_session() -> crate::limit::Lowered {
+    super::standalone::prepare::SESSIONS_END_MS.lower(0)
+}
+
 /// Initialize a database and write its deployment to `path`.
 ///
 /// # Errors
