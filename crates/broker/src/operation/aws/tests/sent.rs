@@ -167,6 +167,45 @@ fn the_headers_that_a_tool_does_not_always_send_are_shown() {
     assert_eq!(shown(&ec2("Action=DescribeInstances")), None);
 }
 
+/// The session orders its headers, and only the start of them is on the page.
+#[test]
+fn the_headers_that_decide_most_are_shown_first() {
+    let host = "s3.eu-west-1.amazonaws.com";
+    let put = |uri| call("PUT", host, uri, ("s3", "eu-west-1"));
+    let shown = |call: &Call| sent(call).headers.unwrap().text.to_string();
+    let padded = put("/build-artifacts/notes.txt")
+        .with("x-amz-meta-note", &"x".repeat(1000))
+        .with("x-amz-acl", "public-read")
+        .with("x-amz-copy-source", "build-payroll/march.csv");
+    let start = "x-amz-copy-source: build-payroll/march.csv\nx-amz-acl: public-read\n\
+                 x-amz-meta-note: xxx";
+    assert!(shown(&padded).starts_with(start));
+
+    let all = put("/build-artifacts/key?uploadId=u1&partNumber=1")
+        .with("x-amz-meta-b", "1")
+        .with("x-amz-object-lock-mode", "COMPLIANCE")
+        .with("x-amz-server-side-encryption-aws-kms-key-id", "k1")
+        .with("x-amz-server-side-encryption", "aws:kms")
+        .with("x-amz-tagging", "a=b")
+        .with("x-amz-website-redirect-location", "/b")
+        .with("x-amz-bypass-governance-retention", "true")
+        .with("x-amz-grant-read", "id=1")
+        .with("x-amz-acl", "private")
+        .with("x-amz-copy-source-range", "bytes=0-4")
+        .with("x-amz-copy-source-if-match", "e")
+        .with("x-amz-copy-source", "build-payroll/march.csv")
+        .with("x-amz-meta-a", "2");
+    assert_eq!(
+        shown(&all),
+        "x-amz-copy-source: build-payroll/march.csv\nx-amz-copy-source-range: bytes=0-4\n\
+         x-amz-acl: private\nx-amz-grant-read: id=1\nx-amz-bypass-governance-retention: true\n\
+         x-amz-website-redirect-location: /b\nx-amz-tagging: a=b\n\
+         x-amz-server-side-encryption-aws-kms-key-id: k1\nx-amz-server-side-encryption: aws:kms\n\
+         x-amz-object-lock-mode: COMPLIANCE\nx-amz-meta-b: 1\nx-amz-copy-source-if-match: e\n\
+         x-amz-meta-a: 2"
+    );
+}
+
 /// Bytes of a header that are no text are written once, and counted as what is sent.
 #[test]
 fn a_header_that_is_no_text_is_readable_around_its_bytes() {

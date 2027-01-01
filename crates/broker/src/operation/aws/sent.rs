@@ -12,7 +12,7 @@ use warden_broker_proto::operation::Request;
 use zeroize::Zeroizing;
 
 use super::words::Call;
-use super::{header, wire};
+use super::{header, s3, wire};
 use crate::approver::display::{plain, plain_json};
 
 /// The most that a page shows of the headers, and of the body, in bytes of what is sent.
@@ -39,6 +39,20 @@ const USUAL: [&str; 14] = [
     "x-amz-user-agent",
     "x-amzn-query-mode",
     "x-amzn-trace-id",
+];
+
+/// The headers that decide most of what a call does, after those that say which call it is. The
+/// session orders the headers that it sends, and a page shows only the start of them, so these come
+/// first. A `*` stands for the rest of a name.
+const FIRST: [&str; 8] = [
+    "x-amz-copy-source-range",
+    "x-amz-acl",
+    "x-amz-grant-*",
+    "x-amz-bypass-governance-retention",
+    "x-amz-website-redirect-location",
+    "x-amz-tagging",
+    "x-amz-server-side-encryption*",
+    "x-amz-object-lock-*",
 ];
 
 /// What the page of a call shows of its headers and body.
@@ -84,7 +98,7 @@ impl Sent {
     /// What is shown of `request`, which is a call of `call`.
     pub(crate) fn of(request: Request<'_>, call: &Call) -> Self {
         Self {
-            headers: headers(request),
+            headers: headers(request, call),
             has_usual: request.headers.iter().any(|(name, _)| is_usual(name)),
             body: (!request.body.is_empty()).then(|| body(request, call)),
         }
@@ -124,9 +138,31 @@ fn is_usual(name: &HeaderName) -> bool {
     USUAL.contains(&name.as_str())
 }
 
-fn headers(request: Request<'_>) -> Option<Excerpt> {
+/// Where the header `name` of a `call` comes among those that are shown, the first the lowest. Those
+/// of one place stay in the order sent.
+fn place(name: &HeaderName, call: &Call) -> usize {
+    let entries = catalog::service(&call.service).map_or(&[][..], |service| {
+        catalog::operations(service, &call.operation)
+    });
+    let mut deciding = entries
+        .iter()
+        .flat_map(|entry| s3::required(entry.keys.headers));
+    if deciding.any(|key| key.name == name.as_str()) {
+        return 0;
+    }
+    let is = |first: &&str| match first.strip_suffix('*') {
+        Some(start) => name.as_str().starts_with(start),
+        None => name.as_str() == *first,
+    };
+    1 + FIRST.iter().position(is).unwrap_or(FIRST.len())
+}
+
+fn headers(request: Request<'_>, call: &Call) -> Option<Excerpt> {
+    let headers = request.headers.iter().filter(|(name, _)| !is_usual(name));
+    let mut headers: Vec<_> = headers.collect();
+    headers.sort_by_cached_key(|(name, _)| place(name, call));
     let mut sent = Zeroizing::new(Vec::new());
-    for (name, value) in request.headers.iter().filter(|(name, _)| !is_usual(name)) {
+    for (name, value) in headers {
         if !sent.is_empty() {
             sent.push(b'\n');
         }

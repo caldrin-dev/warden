@@ -38,8 +38,13 @@ fn with_action(action: &Value, region: &str) -> OperationPermission {
     serde_json::from_value(wanted).unwrap()
 }
 
+/// What a rule holds for the calls of `operation` of S3.
+pub(super) fn ahead(operation: &str) -> (Permission, Place) {
+    asked_at(&wanted("s3", operation, "eu-west-1", None), &target()).unwrap()
+}
+
 /// What a rule made from `found` holds of it.
-fn held(found: Classification) -> (Permission, Place) {
+pub(super) fn held(found: Classification) -> (Permission, Place) {
     let place = found.permission.action.place(&found.provider);
     (found.permission, place)
 }
@@ -96,33 +101,62 @@ fn an_operation_of_the_catalog_asked_for_ahead_is_what_its_calls_are() {
 /// Its real calls have only what they need, or all that they can have. None has a deprecated name,
 /// so a rule for one would cover nothing.
 #[test]
-fn an_operation_of_s3_asked_for_ahead_is_what_its_calls_are_or_is_refused() {
+fn an_operation_of_s3_is_found_as_itself_and_asked_for_ahead_or_refused_for_a_reason() {
     let target = target();
-    let (mut exact, mut renamed, mut elsewhere) = (0, 0, 0);
+    let (mut exact, mut renamed, mut elsewhere) = (0, Vec::new(), Vec::new());
     for entry in catalog::routes(catalog::service("s3").unwrap()) {
         let name = entry.name;
+        let calls = [sample(entry, |key| key.required), sample(entry, |_| true)];
         let asked = asked_at(&wanted("s3", name, "eu-west-1", None), &target);
         if let Some(successor) = entry.keys.successor {
             let why = asked.unwrap_err();
             assert!(why.contains(&format!("ask for s3:{successor}")), "{name}");
-            renamed += 1;
+            for call in calls {
+                assert_eq!(operation(&call.found()), format!("s3:{successor}"));
+            }
+            renamed.push(name);
             continue;
         }
         if entry.keys.other_host {
-            let why = asked.unwrap_err();
-            assert!(why.contains(&format!("does not call {name}:")), "{name}");
-            elsewhere += 1;
+            let said = format!("does not call {name}:");
+            assert!(asked.unwrap_err().contains(&said), "{name}");
+            // With nothing of its own, this is the request of ListBuckets.
+            let shared = usize::from(name == "ListDirectoryBuckets");
+            for call in &calls[shared..] {
+                call.refused();
+            }
+            elsewhere.push(name);
             continue;
         }
         assert!(asked.is_ok(), "{name}");
-        for call in [sample(entry, |key| key.required), sample(entry, |_| true)] {
+        for call in calls {
             let found = call.found();
             assert_eq!(operation(&found), format!("s3:{name}"));
             assert!(asked == Ok(held(found)), "{name}");
         }
         exact += 1;
     }
-    assert_eq!((exact, renamed, elsewhere), (112, 4, 3));
+    assert_eq!(exact, 111);
+    // AWS has another name for each of these requests now.
+    assert_eq!(
+        renamed,
+        [
+            "GetBucketLifecycle",
+            "GetBucketNotification",
+            "PutBucketLifecycle",
+            "PutBucketNotification"
+        ]
+    );
+    // For directory buckets and Object Lambda.
+    assert_eq!(
+        elsewhere,
+        [
+            "CreateSession",
+            "ListDirectoryBuckets",
+            "RenameObject",
+            "WriteGetObjectResponse"
+        ]
+    );
 }
 
 /// A call as the CLI makes it, and the words that ask for it ahead.

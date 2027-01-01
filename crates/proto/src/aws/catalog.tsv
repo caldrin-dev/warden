@@ -17792,7 +17792,7 @@ s3	s3	s3	rest-xml	-	-	s3.amazonaws.com	-
 	GetObject	GET /{Bucket}/{Key+}	s3-object-lambda:GetObject s3:GetObject s3:GetObjectLegalHold s3:GetObjectRetention s3:GetObjectTagging s3:GetObjectVersion	-	sensitive	?partNumber ?response-cache-control ?response-content-disposition ?response-content-encoding ?response-content-language ?response-content-type ?response-expires ?versionId
 	GetObjectAcl	GET /{Bucket}/{Key+}?acl	s3-object-lambda:GetObjectAcl s3:GetObjectAcl s3:GetObjectVersionAcl	-	-	?versionId
 	GetObjectAnnotation	GET /{Bucket}/{Key+}?annotation	-	-	-	?annotationName! ?versionId
-	GetObjectAttributes	GET /{Bucket}/{Key+}?attributes	s3:GetObject s3:GetObjectVersion	-	-	:x-amz-object-attributes! ?versionId
+	GetObjectAttributes	GET /{Bucket}/{Key+}?attributes	s3:GetObject s3:GetObjectAttributes s3:GetObjectVersion s3:GetObjectVersionAttributes	-	-	:x-amz-object-attributes! ?versionId
 	GetObjectLegalHold	GET /{Bucket}/{Key+}?legal-hold	s3-object-lambda:GetObjectLegalHold s3:GetObjectLegalHold	-	-	?versionId
 	GetObjectLockConfiguration	GET /{Bucket}?object-lock	s3:GetBucketObjectLockConfiguration
 	GetObjectRetention	GET /{Bucket}/{Key+}?retention	s3-object-lambda:GetObjectRetention s3:GetObjectRetention	-	-	?versionId
@@ -17844,7 +17844,7 @@ s3	s3	s3	rest-xml	-	-	s3.amazonaws.com	-
 	PutObjectRetention	PUT /{Bucket}/{Key+}?retention	s3-object-lambda:PutObjectRetention=w s3:BypassGovernanceRetention=wp s3:PutObjectRetention=w	-	-	?versionId
 	PutObjectTagging	PUT /{Bucket}/{Key+}?tagging	s3-object-lambda:PutObjectTagging=wt s3:PutObjectTagging=wt s3:PutObjectVersionTagging=wt	-	-	?versionId
 	PutPublicAccessBlock	PUT /{Bucket}?publicAccessBlock	s3:PutBucketPublicAccessBlock=wp
-	RenameObject	PUT /{Bucket}/{Key+}?renameObject	-	-	-	:x-amz-rename-source! :x-amz-rename-source-if-match :x-amz-rename-source-if-modified-since :x-amz-rename-source-if-none-match :x-amz-rename-source-if-unmodified-since
+	RenameObject	PUT /{Bucket}/{Key+}?renameObject	-	-	-	:x-amz-rename-source! :x-amz-rename-source-if-match :x-amz-rename-source-if-modified-since :x-amz-rename-source-if-none-match :x-amz-rename-source-if-unmodified-since @other-host
 	RestoreObject	POST /{Bucket}/{Key+}?restore	s3-object-lambda:RestoreObject=w s3:RestoreObject=w	-	-	?versionId
 	SelectObjectContent	POST /{Bucket}/{Key+}?select&select-type=2	s3:GetObject
 	UpdateBucketMetadataAnnotationTableConfiguration	PUT /{Bucket}?metadataAnnotationTable	-

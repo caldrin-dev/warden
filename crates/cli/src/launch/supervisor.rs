@@ -289,6 +289,7 @@ async fn at_aws(broker: &Broker, tool: &Tool<'_>) -> Result<Option<aws::Session>
         return Ok(None);
     }
     aws::check_folder(&tool.client, &aws::private_folders(&tool.checkout)?)?;
+    aws::check_source(tool.args)?;
     let target = &broker.registration.target;
     let offers = broker.offers().await;
     let offers = offers.context("the launch did not start, and nothing was sent for it")?;

@@ -1,12 +1,14 @@
 //! Which operation of S3 a request is, where one method and path mean several.
 
 use http::{HeaderName, HeaderValue};
+use serde_json::json;
 use warden_broker_proto::aws::catalog::{self, Key, Operation};
 
 use super::super::danger::Group;
+use super::super::has_call;
 use super::super::s3::MAX_BODY;
-use super::narrowing::groups;
-use super::{Call, actions, call, operation};
+use super::ahead::{ahead, held};
+use super::{Action, Call, actions, call, operation, target};
 
 const COPY: &str = "x-amz-copy-source";
 const FROM: &str = "build-artifacts/a/one.txt";
@@ -81,6 +83,67 @@ fn copy_object_is_told_by_its_header() {
     }
 }
 
+/// The two calls that copy, with `source`.
+fn copies(source: &str) -> [Call; 2] {
+    [
+        "/build-artifacts/key",
+        "/build-artifacts/key?uploadId=u1&partNumber=2",
+    ]
+    .map(|uri| s3("PUT", uri).with(COPY, source))
+}
+
+/// A rule for every copy must not reach what warden does not call.
+#[test]
+fn a_copy_is_only_from_an_object_of_a_general_purpose_bucket() {
+    let rules = ["CopyObject", "UploadPartCopy"].map(ahead);
+    let plain = [
+        "build-artifacts/a/one.txt",
+        "/build-artifacts/a/one.txt",
+        "build-artifacts//a",
+        "build-artifacts/a%20b%3FversionId%3Dv1%2F..%2F%C3%A9",
+        "build-artifacts/a:b",
+        "build-artifacts/one.txt?versionId=3HL4kqtJvjVBH40N.rjf_kd-",
+        "build-artifacts/one.txt?versionId=null",
+    ];
+    for (index, source) in plain.into_iter().enumerate() {
+        for (call, rule) in copies(source).iter().zip(&rules) {
+            assert!(held(call.found()) == *rule, "row {index}");
+        }
+    }
+    let refused = [
+        ("build--euw1-az1--x-s3/key", "no directory bucket"),
+        ("build-abcdefgh--op-s3/key", "no access point"),
+        ("build-abcdefgh-s3alias/key", "no access point"),
+        (
+            "arn:aws:s3:eu-west-1:123456789012:accesspoint/build/object/key",
+            "no access point",
+        ),
+        (
+            "arn%3Aaws%3As3%3Aeu-west-1%3A123456789012%3Aaccesspoint%2Fbuild/object/key",
+            "no access point",
+        ),
+        ("//build-artifacts/key", "general purpose bucket"),
+        ("build%2Dartifacts/key", "general purpose bucket"),
+        ("build-artifacts%2Fkey", "general purpose bucket"),
+        ("build-artifacts", "<bucket>/<key>"),
+        ("build-artifacts/", "<bucket>/<key>"),
+        ("build-artifacts/?versionId=v1", "<bucket>/<key>"),
+        ("build-artifacts/key?", "<bucket>/<key>"),
+        ("build-artifacts/key?versionId=", "<bucket>/<key>"),
+        ("build-artifacts/key?versionId=v1&x=1", "<bucket>/<key>"),
+        ("build-artifacts/key?versionId=v1?x", "<bucket>/<key>"),
+        ("build-artifacts/key?acl", "<bucket>/<key>"),
+        ("build-artifacts/a%zz", "<bucket>/<key>"),
+        ("build-artifacts/a b", "<bucket>/<key>"),
+    ];
+    for (index, (source, said)) in refused.into_iter().enumerate() {
+        for call in copies(source) {
+            let why = call.refused();
+            assert!(why.contains(said) && why.contains(COPY), "row {index}");
+        }
+    }
+}
+
 #[test]
 fn a_key_with_slashes_and_escapes_is_one_key() {
     for key in [
@@ -131,6 +194,10 @@ fn a_path_without_a_plain_bucket_is_refused() {
         "/build-abcdefgh-s3alias/key",
         "/build-abcdefgh--ol-s3/key",
         "/build--euw1-az1--x-s3/key",
+        "/build-abcdefgh--op-s3/key",
+        "/build--table-s3/key",
+        "/build.mrap/key",
+        "/sthree-build/key",
         "/WriteGetObjectResponse",
         &format!("/{}/key", "a".repeat(64)),
     ] {
@@ -232,7 +299,8 @@ fn a_query_that_is_not_of_one_operation_is_refused() {
 }
 
 /// What aws-cli 2.43.7 sends for each command, as a local server saw it on 2026-12-31: with
-/// `addressing_style = path`, the classic transfer client and the placeholder credential.
+/// the configuration of the launcher and the placeholder credential. The parts of an upload and of
+/// a copy are what it sends without the launcher's `multipart_threshold`.
 const CLI: &str = "\
 aws s3 ls
   GET / ListBuckets
@@ -240,7 +308,7 @@ aws s3 ls s3://build-artifacts
   GET /build-artifacts?list-type=2&prefix=&delimiter=%2F&encoding-type=url ListObjectsV2
 aws s3 cp one.txt s3://build-artifacts/a/one.txt
   PUT /build-artifacts/a/one.txt PutObject
-aws s3 cp big s3://build-artifacts/big, and what it sends last if a part fails
+aws s3 cp big s3://build-artifacts/big in parts, and what it sends last if one fails
   POST /build-artifacts/big?uploads CreateMultipartUpload
   PUT /build-artifacts/big?uploadId=u1&partNumber=2 UploadPart
   POST /build-artifacts/big?uploadId=u1 CompleteMultipartUpload
@@ -251,7 +319,7 @@ aws s3 cp s3://build-artifacts/a/one.txt one.txt
 aws s3 cp s3://build-artifacts/a . --recursive
   GET /build-artifacts?list-type=2&prefix=a%2F&encoding-type=url ListObjectsV2
   GET /build-artifacts/a/one.txt GetObject
-aws s3 cp s3://build-artifacts/big s3://build-artifacts/big2
+aws s3 cp s3://build-artifacts/big s3://build-artifacts/big2 in parts
   HEAD /build-artifacts/big HeadObject
   GET /build-artifacts/big?tagging GetObjectTagging
   POST /build-artifacts/big2?uploads CreateMultipartUpload
@@ -348,55 +416,24 @@ pub(super) fn sample(entry: &Operation, has: impl Fn(&Key) -> bool) -> Call {
     let mut call = s3(method, &uri);
     for key in entry.keys.headers.iter().filter(|key| has(key)) {
         let name: HeaderName = key.name.parse().unwrap();
-        call.headers.push((name, HeaderValue::from_static("1")));
+        let value = if key.name == COPY { FROM } else { "1" };
+        call.headers.push((name, HeaderValue::from_static(value)));
     }
     call
 }
 
-/// Each with only what it needs, and with all that it can have.
+/// The reference of AWS lacks the two actions of attributes, which its guide asks for.
 #[test]
-fn every_operation_of_s3_is_found_as_itself_or_refused_for_a_reason() {
-    let service = catalog::service("s3").unwrap();
-    let (mut found, mut renamed, mut elsewhere) = (0, Vec::new(), Vec::new());
-    for entry in catalog::routes(service) {
-        let calls = [sample(entry, |key| key.required), sample(entry, |_| true)];
-        if entry.keys.other_host {
-            elsewhere.push(entry.name);
-            // With nothing of its own, this is the request of ListBuckets.
-            let shared = usize::from(entry.name == "ListDirectoryBuckets");
-            calls[shared..].iter().for_each(|call| {
-                call.refused();
-            });
-            continue;
-        }
-        let name = entry.keys.successor.unwrap_or(entry.name);
-        for call in calls {
-            is(&call, name);
-        }
-        if entry.keys.successor.is_some() {
-            renamed.push(entry.name);
-        } else {
-            found += 1;
-        }
-    }
-    assert_eq!(found, 112);
-    // AWS has another name for each of these requests now.
+fn the_attributes_of_an_object_need_actions_of_their_own() {
+    let call = s3("GET", "/build-artifacts/key?attributes&versionId=v1");
+    let found = call.with("x-amz-object-attributes", "ETag").found();
     assert_eq!(
-        renamed,
+        actions(&found.narrowing).unwrap(),
         [
-            "GetBucketLifecycle",
-            "GetBucketNotification",
-            "PutBucketLifecycle",
-            "PutBucketNotification"
-        ]
-    );
-    // For directory buckets and Object Lambda.
-    assert_eq!(
-        elsewhere,
-        [
-            "CreateSession",
-            "ListDirectoryBuckets",
-            "WriteGetObjectResponse"
+            "s3:GetObject",
+            "s3:GetObjectAttributes",
+            "s3:GetObjectVersion",
+            "s3:GetObjectVersionAttributes"
         ]
     );
 }
@@ -424,6 +461,7 @@ fn another_host_of_s3_is_refused_with_the_one_to_use() {
 
 #[test]
 fn what_s3_operations_do_is_said() {
+    let service = catalog::service("s3").unwrap();
     let (permissions, secret, code) = (Group::Permissions, Group::Secret, Group::Code);
     let (change, deletes) = (
         Group::Change { deletes: false },
@@ -447,15 +485,63 @@ fn what_s3_operations_do_is_said() {
                 "CopyObject",
                 "CreateMultipartUpload",
                 "CreateBucket",
+                // Each can send something of the bucket elsewhere.
+                "PutBucketNotificationConfiguration",
+                "PutBucketInventoryConfiguration",
+                "PutBucketAnalyticsConfiguration",
+                "PutBucketLogging",
+                "PutBucketEncryption",
+                "PutObjectRetention",
             ][..],
         ),
         (secret, &["GetObject", "GetPart", "SelectObjectContent"]),
         (code, &["PutBucketNotificationConfiguration"]),
-        (deletes, &["DeleteObject", "DeleteObjects", "DeleteBucket"]),
+        (
+            deletes,
+            &[
+                "DeleteObject",
+                "DeleteObjects",
+                "DeleteBucket",
+                // Each can have something deleted later, or for good.
+                "PutBucketLifecycleConfiguration",
+                "PutBucketVersioning",
+                "PutObjectLegalHold",
+                "PutObjectLockConfiguration",
+            ],
+        ),
         (change, &["UploadPart", "RestoreObject"]),
     ] {
         for name in names {
-            assert!(groups("s3", name).contains(&group), "{name}");
+            let entry = &catalog::operations(service, name)[0];
+            let found = sample(entry, |key| key.required).found();
+            let has_it = found.danger.iter().any(|warning| warning.group == group);
+            assert!(has_it, "{name}");
         }
+    }
+}
+
+/// An earlier version of warden saved these rules, when it had fewer warnings for the calls.
+#[test]
+fn a_rule_saved_with_fewer_warnings_covers_no_call_with_more() {
+    for (uri, groups) in [
+        (
+            "/build-artifacts?lifecycle",
+            json!([{"change": {"deletes": false}}]),
+        ),
+        (
+            "/build-artifacts?notification",
+            json!(["code", {"change": {"deletes": false}}]),
+        ),
+    ] {
+        let (permission, place) = held(s3("PUT", uri).found());
+        let Action::Aws(now) = permission.action else {
+            panic!("{uri}")
+        };
+        assert!(has_call(&target(), &place, &now), "{uri}");
+        let mut saved = serde_json::to_value(&now).unwrap();
+        saved["groups"] = groups;
+        let saved = serde_json::from_value(saved).unwrap();
+        assert!(now != saved, "{uri}");
+        assert!(!has_call(&target(), &place, &saved), "{uri}");
     }
 }

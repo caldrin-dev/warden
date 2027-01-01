@@ -21,6 +21,11 @@ pub(super) const PREFIX: &str = "s3";
 pub(super) const MAX_BODY: usize = 1024 * 1024;
 /// The most fields of a query. No operation has as many.
 const MAX_FIELDS: usize = 32;
+/// The header that names what is copied, as the path names what a call is to.
+const COPY_SOURCE: &str = "x-amz-copy-source";
+/// What a bucket must be, in a path and in a source.
+const ONLY: &str = "the name of a general purpose bucket of S3, as it is: warden calls no access \
+                    point, no directory bucket and no Object Lambda";
 
 /// What the path of a request names.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,11 +57,7 @@ impl Place {
             None => (path, None),
         };
         if !is_bucket(bucket) {
-            return Err(
-                "the first part of the path must be the name of a general purpose bucket of S3, \
-                 as it is: warden calls no access point, no directory bucket and no Object Lambda"
-                    .to_owned(),
-            );
+            return Err(format!("the first part of the path must be {ONLY}"));
         }
         let Some(key) = key else {
             return Ok(Self::Bucket);
@@ -226,16 +227,49 @@ fn deciding<'a>(service: &'static Service, request: Request<'a>) -> Result<Vec<&
             continue;
         }
         // S3 could take an empty one for none.
-        let has_value = value.to_str().is_ok_and(|value| !value.trim().is_empty());
-        if !has_value || found.contains(&name) {
+        let value = value.to_str().ok().filter(|value| !value.trim().is_empty());
+        let Some(value) = value.filter(|_| !found.contains(&name)) else {
             return Err(format!(
                 "the header {name} says what this call to S3 is, so it must be there once, with a \
                  value"
             ));
+        };
+        if name == COPY_SOURCE {
+            check_source(value)?;
         }
         found.push(name);
     }
     Ok(found)
+}
+
+/// Refuse the `source` of a copy if it is not one object of a general purpose bucket. The role could
+/// read any other source that S3 takes there, such as one of an access point.
+fn check_source(source: &str) -> Result<(), String> {
+    let (object, query) = source
+        .split_once('?')
+        .map_or((source, None), |(object, query)| (object, Some(query)));
+    let object = object.strip_prefix('/').unwrap_or(object);
+    let (bucket, key) = object.split_once('/').unwrap_or((object, ""));
+    if !is_bucket(bucket) {
+        return Err(format!(
+            "the bucket in the header {COPY_SOURCE} must be {ONLY}"
+        ));
+    }
+    let is_escaped = |text: &str| !text.is_empty() && routes::decoded(text).is_some();
+    let is_version = |query: &str| {
+        let version = query.strip_prefix("versionId=");
+        version.is_some_and(|version| is_escaped(version) && !version.contains(['?', '&']))
+    };
+    if is_escaped(key)
+        && query.is_none_or(is_version)
+        && source.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "the header {COPY_SOURCE} must be <bucket>/<key>, with the key escaped as in a URL, and \
+         after it nothing or ?versionId=<version>"
+    ))
 }
 
 /// Whether `name` is one that a general purpose bucket can have. AWS keeps some starts and ends of
@@ -255,9 +289,16 @@ fn is_bucket(name: &str) -> bool {
         && !["xn--", "sthree-"]
             .iter()
             .any(|start| name.starts_with(start))
-        && !["-s3alias", "--ol-s3", ".mrap", "--x-s3", "--table-s3"]
-            .iter()
-            .any(|end| name.ends_with(end))
+        && ![
+            "-s3alias",
+            "--ol-s3",
+            "--op-s3",
+            ".mrap",
+            "--x-s3",
+            "--table-s3",
+        ]
+        .iter()
+        .any(|end| name.ends_with(end))
 }
 
 /// Whether `name`, a host without the domain of AWS, is one of S3's other APIs or of another way to

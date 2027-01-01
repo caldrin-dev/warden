@@ -241,6 +241,8 @@ fn service(asked: &AskedCalls) -> Result<&'static Service, String> {
 
 /// What a [`Sample`] has wherever a call has a value of its own. It can be the name of a bucket.
 const VALUE: &str = "x-1";
+/// The same for a header that says what a call to S3 is: it can be the source of a copy.
+const OBJECT: &str = "x-1/x-1";
 
 /// A call of an operation with nothing in it but what says which one it is.
 struct Sample {
@@ -288,7 +290,7 @@ impl Sample {
                 .name
                 .parse()
                 .map_err(|_| "this is no header of a call")?;
-            call = call.with(name, VALUE)?;
+            call = call.with(name, OBJECT)?;
         }
         Ok(call)
     }

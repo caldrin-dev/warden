@@ -265,10 +265,11 @@ class Catalog(unittest.TestCase):
         aws.pack(folder, packed)
         return botocore, packed
 
-    def generate(self, *args, **kwargs):
+    def generate(self, *args, additions="", **kwargs):
         errors = io.StringIO()
+        inputs = (path.read_bytes() for path in self.inputs(*args, **kwargs))
         with contextlib.redirect_stderr(errors):
-            text = aws.generate(*(path.read_bytes() for path in self.inputs(*args, **kwargs)))
+            text = aws.generate(*inputs, additions)
         return text, errors.getvalue()
 
     def test_writes_the_exact_file(self):
@@ -304,6 +305,23 @@ class Catalog(unittest.TestCase):
         unknown = reference("iam", "iam", [], {"PutRolePolicy": [needs("iam", "PutRolePolicy")]})
         with self.assertRaisesRegex(ValueError, "iam:PutRolePolicy"):
             self.generate(references={"iam": unknown})
+
+    def test_adds_the_actions_that_the_reference_leaves_out(self):
+        text, _ = self.generate(additions="# Why\nec2:DescribeInstances\tiam:PassRole\tA guide\n")
+        line = "\tDescribeInstances\t-\tec2:DescribeInstances=l"
+        self.assertEqual(text, EXPECTED.replace(line, f"{line} iam:PassRole=w"))
+
+    def test_refuses_an_addition_that_aws_does_not_have_or_that_is_not_needed(self):
+        twice = "ec2:DescribeInstances\tiam:PassRole\tA\nec2:DescribeInstances\tiam:PassRole\tB"
+        for line, why in [
+            (twice, "twice"),
+            ("ec2:MakeCoffee\tiam:PassRole\tA guide", "does not have .*MakeCoffee"),
+            ("ec2:DescribeInstances\tec2:MakeCoffee\tA guide", "not describe ec2:MakeCoffee"),
+            ("ec2:RunInstances\tiam:PassRole\tA guide", "take the addition out"),
+            ("ec2:DescribeInstances\tiam:PassRole\t", "without a source"),
+        ]:
+            with self.subTest(line), self.assertRaisesRegex(ValueError, why):
+                self.generate(additions=line)
 
     def test_refuses_text_that_would_break_a_line(self):
         for uri in ["/a b", "/a\tb", "/a|b", "a", "/a\n"]:
@@ -539,6 +557,7 @@ class Catalog(unittest.TestCase):
             ListDirectoryBuckets=("GET", "/", [], control),
             CreateSession=("GET", "/{Bucket}?session", bucket, session),
             CopyObject=("PUT", "/{Bucket}/{Key+}", [*bucket, ("uri", "Key", True)], session),
+            RenameObject=("PUT", "/{Bucket}/{Key+}?rename", bucket, {}),
             WriteAnswer=("POST", "/WriteAnswer", [], {"endpoint": {"hostPrefix": "{Route}."}}),
         )
         self.assertEqual(
@@ -550,6 +569,7 @@ class Catalog(unittest.TestCase):
                 "ListDirectoryBuckets": "@other-host",
                 "CreateSession": "@other-host",
                 "CopyObject": None,
+                "RenameObject": "@other-host",
                 "WriteAnswer": "@other-host",
             },
         )
@@ -561,14 +581,25 @@ class Catalog(unittest.TestCase):
         for first, second in [
             (read("/{Bucket}"), read("/{Name}")),
             (read("/{Bucket}?a", ("b", False)), read("/{Bucket}?b", ("a", False))),
-            (read("/{Bucket}", ("a", True)), read("/{Bucket}?a")),
+            (read("/{Bucket}?a", ("b", False)), read("/{Bucket}?a")),
+            # The value that one says is there for the other too.
+            (read("/{Bucket}?a=2"), read("/{Bucket}", ("a", True))),
+            (read("/{Bucket}?a=2"), read("/{Bucket}", ("a", False))),
+            (read("/{Bucket}?a"), read("/{Bucket}", ("a", False))),
             (read("/{Bucket}", ("a", False)), read("/{Bucket}", ("a", True))),
         ]:
             with self.subTest((first, second)):
                 with self.assertRaisesRegex(ValueError, "a request to S3 can be One and Two"):
                     self.generate_s3(One=first, Two=second)
-        self.generate_s3(One=read("/{Bucket}"), Two=read("/{Bucket}", ("a", True)))
-        self.generate_s3(One=read("/{Bucket}"), Two=read("/{Bucket}/{Key+}"))
+        for first, second in [
+            (read("/{Bucket}"), read("/{Bucket}", ("a", True))),
+            (read("/{Bucket}"), read("/{Bucket}/{Key+}")),
+            (read("/{Bucket}?a=1"), read("/{Bucket}?a=2")),
+            # One has no value, and the other needs one.
+            (read("/{Bucket}?a"), read("/{Bucket}", ("a", True))),
+        ]:
+            with self.subTest((first, second)):
+                self.generate_s3(One=first, Two=second)
 
     def test_refuses_a_deprecated_operation_of_s3_without_one_successor(self):
         old = ("GET", "/{Bucket}?rules", [], {"deprecated": True})

@@ -136,11 +136,11 @@ A call sends and returns at most 1 MiB. If an answer was withheld because it is 
 smaller page with `--page-size`. If the outcome of a call is unknown, check the state before you
 repeat a call that can change something.
 
-Of `aws s3`, these work: `ls`, `rm`, `mb`, `rb`, `cp`, `mv` and `sync` from bucket to bucket, `cp` of an object to
+Of `aws s3`, these work: `ls`, `rm`, `mb`, `rb`, `website`, `cp`, `mv` and `sync` from bucket to bucket, `cp` of an object to
 standard output (`aws s3 cp s3://<bucket>/<key> -`), and `cp` of one file to a bucket, with `--input <file>` before the
 `--` of `warden launch` and the absolute path of the file in the command. Do not try the others: no command can write
-a file or read a folder, and `cp -` would upload an empty object. Do not upload a file over 1 MiB: it
-fails, and from 8 MiB on only after the person was asked for `CreateMultipartUpload`. The bucket must
+a file or read a folder, and `cp -` to a bucket is refused, as it would upload an empty object. Do not
+upload a file over 1 MiB: it fails before the person is asked. The bucket must
 be in the path, as the launcher sets it up: no access points, directory buckets or presigned URLs.
 `aws --version`, `configure`, `help` and `s3 presign` make no call, and fail.
 
