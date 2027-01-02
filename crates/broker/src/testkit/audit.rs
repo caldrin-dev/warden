@@ -140,6 +140,7 @@ pub fn let_fewer_entries_wait(most: u64) -> Lowered {
 /// go on, until the result is dropped. Each look reads the database, and many calls can be sent at
 /// once.
 pub fn look_at_calls_every(ms: u64) -> Lowered {
+    let ms = std::env::var("LAB_LOOK").map_or(ms, |n| n.parse().unwrap());
     crate::operation::LOOK_AGAIN_MS.lower(ms)
 }
 

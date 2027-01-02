@@ -114,7 +114,9 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
     #[cfg(feature = "testkit")]
     let sessions = FEWER_SESSIONS
         .try_with(|fewer| sessions.min(*fewer))
-        .unwrap_or(sessions);
+        .unwrap_or_else(|_| {
+            std::env::var("LAB_SESSIONS").map_or(sessions, |n| sessions.min(n.parse().unwrap()))
+        });
     let pool = PgPoolOptions::new().max_connections(sessions)
         .after_connect(move |conn,_|{
             let expected = expected.clone();
