@@ -7,7 +7,8 @@ use futures_util::{FutureExt as _, future::FusedFuture};
 use tokio::time::timeout;
 
 /// How long a launch that failed still passes on what its tool wrote. The pipes end with the tool,
-/// so only something else that holds one, or a reader that takes nothing more, lasts this long.
+/// so only one that something else holds open, or a stdout of the launcher that nothing reads, lasts
+/// this long. It does not bound a stderr that nothing reads: the failure is printed there next.
 const LAST: Duration = Duration::from_secs(2);
 
 /// Have `drive` serve `tool`, whose two outputs `out` and `err` copy to their end. If any of them
