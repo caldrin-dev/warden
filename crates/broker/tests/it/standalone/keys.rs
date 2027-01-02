@@ -412,15 +412,13 @@ async fn the_secrets_of_a_former_deployment_are_deleted() {
     let former = state.join(first.id().as_str());
     fs::write(former.join("token"), "not a token").unwrap();
 
-    // Twice in a row.
     let (second, _) = start_over(first.id(), &role, None, None).await.unwrap();
-    let (third, _) = start_over(second.id(), &role, None, None).await.unwrap();
     let before = contents(&state);
-    let broken = opened_after(&database, &role, &third, &state, break_audit_log).await;
+    let broken = opened_after(&database, &role, &second, &state, break_audit_log).await;
     let error = broken.unwrap_err();
     assert!(matches!(error, KeysError::Audit(_)), "{error}");
     assert_eq!(contents(&state), before);
-    let pool = store::open_existing(&third).await.unwrap();
+    let pool = store::open_existing(&second).await.unwrap();
     repair_audit_log(&pool).await;
     pool.close().await;
 
@@ -428,37 +426,36 @@ async fn the_secrets_of_a_former_deployment_are_deleted() {
     let kind = "former_secrets_removing";
     fs::create_dir(former.join("notes")).unwrap();
     let before = contents(&state);
-    refusal(opened(&database, &role, &third, &state).await, &state);
+    refusal(opened(&database, &role, &second, &state).await, &state);
     assert_eq!(contents(&state), before);
-    assert_eq!(events(&database, &third, kind).await, [] as [Value; 0]);
+    assert_eq!(events(&database, &second, kind).await, [] as [Value; 0]);
     fs::remove_dir(former.join("notes")).unwrap();
 
-    put_directory(&state, second.id().as_str());
-    let only_its_own = || {
-        let names: Vec<_> = fs::read_dir(&state)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        assert_eq!(names, [third.id().to_string()]);
-    };
-    let new = opened(&database, &role, &third, &state).await.unwrap();
-    only_its_own();
+    let new = opened(&database, &role, &second, &state).await.unwrap();
+    assert!(!former.exists());
     assert_ne!(new.receipt_fingerprint(), old.receipt_fingerprint());
     assert_ne!(new.listener_fingerprint(), old.listener_fingerprint());
-    // One entry for each, in an order of their own.
-    let removing = [&first, &second].map(|one| json!({"type": kind, "deployment": one.id()}));
-    let entries = events(&database, &third, kind).await;
-    assert_eq!(entries.len(), 2, "{entries:?}");
-    for one in &removing {
-        assert!(entries.contains(one), "{one} {entries:?}");
-    }
+    let removing = json!({"type": kind, "deployment": first.id()});
+    let entries = events(&database, &second, kind).await;
+    assert_eq!(entries, std::slice::from_ref(&removing));
 
-    // The directory of the first is there again, and the second has none.
+    // Once more, with the directory of the first there again. The entry of before is still there.
     put_directory(&state, first.id().as_str());
+    let (third, _) = start_over(second.id(), &role, None, None).await.unwrap();
     opened(&database, &role, &third, &state).await.unwrap();
-    only_its_own();
+    let names: Vec<_> = fs::read_dir(&state)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names, [third.id().to_string()]);
     let entries = events(&database, &third, kind).await;
-    assert_eq!(entries[2..], removing[..1]);
+    assert_eq!(entries[0], removing);
+    // One more for each of the two, in an order of their own.
+    let second = json!({"type": kind, "deployment": second.id()});
+    assert_eq!(entries.len(), 3, "{entries:?}");
+    for one in [&removing, &second] {
+        assert!(entries[1..].contains(one), "{one} {entries:?}");
+    }
 }
 
 #[tokio::test]

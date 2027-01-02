@@ -773,16 +773,19 @@ async fn no_start_over_succeeds_while_the_role_can_change_the_log() {
         .await;
     let said = refused(&database, &role, &deployment).await;
     assert!(said.contains("reports.log"), "{said}");
+    database.change("DROP VIEW reports.log").await;
+    let deployment = starts_over(&database, &role, &deployment, None).await;
 
-    // A right that only the last look can see.
+    // A right that only the last look can see, on a deployment that a start-over made.
+    let schema = deployment.schema();
     database
-        .change(format!("REVOKE DELETE ON reports.log FROM {role}"))
+        .change(format!(
+            "CREATE VIEW reports.log AS SELECT * FROM {schema}.audit_entries"
+        ))
         .await;
     let gives = format!("GRANT UPDATE ON reports.log TO {role}");
-    when_dropped(&database, deployment.schema(), &gives).await;
+    when_dropped(&database, schema, &gives).await;
     let said = fails(&role, &deployment).await;
     assert!(said.contains("reports.log"), "{said}");
     is_kept_out(&database, &role, &deployment, &said).await;
-    nothing_when_dropped(&database).await;
-    starts_over(&database, &role, &deployment, None).await;
 }
