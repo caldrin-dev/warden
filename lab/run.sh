@@ -6,5 +6,6 @@ go() {
 }
 F='test(/^(standalone|service_role|catalog_extend|catalog_remove|audit_table|database_unavailable|doc_client)::/) or test(/^doctor::audit/)'
 go four 4 -E "$F"
-go alone 1 -E "$F"
-grep 'PASS \[ *[1-9]' $RUNNER_TEMP/out/four/log
+grep "PASS \[ *[0-9.]*s\]" $RUNNER_TEMP/out/four/log | sort -t"[" -k2 -r | head -45
+go lease 4 -E 'test(/lease|shutdown/)'
+grep "PASS \[ *[0-9.]*s\]" $RUNNER_TEMP/out/lease/log | sort -t"[" -k2 -r | head -12
