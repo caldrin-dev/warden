@@ -47,6 +47,19 @@ async fn replace_token(broker: &TestBroker) -> String {
 /// As [`replace_token`], with a key that is made of `letter`.
 async fn replace_token_with(broker: &TestBroker, letter: &str) -> String {
     let key = format!("wdn_{}", letter.repeat(43));
+    // Nothing else is named here, as the database has to notice a change of the hash alone.
+    sqlx::query("UPDATE agents SET key_hash = $1 WHERE name = $2")
+        .bind(hex::encode(Sha256::digest(&key)))
+        .bind(AGENT)
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    key
+}
+
+/// Have `AGENT`, which may sign by now, use a new plain token again. Returns that.
+async fn back_to_a_token(broker: &TestBroker) -> String {
+    let key = format!("wdn_{}", "C".repeat(43));
     sqlx::query(
         "UPDATE agents SET key_hash = $1, auth_kind = 'bearer', public_key = NULL, \
              key_fingerprint = NULL WHERE name = $2",
@@ -143,7 +156,7 @@ async fn a_key_that_changes_during_the_review_saves_nothing() {
         // The same agent with a plain token again, and nothing that waits.
         let link = finish["input"]["approval"]["token"].as_str().unwrap();
         assert_eq!(broker.deny(link).await.status, StatusCode::OK);
-        let key = replace_token_with(&broker, "C").await;
+        let key = back_to_a_token(&broker).await;
         let (_, rule) = enable(&broker, &key, &request()).await;
         let (review, input) = review_edit(&broker, &rule, "10m").await;
         change(&broker, "D").await;

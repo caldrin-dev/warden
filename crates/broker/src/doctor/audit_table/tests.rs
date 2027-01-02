@@ -101,7 +101,8 @@ impl Installation {
 
     /// Go on with another service role, which nothing was done to yet.
     async fn take_another_role(&mut self) {
-        self.role.push_str("_next");
+        // One character, as PostgreSQL cuts a name at 63, and that of its group is longer.
+        self.role.push('_');
         self.run(0, "CREATE ROLE {r} LOGIN").await;
         grant_documented(&self.admin, &self.role).await;
     }
