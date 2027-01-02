@@ -170,16 +170,16 @@ async fn the_sweep_expires_a_request_with_a_damaged_id_and_the_others() {
 #[tokio::test]
 async fn the_start_names_a_damaged_rule_and_the_way_out() {
     let dir = tempfile::tempdir().unwrap();
-    for file in [None, Some(dir.path().join("github.toml"))] {
-        let broker = TestBroker::new().await;
-        let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
-        let request = TestBroker::pi_request("Check backups", Window::M15);
-        let (_, rule) = enable(&broker, &key, &request).await;
-        let sql = "UPDATE automatic_rule_versions SET scope = 'planted' WHERE rule_id = $1";
-        damage(&broker, sql, rule.as_str()).await;
-
+    let files = [None, Some(dir.path().join("github.toml"))];
+    let mut broker = TestBroker::new().await;
+    let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+    let request = TestBroker::pi_request("Check backups", Window::M15);
+    let (_, rule) = enable(&broker, &key, &request).await;
+    let sql = "UPDATE automatic_rule_versions SET scope = 'planted' WHERE rule_id = $1";
+    damage(&broker, sql, rule.as_str()).await;
+    for file in files.clone() {
         let requests = &broker.state().requests;
-        let refused = requests.configure_github_file(file.clone()).await;
+        let refused = requests.configure_github_file(file).await;
         let refused = refused.unwrap_err();
         let refused = format!("{:#}", anyhow::Error::from(refused));
         for said in [
@@ -190,9 +190,12 @@ async fn the_start_names_a_damaged_rule_and_the_way_out() {
             assert!(refused.contains(said), "{said}: {refused}");
         }
         assert!(!refused.contains("planted"), "{refused}");
+    }
 
-        requests.revoke_agent(&super::bot()).await.unwrap();
-        let broker = broker.restart().await;
+    let requests = &broker.state().requests;
+    requests.revoke_agent(&super::bot()).await.unwrap();
+    for file in files {
+        broker = broker.restart().await;
         let requests = &broker.state().requests;
         requests.configure_github_file(file).await.unwrap();
     }
@@ -202,24 +205,27 @@ async fn the_start_names_a_damaged_rule_and_the_way_out() {
 /// until the owner has revoked that one.
 #[tokio::test]
 async fn a_rule_gives_no_signing_beside_a_damaged_live_grant() {
-    for sql in [
-        "UPDATE grants SET view = 'planted' WHERE id = $1",
-        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = $1",
+    let broker = TestBroker::new().await;
+    let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+    let request = TestBroker::commit_signing_request("Sign commits", Window::M15);
+    enable(&broker, &key, &request).await;
+    for (sql, grants) in [
+        ("UPDATE grants SET view = 'planted' WHERE id = $1", 1),
+        (
+            "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = $1",
+            2,
+        ),
     ] {
-        let broker = TestBroker::new().await;
-        let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
-        let request = TestBroker::commit_signing_request("Sign commits", Window::M15);
-        enable(&broker, &key, &request).await;
-        let damaged: String = sqlx::query_scalar("SELECT id FROM grants")
-            .fetch_one(&broker.state().pool)
-            .await
-            .unwrap();
+        // The one of the approval, and then the one that the rule gave once that was revoked.
+        let live = "SELECT id FROM grants WHERE revoked_at IS NULL";
+        let live = sqlx::query_scalar(live).fetch_all(&broker.state().pool);
+        let [damaged] = <[String; 1]>::try_from(live.await.unwrap()).unwrap();
         damage(&broker, sql, &damaged).await;
 
         let refused = submit(&broker, &key, &request).await;
         assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR, "{sql}");
         assert!(!refused.body.contains("planted"), "{}", refused.body);
-        assert_eq!(super::grant_count(&broker).await, 1, "{sql}");
+        assert_eq!(super::grant_count(&broker).await, grants, "{sql}");
 
         let revoked = broker
             .post_json(&format!("/grants/{damaged}/revoke"), &json!({}))

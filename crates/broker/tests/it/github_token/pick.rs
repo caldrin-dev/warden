@@ -129,11 +129,14 @@ async fn warden_47s_mint_only_narrows_to_a_supported_level() {
 
 #[tokio::test]
 async fn new_permission_reaches_only_the_exact_approved_mint() {
-    for (name, level) in [
+    let (broker, key, upstream) = configured_on_fake().await;
+    for ((name, level), minted) in [
         ("project_data_v2", "write"),
         ("repository_projects", "admin"),
-    ] {
-        let (broker, key, upstream) = configured_on_fake().await;
+    ]
+    .into_iter()
+    .zip(1..)
+    {
         let right = format!("{name}:{level}");
         allow(&broker, DEFAULT, &right);
         let grant =
@@ -145,7 +148,7 @@ async fn new_permission_reaches_only_the_exact_approved_mint() {
         assert_eq!(asked(&upstream), json!({(name):level,"metadata":"read"}));
         let denied = mint(&broker, &key, Some("other_name:write")).await;
         assert_eq!(denied.status, StatusCode::FORBIDDEN);
-        assert_eq!(mint_calls(&upstream).len(), 1);
+        assert_eq!(mint_calls(&upstream).len(), minted);
     }
 }
 

@@ -6,7 +6,7 @@ use warden_broker::audit::AuditEvent;
 use warden_broker::testkit::TestBroker;
 use warden_broker_proto::Window;
 
-use super::{PENDING, Set, always, approve, ask, leave_out, needs};
+use super::{Decided, PENDING, Set, always, approve, ask, leave_out, needs};
 use crate::common::removal::{assert_made_without_another, assert_refused_once_removed};
 use crate::github_token::{approve_repositories, configured_on_fake, resolved};
 
@@ -172,12 +172,15 @@ async fn two_of_a_set_can_end_the_same_grant() {
     upstream.script_github_token(resolved(&broker, &[A]));
     upstream.script_github_token(resolved(&broker, &[B]));
     let auth = broker.enroll_soft_passkey().await;
+    let before = Decided::on(&broker).await;
     let mut set = Set {
         broker,
         auth,
+        agent: "bot".to_owned(),
         key,
         token,
         ids,
+        before,
     };
     let entries = set.entries(&[approve("1d"), approve("1d")]).await;
     let begin = set.begin(&entries).await;
@@ -197,17 +200,23 @@ async fn two_of_a_set_can_end_the_same_grant() {
 /// The transaction sees it, and the page is told in words of its own.
 #[tokio::test]
 async fn a_rule_or_agent_changed_after_the_check_is_said_as_of_a_set() {
-    for (change, said) in [
+    let mut set = Set::waiting().await;
+    for (n, (change, said)) in [
         (
-            "UPDATE automatic_rules SET state = 'deleted'",
+            "UPDATE automatic_rules SET state = 'deleted' WHERE agent = $1",
             "What this page showed has changed, so nothing was approved. This is how it is now.",
         ),
         (
-            "UPDATE agents SET key_hash = repeat('0', 64) WHERE name = 'bot'",
+            "UPDATE agents SET key_hash = repeat('0', 64) WHERE name = $1",
             "The agent was revoked or its key changed, so nothing was approved.",
         ),
-    ] {
-        let mut set = Set::waiting().await;
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if n > 0 {
+            set = set.by_another("bot-2").await;
+        }
         let entries = set
             .entries(&[leave_out(), always("15m"), leave_out()])
             .await;
@@ -217,10 +226,10 @@ async fn a_rule_or_agent_changed_after_the_check_is_said_as_of_a_set() {
         assert_eq!(done.status, StatusCode::OK, "{}", done.body);
         // The same three again, once the grant is over and the rule is in review: "always" now
         // replaces that rule.
-        sqlx::query("UPDATE automatic_rules SET state = 'needs_review'")
-            .execute(&set.broker.state().pool)
-            .await
-            .unwrap();
+        let review = "UPDATE automatic_rules SET state = 'needs_review' WHERE agent = $1";
+        let reviewed = sqlx::query(review).bind(&set.agent);
+        let reviewed = reviewed.execute(&set.broker.state().pool).await.unwrap();
+        assert_eq!(reviewed.rows_affected(), 1);
         set.broker.clock.advance(3600);
         (set.ids, set.token) = ask(&set.broker, &set.key, needs(1)).await;
         let entries = set
@@ -236,10 +245,9 @@ async fn a_rule_or_agent_changed_after_the_check_is_said_as_of_a_set() {
             .stall_appends(|event| matches!(event, AuditEvent::Approved { .. }));
         let changing = async {
             stall.until_holding(1).await;
-            sqlx::query(change)
-                .execute(&set.broker.state().pool)
-                .await
-                .unwrap();
+            let changed = sqlx::query(change).bind(&set.agent);
+            let changed = changed.execute(&set.broker.state().pool).await.unwrap();
+            assert_eq!(changed.rows_affected(), 1, "{change}");
             drop(stall);
         };
         let (refused, ()) = tokio::join!(set.post("finish", &finish), changing);

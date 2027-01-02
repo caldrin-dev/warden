@@ -1,5 +1,6 @@
 //! An automatic release decision may only repeat the exact release and steps.
 
+use crate::common::ahead::put_rules_in;
 use crate::common::automatic as ceremony;
 
 use axum::http::StatusCode;
@@ -7,10 +8,11 @@ use getrandom::{SysRng, rand_core::UnwrapErr};
 use serde_json::json;
 use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::policy::ReleaseSigningKey;
+use warden_broker::requests::Clock as _;
 use warden_broker::testkit::{CapturingNotifier, TestBroker};
 use warden_broker_proto::{AutomaticApproval, Window};
 
-use super::{HEAD, MANIFEST, PARENT, REPO, SIDE, Shape, TAG, harness, repo};
+use super::{HEAD, Harness, MANIFEST, PARENT, REPO, SIDE, Shape, TAG, harness, repo};
 use ceremony::{
     AGENT, begin, change_agent_key, create, enable, review_edit, revoke, sign_reviewed_rule,
 };
@@ -131,15 +133,28 @@ enum ItemChange {
 /// that request names what can have changed and shows what it is now.
 #[tokio::test]
 async fn a_release_rule_in_review_needs_a_new_request() {
+    let h = harness(Shape::Everything).await;
+    let mut key = h.broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     for change in [ItemChange::SigningKey, ItemChange::TaggerEmail] {
-        check_release_rule_in_review(change).await;
+        // The release item as it was, no rule, and no grant that one gave.
+        let item = ReleaseSigningKey::for_tests(REPO, h.key.clone(), Some(MANIFEST), true);
+        h.broker.backend.replace_release_keys(item);
+        put_rules_in(&h.broker, "deleted").await;
+        h.broker.clock.advance(900);
+        let github = h.upstream.github_release();
+        github.end_tokens_at(h.broker.clock.now() + 3600);
+        key = check_release_rule_in_review(&h, key, change).await;
     }
 }
 
-async fn check_release_rule_in_review(change: ItemChange) {
-    let h = harness(Shape::Everything).await;
+/// Returns the key that the agent has then.
+async fn check_release_rule_in_review(
+    h: &Harness,
+    key: PrivateKey,
+    change: ItemChange,
+) -> PrivateKey {
     let broker = &h.broker;
-    let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+    let before = broker.audit_events("automatic_rule_enabled").await.len();
     let request = TestBroker::release_request("Release", REPO, TAG, HEAD, Window::M15);
     let (_, rule) = enable(broker, &key, &request).await;
     let edit = format!("/automatic?edit={rule}");
@@ -207,7 +222,9 @@ async fn check_release_rule_in_review(change: ItemChange) {
     let saved = broker.post_json("/automatic/finish", &finish).await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
     let enabled = broker.audit_events("automatic_rule_enabled").await;
-    assert_eq!(enabled[1]["rule_id"], rule.as_str());
+    assert_eq!(enabled.len(), before + 2, "{change:?}: {enabled:?}");
+    assert_eq!(enabled[before + 1]["rule_id"], rule.as_str());
+    new_key
 }
 
 /// The owner can accept the agent's new key for the same release, and is told that the
