@@ -169,9 +169,10 @@ async fn a_transaction_that_began_during_the_wait_is_waited_for_too() {
             .fetch_one(&database.pool)
             .await
             .unwrap();
-        // The command still looks well after the first one ended, or it is gone.
+        // The command still waits well after the first one ended, or it is gone.
         let condition = format!(
-            "SELECT coalesce(bool_or(state_change > '{ended}'::timestamptz + interval '20 ms'), \
+            "SELECT coalesce(bool_or(state_change > '{ended}'::timestamptz + interval '20 ms' \
+                     AND state = 'idle in transaction' AND query LIKE '%pg_prepared_xacts%'), \
                  true) FROM pg_stat_activity \
              WHERE datname = current_database() AND usename = '{owner}' AND pid <> {process}"
         );

@@ -275,14 +275,17 @@ pub(super) async fn wait_until_nothing_older_can_commit(conn: &mut PgConnection)
     Ok(())
 }
 
-/// Wait until there is no session that `counts`, and no prepared transaction. It fails once
-/// [`SESSIONS_END_MS`] have passed since `start`.
+/// Wait until there is no session that `counts`, and no prepared transaction. It fails with what
+/// the first look finds that begins once [`SESSIONS_END_MS`] have passed since `start`.
 async fn wait(
     conn: &mut PgConnection,
     start: Instant,
     counts: impl Fn(&Session) -> bool,
 ) -> Result<()> {
     loop {
+        // Before the look: what a session became meanwhile, such as a prepared transaction, is
+        // what the error must name.
+        let is_last = start.elapsed() >= Duration::from_millis(SESSIONS_END_MS.get());
         let mut left: Vec<String> = sessions(&mut *conn)
             .await?
             .into_iter()
@@ -296,7 +299,7 @@ async fn wait(
         if left.is_empty() {
             return Ok(());
         }
-        if start.elapsed() >= Duration::from_millis(SESSIONS_END_MS.get()) {
+        if is_last {
             bail!(
                 "there is {}. End the session or roll the transaction back, as that role or as a \
                  superuser",

@@ -788,4 +788,6 @@ async fn no_start_over_succeeds_while_the_role_can_change_the_log() {
     let said = fails(&role, &deployment).await;
     assert!(said.contains("reports.log"), "{said}");
     is_kept_out(&database, &role, &deployment, &said).await;
+    nothing_when_dropped(&database).await;
+    starts_over(&database, &role, &deployment, None).await;
 }
