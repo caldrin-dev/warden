@@ -19,14 +19,36 @@ use crate::standalone::administrator::{Administrator, Word};
 
 static CHOSEN: Mutex<Option<PgConnectOptions>> = Mutex::new(None);
 
-/// From now on this process connects with `options`: another database, or another role.
-/// nextest gives each test a process of its own.
+/// What ends the sessions of `pg_stat_activity` for which `condition` holds, and waits until they
+/// have. It fails when there is none to end. Where `pg_terminate_backend` waits itself, it first
+/// looks after a tenth of a second.
+#[must_use]
+pub fn end_sessions(condition: &str) -> String {
+    format!(
+        "DO $$ DECLARE ended integer[]; BEGIN \
+             SELECT array_agg(pid) INTO ended FROM ( \
+                 SELECT pid, pg_terminate_backend(pid) AS told FROM pg_stat_activity \
+                 WHERE {condition}) AS sessions WHERE told; \
+             IF ended IS NULL THEN RAISE EXCEPTION 'there is no session to end'; END IF; \
+             WHILE EXISTS (SELECT FROM pg_stat_activity WHERE pid = ANY (ended)) LOOP \
+                 PERFORM pg_sleep(0.001); \
+                 PERFORM pg_stat_clear_snapshot(); \
+             END LOOP; \
+         END $$"
+    )
+}
+
+/// From now on this process connects with `options`: another database, or another role. Its
+/// commands of the standalone mode look more often for what they wait for. nextest gives each
+/// test a process of its own.
 pub fn connect_with(options: PgConnectOptions) {
+    #[cfg(feature = "testkit")]
+    std::mem::forget(look_often());
     *CHOSEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(options);
 }
 
 /// What [`connect_with`] last set.
-pub(super) fn chosen() -> Option<PgConnectOptions> {
+pub(crate) fn chosen() -> Option<PgConnectOptions> {
     CHOSEN
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -91,6 +113,14 @@ pub(crate) fn short_run_wait() -> Option<std::time::Duration> {
     // The CLI case runs in a child started with the fixture's postgres_env.
     (RUN_WAIT_MS.get() == BRIEF_MS || std::env::var_os(SHORT_RUN_WAIT).is_some())
         .then(|| std::time::Duration::from_millis(BRIEF_MS))
+}
+
+/// Until the result is dropped, the commands of the standalone mode look more often whether
+/// another run, a session or a transaction has ended. They wait as long as before in all.
+#[cfg(feature = "testkit")]
+pub(crate) fn look_often() -> [crate::limit::Lowered; 2] {
+    use super::standalone::prepare::{LOOK_MS, RUN_TRY_MS};
+    [LOOK_MS.lower(2), RUN_TRY_MS.lower(10)]
 }
 
 /// Until the result is dropped, `standalone prepare-database` in this process refuses at once

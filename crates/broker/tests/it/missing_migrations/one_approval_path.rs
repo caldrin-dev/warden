@@ -1,10 +1,8 @@
 //! A database without 0010, which has one way to approve everything.
 
 use super::{
-    APP_LAUNCHES, APPROVERS, BY_DEVICE, BrokerLease, CHILDREN, DEVICES, ENROLMENT, GIVING,
-    LAUNCH_CALL_USES, LAUNCH_CALLS, LAUNCHER_RULES, LEFT_CALLS, NOT_FIRST, ONE_PATH, PROXY_RULES,
-    REMOVE_PASSKEY, SETS, Server, UNDO_APPROVERS, UNDO_CHILDREN, UNDO_CUTOVER, UNDO_ONE_PATH,
-    UNDO_SETS, UNDO_UNSENT, UNSENT, with_database,
+    BrokerLease, GIVING, NOT_FIRST, ONE_PATH, PROXY_RULES, REMOVE_PASSKEY, Server, UNDO_APPROVERS,
+    UNDO_CHILDREN, UNDO_CUTOVER, UNDO_ONE_PATH, UNDO_SETS, UNDO_UNSENT, with_broker_wait_of,
 };
 
 #[test]
@@ -17,26 +15,11 @@ fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
         UNDO_ONE_PATH,
         PROXY_RULES,
     ]);
-    for args in GIVING {
-        server.names(args, "0010_one_approval_path.sql");
-    }
+    server.all_name(&GIVING, "0010_one_approval_path.sql");
     server.succeeds(&["audit", "verify"]);
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
+    server.all_succeed(&[REMOVE_PASSKEY, &["agent", "revoke", "bot"]]);
     assert_eq!(server.logged("agent_revoked"), 1);
-    server.change(ONE_PATH);
-    server.change(SETS);
-    server.change(UNSENT);
-    server.change(APPROVERS);
-    server.change(CHILDREN);
-    server.change(DEVICES);
-    server.change(BY_DEVICE);
-    server.change(ENROLMENT);
-    server.change(APP_LAUNCHES);
-    server.change(LAUNCH_CALLS);
-    server.change(LAUNCH_CALL_USES);
-    server.change(LAUNCHER_RULES);
-    server.change(LEFT_CALLS);
+    server.upgrade(ONE_PATH);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -54,19 +37,7 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
     server.refuses(ONE_PATH, "already applied");
     assert_eq!((server.count(version), server.count(kept)), (20, 1));
 
-    let server = Server::new(&[
-        UNDO_CHILDREN,
-        UNDO_APPROVERS,
-        UNDO_UNSENT,
-        UNDO_SETS,
-        UNDO_ONE_PATH,
-        PROXY_RULES,
-        UNDO_CUTOVER,
-    ]);
-    server.refuses(ONE_PATH, "lacks migration 0009");
-    assert_eq!(server.count(version), 1);
-
-    let server = Server::new(&[
+    server.changes([
         UNDO_CHILDREN,
         UNDO_APPROVERS,
         UNDO_UNSENT,
@@ -74,7 +45,7 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
         UNDO_ONE_PATH,
         PROXY_RULES,
     ]);
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses(ONE_PATH, "a broker");
         drop(running);
@@ -86,11 +57,17 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
     let added = "SELECT count(*) FROM pg_attribute WHERE attrelid = 'requests'::regclass
                  AND attname = 'listened' AND NOT attisdropped";
     assert_eq!(server.count(added), 0);
+
+    server.change(UNDO_CUTOVER);
+    server.refuses(ONE_PATH, "lacks migration 0009");
+    assert_eq!(server.count(version), 1);
 }
 
-/// A role or a database can have limits that are shorter than what 0010 waits for.
+/// A role or a database can have limits that are shorter than what 0010 waits for. Both are a
+/// twenty-fifth of what they can be, and nothing else of 0010 is changed.
 #[test]
 fn a_limit_on_statements_or_locks_does_not_stop_0010() {
+    const LIMITS: &str = "SET LOCAL statement_timeout TO '80ms'; SET LOCAL lock_timeout TO '1ms'";
     let server = Server::new(&[
         UNDO_CHILDREN,
         UNDO_APPROVERS,
@@ -99,13 +76,24 @@ fn a_limit_on_statements_or_locks_does_not_stop_0010() {
         UNDO_ONE_PATH,
         PROXY_RULES,
     ]);
-    let lock = with_database(&server.db(), async |pool| {
+    let waits = with_broker_wait_of(ONE_PATH, "0.2");
+    let (_, block) = waits.split_at(waits.find("DO $migration$").unwrap());
+    let lock = server.on(async |pool| {
+        // The limit is one that the wait reaches, unless the file lifts it first.
         let mut tx = pool.begin().await.unwrap();
-        sqlx::raw_sql("SET LOCAL statement_timeout TO '2s'; SET LOCAL lock_timeout TO '1ms'")
+        sqlx::raw_sql(LIMITS).execute(&mut *tx).await.unwrap();
+        let block = sqlx::raw_sql(sqlx::AssertSqlSafe(block));
+        let stopped = block.execute(&mut *tx).await.unwrap_err();
+        let stopped = stopped.into_database_error().unwrap();
+        assert_eq!(stopped.code().as_deref(), Some("57014"), "{stopped}");
+        tx.rollback().await.unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql(LIMITS).execute(&mut *tx).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(waits.as_str()))
             .execute(&mut *tx)
             .await
             .unwrap();
-        sqlx::raw_sql(ONE_PATH).execute(&mut *tx).await.unwrap();
         let lock: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
             .fetch_one(&mut *tx)
             .await
@@ -152,19 +140,7 @@ fn applying_0010_says_what_ended_the_earlier_requests() {
          INSERT INTO grants (id, request_id, agent, window_secs, not_before, not_after, view)
          VALUES ('grant', '7:', 'bot', 1, 1, 2, '{}')",
     );
-    server.change(ONE_PATH);
-    server.change(SETS);
-    server.change(UNSENT);
-    server.change(APPROVERS);
-    server.change(CHILDREN);
-    server.change(DEVICES);
-    server.change(BY_DEVICE);
-    server.change(ENROLMENT);
-    server.change(APP_LAUNCHES);
-    server.change(LAUNCH_CALLS);
-    server.change(LAUNCH_CALL_USES);
-    server.change(LAUNCHER_RULES);
-    server.change(LEFT_CALLS);
+    server.upgrade(ONE_PATH);
     let wrong = "SELECT count(*) FROM requests
                  WHERE COALESCE(ended_by, '') <> split_part(id, ':', 2)";
     assert_eq!(server.count(wrong), 0);

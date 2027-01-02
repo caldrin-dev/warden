@@ -326,13 +326,13 @@ async fn a_migration_just_before_the_lease_is_seen() {
     .await
     .unwrap();
     // The pool then has to open another connection for the lease, which finds no table.
-    let without_the_pools = "SELECT pg_terminate_backend(pid, 30000) FROM pg_stat_activity \
-        WHERE datname = current_database() AND pid <> pg_backend_pid()";
+    let without_the_pools =
+        fixture::end_sessions("datname = current_database() AND pid <> pg_backend_pid()");
     for (now, reason) in [
         (version + 1, Reason::DatabaseNewer),
         (version - 1, Reason::DatabaseOlder),
     ] {
-        for then in ["", without_the_pools] {
+        for then in ["", &without_the_pools] {
             let sql = format!("{}; {then}", set(now));
             assert_eq!(reported(&mut conn, &deployment, sql).await, reason);
             change(&mut conn, set(version)).await;

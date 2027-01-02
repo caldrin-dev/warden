@@ -8,10 +8,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use warden_broker::issuer::Issuer;
+use warden_broker::testkit::another_rsa_key as rsa;
 use wiremock::matchers::path;
 use wiremock::{Mock, Request, ResponseTemplate};
 
-use crate::common::pinned_deployment::{Deployment, entry, item, nomad, revision, rsa, said};
+use crate::common::pinned_deployment::{Deployment, entry, item, nomad, revision, said};
 
 const URL: &str = "https://issuer.example.org";
 
@@ -62,9 +63,8 @@ async fn approved_deployment() -> Deployment {
 }
 
 /// Every row that says what is approved.
-async fn approved(deployment: &Deployment) -> Vec<Value> {
-    let mut rows = Vec::new();
-    for table in [
+async fn approved(deployment: &Deployment) -> Vec<(String, Value)> {
+    let tables = [
         "agents",
         "requests",
         "grants",
@@ -73,14 +73,10 @@ async fn approved(deployment: &Deployment) -> Vec<Value> {
         "proxy_launcher_policy",
         "native_requests",
         "device_reads",
-    ] {
-        let sql = format!("SELECT to_jsonb(t) FROM {table} t ORDER BY t::text");
-        let found: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-            .fetch_all(&deployment.database.pool)
-            .await
-            .unwrap();
-        assert!(!found.is_empty(), "{table}");
-        rows.extend(found);
+    ];
+    let rows: Vec<(String, Value)> = deployment.database.rows(&tables).await;
+    for table in tables {
+        assert!(rows.iter().any(|(from, _)| from == table), "{table}");
     }
     rows
 }
@@ -200,7 +196,7 @@ async fn what_is_approved_survives_a_new_issuer_tailnet_role_and_cluster() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_extension_says_why_and_changes_nothing() {
-    let deployment = approved_deployment().await;
+    let mut deployment = approved_deployment().await;
     let approved = approved(&deployment).await;
     let shared = issuer(&deployment.cluster_key);
     deployment.hold(&shared).await;
@@ -230,25 +226,33 @@ async fn a_refused_extension_says_why_and_changes_nothing() {
     ] {
         assert_refused(&deployment.extend(&added, &["--commit"]), why);
     }
-    let mut good = approved_deployment().await;
+    // With an issuer that has a key of its own, which nothing refuses.
     let own = issuer(&rsa());
-    good.hold(&own).await;
-    let refused = good.extend(&[&own, &slash], &["--commit"]);
+    Mock::given(path("/v1/vaults/vault1/items/issuer1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&own))
+        .with_priority(1)
+        .mount(&deployment.server)
+        .await;
+    revision(&deployment.extend(&[&own], &[]));
+    let refused = deployment.extend(&[&own, &slash], &["--commit"]);
     assert_refused(&refused, "must be the name or ID of a tailnet");
-    assert_eq!(good.pinned().await, good.pin);
 
     // Another process holds the deployment, as a broker does.
-    let schema = good.setting.split_once(':').unwrap().0.to_owned();
-    let mut broker = good.database.pool.begin().await.unwrap();
+    let schema = deployment.setting.split_once(':').unwrap().0.to_owned();
+    let mut broker = deployment.database.pool.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,1))")
         .bind(schema)
         .execute(&mut *broker)
         .await
         .unwrap();
-    assert_refused(&good.extend(&[&own], &["--commit"]), "stop it first");
+    assert_refused(&deployment.extend(&[&own], &["--commit"]), "stop it first");
     broker.rollback().await.unwrap();
-    good.pin = "0".repeat(64);
-    assert_refused(&good.extend(&[&own], &["--commit"]), "another revision");
+    let pin = std::mem::replace(&mut deployment.pin, "0".repeat(64));
+    assert_refused(
+        &deployment.extend(&[&own], &["--commit"]),
+        "another revision",
+    );
+    deployment.pin = pin;
 
     assert_eq!(deployment.pinned().await, deployment.pin);
     assert_eq!(self::approved(&deployment).await, approved);

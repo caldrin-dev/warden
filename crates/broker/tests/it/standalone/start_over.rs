@@ -494,7 +494,11 @@ async fn a_start_over_that_is_cut_short_leaves_the_role_out_and_a_rerun_recovers
     assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
     assert_eq!(snapshot(&database.pool).await, before);
 
+    // At the first thing that it deletes, before it made anything.
+    nothing_when_dropped(&database).await;
+    when_dropped(&database, "warden_catalog", "RAISE EXCEPTION 'cut short'").await;
     let said = fails(&role, &deployment).await;
+    assert!(said.contains("cut short"), "{said}");
     is_kept_out(&database, &role, &deployment, &said).await;
     nothing_when_dropped(&database).await;
     starts_over(&database, &role, &deployment, None).await;
@@ -776,7 +780,7 @@ async fn no_start_over_succeeds_while_the_role_can_change_the_log() {
     database.change("DROP VIEW reports.log").await;
     let deployment = starts_over(&database, &role, &deployment, None).await;
 
-    // A right that only the last look can see.
+    // A right that only the last look can see, on a deployment that a start-over made.
     let schema = deployment.schema();
     database
         .change(format!(

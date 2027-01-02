@@ -15,6 +15,9 @@ use crate::limit::Limit;
 /// How long after a ping that was answered was sent the next one is sent.
 const PING_EVERY: Duration = Duration::from_secs(1);
 
+/// [`PING_EVERY`] in milliseconds, for the time between two. A test that starts a server lowers it.
+pub(crate) static PING_MS: Limit = Limit::new(PING_EVERY.as_secs() * 1000);
+
 /// How long that next ping may take, or less if the one before took more than [`PING_EVERY`].
 const PING_LIMIT: Duration = Duration::from_secs(3);
 
@@ -164,7 +167,7 @@ async fn settle(session: &mut impl Session) -> Result<Instant> {
 /// it unless a later ping is answered, which moves both on.
 async fn watch(mut session: impl Session, mut held_at: Instant) {
     loop {
-        tokio::time::sleep_until(held_at + PING_EVERY).await;
+        tokio::time::sleep_until(held_at + Duration::from_millis(PING_MS.get())).await;
         let asked = Instant::now();
         let limit = held_at + PING_EVERY + PING_LIMIT;
         if !matches!(
@@ -256,12 +259,12 @@ mod tests {
 
     /// End the session `pid` and wait until it has.
     async fn terminate(pool: &PgPool, pid: i32) {
-        let ended: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 30000)")
-            .bind(pid)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-        assert!(ended);
+        sqlx::raw_sql(sqlx::AssertSqlSafe(crate::store::fixture::end_sessions(
+            &format!("pid = {pid}"),
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
