@@ -56,7 +56,7 @@ impl<'a> Home<'a> {
 
     /// The signature of a commit made in `repo`, empty if it has none.
     fn signature(&self, repo: &Path) -> String {
-        let path = std::env::var("PATH").unwrap();
+        let path = warden_broker::testkit::git::path().into_string().unwrap();
         let bin = self.signer.parent().unwrap().display();
         let out = self
             .machine

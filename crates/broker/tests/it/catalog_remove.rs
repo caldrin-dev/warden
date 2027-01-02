@@ -1,14 +1,14 @@
 //! `stage-catalog --remove`, the real binary, on a deployment with approvals that are in force.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::Output;
 
 use serde_json::{Value, json};
-use warden_broker::testkit::{audit_entries, break_audit_log};
+use warden_broker::testkit::{another_rsa_key as rsa, audit_entries, break_audit_log};
 use wiremock::matchers::path;
 use wiremock::{Mock, ResponseTemplate};
 
-use crate::common::pinned_deployment::{Deployment, SECRET, item, nomad, revision, rsa, said};
+use crate::common::pinned_deployment::{Deployment, SECRET, item, nomad, revision, said};
 
 mod launcher;
 mod refused;
@@ -164,8 +164,7 @@ async fn decided_by(deployment: &Deployment, grant: &str, rule: &str) {
 
 /// Every row that says what is approved, as `table key` and the row.
 async fn approved(deployment: &Deployment) -> BTreeSet<(String, String)> {
-    let mut rows = BTreeSet::new();
-    for (table, key) in [
+    let keys = BTreeMap::from([
         ("agents", "name"),
         ("requests", "id"),
         ("grants", "id"),
@@ -176,20 +175,17 @@ async fn approved(deployment: &Deployment) -> BTreeSet<(String, String)> {
         ("proxy_operations", "operation"),
         ("delegate_limits", "delegate"),
         ("device_reads", "agent"),
-        ("proxy_launcher_policy", "revision::text"),
-    ] {
-        let sql = format!("SELECT t.{key}, to_jsonb(t)::text FROM {table} t");
-        let found: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .fetch_all(&deployment.database.pool)
-            .await
-            .unwrap();
-        rows.extend(
-            found
-                .into_iter()
-                .map(|(key, row)| (format!("{table} {key}"), row)),
-        );
-    }
-    rows
+        ("proxy_launcher_policy", "revision"),
+    ]);
+    let tables: Vec<_> = keys.keys().copied().collect();
+    let rows = deployment.database.rows(&tables).await;
+    rows.into_iter()
+        .map(|(table, row)| {
+            let key = &row[keys[table.as_str()]];
+            let key = key.as_str().map_or_else(|| key.to_string(), str::to_owned);
+            (format!("{table} {key}"), row.to_string())
+        })
+        .collect()
 }
 
 async fn count(deployment: &Deployment, sql: &'static str) -> i64 {
@@ -452,13 +448,14 @@ async fn withdraw(deployment: &Deployment, item: &str, is_archived: bool) {
 /// removing that entry is the way out (warden-ripo.17).
 #[tokio::test(flavor = "multi_thread")]
 async fn an_archived_or_deleted_item_can_be_removed() {
-    for is_archived in [false, true] {
-        let mut deployment = two_secrets().await;
-        withdraw(&deployment, "api1", is_archived).await;
+    let mut deployment = two_secrets().await;
+    for (secret, is_archived) in [("api1", false), ("api2", true)] {
+        withdraw(&deployment, secret, is_archived).await;
         let broken = deployment.run(&["stage-catalog", "--verify", &deployment.pin]);
         assert!(!broken.status.success(), "{}", said(&broken));
 
-        let removed = remove(&deployment, &["--commit"]);
+        let removal = ["--remove", &deployment.pin, "--item", secret, "--commit"];
+        let removed = deployment.run(&[&["stage-catalog"], &removal[..]].concat());
         assert!(said(&removed).contains("nothing that you approved names it"));
         deployment.pin = revision(&removed);
         let verified = deployment.run(&["stage-catalog", "--verify", &deployment.pin]);

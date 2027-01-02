@@ -12,6 +12,7 @@ use serde_json::json;
 use ssh_key::{Algorithm, LineEnding, PrivateKey};
 use warden_broker::audit::{AuditEvent, AuditLog};
 use warden_broker::store;
+use warden_broker::testkit::ready_database;
 use warden_broker_proto::Id;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -38,7 +39,7 @@ impl Deployment {
     pub(super) async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
+        let pool = ready_database(&dir.path().join("warden.db")).await;
         let role = warden_broker::testkit::service_role(&pool).await;
         // As docs/postgres.md says for the first start.
         sqlx::query(sqlx::AssertSqlSafe(format!(

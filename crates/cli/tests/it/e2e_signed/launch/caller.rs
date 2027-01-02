@@ -5,7 +5,11 @@ use std::{
     convert::Infallible,
     path::Path,
     process::{Output, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 use http_body_util::{BodyExt as _, Full};
@@ -49,7 +53,9 @@ struct Hold {
 
 /// The way from the launcher to the broker.
 struct Front {
-    broker: TestBroker,
+    broker: Arc<TestBroker>,
+    /// The agent of the launcher, which no other launcher has.
+    agent: String,
     /// The origin of the scheduler.
     scheduler: String,
     hold: Mutex<Option<Arc<Hold>>>,
@@ -112,6 +118,22 @@ impl Front {
         hold
     }
 
+    /// What ended requests of this launcher, as the audit log has it.
+    async fn ended(&self) -> Vec<Value> {
+        let mut made = self.broker.audit_events("request_created").await;
+        made.retain(|made| made["agent"] == *self.agent);
+        let mut ended = self.broker.audit_events("request_ended").await;
+        ended.retain(|ended| made.iter().any(|made| made["id"] == ended["id"]));
+        ended
+    }
+
+    /// What became of the calls of this launcher, as the audit log has it.
+    async fn outcomes(&self) -> Vec<Value> {
+        let mut calls = self.broker.audit_events("proxy_operation").await;
+        calls.retain(|call| call["principal"]["agent"] == *self.agent);
+        calls.iter().map(|call| call["outcome"].clone()).collect()
+    }
+
     /// The answers of the broker to the calls to `route`.
     fn answers(&self, route: &str) -> Vec<Value> {
         let calls = self.calls.lock().unwrap();
@@ -130,16 +152,44 @@ struct Fixture {
     _cli: SignedCli,
 }
 
+/// The broker of a test, for all its launches.
+async fn started() -> Arc<TestBroker> {
+    let broker = TestBroker::new().await;
+    broker.clock.follow_system();
+    Arc::new(broker)
+}
+
+/// Run `check` on each of `cases`, all at once on one broker.
+async fn on_one_broker<C, F>(
+    cases: impl IntoIterator<Item = C>,
+    check: impl Fn(Arc<TestBroker>, C) -> F,
+) where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let broker = started().await;
+    all_at_once(cases, |case| check(broker.clone(), case)).await;
+}
+
 impl Fixture {
-    /// Start one whose tool behaves as `mode` says, with a hold on `route` from the start.
-    async fn start(mode: &str, is_old: bool, route: Option<&'static str>) -> (Self, Arc<Hold>) {
+    /// Start one of a new agent of `broker`, with a scheduler of its own, whose tool behaves as
+    /// `mode` says, with a hold on `route` from the start.
+    async fn start(
+        broker: &Arc<TestBroker>,
+        mode: &str,
+        is_old: bool,
+        route: Option<&'static str>,
+    ) -> (Self, Arc<Hold>) {
+        static STARTED: AtomicUsize = AtomicUsize::new(0);
+        let number = STARTED.fetch_add(1, Ordering::Relaxed);
+        let (agent, target) = (format!("launcher-{number}"), format!("cluster-{number}"));
         let upstream = HttpsUpstream::start().await;
-        let broker = TestBroker::new().await;
-        broker.clock.follow_system();
-        let key = broker.enroll_nomad_launcher(nomad(&upstream)).await;
+        let key = broker
+            .enroll_nomad_launcher_as(&agent, &target, nomad(&upstream))
+            .await;
         let audience = broker.state().audience.to_string();
         let front = Arc::new(Front {
-            broker,
+            broker: broker.clone(),
+            agent: agent.clone(),
             scheduler: upstream.origin(),
             hold: Mutex::default(),
             missing: Mutex::new(is_old.then_some("abandon")),
@@ -155,8 +205,14 @@ impl Fixture {
         let cli = SignedCli::new(&key);
         let checkout = profile(&cli, &origin, ca.as_bytes());
         let config = std::fs::read_to_string(cli.config_path()).unwrap();
-        let config = config.replace("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &audience);
+        let config = config
+            .replace("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &audience)
+            .replace("'build-agent'", &format!("'{agent}'"));
         std::fs::write(cli.config_path(), config).unwrap();
+        let launches = cli.config_path().with_file_name("launch.toml");
+        let text = std::fs::read_to_string(&launches).unwrap();
+        let text = text.replace("'cluster'", &format!("'{target}'"));
+        std::fs::write(launches, text).unwrap();
         let mut launcher = launcher(&cli, &checkout, mode);
         let mut said = BufReader::new(launcher.stdout.take().unwrap()).lines();
         let pid = heard(&mut said, "asked by ").await;
@@ -179,7 +235,8 @@ impl Fixture {
     }
 
     async fn token(&self) -> String {
-        CapturingNotifier::token(&self.front.broker.capture.next().await)
+        let Front { broker, agent, .. } = &*self.front;
+        CapturingNotifier::token(&broker.capture.next_of(agent).await)
     }
 
     async fn approve(&self, token: &str) {
@@ -200,12 +257,15 @@ impl Fixture {
 
     /// What ended the request, once something did.
     async fn cause(&self) -> Value {
-        let ended = self
-            .front
-            .broker
-            .wait_for_audit_kind("request_ended", 1)
-            .await;
-        ended[0]["by"].clone()
+        within_hang("the end of the request", async {
+            loop {
+                if let Some(ended) = self.front.ended().await.first() {
+                    return ended["by"].clone();
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
     }
 
     /// Wait for the end of the tool, which its launcher sees only later.
@@ -394,10 +454,10 @@ async fn a_tool_that_leaves_ends_its_request() {
         return;
     }
     // The one that opens an exec stays too.
-    all_at_once(
+    on_one_broker(
         ["stay-fixture", "exec-fixture", "exit-fixture"],
-        |mode| async move {
-            let (mut f, _) = Fixture::start(mode, false, None).await;
+        |broker, mode| async move {
+            let (mut f, _) = Fixture::start(&broker, mode, false, None).await;
             f.token().await;
             f.leave().await;
             // While the tool that stays still runs.
@@ -416,37 +476,43 @@ async fn a_tool_that_leaves_ends_its_request() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tool_that_leaves_while_its_request_is_made_leaves_none_waiting() {
-    all_at_once(["stay-fixture", "exit-fixture"], |mode| async move {
-        let (mut f, create) = Fixture::start(mode, false, Some("create")).await;
-        within_hang("the creation", create.reached.notified()).await;
-        f.leave().await;
-        if mode == "exit-fixture" {
-            f.tool_ended().await;
-        }
-        create.release.notify_one();
-        assert_eq!(f.cause().await, "caller timeout", "{mode}");
-        let (front, upstream, output) = f.finish().await;
-        assert_abandoned(&front, &upstream, &output, "cancelled");
-    })
+    on_one_broker(
+        ["stay-fixture", "exit-fixture"],
+        |broker, mode| async move {
+            let (mut f, create) = Fixture::start(&broker, mode, false, Some("create")).await;
+            within_hang("the creation", create.reached.notified()).await;
+            f.leave().await;
+            if mode == "exit-fixture" {
+                f.tool_ended().await;
+            }
+            create.release.notify_one();
+            assert_eq!(f.cause().await, "caller timeout", "{mode}");
+            let (front, upstream, output) = f.finish().await;
+            assert_abandoned(&front, &upstream, &output, "cancelled");
+        },
+    )
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_that_cannot_be_made_after_the_tool_left_ends_the_launch() {
-    all_at_once(["stay-fixture", "exit-fixture"], |mode| async move {
-        let (mut f, create) = Fixture::start(mode, false, Some("create")).await;
-        within_hang("the creation", create.reached.notified()).await;
-        f.leave().await;
-        *f.front.missing.lock().unwrap() = Some("create");
-        create.release.notify_one();
-        let (front, upstream, output) = f.finish().await;
-        let said = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success(), "{said}");
-        assert!(said.contains("404"), "{said}");
-        assert_eq!(front.answers("close").len(), 1, "{said}");
-        assert_eq!(front.answers("use"), [] as [Value; 0]);
-        assert!(upstream.received().is_empty());
-    })
+    on_one_broker(
+        ["stay-fixture", "exit-fixture"],
+        |broker, mode| async move {
+            let (mut f, create) = Fixture::start(&broker, mode, false, Some("create")).await;
+            within_hang("the creation", create.reached.notified()).await;
+            f.leave().await;
+            *f.front.missing.lock().unwrap() = Some("create");
+            create.release.notify_one();
+            let (front, upstream, output) = f.finish().await;
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{said}");
+            assert!(said.contains("404"), "{said}");
+            assert_eq!(front.answers("close").len(), 1, "{said}");
+            assert_eq!(front.answers("use"), [] as [Value; 0]);
+            assert!(upstream.received().is_empty());
+        },
+    )
     .await;
 }
 
@@ -454,10 +520,10 @@ async fn a_request_that_cannot_be_made_after_the_tool_left_ends_the_launch() {
 async fn an_approval_that_meets_a_tool_that_leaves_sends_nothing() {
     // The approval comes before the launcher asks for it, is on its way to the launcher, or
     // comes while the launcher tells the broker that the tool left.
-    all_at_once(
+    on_one_broker(
         [("status", false), ("status", true), ("abandon", false)],
-        |(route, answered)| async move {
-            let (mut f, _) = Fixture::start("stay-fixture", false, None).await;
+        |broker, (route, answered)| async move {
+            let (mut f, _) = Fixture::start(&broker, "stay-fixture", false, None).await;
             let token = f.token().await;
             let approved_first = route == "status";
             if approved_first && answered {
@@ -491,15 +557,15 @@ async fn an_approval_that_meets_a_tool_that_leaves_sends_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_that_was_sent_and_left_ends_the_launch_with_its_outcome() {
     // A tool can fail, end well, or stay and make its call again.
-    all_at_once(
+    on_one_broker(
         [
             ("exit-fixture", false, "answered 200"),
             ("done-fixture", false, "answered 200"),
             ("exit-fixture", true, "outcome is unknown"),
             ("again-fixture", false, "answered 200"),
         ],
-        |(mode, is_lost, outcome)| async move {
-            let (mut f, _) = Fixture::start(mode, false, None).await;
+        |broker, (mode, is_lost, outcome)| async move {
+            let (mut f, _) = Fixture::start(&broker, mode, false, None).await;
             let answer = f.send(is_lost).await;
             f.leave().await;
             let mut stderr = BufReader::new(f.launcher.stderr.take().unwrap());
@@ -529,9 +595,8 @@ async fn a_call_that_was_sent_and_left_ends_the_launch_with_its_outcome() {
             assert_eq!(front.answers("create").len(), 1, "{mode}: {said}");
             assert_eq!(front.answers("abandon"), [] as [Value; 0]);
             assert_eq!(upstream.received().iter().filter(|r| is_call(r)).count(), 1);
-            let finished = front.broker.audit_events("proxy_operation").await;
-            let outcomes: Vec<&Value> = finished.iter().map(|event| &event["outcome"]).collect();
-            let is_completed = outcomes.iter().any(|outcome| *outcome == "completed");
+            let outcomes = front.outcomes().await;
+            let is_completed = outcomes.iter().any(|outcome| outcome == "completed");
             assert_eq!(is_completed, !is_lost, "{outcomes:?}");
         },
     )
@@ -552,7 +617,7 @@ enum End {
 /// An agent that reads only why the launch ended has the same change made twice.
 #[tokio::test(flavor = "multi_thread")]
 async fn whatever_ends_a_launch_it_says_that_a_call_was_sent_and_left() {
-    all_at_once(
+    on_one_broker(
         [
             ("two-stay-fixture", End::Signal(Signal::INT), "interrupted"),
             ("two-stay-fixture", End::Signal(Signal::TERM), "terminated"),
@@ -561,8 +626,8 @@ async fn whatever_ends_a_launch_it_says_that_a_call_was_sent_and_left() {
             ("two-done-fixture", End::ToolExit, "tool ended"),
             ("two-fail-fixture", End::ToolExit, "exit status: 7"),
         ],
-        |(mode, end, reason)| async move {
-            let (mut f, _) = Fixture::start(mode, false, None).await;
+        |broker, (mode, end, reason)| async move {
+            let (mut f, _) = Fixture::start(&broker, mode, false, None).await;
             let answer = f.send(false).await;
             let second = f.front.hold("create", false);
             kill_process(f.tool, Signal::USR1).unwrap();
@@ -647,8 +712,8 @@ fn login(upstream: &HttpsUpstream) {
 /// warden-l2gl: only a confirmed answer clears the dispatch warning.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_withheld_job_needs_confirmation_to_rule_out_an_unknown_outcome() {
-    all_at_once([false, true], |missing_status| async move {
-        let (f, _) = Fixture::start("job-fixture", false, None).await;
+    on_one_broker([false, true], |broker, missing_status| async move {
+        let (f, _) = Fixture::start(&broker, "job-fixture", false, None).await;
         let token = f.token().await;
         login(&f.upstream);
         let job = json!({"ID":"demo","Periodic":{"Enabled":true}});
@@ -674,7 +739,7 @@ async fn a_withheld_job_needs_confirmation_to_rule_out_an_unknown_outcome() {
 /// The broker knows that nothing was sent, so the launch asks for no check.
 #[tokio::test]
 async fn a_call_that_was_never_sent_leaves_nothing_to_check() {
-    let (f, _) = Fixture::start("refused-fixture", false, None).await;
+    let (f, _) = Fixture::start(&started().await, "refused-fixture", false, None).await;
     let token = f.token().await;
     f.upstream
         .script_route("/v1/acl/login", Scripted::with_body(403, "denied"));
@@ -692,7 +757,7 @@ async fn a_call_that_was_never_sent_leaves_nothing_to_check() {
 /// The end of its stream is not the end of the tool.
 #[tokio::test]
 async fn a_tool_that_only_closed_its_sending_side_gets_its_answer() {
-    let (mut f, _) = Fixture::start("half-fixture", false, None).await;
+    let (mut f, _) = Fixture::start(&started().await, "half-fixture", false, None).await;
     let token = f.token().await;
     // Asked again with the tool's side closed.
     let status = f.front.hold("status", false);
@@ -710,14 +775,14 @@ async fn a_tool_that_only_closed_its_sending_side_gets_its_answer() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_interrupted_launch_ends_its_request_as_a_launch() {
     // Also when the tool is killed right after.
-    all_at_once(
+    on_one_broker(
         [
             (Signal::INT, false, "interrupted"),
             (Signal::INT, true, "interrupted"),
             (Signal::TERM, false, "terminated"),
         ],
-        |(signal, is_tool_killed, how)| async move {
-            let (f, _) = Fixture::start("stay-fixture", false, None).await;
+        |broker, (signal, is_tool_killed, how)| async move {
+            let (f, _) = Fixture::start(&broker, "stay-fixture", false, None).await;
             f.token().await;
             let launcher = f.launcher.id().unwrap().try_into().unwrap();
             kill_process_group(Pid::from_raw(launcher).unwrap(), signal).unwrap();
@@ -737,7 +802,7 @@ async fn an_interrupted_launch_ends_its_request_as_a_launch() {
 
 #[tokio::test]
 async fn an_older_broker_ends_the_request_with_its_launch() {
-    let (mut f, _) = Fixture::start("exit-fixture", true, None).await;
+    let (mut f, _) = Fixture::start(&started().await, "exit-fixture", true, None).await;
     f.token().await;
     f.leave().await;
     assert_eq!(f.cause().await, "launch closed");

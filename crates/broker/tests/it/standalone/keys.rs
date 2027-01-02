@@ -49,14 +49,25 @@ async fn opened_after(
     state: &Path,
     then: impl AsyncFnOnce(&sqlx::PgPool),
 ) -> Result<Keys, KeysError> {
-    fixture::connect_with(database.options(Some(&role.to_string())));
-    let pool = store::open_existing(deployment).await.unwrap();
-    let log = AuditLog::open(&pool).await.unwrap();
+    let (pool, log) = log_of(database, role, deployment).await;
     then(&pool).await;
     let keys = open(state, deployment, &pool, &log, &mut Vec::new()).await;
     pool.close().await;
     fixture::connect_with(database.options(None));
     keys
+}
+
+/// The state of `deployment` and its log, opened as the service does, as `role`. This process
+/// connects as `role` from then on.
+async fn log_of(
+    database: &OwnDatabase,
+    role: &RoleName,
+    deployment: &Deployment,
+) -> (sqlx::PgPool, AuditLog) {
+    fixture::connect_with(database.options(Some(&role.to_string())));
+    let pool = store::open_existing(deployment).await.unwrap();
+    let log = AuditLog::open(&pool).await.unwrap();
+    (pool, log)
 }
 
 /// The fingerprints of `keys`.
@@ -266,14 +277,15 @@ async fn lost_keys_are_never_made_again() {
             symlink(elsewhere.join("own"), &own).unwrap();
         }),
     ];
+    // Only the files change, so the log stays open. Each look at the keys is a new one.
+    let (pool, log) = log_of(&database, &role, &deployment).await;
+    let look_again = async || open(&state, &deployment, &pool, &log, &mut Vec::new()).await;
     for (what, lose) in cases {
         lose();
         // The hashes of a file that may not be read cannot be had.
         let is_shut = what == "a key that may not be read";
         let lost = (!is_shut).then(|| contents(&state));
-        let error = opened(&database, &role, &deployment, &state)
-            .await
-            .expect_err(what);
+        let error = look_again().await.expect_err(what);
         // What a mode or a link keeps away is not lost, and nobody is told to start over for it.
         let is_lost = matches!(error, KeysError::Lost(_));
         assert_eq!(is_lost, LOST.contains(&what), "{what}: {error}");
@@ -301,7 +313,7 @@ async fn lost_keys_are_never_made_again() {
             fs::write(path, content).unwrap();
             chmod(path, 0o600);
         }
-        let back = opened(&database, &role, &deployment, &state).await;
+        let back = look_again().await;
         assert_eq!(prints(&back.expect(what)), prints(&keys), "{what}");
     }
     let made = events(&database, &deployment, "service_keys_made").await;
@@ -427,17 +439,23 @@ async fn the_secrets_of_a_former_deployment_are_deleted() {
     let entries = events(&database, &second, kind).await;
     assert_eq!(entries, std::slice::from_ref(&removing));
 
-    // Twice in a row, with the directory of the first there again.
+    // Once more, with the directory of the first there again. The entry of before is still there.
     put_directory(&state, first.id().as_str());
     let (third, _) = start_over(second.id(), &role, None, None).await.unwrap();
-    let (fourth, _) = start_over(third.id(), &role, None, None).await.unwrap();
-    opened(&database, &role, &fourth, &state).await.unwrap();
+    opened(&database, &role, &third, &state).await.unwrap();
     let names: Vec<_> = fs::read_dir(&state)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(names, [fourth.id().to_string()]);
-    assert_eq!(events(&database, &fourth, kind).await.len(), 3);
+    assert_eq!(names, [third.id().to_string()]);
+    let entries = events(&database, &third, kind).await;
+    assert_eq!(entries[0], removing);
+    // One more for each of the two, in an order of their own.
+    let second = json!({"type": kind, "deployment": second.id()});
+    assert_eq!(entries.len(), 3, "{entries:?}");
+    for one in [&removing, &second] {
+        assert!(entries[1..].contains(one), "{one} {entries:?}");
+    }
 }
 
 #[tokio::test]

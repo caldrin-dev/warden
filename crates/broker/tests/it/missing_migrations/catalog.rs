@@ -3,7 +3,7 @@
 use sqlx::ConnectOptions as _;
 use warden_broker::store::{self, fixture};
 
-use super::OwnDatabase;
+use crate::common::own_database::OwnDatabase;
 
 /// 0024 replaces the constraint that 0013 made. What reads the database meanwhile finds the one or
 /// the other, and never that 0013 is missing.
