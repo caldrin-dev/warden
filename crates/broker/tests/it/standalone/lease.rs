@@ -22,6 +22,23 @@ async fn is_refused(database: &OwnDatabase, role: &RoleName, why: &str) {
     database.until(NOBODY_HOLDS_THE_LEASE).await;
 }
 
+/// [`is_refused`] on one prepared database for each of `cases`: what is done to it, `why` and what
+/// undoes that, after which the service runs. `{s}` is the schema of the state and `{r}` the role.
+async fn each_is_refused(cases: &[(&str, &str, &str)]) {
+    let (database, role, deployment) = prepared().await;
+    let named = |sql: &str| {
+        sql.replace("{s}", deployment.schema())
+            .replace("{r}", &role.to_string())
+    };
+    for (sql, why, undo) in cases {
+        database.change(named(sql)).await;
+        is_refused(&database, &role, why).await;
+        database.change(named(undo)).await;
+    }
+    let service = Service::start(&database, &role.to_string()).await;
+    service.until("running", None).await;
+}
+
 /// No session of this database has a lock that a program took by its number.
 const NOBODY_HOLDS_THE_LEASE: &str = "SELECT NOT EXISTS (SELECT FROM pg_locks l \
     JOIN pg_database d ON d.oid = l.database \
@@ -44,31 +61,29 @@ async fn a_second_service_waits_for_the_first() {
 
 #[tokio::test]
 async fn a_role_with_another_right_than_it_needs_is_refused() {
-    for (sql, why) in [
+    each_is_refused(&[
         (
             "GRANT DELETE ON {s}.audit_entries TO {r}",
             "has DELETE on audit_entries",
+            "REVOKE DELETE ON {s}.audit_entries FROM {r}",
         ),
         (
             "GRANT TRIGGER ON warden_standalone.deployments TO {r}",
             "has TRIGGER on warden_standalone.deployments",
+            "REVOKE TRIGGER ON warden_standalone.deployments FROM {r}",
         ),
         (
             "GRANT pg_write_server_files TO {r}",
             "is a member of pg_write_server_files",
+            "REVOKE pg_write_server_files FROM {r}",
         ),
         (
             "REVOKE INSERT ON {s}.audit_entries FROM {r}",
             "lacks INSERT on audit_entries",
+            "GRANT INSERT ON {s}.audit_entries TO {r}",
         ),
-    ] {
-        let (database, role, deployment) = prepared().await;
-        let sql = sql
-            .replace("{s}", deployment.schema())
-            .replace("{r}", &role.to_string());
-        database.change(sql).await;
-        is_refused(&database, &role, why).await;
-    }
+    ])
+    .await;
 }
 
 #[tokio::test]
@@ -80,31 +95,28 @@ async fn the_owner_of_the_database_is_no_role_for_the_service() {
 /// What only leads to the log, to a part that `audit accept` kept, or to the stored administrator.
 #[tokio::test]
 async fn a_role_with_a_way_around_to_the_log_is_refused() {
-    for (sql, why) in [
+    each_is_refused(&[
         (
             "CREATE SCHEMA reports; CREATE VIEW reports.log AS SELECT * FROM {s}.audit_entries; \
              GRANT UPDATE ON reports.log TO {r}",
             "reports.log",
+            "DROP SCHEMA reports CASCADE",
         ),
         (
             "CREATE TABLE {s}.audit_entries_archive_1 (seq bigint); \
              GRANT DELETE ON {s}.audit_entries_archive_1 TO {r}",
             "audit_entries_archive_1",
+            "DROP TABLE {s}.audit_entries_archive_1",
         ),
         (
             "CREATE SCHEMA reports; \
              CREATE VIEW reports.choice AS SELECT * FROM warden_standalone.layout; \
              GRANT UPDATE ON reports.choice TO {r}",
             "reports.choice",
+            "DROP SCHEMA reports CASCADE",
         ),
-    ] {
-        let (database, role, deployment) = prepared().await;
-        let sql = sql
-            .replace("{s}", deployment.schema())
-            .replace("{r}", &role.to_string());
-        database.change(sql).await;
-        is_refused(&database, &role, why).await;
-    }
+    ])
+    .await;
 }
 
 #[tokio::test]

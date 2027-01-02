@@ -70,7 +70,7 @@ pub fn postgres_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)
 }
 
 /// In a server that a test started with [`postgres_env`]: do not wait for an earlier broker to
-/// end, and in the standalone mode try the steps of the start again soon and look often for what
+/// end, see soon that the lease is lost, and in the standalone mode try the steps of the start again soon and look often for what
 /// a command waits for, until the result is dropped. No release has this.
 #[must_use = "the server waits as before once this is dropped"]
 pub fn settle_sooner() -> Option<Vec<Lowered>> {
@@ -78,6 +78,7 @@ pub fn settle_sooner() -> Option<Vec<Lowered>> {
         let [look, run] = crate::store::fixture::look_often();
         let mut lowered = vec![
             crate::lease::SETTLE_MS.lower(0),
+            crate::lease::PING_MS.lower(50),
             crate::standalone::start::RETRY_MS.lower(50),
             look,
             run,
