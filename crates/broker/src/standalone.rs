@@ -2,6 +2,7 @@
 
 pub mod administrator;
 mod control;
+pub mod keys;
 pub(crate) mod socket;
 pub mod start;
 mod state;

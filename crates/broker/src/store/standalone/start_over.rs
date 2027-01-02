@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Connection as _, PgConnection};
 use warden_broker_proto::Id;
 
-use super::next_run::{self, SaysAll, ways_back};
+use super::next_run::{self, SaysAll, also, ways_back};
 use super::prepare::{
     Look, UNCHANGED, begin, check_others, check_server, connect_as_the_only_run,
     connect_as_the_owner, keep_out, others, rights,
@@ -60,25 +60,33 @@ impl fmt::Display for Forgotten {
 }
 
 /// The deployment in use, what [`start_over`] would forget of it, and who the database says may
-/// do that. Changes nothing, and may run beside the service.
+/// do that. `also_forget` is that of [`start_over`]. Changes nothing, and may run beside the
+/// service.
 ///
 /// # Errors
 /// Somebody else can have made the database's socket, this is not run by the owner of the
 /// database, the database is not one of this mode and version, another role owns something of
-/// warden's there, or it cannot be read.
-pub async fn what_is_forgotten() -> Result<(Deployment, Forgotten, Administrator)> {
-    read_what_is_forgotten()
+/// warden's there, it knows `also_forget`, or it cannot be read.
+pub async fn what_is_forgotten(
+    also_forget: Option<&Id>,
+) -> Result<(Deployment, Forgotten, Administrator)> {
+    read_what_is_forgotten(also_forget)
         .await
         .map_err(|error| next_run::of_start_over(&error, None))
 }
 
 /// The administrator is the last that it reads, so an error comes before that.
-async fn read_what_is_forgotten() -> Result<(Deployment, Forgotten, Administrator)> {
+async fn read_what_is_forgotten(
+    also_forget: Option<&Id>,
+) -> Result<(Deployment, Forgotten, Administrator)> {
     let mut conn = connect_as_the_owner().await?;
     let mut tx = begin(&mut conn).await?;
     check_server(&mut tx).await?;
     others::check_warden_is_the_owners(&mut tx).await?;
     let deployment = in_use(&mut tx).await?;
+    if let Some(lost) = also_forget {
+        check_unknown(&mut tx, lost).await?;
+    }
     let forgotten = count(&mut tx, &deployment).await?;
     let administrator = super::administrator(&mut tx).await?;
     tx.rollback().await?;
@@ -91,20 +99,26 @@ async fn read_what_is_forgotten() -> Result<(Deployment, Forgotten, Administrato
 /// database was prepared with the key of one. Returns the new deployment, and what the old one
 /// held.
 ///
+/// `also_forget` is a deployment that this database does not know, as its own database is lost. It
+/// counts as started over from then on, so that the service deletes its keys. Then `word` must be
+/// about that one.
+///
 /// # Errors
 /// Nothing was changed: somebody else can have made the database's socket, another deployment is
-/// in use, `word` does not allow it, the service or another role uses the database, another role
-/// left code there or can add any, `role` could change the audit log or the stored administrator,
-/// or the log does not verify. Or, where the error says so, nothing was deleted, but `role` has no
-/// right left and may not connect until this or `prepare-database` succeeds. The error
-/// proposes neither where the stored administrator changed meanwhile. Or the last commit was not
-/// confirmed, and the error says that it is not known what became of it.
+/// in use, this database knows `also_forget`, `word` does not allow it, the service or another role
+/// uses the database, another role left code there or can add any, `role` could change the audit
+/// log or the stored administrator, or the log does not verify. Or, where the error says so,
+/// nothing was deleted, but `role` has no right left and may not connect until this or
+/// `prepare-database` succeeds. The error proposes neither where the stored administrator changed
+/// meanwhile. Or the last commit was not confirmed, and the error says that it is not known what
+/// became of it.
 pub async fn start_over(
     confirmed: &Id,
     role: &RoleName,
     word: Option<&Word>,
+    also_forget: Option<&Id>,
 ) -> Result<(Deployment, Forgotten)> {
-    start_over_with(confirmed, role, word, &SystemClock).await
+    start_over_with(confirmed, role, word, also_forget, &SystemClock).await
 }
 
 /// [`start_over`], where `clock` says how old the word is.
@@ -112,6 +126,7 @@ pub(crate) async fn start_over_with(
     confirmed: &Id,
     role: &RoleName,
     word: Option<&Word>,
+    also_forget: Option<&Id>,
     clock: &impl Clock,
 ) -> Result<(Deployment, Forgotten)> {
     let not_read = |error: anyhow::Error| next_run::of_start_over(&error, None);
@@ -121,13 +136,19 @@ pub(crate) async fn start_over_with(
         .context(UNCHANGED)
         .map_err(not_read)?;
     let mut seen = None;
-    let shut = shut_out(&mut tx, confirmed, role, word, clock, &mut seen)
+    let asked = Asked {
+        confirmed,
+        word,
+        also_forget,
+    };
+    let shut = shut_out(&mut tx, &asked, role, clock, &mut seen)
         .await
         .context(UNCHANGED);
     let (old, administrator) =
         shut.map_err(|error| next_run::of_start_over(&error, seen.as_ref()))?;
-    let ways_back =
-        |error: Option<&anyhow::Error>| ways_back(error, confirmed, role, &administrator);
+    let ways_back = |error: Option<&anyhow::Error>| {
+        ways_back(error, confirmed, also_forget, role, &administrator)
+    };
     tx.commit().await.map_err(|error| {
         anyhow!(
             "the database did not confirm that it took the rights of the role {role}: {error}. \
@@ -149,17 +170,18 @@ pub(crate) async fn start_over_with(
         }
     };
     let mut tx = begin(&mut conn).await.map_err(kept_out)?;
-    let (new, forgotten, appended) = replace(&mut tx, &old, role, &administrator)
+    let (new, forgotten, appended) = replace(&mut tx, &old, also_forget, role, &administrator)
         .await
         .map_err(kept_out)?;
     tx.commit().await.map_err(|error| {
         anyhow!(
             "the database did not confirm the last step, so it is not known whether warden was \
-             started over: {error}. `warden-server standalone start-over --service-role {role}`, \
+             started over: {error}. `warden-server standalone start-over --service-role {role}{}`, \
              without `--confirm`, shows the deployment in use. If it shows another one, warden \
              was started over: start the service now, as the old keys stay on the disk until it \
              runs, and revoke the 1Password token if there was one. If it shows {confirmed}, \
              nothing was deleted, and the role {role} has no rights. {}",
+            also(also_forget),
             ways_back(None)
         )
     })?;
@@ -169,6 +191,13 @@ pub(crate) async fn start_over_with(
         tracing::warn!(%error, "closing the connection to the database failed");
     }
     Ok((new, forgotten))
+}
+
+/// What the caller of [`start_over`] gives.
+struct Asked<'a> {
+    confirmed: &'a Id,
+    word: Option<&'a Word>,
+    also_forget: Option<&'a Id>,
 }
 
 /// The first transaction. Once it is committed, `role` has no right on the database and cannot
@@ -182,12 +211,12 @@ pub(crate) async fn start_over_with(
 /// `seen` as soon as it is read.
 async fn shut_out(
     conn: &mut PgConnection,
-    confirmed: &Id,
+    asked: &Asked<'_>,
     role: &RoleName,
-    word: Option<&Word>,
     clock: &impl Clock,
     seen: &mut Option<Administrator>,
 ) -> Result<(Deployment, Administrator)> {
+    let confirmed = asked.confirmed;
     check_server(&mut *conn).await?;
     rights::check_role(&mut *conn, role).await?;
     others::check_warden_is_the_owners(&mut *conn).await?;
@@ -199,8 +228,12 @@ async fn shut_out(
     );
     let administrator = super::administrator(&mut *conn).await?;
     *seen = Some(administrator.clone());
-    let operation = Operation::StartOver(old.id().clone());
-    administrator.check(word, &operation, old.id(), clock.now())?;
+    if let Some(lost) = asked.also_forget {
+        check_unknown(&mut *conn, lost).await?;
+    }
+    let about = asked.also_forget.unwrap_or(old.id());
+    let operation = Operation::StartOver(about.clone());
+    administrator.check(asked.word, &operation, old.id(), clock.now())?;
     keep_out(&mut *conn, &old, role).await?;
     // As `lock_writes` does, which reads the schema off the search path.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -212,6 +245,23 @@ async fn shut_out(
         .await
         .map_err(|error| unchecked(&error))?;
     Ok((old, administrator))
+}
+
+/// That the database does not have the deployment `lost`, in use or started over. To read the table
+/// can run code of its owner, so this comes after the check that it is nobody else's.
+async fn check_unknown(conn: &mut PgConnection, lost: &Id) -> Result<()> {
+    let is_known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM warden_standalone.deployments WHERE id = $1)",
+    )
+    .bind(lost.as_str())
+    .fetch_one(conn)
+    .await?;
+    ensure!(
+        !is_known,
+        "the database knows the deployment {lost}, so its keys need no `--also-forget`: leave \
+         that out, or give the ID that the service's log names"
+    );
+    Ok(())
 }
 
 /// Why starting over is refused where the check of the log ended with `error`.
@@ -280,6 +330,7 @@ async fn count(conn: &mut PgConnection, deployment: &Deployment) -> Result<Forgo
 async fn replace(
     conn: &mut PgConnection,
     old: &Deployment,
+    also_forget: Option<&Id>,
     role: &RoleName,
     administrator: &Administrator,
 ) -> Result<(Deployment, Forgotten, Appended)> {
@@ -317,6 +368,7 @@ async fn replace(
         deployment: old.id().clone(),
         forgotten,
         by_helper: matches!(administrator, Administrator::Helper(_)),
+        also_forgotten: also_forget.cloned(),
     });
     let pool = open_existing(old).await?;
     let moved = move_log(&pool, &mut *conn, old, &new, &event).await;
@@ -335,6 +387,17 @@ async fn replace(
         .bind(now)
         .execute(&mut *conn)
         .await?;
+    if let Some(lost) = also_forget {
+        // Nothing says when that one was made.
+        sqlx::query(
+            "INSERT INTO warden_standalone.deployments (id, made_at, started_over_at) \
+             VALUES ($1, $2, $2)",
+        )
+        .bind(lost.as_str())
+        .bind(now)
+        .execute(&mut *conn)
+        .await?;
+    }
     // The schema's name is a fixed prefix and an ID, so it needs no quoting.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP SCHEMA {} CASCADE",
