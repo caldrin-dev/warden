@@ -455,14 +455,6 @@ impl Request<'_> {
     /// # Errors
     /// Rejects reserved headers, unsupported request targets or methods.
     pub fn validate(self) -> Result<(), ParseError> {
-        self.digest().map(drop)
-    }
-
-    /// Compute the canonical request fingerprint used by deployment steps.
-    ///
-    /// # Errors
-    /// Rejects invalid requests using the same checks as operation binding.
-    pub fn digest(self) -> Result<Digest, ParseError> {
         let target = self.path_and_query.as_str();
         if self.method == Method::CONNECT
             || !target.starts_with('/')
@@ -475,24 +467,13 @@ impl Request<'_> {
         if !self.host.is_none_or(is_host) {
             return Err(invalid("invalid host"));
         }
-        let mut hash = Sha256::new();
-        // Its own tag, so that no request with a host hashes as one without.
-        hash.update(match self.host {
-            None => b"warden-proxy-request-v1\0",
-            Some(_) => b"warden-proxy-request-v2\0",
-        });
-        hash.update(match self.transport {
-            Transport::Http => [0],
-            Transport::WebSocket if self.method == Method::GET && self.body.is_empty() => [1],
-            Transport::WebSocket => return Err(invalid("invalid WebSocket handshake")),
-        });
-        frame(&mut hash, self.method.as_str().as_bytes())?;
-        frame(&mut hash, target.as_bytes())?;
-        if let Some(host) = self.host {
-            frame(&mut hash, host.as_bytes())?;
+        if self.transport == Transport::WebSocket
+            && (self.method != Method::GET || !self.body.is_empty())
+        {
+            return Err(invalid("invalid WebSocket handshake"));
         }
-        for (name, value) in self.headers {
-            if matches!(
+        let is_reserved = |name: &HeaderName| {
+            matches!(
                 name.as_str(),
                 "authorization"
                     | "connection"
@@ -509,9 +490,36 @@ impl Request<'_> {
                     | "x-nomad-token"
                     | "sec-websocket-key"
                     | "sec-websocket-version"
-            ) {
-                return Err(invalid("reserved header"));
-            }
+            )
+        };
+        if self.headers.iter().any(|(name, _)| is_reserved(name)) {
+            return Err(invalid("reserved header"));
+        }
+        Ok(())
+    }
+
+    /// Compute the canonical request fingerprint used by deployment steps.
+    ///
+    /// # Errors
+    /// Rejects invalid requests using the same checks as operation binding.
+    pub fn digest(self) -> Result<Digest, ParseError> {
+        self.validate()?;
+        let mut hash = Sha256::new();
+        // Its own tag, so that no request with a host hashes as one without.
+        hash.update(match self.host {
+            None => b"warden-proxy-request-v1\0",
+            Some(_) => b"warden-proxy-request-v2\0",
+        });
+        hash.update(match self.transport {
+            Transport::Http => [0],
+            Transport::WebSocket => [1],
+        });
+        frame(&mut hash, self.method.as_str().as_bytes())?;
+        frame(&mut hash, self.path_and_query.as_str().as_bytes())?;
+        if let Some(host) = self.host {
+            frame(&mut hash, host.as_bytes())?;
+        }
+        for (name, value) in self.headers {
             frame(&mut hash, name.as_str().as_bytes())?;
             frame(&mut hash, value.as_bytes())?;
         }

@@ -2,6 +2,8 @@
 //! names, which IAM actions its credential is narrowed to, and how dangerous it is. All of it comes
 //! from an untrusted request, so what cannot be told for sure is refused.
 
+use std::sync::LazyLock;
+
 use http::{HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::aws::catalog::{self, Service};
@@ -10,8 +12,8 @@ use warden_broker_proto::aws_policy::PolicyDocument;
 use warden_broker_proto::operation::{Digest, Provider, Request, Transport};
 use warden_broker_proto::{TargetName, is_hidden_char};
 
+use super::address;
 use super::permission::{Action, Permission, Place};
-use super::{address, digest};
 use crate::policy::AwsTarget;
 use crate::upstream::aws::only;
 
@@ -40,6 +42,10 @@ const MAX_HEADER: usize = 256;
 /// What the session gets back.
 const DISCLOSURE: &str =
     "The command receives the response, which may include private data or a new credential.";
+
+/// Commits to [`DISCLOSURE`], which is the same for every call.
+static OUTPUT: LazyLock<Digest> =
+    LazyLock::new(|| Digest::of(format!("aws-response-v1/{DISCLOSURE}").as_bytes()));
 
 /// What limits the credential of a call besides its role.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,7 +160,7 @@ struct Approved<'a> {
 impl Approved<'_> {
     fn authority(&self) -> Option<Digest> {
         let does = serde_json::to_string(self).ok()?;
-        digest(&format!("aws-v1/{does}")).ok()
+        Some(Digest::of(format!("aws-v1/{does}").as_bytes()))
     }
 }
 
@@ -195,8 +201,23 @@ pub const fn policy(narrowing: &Narrowing) -> Option<&PolicyDocument> {
     }
 }
 
-fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, String> {
-    let invalid = || "warden cannot send this request to AWS".to_owned();
+/// What a request is a call of, before anything commits to it.
+struct Named {
+    provider: Provider,
+    permission: Permission,
+    service: &'static Service,
+    region: String,
+    narrowing: Narrowing,
+    danger: Vec<Warning>,
+    /// Of the API, if the call says one.
+    version: Option<String>,
+}
+
+fn invalid() -> String {
+    "warden cannot send this request to AWS".to_owned()
+}
+
+fn named(request: Request<'_>, target: Limits<'_>) -> Result<Named, String> {
     let host = request
         .host
         .ok_or("a call to AWS must name the host that it goes to")?;
@@ -236,6 +257,27 @@ fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, St
         action: Action::Aws(Call::new(service.prefix, found.operation, limit, &danger)),
         resource: None,
     };
+    Ok(Named {
+        provider,
+        permission,
+        service,
+        region: region.to_owned(),
+        narrowing,
+        danger,
+        version: found.version,
+    })
+}
+
+fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, String> {
+    let Named {
+        provider,
+        permission,
+        service,
+        region,
+        narrowing,
+        danger,
+        version,
+    } = named(request, target)?;
     let at = permission.action.place(&provider);
     let effects = permission.action.more(&at, None).unwrap_or_default();
     let (whole, actions) = match &narrowing {
@@ -251,17 +293,17 @@ fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, St
         actions,
         effects: &effects,
         danger: &danger,
-        version: found.version.as_deref(),
+        version: version.as_deref(),
     };
     Ok(Classification {
         authority: approved.authority().ok_or_else(invalid)?,
-        output: digest(&format!("aws-response-v1/{DISCLOSURE}")).map_err(|_| invalid())?,
+        output: OUTPUT.clone(),
         provider,
         permission,
         effects,
         disclosure: DISCLOSURE,
         service,
-        region: region.to_owned(),
+        region,
         narrowing,
         danger,
     })
