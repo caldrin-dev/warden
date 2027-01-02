@@ -58,8 +58,6 @@ async fn a_changed_enrolment_sends_nothing() {
 async fn a_changed_github_app_sends_nothing() {
     let (broker, upstream) = at_github(10).await;
     let (launcher, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
-    let launcher = launcher.kept();
-    let mut scenes = broker.into_scenes().await;
     for what in [
         "another",
         "none",
@@ -67,9 +65,7 @@ async fn a_changed_github_app_sends_nothing() {
         "an outage",
         "busy",
     ] {
-        let broker = scenes.next().await;
         upstream.forget();
-        let launcher = launcher.on(&broker);
         let operation = approved(&broker, &launch, &issue("a new one")).await;
         let backend = &broker.backend;
         let mut places = Vec::new();

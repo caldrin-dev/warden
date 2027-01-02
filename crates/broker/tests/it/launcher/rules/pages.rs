@@ -135,9 +135,7 @@ async fn always_approve_saves_the_reach_that_was_chosen() {
     let broker = TestBroker::new().await;
     broker.enroll_soft_passkey().await;
     let (_app, launch) = command_asker(&broker).await;
-    let mut scenes = broker.into_scenes().await;
-    for reach in ["session", "repository", "project", "all_sessions"] {
-        let broker = scenes.next().await;
+    for (earlier, reach) in (0..).zip(["session", "repository", "project", "all_sessions"]) {
         let asked = a_command(&launch).0;
         let link = waiting(&broker, &launch, &asked).await;
         let call = broker.get(&format!("/approve/{link}")).await.body;
@@ -152,7 +150,9 @@ async fn always_approve_saves_the_reach_that_was_chosen() {
         let saved = save(&broker, &path, &input_in(&review)).await;
         assert_eq!(digest_in(&saved.body), digest_in(&review));
         assert!(passes(&broker, &launch, &a_command(&launch).0).await);
-        assert_eq!(rules(&broker).await, 1);
+        assert_eq!(rules(&broker).await, earlier + 1);
+        // Removed, it is for no call of the next one.
+        stop(&broker, &the_rule(&broker).await, "delete").await;
     }
 }
 

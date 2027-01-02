@@ -265,18 +265,12 @@ async fn a_rule_reaches_what_it_says_and_no_further() {
     let another = TestLauncher::stored(&broker, "other-app", &signs_in(&places)).await;
     let session = Id::random();
     let first = app.register(&session).await;
-    let app = app.kept();
-    let another = another.kept();
-    let mut scenes = broker.into_scenes().await;
     for (reach, reached) in [
         ("session", [true, false, false, false, false, false]),
         ("repository", [true, true, false, false, false, false]),
         ("project", [true, true, true, true, false, false]),
         ("all_sessions", [true, true, true, true, true, false]),
     ] {
-        let broker = scenes.next().await;
-        let app = app.on(&broker);
-        let another = another.on(&broker);
         always(&broker, &first, &a_commit(&first).0, reach).await;
 
         let resumed = app.register(&session).await;
@@ -302,6 +296,8 @@ async fn a_rule_reaches_what_it_says_and_no_further() {
             passes(&broker, &of_another, &a_commit(&of_another).0).await,
         ];
         assert_eq!(passing, reached, "{reach}");
+        // Removed, it is for no call of the next one.
+        stop(&broker, &the_rule(&broker).await, "delete").await;
     }
 }
 

@@ -112,11 +112,7 @@ async fn a_change_of_another_permission_leaves_a_rule_alone() {
     let fetches = in_each(&[(REPOSITORY, 1001)]);
     let app = TestLauncher::stored(&broker, APP, &fetches).await;
     let launch = app.register(&Id::random()).await;
-    let app = app.kept();
-    let mut scenes = broker.into_scenes().await;
     for reach in [NARROW, WIDE].concat() {
-        let broker = scenes.next().await;
-        let app = app.on(&broker);
         let asked = || fetching_from(&launch, REPOSITORY);
         always(&broker, &launch, &asked(), reach).await;
         let rule = the_rule(&broker).await;
@@ -141,6 +137,9 @@ async fn a_change_of_another_permission_leaves_a_rule_alone() {
         app.enrol(&json!([fetch, of_issues])).await;
         assert!(passes(&broker, &launch, &asked()).await, "{reach}");
         assert_eq!(state_of(&broker, &rule).await, "enabled", "{reach}");
+        app.enrol(&fetches).await;
+        // Removed, it is for no call of the next one.
+        stop(&broker, &rule, "delete").await;
     }
 }
 

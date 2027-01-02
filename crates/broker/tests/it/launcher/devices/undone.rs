@@ -189,9 +189,7 @@ async fn a_rule_stopped_right_before_another_scope_is_stored_saves_nothing() {
 async fn a_device_does_not_bring_back_a_stopped_rule() {
     let broker = TestBroker::new().await;
     let signing = signing(&broker).await;
-    let mut scenes = broker.into_scenes().await;
     for state in ["paused", "needs_review"] {
-        let broker = scenes.next().await;
         let ruled = ruled(&broker, &signing, "session").await;
         let app = &ruled.app.app;
         let before = saved(&broker).await;
@@ -207,7 +205,8 @@ async fn a_device_does_not_bring_back_a_stopped_rule() {
         let begun = ruled.begins(&broker, "session").await;
         let deciding = ruled.decides(&broker, &begun);
         let answer = overtaken(&broker, deciding, async |conn| {
-            let stop = "UPDATE automatic_rules SET state = $1, generation = generation + 1";
+            let stop = "UPDATE automatic_rules SET state = $1, generation = generation + 1
+                        WHERE state <> 'deleted'";
             let stop = sqlx::query(stop).bind(state).execute(conn);
             assert_eq!(stop.await.unwrap().rows_affected(), 1);
         })
@@ -224,6 +223,8 @@ async fn a_device_does_not_bring_back_a_stopped_rule() {
         choose(&broker, (app, ruled.phone), (&ruled.request, "once")).await;
         assert_eq!(state_of(&broker, &ruled.rule).await, state);
         assert_eq!(notices(&broker).await, 0);
+        // Removed, it is for no call of the next one.
+        stop(&broker, &ruled.rule, "delete").await;
     }
 }
 

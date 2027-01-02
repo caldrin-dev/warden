@@ -32,15 +32,15 @@ async fn a_check_that_refuses_a_spent_call_is_not_told_as_a_refused_login() {
     let (broker, upstream) = at_github(10).await;
     let rights = ["issues:write", "pull_requests:read"];
     let (_, launch) = launcher(&broker, "desk-app", &rights).await;
-    let mut scenes = broker.into_scenes().await;
-    for what in [
+    for (earlier, what) in (0..).zip([
         "a node of another repository",
         "one permission less",
         "another repository",
         "another GitHub App",
         "an outage of the backend",
-    ] {
-        let broker = scenes.next().await;
+    ]) {
+        broker.backend.set_github_app_outage(None);
+        broker.backend.set_github_app(Some(github_app_key().0));
         upstream.forget();
         let payload = comments();
         let operation = approved(&broker, &launch, &payload).await;
@@ -81,7 +81,8 @@ async fn a_check_that_refuses_a_spent_call_is_not_told_as_a_refused_login() {
         let history = broker.get("/history").await.body;
         // Only the app can ask again.
         let to_owner = format!("<span>{SAID}.</span>");
-        assert!(history.contains(&to_owner), "{what}: {history}");
+        let told = history.matches(&to_owner).count();
+        assert_eq!(told, earlier + 1, "{what}: {history}");
         let revoked = broker.get("/history?outcome=revoked").await.body;
         assert!(!revoked.contains(SAID), "{what}: {revoked}");
 

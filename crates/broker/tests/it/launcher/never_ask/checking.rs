@@ -133,6 +133,7 @@ async fn every_kind_of_call_is_checked_as_it_is_asked_for() {
     let issues = launch.asking(&broker, &issue("First")).await;
     let app = app.kept();
     let mut scenes = broker.into_scenes().await;
+    let mut broker = scenes.next().await;
     for (entries, asked) in [
         (commits, a_commit(&launch).0),
         (json!([may_run("deploy")]), a_command(&launch).0),
@@ -140,12 +141,14 @@ async fn every_kind_of_call_is_checked_as_it_is_asked_for() {
         (may_fetch(), fetching(&launch, ADVERTISE)),
         (may_push(&["topic/"]), pushing(&launch, &pack())),
     ] {
-        let broker = scenes.next().await;
-        let app = app.on(&broker);
-        if matches!(asked.call, Call::Commit { .. } | Call::Ssh { .. }) {
-            // These take no GitHub App.
+        if matches!(asked.call, Call::Github { .. }) {
+            // This one and those after it take the GitHub App, which the others do without.
+            drop(broker);
+            broker = scenes.next().await;
+        } else if matches!(asked.call, Call::Commit { .. }) {
             broker.backend.set_github_app(None);
         }
+        let app = app.on(&broker);
         app.enrol(&entries).await;
         covered_once_saved(&broker, (&app, &launch), &asked).await;
         if matches!(asked.call, Call::Push { .. }) {
@@ -154,6 +157,8 @@ async fn every_kind_of_call_is_checked_as_it_is_asked_for() {
             let told = told_truly(&broker, (&app, &launch), &listing(&launch)).await;
             assert_eq!(told, rule);
         }
+        // Removed, it is for no call of the next one.
+        stop(&broker, &the_rule(&broker).await, "delete").await;
     }
 }
 

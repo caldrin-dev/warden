@@ -7,7 +7,7 @@ use super::super::github::{comment, may};
 use super::super::launches::OTHER_PROJECT;
 use super::super::overtaken;
 use super::super::rules::but;
-use super::super::ssh::may_run;
+use super::super::ssh::{has_targets, may_run};
 use super::*;
 
 const EVERY: &str = "once,session,repository,project";
@@ -165,57 +165,55 @@ async fn a_stopped_rule_for_other_calls_is_in_no_way() {
     let upstream = HttpsUpstream::start().await;
     let (broker, _github) = at_github(10).await;
     serves(&broker, &upstream);
-    let mut scenes = broker.into_scenes().await;
+    has_targets(&broker);
+    let rights = may(&["issues:write", "pull_requests:read"]);
+    let commands = json!([may_run("deploy"), may_run("admin")]);
+    let all = [rights, commands, may_call(&[("GET", "/v1/status")])];
+    let all = json!(
+        all.each_ref()
+            .map(|list| list.as_array().unwrap().clone())
+            .concat()
+    );
+    let app = TestLauncher::stored(&broker, APP, &all).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
+    let theirs = TestLauncher::stored(&broker, "their-app", &may(&["issues:write"])).await;
     for other in ["app", "user", "path", "right"] {
-        let broker = scenes.next().await;
-        // The launch and its call that the stopped rule is for, and the call of `launch` after that.
-        let (app, stops, launch, asked) = match other {
-            "app" => {
-                let rights = ["issues:write"];
-                let theirs = TestLauncher::stored(&broker, "their-app", &may(&rights)).await;
-                let first = theirs.register(&Id::random()).await;
-                let stops = first.asking(&broker, &issue("First")).await;
-                let (app, launch) = launcher(&broker, APP, &rights).await;
-                let asked = launch.asking(&broker, &issue("Second")).await;
-                (app, (first, stops), launch, asked)
-            }
-            "user" => {
-                let (app, first) = command_asker(&broker).await;
-                app.enrol(&json!([may_run("deploy"), may_run("admin")]))
-                    .await;
-                let launch = app.register(&first.session).await;
-                let (stops, _) = a_command(&first);
-                let asked = but(&a_command(&launch).0, &json!({"user": "admin"}));
-                (app, (first, stops), launch, asked)
-            }
-            "path" => {
-                let entries = may_call(&[("GET", "/v1/status")]);
-                let app = TestLauncher::stored(&broker, APP, &entries).await;
-                let first = app.register(&Id::random()).await;
-                let launch = app.register(&first.session).await;
-                let (stops, _) = reading(&first);
-                let asked = but(&reading(&launch).0, &json!({"path": "/v1/status/b"}));
-                (app, (first, stops), launch, asked)
-            }
+        // The stopped rule is for a call of `first`, and the other call is of `launch` after that.
+        let of_first = if other == "app" { &theirs } else { &app };
+        let first = of_first.register(&Id::random()).await;
+        let launch = app.register(&first.session).await;
+        let (stops, asked) = match other {
+            "app" => (
+                first.asking(&broker, &issue("First")).await,
+                launch.asking(&broker, &issue("Second")).await,
+            ),
+            "user" => (
+                a_command(&first).0,
+                but(&a_command(&launch).0, &json!({"user": "admin"})),
+            ),
+            "path" => (
+                reading(&first).0,
+                but(&reading(&launch).0, &json!({"path": "/v1/status/b"})),
+            ),
             _ => {
-                let rights = ["issues:write", "pull_requests:read"];
-                let (app, first) = launcher(&broker, APP, &rights).await;
-                let launch = app.register(&first.session).await;
-                let stops = first.asking(&broker, &issue("First")).await;
                 let pulls = github_payload("GET", "/repos/example/service/pulls", "", "");
-                let asked = launch.asking(&broker, &pulls).await;
-                (app, (first, stops), launch, asked)
+                (
+                    first.asking(&broker, &issue("First")).await,
+                    launch.asking(&broker, &pulls).await,
+                )
             }
         };
-        let phone = Phone::enrol(&broker, &app.app).await;
-        always(&broker, &stops.0, &stops.1, "project").await;
+        always(&broker, &first, &stops, "project").await;
         let rule = the_rule(&broker).await;
         stopped(&broker, &rule, "paused").await;
         let (request, _) = waiting(&broker, &launch, &asked).await;
         let (_, scopes) = on_offer(&broker, &app.app, &request).await;
         assert_eq!(scopes, EVERY, "{other}");
-        choose(&broker, (&app.app, &phone), (&request, "project")).await;
+        let outcome = choose(&broker, (&app.app, &phone), (&request, "project")).await;
         assert_eq!(state_of(&broker, &rule).await, "paused", "{other}");
+        // Removed, neither rule is for a call of the next one.
+        stop(&broker, &rule, "delete").await;
+        stop(&broker, &line(&outcome, "rule").parse().unwrap(), "delete").await;
     }
 }
 
