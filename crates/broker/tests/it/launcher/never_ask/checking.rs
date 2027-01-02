@@ -3,6 +3,7 @@
 use std::slice;
 
 use warden_broker::requests::{Clock as _, remove_app};
+use warden_broker::testkit::github_app_key;
 use warden_broker_proto::AppRole;
 use warden_broker_proto::launch::call::{Call, CallAction, CheckedCall, RefusedCall};
 
@@ -131,9 +132,6 @@ async fn every_kind_of_call_is_checked_as_it_is_asked_for() {
     let app = TestLauncher::stored(&broker, APP, &commits).await;
     let launch = app.register(&Id::random()).await;
     let issues = launch.asking(&broker, &issue("First")).await;
-    let app = app.kept();
-    let mut scenes = broker.into_scenes().await;
-    let mut broker = scenes.next().await;
     for (entries, asked) in [
         (commits, a_commit(&launch).0),
         (json!([may_run("deploy")]), a_command(&launch).0),
@@ -143,12 +141,10 @@ async fn every_kind_of_call_is_checked_as_it_is_asked_for() {
     ] {
         if matches!(asked.call, Call::Github { .. }) {
             // This one and those after it take the GitHub App, which the others do without.
-            drop(broker);
-            broker = scenes.next().await;
+            broker.backend.set_github_app(Some(github_app_key().0));
         } else if matches!(asked.call, Call::Commit { .. }) {
             broker.backend.set_github_app(None);
         }
-        let app = app.on(&broker);
         app.enrol(&entries).await;
         covered_once_saved(&broker, (&app, &launch), &asked).await;
         if matches!(asked.call, Call::Push { .. }) {

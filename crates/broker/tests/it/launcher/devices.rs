@@ -10,8 +10,8 @@ use warden_broker_proto::approver::{DecidedWindow, DecisionScope};
 use warden_broker_proto::launch::call::{CreateCall, Decided};
 
 use super::StatusCode;
-use super::git::{fetcher, fetching};
-use super::github::{REPOSITORY, at_github, issue, launcher, told};
+use super::git::{fetching, may_fetch};
+use super::github::{REPOSITORY, at_github, issue, launcher, may, told};
 use super::launches::{PROJECT, refused};
 use super::push::{listing, may_push, pack, pusher, pushing};
 use super::rules::{
@@ -19,7 +19,7 @@ use super::rules::{
 };
 use super::services::{may_call, reading, serves};
 use super::signing::a_commit;
-use super::ssh::{a_command, command_asker};
+use super::ssh::{a_command, command_asker, has_targets, may_run};
 use crate::approver_decisions::{
     Begun, Phone, assert_refused_with, begin, begin_for, decide, forced_for, receipt, send,
 };
@@ -269,21 +269,18 @@ async fn each_kind_of_call_offers_the_scopes_of_its_page_but_all_sessions() {
     let upstream = HttpsUpstream::start().await;
     let (broker, _github) = at_github(10).await;
     serves(&broker, &upstream);
-    let mut scenes = broker.into_scenes().await;
+    has_targets(&broker);
+    let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;
     for kind in ["github", "fetch", "refs", "push", "service", "ssh"] {
-        let broker = scenes.next().await;
-        let (app, launch) = match kind {
-            "github" => launcher(&broker, APP, &["issues:write"]).await,
-            "fetch" => fetcher(&broker, APP).await,
-            "refs" | "push" => pusher(&broker, APP).await,
-            "ssh" => command_asker(&broker).await,
-            _ => {
-                let entries = may_call(&[("GET", "/v1/status")]);
-                let app = TestLauncher::stored(&broker, APP, &entries).await;
-                let launch = app.register(&Id::random()).await;
-                (app, launch)
-            }
+        let entries = match kind {
+            "github" => may(&["issues:write"]),
+            "fetch" => may_fetch(),
+            "refs" | "push" => may_push(&["topic/"]),
+            "ssh" => json!([may_run("deploy")]),
+            _ => may_call(&[("GET", "/v1/status")]),
         };
+        app.enrol(&entries).await;
+        let launch = app.register(&Id::random()).await;
         let (asked, scopes, said) = match kind {
             "github" => (
                 launch.asking(&broker, &issue("First")).await,

@@ -39,6 +39,8 @@ pub use app_call::Unspent;
 pub use budget::Budget;
 pub(crate) use by_rule::approved_by_rule;
 use dispatch::Answered;
+#[cfg(feature = "testkit")]
+pub(crate) use dispatch::LOOK_AGAIN_MS;
 pub use dispatch::{Answer, Dispatch, Guard, NoAnswer, Reply, Sent};
 pub(crate) use ending::{
     EndedBy, ending_of, keeps_causes, stop_agent, stop_later_call, stop_launch,

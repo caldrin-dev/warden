@@ -163,6 +163,7 @@ async fn running_commands_leave_every_app_the_room_for_its_other_calls() {
 /// One that ends and one that the owner cuts each leave one place.
 #[tokio::test]
 async fn a_command_gives_its_place_back_once() {
+    let _sooner = warden_broker::testkit::look_at_calls_sooner();
     let broker = TestBroker::new().await;
     let host = Host::start();
     host.logs_in(&broker, host.here());

@@ -91,9 +91,7 @@ async fn each_reach_on_offer_is_signed_on_its_own() {
     let broker = TestBroker::new().await;
     let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let launch = app.register(&Id::random()).await;
-    let mut scenes = broker.into_scenes().await;
     for reach in ["session", "repository", "project", "all_sessions"] {
-        let broker = scenes.next().await;
         let link = waiting(&broker, &launch, &a_commit(&launch).0).await;
         let first = format!("/approve/{link}/automatic?reach=session");
         let narrow = broker.get(&first).await.body;
@@ -116,13 +114,18 @@ async fn each_reach_on_offer_is_signed_on_its_own() {
         let reviewed = save(&broker, &path, &input).await;
         assert_eq!(digest_in(&reviewed.body), digest_in(&review));
         assert!(passes(&broker, &launch, &a_commit(&launch).0).await);
-        let scope: String = sqlx::query_scalar("SELECT scope FROM automatic_rule_versions")
+        let rule = the_rule(&broker).await;
+        let scope_of = "SELECT scope FROM automatic_rule_versions WHERE rule_id = $1";
+        let scope: String = sqlx::query_scalar(scope_of)
+            .bind(rule.as_str())
             .fetch_one(&broker.state().pool)
             .await
             .unwrap();
         let scope: Value = serde_json::from_str(&scope).unwrap();
         saved.push(scope["target"].to_string());
         assert!(saved.last().unwrap().contains(&format!("\"{reach}\"")));
+        // Removed, it is for no call of the next one.
+        stop(&broker, &rule, "delete").await;
     }
     saved.dedup();
     assert_eq!(saved.len(), 4);

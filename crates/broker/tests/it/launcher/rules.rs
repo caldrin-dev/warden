@@ -175,6 +175,18 @@ pub(super) async fn stop(broker: &TestBroker, rule: &Id, how: &str) {
     assert!(answer.status.is_success(), "{}", answer.body);
 }
 
+/// Have the owner remove every rule, so that none is for a later call.
+async fn remove_all(broker: &TestBroker) {
+    let rules = "SELECT id FROM automatic_rules WHERE state <> 'deleted'";
+    let rules: Vec<String> = sqlx::query_scalar(rules)
+        .fetch_all(&broker.state().pool)
+        .await
+        .unwrap();
+    for rule in rules {
+        stop(broker, &rule.parse().unwrap(), "delete").await;
+    }
+}
+
 pub(super) async fn state_of(broker: &TestBroker, rule: &Id) -> String {
     sqlx::query_scalar("SELECT state FROM automatic_rules WHERE id = $1")
         .bind(rule.as_str())
@@ -466,6 +478,7 @@ async fn an_app_with_an_old_name_gets_nothing_of_the_old_one() {
 
 #[tokio::test]
 async fn a_rule_that_is_stopped_ends_what_it_approved() {
+    let _sooner = warden_broker::testkit::look_at_calls_sooner();
     let (broker, upstream) = at_github(10).await;
     let (_app, launch) = fetcher(&broker, APP).await;
     let asked = fetching(&launch, ADVERTISE);
