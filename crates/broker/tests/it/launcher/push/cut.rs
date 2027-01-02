@@ -13,7 +13,7 @@ use super::super::endings::board::{
 };
 use super::super::endings::{APP, Cause, Kind, State, each_holds, happen, is_left_sent};
 use super::super::git::cut::ends_in_error;
-use super::super::git::limits::every_place_is_free;
+use super::super::git::limits::{every_place_is_free, soon};
 use super::super::git::{Held, START, started};
 use super::super::github::is_call;
 use super::*;
@@ -135,8 +135,17 @@ impl<'a> Sent<'a> {
                 let (gate, before) = (Gate::new(), packs(upstream));
                 let answer = Scripted::with_body(200, "0000").held_by(&gate);
                 takes(broker, upstream, answer);
-                let mut using =
-                    async move { use_push(broker, launch, operation, &pack()).await }.boxed_local();
+                let using = async move {
+                    loop {
+                        let answer = use_push(broker, launch, operation, &pack()).await;
+                        // What ended before can have its place for a moment still.
+                        if answer.status != StatusCode::TOO_MANY_REQUESTS {
+                            return answer;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                };
+                let mut using = using.boxed_local();
                 let is_pack = |call: &Received| is_call(call) && call.path_and_query == RECEIVE;
                 let sent = upstream.wait_for_requests(before + 1, is_pack);
                 tokio::select! {
@@ -149,8 +158,11 @@ impl<'a> Sent<'a> {
                 // Whatever git still sends, only the broker closes the connection.
                 let held = Held::endless();
                 takes(broker, upstream, held.answer(START, "b"));
-                let request = handing_over(launch, operation.as_str(), Body::from(pack()));
-                let body = started(broker.api_stream(request).await).await;
+                let using = async || {
+                    let request = handing_over(launch, operation.as_str(), Body::from(pack()));
+                    broker.api_stream(request).await
+                };
+                let body = started(soon(using).await).await;
                 Self::Answering(body, held)
             }
         }

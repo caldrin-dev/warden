@@ -166,7 +166,7 @@ async fn streaming(
     }
     answers(broker, upstream, answer);
     let (launch, operation) = asked.named();
-    let body = started(fetch(broker, launch, operation, ADVERTISE).await).await;
+    let body = started(limits::fetch_soon(broker, launch, operation).await).await;
     (held, body)
 }
 

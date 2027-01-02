@@ -10,10 +10,19 @@ const AT_ONCE: usize = 4;
 
 /// As [`fetch`], once there is a place: that of a use that just ended can be taken for a moment
 /// still.
-async fn fetch_soon(broker: &TestBroker, launch: &TestLaunch, operation: &Id) -> Response {
+pub(super) async fn fetch_soon(
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    operation: &Id,
+) -> Response {
+    soon(async || fetch(broker, launch, operation, ADVERTISE).await).await
+}
+
+/// What `using` gives once there is a place for it.
+pub(in crate::launcher) async fn soon(using: impl AsyncFn() -> Response) -> Response {
     within_hang("a place", async {
         loop {
-            let response = fetch(broker, launch, operation, ADVERTISE).await;
+            let response = using().await;
             if response.status() != StatusCode::TOO_MANY_REQUESTS {
                 return response;
             }

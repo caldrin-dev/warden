@@ -79,13 +79,13 @@ async fn copy(conn: &mut PgConnection, table: &str, (key, of): (&str, &str), cha
     .await
     .expect("the columns of a table");
     let wanted = changes.len();
-    let copies = format!(
+    let insert = format!(
         "INSERT INTO {table} ({to})
          SELECT {from} FROM {table} original, jsonb_array_elements($2) AS own (changes),
              LATERAL jsonb_populate_record(original, own.changes) AS c
          WHERE original.{key} = $1"
     );
-    let copied = sqlx::query(AssertSqlSafe(copies))
+    let copied = sqlx::query(AssertSqlSafe(insert))
         .bind(of)
         .bind(Value::Array(changes))
         .execute(conn)
@@ -226,14 +226,28 @@ impl TestBroker {
         ids
     }
 
-    /// Copies of the passkey `id`.
+    /// Copies of the passkey `id`, each with a credential of its own: what the original signs is never
+    /// taken for the signature of a copy.
     ///
     /// # Panics
     /// If there is no such passkey.
     pub async fn copies_of_passkey(&self, id: &str, count: usize) -> Vec<String> {
-        let ids: Vec<String> = (0..count).map(|_| Id::random().to_string()).collect();
-        let changes = ids.iter().map(|id| json!({ "id": id })).collect();
         let mut conn = self.operator().acquire().await.expect("a connection");
+        let credential: String =
+            sqlx::query_scalar("SELECT credential FROM passkeys WHERE id = $1")
+                .bind(id)
+                .fetch_one(&mut *conn)
+                .await
+                .expect("the passkey");
+        let mut credential: Value = serde_json::from_str(&credential).expect("its credential");
+        let ids: Vec<String> = (0..count).map(|_| Id::random().to_string()).collect();
+        let changes = ids.iter().map(|id| {
+            let named = credential.pointer_mut("/cred/cred_id");
+            // Base64 too, as the ID of a credential is stored.
+            *named.expect("the ID of the credential") = json!(Id::random());
+            json!({"id": id, "credential": credential.to_string()})
+        });
+        let changes = changes.collect();
         copy(&mut conn, "passkeys", ("id", id), changes).await;
         ids
     }
@@ -358,7 +372,7 @@ pub struct Places {
     pub held: usize,
 }
 
-impl<'a> TestLauncher<'a> {
+impl TestLauncher<'_> {
     /// An app for each of `names`, trusted for the same roles until the same time as this one, and
     /// enrolled for the same. Each has a key of its own.
     ///
@@ -431,26 +445,26 @@ impl<'a> TestLauncher<'a> {
         to: &[(&Self, i64)],
     ) -> Vec<TestLaunch> {
         use secrecy::ExposeSecret as _;
-        let (mut copies, mut rows) = (Vec::new(), Vec::new());
+        let (mut launches, mut rows) = (Vec::new(), Vec::new());
         for (launcher, end_before) in to {
             let credential = random_token("wdl_").expect("a credential");
-            let copied = TestLaunch {
+            let own = TestLaunch {
                 credential: credential.expose_secret().to_owned(),
                 session: Id::random(),
                 generation: Id::random(),
                 end_before: *end_before,
             };
             rows.push(json!({
-                "launcher_app": launcher.id().await, "generation": copied.generation,
-                "session_id": copied.session, "credential_hash": key_hash(&copied.credential),
+                "launcher_app": launcher.id().await, "generation": own.generation,
+                "session_id": own.session, "credential_hash": key_hash(&own.credential),
                 "end_before": end_before, "confirmed_before": end_before,
             }));
-            copies.push(copied);
+            launches.push(own);
         }
         let mut conn = self.broker.operator().acquire().await.expect("connect");
         let of = ("generation", launch.generation.as_str());
         copy(&mut conn, "proxy_launches", of, rows).await;
-        copies
+        launches
     }
 
     /// For each of `to`, a copy of this app and of its `launch`, a rule as the one of this app is,
