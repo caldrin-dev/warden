@@ -45,8 +45,8 @@ async fn a_removal_on_the_page_refuses_the_credentials_at_once() {
     for only_role in [false, true] {
         let broker = TestBroker::new().await;
         let entries = commits_in(&[PROJECT]);
-        let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
-        let other = TestLauncher::new(&broker, "other-app", &entries).await;
+        let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
+        let other = TestLauncher::stored(&broker, "other-app", &entries).await;
         let launch = launcher.register(&Id::random()).await;
         let kept = other.register(&Id::random()).await;
         broker.clock.advance(LEASE / 3);
@@ -62,7 +62,7 @@ async fn a_removal_on_the_page_refuses_the_credentials_at_once() {
 #[tokio::test]
 async fn a_removal_by_the_command_refuses_the_credentials_at_once() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     broker.clock.advance(LEASE / 3);
     let database = broker.directory().join("warden.db");
@@ -83,7 +83,7 @@ async fn a_removal_by_the_command_refuses_the_credentials_at_once() {
 async fn a_removal_during_the_lookups_registers_nothing() {
     for only_role in [false, true] {
         let broker = TestBroker::new().await;
-        let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+        let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
         let body = launcher.registration(&Id::random());
         let path = page(&broker, "desk-app", only_role).await;
         let read = broker.backend.hold_next_commit_signing_read();

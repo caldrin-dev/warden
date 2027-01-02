@@ -41,7 +41,7 @@ use crate::signed;
 
 mod approver;
 mod apps;
-mod asks;
+pub(crate) mod asks;
 mod coded;
 mod commit_signing;
 mod github_token;

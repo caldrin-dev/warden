@@ -196,7 +196,7 @@ async fn commander_as<'a>(
     mut entries: Value,
 ) -> (TestLauncher<'a>, TestLaunch) {
     entries.as_array_mut().unwrap().push(may_run(user));
-    let launcher = TestLauncher::new(broker, name, &entries).await;
+    let launcher = TestLauncher::stored(broker, name, &entries).await;
     let launch = launcher.register(&Id::random()).await;
     (launcher, launch)
 }
@@ -235,8 +235,8 @@ pub(super) fn a_command(launch: &TestLaunch) -> (CreateCall, Vec<u8>) {
     running(launch, "deploy", "uptime", "")
 }
 
-/// A launcher that may run commands as `deploy` on a target that nothing reaches.
-pub(super) async fn command_asker(broker: &TestBroker) -> (TestLauncher<'_>, TestLaunch) {
+/// Give `broker` two targets that nothing reaches, with a user `deploy`.
+pub(super) fn has_targets(broker: &TestBroker) {
     let mut unreached = target(22, SshMode::Cert, &random_key());
     unreached.host = "build.example.com".to_owned();
     unreached.users = vec!["deploy".parse().unwrap(), "admin".parse().unwrap()];
@@ -244,6 +244,11 @@ pub(super) async fn command_asker(broker: &TestBroker) -> (TestLauncher<'_>, Tes
     other.name = OTHER_TARGET.parse().unwrap();
     broker.backend.set_target(unreached);
     broker.backend.set_target(other);
+}
+
+/// A launcher that may run commands as `deploy` on a target that nothing reaches.
+pub(super) async fn command_asker(broker: &TestBroker) -> (TestLauncher<'_>, TestLaunch) {
+    has_targets(broker);
     commander(broker, "deploy").await
 }
 
@@ -465,16 +470,17 @@ enum Meanwhile {
 /// command starts.
 #[tokio::test]
 async fn a_command_does_not_start_after_a_change_while_warden_logs_in() {
+    let broker = TestBroker::new().await;
+    let (host, user) = (Host::start(), current_user());
+    let (_launcher, launch) = commander(&broker, &user).await;
+    let mut scenes = broker.into_scenes().await;
     for (meanwhile, code) in [
         (Meanwhile::HostKey, "not_sent"),
         (Meanwhile::Revoked, "uncertain"),
     ] {
-        let broker = TestBroker::new().await;
-        let host = Host::start();
+        let broker = scenes.next().await;
         let between = Between::before(&host).await;
         host.logs_in(&broker, host.at(between.port()));
-        let user = current_user();
-        let (_launcher, launch) = commander(&broker, &user).await;
         let (asked, bytes) = running(&launch, &user, &host.long_command(), "");
         let operation = approved_as(&broker, &launch, &asked).await;
         let change = async {
@@ -507,18 +513,20 @@ async fn a_command_that_never_started_is_not_sent() {
     let mut other_key = host.here();
     other_key.host_keys = vec![random_key().public_key().clone()];
     let stranger = RelayCredential::Key(random_key().to_openssh(LineEnding::LF).unwrap());
+    let broker = TestBroker::new().await;
+    let user = current_user();
+    let (_launcher, launch) = commander(&broker, &user).await;
+    let mut scenes = broker.into_scenes().await;
     for (what, at, login) in [
         ("no connection", host.at(nobody), None),
         ("another host", other_key, None),
         ("no login", host.here(), Some(stranger)),
     ] {
-        let broker = TestBroker::new().await;
+        let broker = scenes.next().await;
         match login {
             Some(login) => broker.backend.set_relay_target(at, login),
             None => host.logs_in(&broker, at),
         }
-        let user = current_user();
-        let (_launcher, launch) = commander(&broker, &user).await;
         let (asked, bytes) = running(&launch, &user, &host.long_command(), "");
         let operation = approved_as(&broker, &launch, &asked).await;
         let answer = hand_over(&broker, &launch, operation.as_str(), bytes).await;

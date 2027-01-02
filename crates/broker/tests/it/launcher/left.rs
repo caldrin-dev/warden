@@ -132,7 +132,7 @@ pub(super) async fn reader<'a>(
     upstream: &HttpsUpstream,
 ) -> (TestLauncher<'a>, TestLaunch) {
     serves(broker, upstream);
-    let app = TestLauncher::new(broker, APP, &may_call(&[("GET", "/v1/status")])).await;
+    let app = TestLauncher::stored(broker, APP, &may_call(&[("GET", "/v1/status")])).await;
     let launch = app.register(&Id::random()).await;
     (app, launch)
 }
