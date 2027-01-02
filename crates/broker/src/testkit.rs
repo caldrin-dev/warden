@@ -40,8 +40,8 @@ pub use broker::{BaseUrls, LiveHold, TestBroker, TestResponse, TestScenes, reque
 pub use clock::ManualClock;
 pub use closed_port::ClosedPort;
 pub use database::{
-    create_database, create_migrated_database, grant, grant_documented, hold_all, log_in_as,
-    new_database, ready_database, role_without_grants, service_role, with_database,
+    create_database, create_migrated_database, end_sessions, grant, grant_documented, hold_all,
+    log_in_as, new_database, ready_database, role_without_grants, service_role, with_database,
 };
 pub use hung::HungCommits;
 pub use identity::OwnerWithoutDevices;

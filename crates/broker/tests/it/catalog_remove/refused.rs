@@ -122,12 +122,23 @@ enum End {
     Command([&'static str; 3]),
 }
 
-/// Each row of `cases` refuses the removal, with its words, until it is ended.
+/// Each row of `cases` refuses the removal, with its words, until it is ended. A refusal says all
+/// that stands in the way, so that of the next row tells that the one before it is over.
 async fn refused_until(deployment: &Deployment, cases: Vec<(String, &str, End)>) {
+    let mut before: Option<&str> = None;
     for (row, why, end) in cases {
+        if before == Some(why) {
+            // The next refusal could not tell the two apart.
+            revision(&remove(deployment, &[]));
+            before = None;
+        }
         run_sql(deployment, row).await;
         let refused = remove(deployment, &["--commit"]);
         assert_refused(&refused, why);
+        if let Some(before) = before {
+            assert!(!said(&refused).contains(before), "{}", said(&refused));
+        }
+        before = Some(why);
         assert_eq!(deployment.pinned().await, deployment.pin);
         match end {
             End::Sql(sql) => run_sql(deployment, sql.to_owned()).await,
@@ -138,8 +149,8 @@ async fn refused_until(deployment: &Deployment, cases: Vec<(String, &str, End)>)
                 assert!(ended.status.success(), "{}", said(&ended));
             }
         }
-        revision(&remove(deployment, &[]));
     }
+    revision(&remove(deployment, &[]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
