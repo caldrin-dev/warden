@@ -420,6 +420,12 @@
   ],
   "branches_without_a_test_here": [
     {
+      "source": "crates/broker/src/testkit/git.rs",
+      "reason": "finds the git that /usr/bin/git runs, for the tests that start git",
+      "binary": "warden-broker-cli::bin/warden",
+      "tests": ["fake_git::contract::"]
+    },
+    {
       "source": "crates/cli/src/agent/process.rs",
       "reason": "finds and ends the agent of a grant",
       "binary": "warden-broker-cli::bin/warden",
