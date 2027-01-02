@@ -63,20 +63,22 @@ async fn relay_shell_and_exec_work_with_password_target() {
     let agent = approved_agent(&broker, "bot").await;
     let ssh = OpenSsh::new(&broker, relay, &agent.key);
 
-    let out = ssh.run(&["echo", "ok"]).await;
+    let (out, shell) = tokio::join!(
+        ssh.run(&["echo", "ok"]),
+        ssh.run_as(TARGET, &["-tt"], &[], b"echo shell-$((40+2)); exit 4\n"),
+    );
     assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "ok\n");
 
-    let out = ssh
-        .run_as(TARGET, &["-tt"], &[], b"echo shell-$((40+2)); exit 4\n")
-        .await;
+    let out = shell;
     assert!(
         text(&out.stdout).contains("shell-42"),
         "{}",
         text(&out.stdout)
     );
     assert_eq!(out.status.code(), Some(4), "stderr: {}", text(&out.stderr));
-    assert!(sshd.log().contains("Accepted password"), "{}", sshd.log());
+    let accepted = sshd.log().matches("Accepted password").count();
+    assert_eq!(accepted, 2, "{}", sshd.log());
 }
 
 #[tokio::test(flavor = "multi_thread")]

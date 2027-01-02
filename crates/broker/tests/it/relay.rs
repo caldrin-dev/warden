@@ -423,7 +423,16 @@ pub(crate) struct Connected {
 async fn connect(broker: &TestBroker, relay: SocketAddr) -> Connected {
     let host_key =
         PublicKey::from_openssh(&broker.state().requests.relay().unwrap().host_key).unwrap();
+    // The post-quantum key exchange takes most of the time of a login in a test build. The
+    // OpenSSH client of these tests, and the relay as a client, do that one.
+    let usual = russh::Preferred::DEFAULT;
+    let kex = usual.kex.iter().copied();
+    let classical = kex.filter(|name| *name != russh::kex::MLKEM768X25519_SHA256);
     let config = client::Config {
+        preferred: russh::Preferred {
+            kex: classical.collect(),
+            ..usual.clone()
+        },
         // As OpenSSH does. Small messages would wait for the answer to the one before.
         nodelay: true,
         ..client::Config::default()

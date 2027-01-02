@@ -36,12 +36,17 @@ async fn relay_refuses_unbound_key_and_inactive_grant() {
     // cert-mode target and a malformed name: all refused the same way.
     let stranger = random_key();
     let other = OpenSsh::new(&s.broker, s.relay, &stranger);
-    refused(&other.run(&["true"]).await);
     let as_user = async |user| refused(&ssh.run_as(user, &[], &["true"], b"").await);
-    tokio::join!(as_user("nosuch"), as_user("pi"), as_user("Not A Target"));
+    let (unapproved, (), (), (), out) = tokio::join!(
+        other.run(&["true"]),
+        as_user("nosuch"),
+        as_user("pi"),
+        as_user("Not A Target"),
+        ssh.run(&["echo", "ok"]),
+    );
+    refused(&unapproved);
 
     // The approved key works ...
-    let out = ssh.run(&["echo", "ok"]).await;
     assert_eq!(text(&out.stdout), "ok\n", "{}", text(&out.stderr));
 
     // ... until its grant is revoked.

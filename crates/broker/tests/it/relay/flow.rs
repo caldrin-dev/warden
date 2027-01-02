@@ -497,15 +497,21 @@ async fn every_started_session_has_exactly_one_end() {
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
     // A command that exits, one killed by a signal, a session the agent
     // leaves mid-way, one that stalls, a refused onward login, a host key
-    // mismatch, and one the relay stops in the middle of.
-    // The first four are all that one grant may have at once.
+    // mismatch, and one the relay stops in the middle of. That one has a grant
+    // of its own, as the first four are all that one grant may have at once.
+    let last = approved_agent(&s.broker, "last").await;
+    let mut held = OpenSsh::new(&s.broker, s.relay, &last.key)
+        .command(TARGET, &[], &[&s.sshd.hold_command()])
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
     let leaves = async {
         let mut leaving = ssh
             .command(TARGET, &[], &[&s.sshd.hold_command()])
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
-        await_events(&s.broker, "relay_session_started", 4).await;
+        await_events(&s.broker, "relay_session_started", 5).await;
         leaving.kill().await.unwrap();
     };
     let (_, _, (), (mut stalled, _stdout, _)) = tokio::join!(
@@ -531,17 +537,8 @@ async fn every_started_session_has_exactly_one_end() {
     OpenSsh::new(&s.broker, s.relay, &mispinned.key)
         .run(&["true"])
         .await;
-    // Back to the destination `bot` was approved for.
-    s.broker.backend.set_relay_target(
-        nas(&s.sshd),
-        RelayCredential::Key(openssh_private(&s.onward)),
-    );
-    let mut held = ssh
-        .command(TARGET, &[], &[&s.sshd.hold_command()])
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
-    await_events(&s.broker, "relay_session_started", 7).await;
+    await_events(&s.broker, "relay_session_ended", 6).await;
+    assert_eq!(s.broker.live_relay_bytes().len(), 1, "one left to stop");
     s.broker.stop_relay().await;
     let _ = held.kill().await;
     assert_each_start_ended(&s.broker).await;

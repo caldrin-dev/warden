@@ -150,7 +150,7 @@ fn an_existing_key_keeps_its_fingerprint_and_is_never_written() {
         fs::set_permissions(&copy, Permissions::from_mode(mode)).unwrap();
         (mode, copy)
     });
-    let shows = |command: &str, mode: u32, key: &Path| {
+    let shows = |setup: &Setup, command: &str, mode: u32, key: &Path| {
         let shown = setup.with_key(command, key);
         assert!(shown.contains(&expected), "{mode:o}: {shown}");
         assert!(!shown.contains("PRIVATE KEY"), "{shown}");
@@ -160,16 +160,17 @@ fn an_existing_key_keeps_its_fingerprint_and_is_never_written() {
         shown
     };
     let (shows, keys) = (&shows, &keys);
+    // At once, each server with a database of its own, which one at a time has.
     std::thread::scope(|scope| {
-        // One server at a time has the database.
-        scope.spawn(|| {
-            for (mode, key) in keys {
-                let served = shows("serve", *mode, key);
-                assert!(served.contains(REACHED_THE_PORT), "{mode:o}: {served}");
-            }
-        });
         for (mode, key) in keys {
-            scope.spawn(move || shows("doctor", *mode, key));
+            scope.spawn(move || {
+                let setup = &Setup::new();
+                std::thread::scope(|scope| {
+                    scope.spawn(move || shows(setup, "doctor", *mode, key));
+                    let served = shows(setup, "serve", *mode, key);
+                    assert!(served.contains(REACHED_THE_PORT), "{mode:o}: {served}");
+                });
+            });
         }
     });
     for (mode, key) in keys {
