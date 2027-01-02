@@ -16,11 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [main, deps1, deps2, pr793, ws1]
+        v: [main, awslc]
         mangle: [""]
-        include:
-          - { v: main, mangle: "-v0" }
-          - { v: deps1, mangle: "-v0" }
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       RUSTFLAGS: ${{ matrix.mangle && '-C symbol-mangling-version=v0' || '' }}
@@ -77,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: ["main deps1 deps2 pr793 ws1", "ws1 pr793 deps2 deps1 main"]
+        order: ["main awslc awslc main", "awslc main main awslc"]
     steps:
       - *checkout
       - *toolchain
@@ -111,7 +108,7 @@ jobs:
         run: |
           for v in $ORDER; do
             f=$RUNNER_TEMP/tests/tests-$v/tests.tar.zst
-            [ -f "$f" ] && lab/run.sh "$f" "$v"
+            [ -f "$f" ] && n=$((${n:-0} + 1)); lab/run.sh "$f" "$v$n"
           done
           cat "$RUNNER_TEMP/out/summary"
           grep -m1 'model name' /proc/cpuinfo | tee "$RUNNER_TEMP/out/cpu"
@@ -120,41 +117,5 @@ jobs:
         if: always()
         with:
           name: ${{ env.name }}
-          path: ${{ runner.temp }}/out
-          retention-days: 2
-  profile:
-    needs: build
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - *checkout
-      - *toolchain
-      - *nextest
-      - *download
-      - *machine
-      - name: Sample the processor
-        env:
-          NEXTEST_TEST_THREADS: "4"
-          WARDEN_TEST_PART: "slice:3/3"
-        run: |
-          scripts/apt-install.sh linux-tools-azure linux-tools-common || sudo apt-get install -y linux-tools-azure
-          perf=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-azure-*-tools-*/perf 2>/dev/null | tail -1)
-          "$perf" --version
-          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          mkdir -p "$RUNNER_TEMP/out"
-          for v in main-v0 deps1-v0; do
-            f=$RUNNER_TEMP/tests/tests-$v/tests.tar.zst
-            [ -f "$f" ] || continue
-            sudo "$perf" record -a -e cpu-clock -F 249 -o "$RUNNER_TEMP/perf-$v" -- sleep 1200 & sleep 1
-            lab/run.sh "$f" "$v"
-            sudo pkill -TERM -x perf; wait || true
-            sudo "$perf" report -i "$RUNNER_TEMP/perf-$v" --no-demangle --sort comm,dso,sym --stdio -n -t '|' > "$RUNNER_TEMP/out/$v.perf" 2> "$RUNNER_TEMP/out/$v.perf.err" || true
-            wc "$RUNNER_TEMP/out/$v.perf"; tail -3 "$RUNNER_TEMP/out/$v.perf.err"
-          done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: profile
           path: ${{ runner.temp }}/out
           retention-days: 2

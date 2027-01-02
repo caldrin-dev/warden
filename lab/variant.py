@@ -13,6 +13,7 @@ V = {
     "deps2": ALL(2),
     "pr793": "[profile.test]\nopt-level = 1\n" + ALL(2),
     "ws1": "[profile.test]\nopt-level = 1\n" + '[profile.test.build-override]\nopt-level = 0\n' + pkg(MAIN, 2),
+    "awslc": pkg(MAIN + ["aws-lc-sys"], 2),
     "ws1deps1": "[profile.test]\nopt-level = 1\n" + pkg(MAIN, 2),
 }
 text = open("Cargo.toml").read()
