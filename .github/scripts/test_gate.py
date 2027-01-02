@@ -173,6 +173,8 @@ class GateTest(unittest.TestCase):
         """Each of CI's jobs gets exactly its own commands."""
         for args, expected in (
             (("lint",), LINT),
+            (("lint-workspace",), LINT[:9]),
+            (("lint-shipped",), LINT[9:]),
             (("test",), TEST),
             (("scripts",), SCRIPTS),
             (("--base", "HEAD^1", "crate-age"), [CRATE_AGE.format("HEAD^1")]),
@@ -270,7 +272,7 @@ class GateTest(unittest.TestCase):
 
 
 class WorkflowTest(unittest.TestCase):
-    """CI calls the script for each group, from the job that the ruleset requires."""
+    """CI calls the script for each group, from a job that a required check needs."""
 
     def test_ci_calls_every_group(self) -> None:
         """A pull request compares with the first parent of its merge commit."""
@@ -278,7 +280,8 @@ class WorkflowTest(unittest.TestCase):
         blocks = r"^  ([a-z-]+):\n(.*?)(?=^  [a-z-]+:\n|\Z)"
         jobs = dict(re.findall(blocks, text, re.MULTILINE | re.DOTALL))
         for job, args in (
-            ("lint", "lint"),
+            ("lint-workspace", "lint-workspace"),
+            ("lint-shipped", "lint-shipped"),
             ("test-build", "doctest"),
             ("test-part", "nextest"),
             ("deny", "deny"),
@@ -289,6 +292,14 @@ class WorkflowTest(unittest.TestCase):
                 self.assertRegex(
                     jobs[job], rf"(?m)^ +(- )?run: scripts/gate\.sh {re.escape(args)}$"
                 )
+
+    def test_the_required_lint_check_needs_both_halves(self) -> None:
+        """`lint` runs whatever happened to the halves, and reads the result of each."""
+        text = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = text.split("\n  lint:\n")[1].split("\n    steps:\n")[0]
+        self.assertIn("    needs: [main-ci, lint-workspace, lint-shipped]\n    if: always()\n", job)
+        self.assertIn("WORKSPACE: ${{ needs.lint-workspace.result }}\n", text)
+        self.assertIn("SHIPPED: ${{ needs.lint-shipped.result }}\n", text)
 
     def test_the_required_test_check_needs_every_part(self) -> None:
         """All parts are there, and a part that failed or never ran fails `test`."""

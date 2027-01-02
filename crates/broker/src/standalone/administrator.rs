@@ -59,7 +59,7 @@ pub struct Word {
 /// signed lines, and no operation can be checked with what another is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operation {
-    /// About the deployment that is given up.
+    /// About the deployment that is given up, or about the lost one that is forgotten with it.
     StartOver(Id),
 }
 

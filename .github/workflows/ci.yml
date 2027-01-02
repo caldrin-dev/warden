@@ -73,7 +73,9 @@ jobs:
           git diff --no-renames --name-only -z HEAD^1 HEAD -- |
             python3 -I .github/scripts/ci_scope.py >> "$GITHUB_OUTPUT"
 
-  lint:
+  # Each clippy and rustdoc check works through the whole workspace again, as none can use
+  # another's results. So two jobs share them, in parallel, and `lint` requires both.
+  lint-workspace:
     needs: main-ci
     if: &run-checks >-
       !cancelled() && (github.ref_type != 'tag' ||
@@ -83,12 +85,14 @@ jobs:
     # them there, with the owner's agreement. This job and test run in parallel.
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &lint-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # No action: one that moved its release branches orphaned a pin once, and
       # rustup is on the runner image. The version is rust-toolchain.toml's.
-      - name: Install the Rust toolchain
+      - &lint-toolchain
+        name: Install the Rust toolchain
         if: &rust-checks needs.main-ci.outputs.scope != 'docs'
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
@@ -120,18 +124,60 @@ jobs:
       # The checks themselves are listed in the script, for CI and local runs alike.
       - name: Run the lint checks
         if: *rust-checks
-        run: scripts/gate.sh lint
+        run: scripts/gate.sh lint-workspace
       - name: Check the documented commands
         if: needs.main-ci.outputs.scope == 'docs'
         run: scripts/gate.sh docs-blocks
 
-  test-build:
+  lint-shipped:
     needs: main-ci
-    if: >-
+    if: &run-builds >-
       !cancelled() && needs.main-ci.outputs.scope != 'docs' &&
       (github.ref_type != 'tag' || needs.main-ci.outputs.checked != 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 5
+    steps:
+      - *lint-checkout
+      - *lint-toolchain
+      - *cache-hash
+      - *cargo-cache
+      - name: Run the lint checks
+        run: scripts/gate.sh lint-shipped
+
+  # The required check for both halves. It has to run when one fails: a job that is
+  # skipped counts as passed.
+  lint:
+    needs: [main-ci, lint-workspace, lint-shipped]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require both halves
+        env:
+          WORKSPACE: ${{ needs.lint-workspace.result }}
+          SHIPPED: ${{ needs.lint-shipped.result }}
+          REUSED: ${{ github.ref_type == 'tag' && needs.main-ci.outputs.checked == 'true' }}
+          DOCS: ${{ github.event_name == 'pull_request' && needs.main-ci.result == 'success' && needs.main-ci.outputs.scope == 'docs' }}
+        run: |
+          if [[ "$REUSED" == true ]]; then
+            echo "Using successful main CI for $GITHUB_SHA"
+            exit 0
+          fi
+          if [[ "$WORKSPACE" != success ]]; then
+            echo "lint-workspace: $WORKSPACE" >&2
+            exit 1
+          fi
+          if [[ "$DOCS" == true ]]; then
+            echo "Only prose changed in this pull request"
+            exit 0
+          fi
+          [[ "$SHIPPED" == success ]]
+
+  test-build:
+    needs: main-ci
+    if: *run-builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
       digest: ${{ steps.digest.outputs.sha256 }}
@@ -189,7 +235,6 @@ jobs:
       fail-fast: false
       matrix:
         part: ["3/3"]
-        threads: [4]
         buffers: [128, 32]
     steps:
       - *test-checkout
@@ -240,7 +285,7 @@ jobs:
       - name: Run the tests
         # Overlap database and network waits on the four-core hosted runner.
         env:
-          NEXTEST_TEST_THREADS: "${{ matrix.threads }}"
+          NEXTEST_TEST_THREADS: "4"
           LAB_BUFFERS: "${{ matrix.buffers }}"
           WARDEN_TEST_PART: "slice:${{ matrix.part }}"
           WARDEN_TEST_ARCHIVE: ${{ runner.temp }}/tests/tests.tar.zst
@@ -491,8 +536,8 @@ jobs:
           fi
 
   # What a pull request waits for in this workflow: from the start of the run to
-  # the last required check here, runner queue included. Only `test` waits
-  # for others, its parts, so each job's own time is already bounded by its
+  # the last required check here, runner queue included. Only `lint` and `test`
+  # wait for others, their parts, so each job's own time is already bounded by its
   # timeout-minutes; this adds the queue. It is not a required check: it waits for the binaries
   # that are not required as well, and a slow queue is not the change's doing.
   # The table it writes tells a slow queue from a slow job. The checks of other
@@ -525,7 +570,7 @@ jobs:
         run: |
           builds=()
           if [[ "$SCOPE" != docs ]]; then
-            builds=(--require test-build --require "test part (1/3)" --require "test part (2/3)" --require "test part (3/3)")
+            builds=(--require lint-shipped --require test-build --require "test part (1/3)" --require "test part (2/3)" --require "test part (3/3)")
           fi
           attempt="repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT"
           gh api "$attempt" > "$RUNNER_TEMP/run.json"
@@ -533,7 +578,7 @@ jobs:
           python3 -I .github/scripts/ci_time.py --budget-minutes 10 \
             --run "$RUNNER_TEMP/run.json" --jobs "$RUNNER_TEMP/jobs.jsonl" \
             --summary "$GITHUB_STEP_SUMMARY" \
-            --require main-ci --require lint "${builds[@]}" \
+            --require main-ci --require lint-workspace --require lint "${builds[@]}" \
             --require test --require deny --require crate-age \
             --require "cli (linux-amd64)" --require "cli (linux-arm64)" \
             --require "cli (macos-arm64)" \
