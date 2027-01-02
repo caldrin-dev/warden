@@ -65,38 +65,6 @@ async fn run(pool: &PgPool, sql: String) {
         .unwrap();
 }
 
-/// Have the database refuse, until `refused_now` is empty, an entry of the log that has `part` in
-/// its text, if `place` is the log, or else a commit of these `statements` on `table`. The triggers
-/// stay, as making and dropping them for each attempt takes much of its time.
-async fn refuse(pool: &PgPool, (statements, table): (&str, &str), (place, part): (&str, &str)) {
-    run(
-        pool,
-        format!(
-            "DO $make$ BEGIN
-             IF to_regclass('refused_now') IS NULL THEN
-                 CREATE TABLE refused_now (place TEXT NOT NULL, part TEXT NOT NULL);
-                 CREATE FUNCTION refuse_now() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-                     IF EXISTS (SELECT 1 FROM refused_now WHERE place = TG_TABLE_NAME
-                         AND (part = '' OR strpos(to_jsonb(NEW) ->> 'line', part) > 0)) THEN
-                         RAISE EXCEPTION 'storage unavailable';
-                     END IF;
-                     RETURN NEW;
-                 END $$;
-                 CREATE TRIGGER refuse_now BEFORE INSERT ON audit_entries
-                     FOR EACH ROW EXECUTE FUNCTION refuse_now();
-             END IF;
-             IF NOT EXISTS (SELECT 1 FROM pg_trigger
-                 WHERE tgrelid = '{table}'::regclass AND tgname = 'refuse_commit') THEN
-                 CREATE CONSTRAINT TRIGGER refuse_commit AFTER {statements} ON {table}
-                     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_now();
-             END IF;
-             END $make$;
-             INSERT INTO refused_now VALUES ('{place}', '{part}')"
-        ),
-    )
-    .await;
-}
-
 /// Make the change that `prepare` prepares with each of its entries refused in turn, then
 /// with its commit refused, and then with nothing refused. A change says whether its
 /// caller was told that it was made. Returns what went wrong.
@@ -136,21 +104,36 @@ pub(crate) async fn attempt(
     change: impl Future<Output = Result<(), String>>,
 ) -> Vec<String> {
     let pool = &broker.state().pool;
-    let (what, place, part) = match refused {
+    let (statements, table) = flow.commit;
+    let (what, trigger) = match refused {
         Refused::Entry(entry) => (
             format!("{}, {entry} refused", flow.name),
-            "audit_entries",
-            entry,
+            Some((
+                "audit_entries",
+                format!(
+                    "CREATE TRIGGER refuse_it BEFORE INSERT ON audit_entries FOR EACH ROW \
+                     WHEN (strpos(NEW.line, '{entry}') > 0) EXECUTE FUNCTION test_refuse()"
+                ),
+            )),
         ),
-        Refused::Commit => (format!("{}, commit refused", flow.name), flow.commit.1, ""),
-        Refused::Nothing => (flow.name.to_owned(), "", ""),
+        Refused::Commit => (
+            format!("{}, commit refused", flow.name),
+            Some((
+                table,
+                format!(
+                    "CREATE CONSTRAINT TRIGGER refuse_it AFTER {statements} ON {table} \
+                     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION test_refuse()"
+                ),
+            )),
+        ),
+        Refused::Nothing => (flow.name.to_owned(), None),
     };
     let mut wrong = Vec::new();
     let before = found(pool, flow).await;
-    let made = if matches!(refused, Refused::Entry(_) | Refused::Commit) {
-        refuse(pool, flow.commit, (place, part)).await;
+    let made = if let Some((on, trigger)) = trigger {
+        run(pool, trigger).await;
         let made = change.await;
-        run(pool, "DELETE FROM refused_now".to_owned()).await;
+        run(pool, format!("DROP TRIGGER refuse_it ON {on}")).await;
         if made.is_ok() {
             wrong.push(format!("{what}: the caller was told that it was made"));
         }
