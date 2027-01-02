@@ -93,7 +93,7 @@ fi
     -E UTF8 --no-locale >/dev/null
 # Start the cluster in $1 with its socket in $2. Where PostgreSQL has a compiler, as on the hosted
 # runner, it compiles a query that it expects to be costly. It knows nothing of tables that were
-# just made, so it expects that of joins over a few rows, and compiles for up to a second.
+# just made, so it expects that of joins over a few rows, and can compile for over a second.
 start_cluster() {
     "$bindir/pg_ctl" -D "$1" -l "$root/log" \
         -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 -c jit=off ${3:-}" \

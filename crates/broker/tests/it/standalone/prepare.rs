@@ -7,7 +7,7 @@ use warden_broker::store::{self, Deployment, fixture};
 
 use super::update::prepared;
 use super::{ROOT, prepare_args, run_prepare, snapshot, socket_directory};
-use crate::common::own_database::{OwnDatabase, run_server};
+use crate::common::own_database::{OwnDatabase, at_once, run_server};
 
 /// The deployment that the service role finds in `database`.
 async fn found(database: &OwnDatabase, role: &RoleName) -> Deployment {
@@ -298,15 +298,20 @@ async fn starting_over_refuses_a_socket_directory_that_others_can_write() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
 
+/// That `database` is what the snapshot `before` has, and that the service refuses it.
+async fn is_as_it_was_and_refused(case: &str, database: &OwnDatabase, before: &[String]) {
+    assert_eq!(snapshot(&database.pool).await, before, "{case}");
+    fixture::connect_with(database.options(None));
+    assert!(matches!(look().await.unwrap(), Found::Refused(_)), "{case}");
+}
+
 #[tokio::test]
 async fn a_database_that_is_not_this_modes_is_refused() {
     let refused = async |case: &str, database: &OwnDatabase, role: &RoleName| {
         let before = snapshot(&database.pool).await;
         let (code, said) = run_prepare(database, &role.to_string());
         assert_eq!(code, Some(1), "{case}: {said}");
-        assert_eq!(snapshot(&database.pool).await, before, "{case}");
-        fixture::connect_with(database.options(None));
-        assert!(matches!(look().await.unwrap(), Found::Refused(_)), "{case}");
+        is_as_it_was_and_refused(case, database, &before).await;
     };
     let hosted = OwnDatabase::new().await;
     let role = hosted.service_role().await;
@@ -324,6 +329,7 @@ async fn a_database_that_is_not_this_modes_is_refused() {
     let (code, said) = run_prepare(&database, &role.to_string());
     assert_eq!(code, Some(0), "{said}");
     let deployment = found(&database, &role).await;
+    let mut all = Vec::new();
     for (case, damage) in [
         (
             "no deployment",
@@ -347,7 +353,17 @@ async fn a_database_that_is_not_this_modes_is_refused() {
         let whole = look().await.unwrap();
         assert_eq!(whole, Found::Current(deployment.clone()), "{case}");
         damaged.change(damage).await;
-        refused(case, &damaged, &role).await;
+        let before = snapshot(&damaged.pool).await;
+        all.push((case, damaged, before));
+    }
+    let name = &role.to_string();
+    let runs = at_once(
+        all.iter()
+            .map(|(_, damaged, _)| move || run_prepare(damaged, name)),
+    );
+    for ((case, damaged, before), (code, said)) in all.iter().zip(runs) {
+        assert_eq!(code, Some(1), "{case}: {said}");
+        is_as_it_was_and_refused(case, damaged, before).await;
     }
 }
 

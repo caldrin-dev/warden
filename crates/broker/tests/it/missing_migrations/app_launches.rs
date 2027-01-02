@@ -9,6 +9,7 @@ use super::{
     UNDO_DEVICES, undo_app_launches, undo_launch_call_uses, undo_launch_calls, undo_launcher_rules,
     undo_left_calls,
 };
+use crate::common::own_database::at_once;
 use crate::native::nomad::exchange::launch::Fixture;
 
 const UNDO_APP_LAUNCHES: &str = concat!(
@@ -72,14 +73,18 @@ fn without_0019_an_app_and_its_role_are_removed() {
                                                ends_at)
                 VALUES ('ask-1', '0123456789abcdef0123456789abcdef', 'launcher', 'p', 1,
                         99999999999)";
-    for undo in [UNDO_APP_LAUNCHES, UNDO_DEVICES, UNDO_CHILDREN] {
-        let server = Server::new(&[apps, undo]);
-        server.succeeds(&["app", "remove", "desk-app", "--role", "launcher"]);
-        server.succeeds(&["app", "remove", "desk-app"]);
-        let left = "SELECT count(*) FROM trusted_apps WHERE removed_at IS NULL";
-        assert_eq!(server.count(left), 0);
-        assert_eq!(server.logged("trusted_app_removed"), 2);
-    }
+    at_once(
+        [UNDO_APP_LAUNCHES, UNDO_DEVICES, UNDO_CHILDREN].map(|undo| {
+            move || {
+                let server = Server::new(&[apps, undo]);
+                server.succeeds(&["app", "remove", "desk-app", "--role", "launcher"]);
+                server.succeeds(&["app", "remove", "desk-app"]);
+                let left = "SELECT count(*) FROM trusted_apps WHERE removed_at IS NULL";
+                assert_eq!(server.count(left), 0);
+                assert_eq!(server.logged("trusted_app_removed"), 2);
+            }
+        }),
+    );
 }
 
 /// Undo 0019, then revoke the agent of `f`. Returns the phase of each of its calls and what ended
