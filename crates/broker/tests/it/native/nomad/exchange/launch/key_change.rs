@@ -1,6 +1,7 @@
 //! What a new key of the agent does to the calls approved for the old one, and what is left of
 //! the cause that ended a call first.
 
+use futures_util::future::join_all;
 use warden_broker::agents::{AgentPublicKey, set_key_audited};
 use warden_broker::operation::Ledger;
 use warden_broker::requests::{Clock as _, FAR_FUTURE};
@@ -23,9 +24,8 @@ const CAUSE: &str = "agent key changed";
 pub(super) async fn set_key(f: &Fixture, key: &PrivateKey) {
     let public = AgentPublicKey::parse(&key.public_key().to_openssh().unwrap()).unwrap();
     let state = f.broker.state();
-    let agent = "launcher".parse().unwrap();
     let now = f.broker.clock.now();
-    let waiting = set_key_audited(&state.pool, &state.audit, &agent, &public, now).await;
+    let waiting = set_key_audited(&state.pool, &state.audit, &f.agent, &public, now).await;
     assert_eq!(waiting.unwrap(), None);
 }
 
@@ -205,39 +205,46 @@ enum Later {
 /// same, and what happens later does not change what the agent reads.
 #[tokio::test]
 async fn a_closed_launch_stays_what_ended_its_call() {
-    for later in [
+    let rows = [
         Later::RuleRemoved,
         Later::KeyChanged,
         Later::AgentRevoked,
         Later::OwnerRevokes,
-    ] {
-        let f = Box::pin(Fixture::new()).await;
-        let body = proposal(&f, &request());
-        let (rule, _, unsent) = Box::pin(always(&f, "create", &body)).await;
-        let now = f.broker.clock.now();
-        f.broker.clock.set(FAR_FUTURE);
+    ];
+    let launches = Fixture::several(rows.len()).await;
+    let calls = join_all(launches.iter().map(async |f| {
+        let body = proposal(f, &request());
+        let (rule, _, unsent) = Box::pin(always(f, "create", &body)).await;
+        (rule, unsent)
+    }))
+    .await;
+    let clock = &launches[0].broker.clock;
+    let now = clock.now();
+    clock.set(FAR_FUTURE);
+    for f in &launches {
         // Below the route, which the clock can go wrong behind.
-        let who = Principal::Agent("launcher".parse().unwrap());
         let ledger = Ledger::new(f.broker.state());
+        let who = Principal::Agent(f.agent.clone());
         ledger.close(&who, &f.generation).await.unwrap();
-        f.broker.clock.set(now);
-        let told = f.post("status", &unsent).await.json();
+    }
+    clock.set(now);
+    for ((f, (rule, unsent)), later) in launches.iter().zip(&calls).zip(rows) {
+        let told = f.post("status", unsent).await.json();
         assert_eq!(told["ended"]["by"], "launch closed", "{later:?}: {told}");
 
         match later {
             Later::RuleRemoved => {
-                stop(&f, &rule, "delete").await;
-                assert_eq!(f.post("status", &unsent).await.json(), told);
+                stop(f, rule, "delete").await;
+                assert_eq!(f.post("status", unsent).await.json(), told);
             }
-            Later::KeyChanged => set_key(&f, &random_key(Algorithm::Ed25519)).await,
+            Later::KeyChanged => set_key(f, &random_key(Algorithm::Ed25519)).await,
             Later::AgentRevoked => {
-                let agent = "launcher".parse().unwrap();
                 let requests = &f.broker.state().requests;
-                requests.revoke_agent(&agent).await.unwrap();
+                requests.revoke_agent(&f.agent).await.unwrap();
             }
             Later::OwnerRevokes => {
                 // Access no longer offers it, but a page that was open before does.
-                assert_none_listed(&f).await;
+                assert_none_listed(f).await;
                 let id: String = sqlx::query_scalar(
                     "SELECT request_id FROM proxy_operations WHERE operation=$1",
                 )
@@ -250,13 +257,13 @@ async fn a_closed_launch_stays_what_ended_its_call() {
                 .fetch_one(&f.broker.state().pool)
                 .await
                 .unwrap();
-                let over = revoke(&f, &id).await;
+                let over = revoke(f, &id).await;
                 assert_eq!(over.status, StatusCode::CONFLICT, "{}", over.body);
             }
         }
         let left = ("approved".to_owned(), None);
-        let stored = phase(&f, &unsent["operation_b64"]).await;
+        let stored = phase(f, &unsent["operation_b64"]).await;
         assert_eq!(stored, left, "{later:?}");
-        assert_eq!(ended(&f).await, [], "{later:?}");
+        assert_eq!(ended(f).await, [], "{later:?}");
     }
 }

@@ -1,5 +1,6 @@
 //! A permission for calls that the agent asks for before it makes one, and the owner approves.
 
+use futures_util::future::join_all;
 use warden_broker::requests::Clock as _;
 use warden_broker_proto::Window;
 use warden_broker_proto::permissions::Answer;
@@ -11,7 +12,7 @@ use super::rules::{
 };
 use super::{
     Algorithm, CapturingNotifier, Fixture, StatusCode, TestBroker, TestResponse, Value, json,
-    request,
+    operation, request,
 };
 use crate::common::ahead::{PATH, answer, need, stored_but_checks};
 use crate::policy::{api_item, replace_items};
@@ -21,7 +22,7 @@ const HOUR: i64 = 3600;
 async fn post(f: &Fixture, path: &str, body: &Value) -> TestResponse {
     let body = body.to_string();
     f.broker
-        .api_signed(&f.key, "launcher", "POST", path, body.as_bytes())
+        .api_signed(&f.key, f.agent.as_str(), "POST", path, body.as_bytes())
         .await
 }
 
@@ -36,7 +37,7 @@ pub(super) async fn waiting(f: &Fixture, access: &Value) -> (String, String) {
     let created = ask(f, access).await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
     let id = created.json()["id"].as_str().unwrap().to_owned();
-    let token = CapturingNotifier::token(&f.broker.capture.next().await);
+    let token = CapturingNotifier::token(&f.rung().await);
     (id, token)
 }
 
@@ -44,7 +45,7 @@ async fn status(f: &Fixture, id: &str) -> Value {
     let path = format!("/v1/requests/{id}");
     let told = f
         .broker
-        .api_signed(&f.key, "launcher", "GET", &path, b"")
+        .api_signed(&f.key, f.agent.as_str(), "GET", &path, b"")
         .await;
     assert_eq!(told.status, StatusCode::OK, "{}", told.body);
     told.json()
@@ -326,7 +327,7 @@ async fn decide(f: &Fixture, choices: &[Value]) -> Vec<Value> {
     assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
     let waiting = made.body.matches(r#""result":"waiting""#).count();
     assert_eq!(waiting, choices.len(), "{}", made.body);
-    let token = CapturingNotifier::token(&f.broker.capture.next().await);
+    let token = CapturingNotifier::token(&f.rung().await);
     let done = f.broker.decide_set(&mut auth, &token, choices).await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
     let mut told = Vec::new();
@@ -400,7 +401,7 @@ async fn a_decision_that_lost_its_call_is_damaged() {
     let path = format!("/v1/requests/{id}");
     let told = f
         .broker
-        .api_signed(&f.key, "launcher", "GET", &path, b"")
+        .api_signed(&f.key, f.agent.as_str(), "GET", &path, b"")
         .await;
     assert!(told.status.is_server_error(), "{}", told.body);
     let past = history(&f).await;
@@ -425,49 +426,71 @@ enum Replaced {
 /// What a rule approved ends with that version of it, however the owner replaces it.
 #[tokio::test]
 async fn replacing_a_rule_ends_the_calls_of_its_earlier_version() {
-    for way in [Replaced::ByEdit, Replaced::ByRequest, Replaced::InSet] {
-        let f = Box::pin(Fixture::new()).await;
-        let access = listing(&f).await;
-        let (_, token) = waiting(&f, &access).await;
-        let approved = f.broker.approve(&token, Window::M15).await;
-        assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
-        let body = proposal(&f, &request());
-        let call = f.post("create", &body).await.json();
-        assert_eq!(call["status"], "approved", "{way:?}: {call}");
-        let earlier = json!({"operation_b64":call["operation_b64"]});
+    let launches = Fixture::several(3).await;
+    let [by_edit, by_request, in_set] = &launches[..] else {
+        unreachable!("three launches")
+    };
+    tokio::join!(
+        replaces(by_edit, Replaced::ByEdit),
+        replaces(by_request, Replaced::ByRequest),
+    );
+    // Alone, as it changes the catalog.
+    replaces(in_set, Replaced::InSet).await;
+}
 
-        let end = f.broker.clock.now() + HOUR;
-        match way {
-            Replaced::ByEdit => {
-                let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules")
+async fn replaces(f: &Fixture, way: Replaced) {
+    let access = listing(f).await;
+    let (_, token) = waiting(f, &access).await;
+    f.approve_for(&token, Window::M15).await;
+    let body = proposal(f, &request());
+    let call = f.post("create", &body).await.json();
+    assert_eq!(call["status"], "approved", "{way:?}: {call}");
+    let earlier = json!({"operation_b64":call["operation_b64"]});
+
+    let end = f.broker.clock.now() + HOUR;
+    match way {
+        Replaced::ByEdit => {
+            let rule: String =
+                sqlx::query_scalar("SELECT id FROM automatic_rules WHERE agent = $1")
+                    .bind(f.launcher())
                     .fetch_one(&f.broker.state().pool)
                     .await
                     .unwrap();
-                enable(&f, &rule.parse().unwrap(), Some(end)).await;
-            }
-            Replaced::ByRequest => {
-                let (_, token) = waiting(&f, &access).await;
-                let approved = f.broker.approve(&token, Window::H1).await;
-                assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
-            }
-            Replaced::InSet => {
-                let hour = json!({"approve":{"window":"1h"}});
-                let told = decide(&f, &[hour, json!("leave_out"), json!("leave_out")]).await;
-                assert_eq!(told[0]["status"], "allowed");
-            }
+            enable(f, &rule.parse().unwrap(), Some(end)).await;
         }
-        assert_eq!(count(&f, LIVE).await, 0, "{way:?}");
-        assert_eq!(f.status(&earlier).await, "revoked", "{way:?}");
-        let entries = f.broker.audit_events("proxy_operation").await;
-        let ended: Vec<_> = entries.iter().filter(|e| !e["by"].is_null()).collect();
-        assert_eq!(ended.len(), 1, "{way:?}: {ended:?}");
-        assert_eq!(ended[0]["outcome"], "revoked", "{way:?}");
-        assert_eq!(ended[0]["by"], "automatic approval rule stopped", "{way:?}");
-
-        let until = Answer::Allowed { until: Some(end) };
-        assert_eq!(check(&f, &access, HOUR).await, until, "{way:?}");
-        assert_eq!(asked(&f, "create", &body).await, "approved", "{way:?}");
+        Replaced::ByRequest => {
+            let (_, token) = waiting(f, &access).await;
+            f.approve_for(&token, Window::H1).await;
+        }
+        Replaced::InSet => {
+            let hour = json!({"approve":{"window":"1h"}});
+            let told = decide(f, &[hour, json!("leave_out"), json!("leave_out")]).await;
+            assert_eq!(told[0]["status"], "allowed");
+        }
     }
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM proxy_operations WHERE phase = 'approved' AND generation = $1",
+    )
+    .bind(f.generation.as_str())
+    .fetch_one(&f.broker.state().pool)
+    .await
+    .unwrap();
+    assert_eq!(live, 0, "{way:?}");
+    assert_eq!(f.status(&earlier).await, "revoked", "{way:?}");
+    let entries = f.broker.audit_events("proxy_operation").await;
+    let id = json!(operation(&earlier["operation_b64"]).scope().operation);
+    let ended: Vec<_> = entries
+        .iter()
+        .filter(|e| !e["by"].is_null() && e["generation"] == json!(f.generation))
+        .collect();
+    assert_eq!(ended.len(), 1, "{way:?}: {ended:?}");
+    assert_eq!(ended[0]["operation"], id, "{way:?}");
+    assert_eq!(ended[0]["outcome"], "revoked", "{way:?}");
+    assert_eq!(ended[0]["by"], "automatic approval rule stopped", "{way:?}");
+
+    let until = Answer::Allowed { until: Some(end) };
+    assert_eq!(check(f, &access, HOUR).await, until, "{way:?}");
+    assert_eq!(asked(f, "create", &body).await, "approved", "{way:?}");
 }
 
 /// What the review of a rule without an end sends for the request behind `token`.
@@ -543,41 +566,45 @@ async fn changed_terms_save_no_rule_without_an_end() {
 #[tokio::test]
 async fn an_approved_permission_that_lost_its_rule_is_damaged() {
     const UNREADABLE: &str = "cannot be read from the database";
-    for lost in [
-        "DELETE FROM automatic_decisions",
-        "DELETE FROM automatic_rules",
-        "DELETE FROM automatic_rule_versions",
-        "UPDATE automatic_decisions SET operation = 'planted'",
-        "UPDATE automatic_decisions SET grant_id = 'planted'",
-    ] {
-        let f = Box::pin(Fixture::new()).await;
-        let (id, token) = waiting(&f, &listing(&f).await).await;
-        let past = history(&f).await;
+    // Of one agent, as each row of the table damages what another one has.
+    let rows = [
+        "DELETE FROM automatic_decisions WHERE request_id",
+        "DELETE FROM automatic_rules WHERE id",
+        "DELETE FROM automatic_rule_versions WHERE rule_id",
+        "UPDATE automatic_decisions SET operation = 'planted' WHERE request_id",
+        "UPDATE automatic_decisions SET grant_id = 'planted' WHERE request_id",
+    ];
+    let launches = Fixture::several(rows.len()).await;
+    join_all(launches.iter().zip(rows).map(async |(f, lost)| {
+        let (id, token) = waiting(f, &listing(f).await).await;
+        let past = history(f).await;
+        assert!(past.contains("list the jobs"), "{lost}: {past}");
         assert!(!past.contains(UNREADABLE), "{lost}: {past}");
-        let approved = f.broker.approve(&token, Window::H1).await;
-        assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
-        let past = history(&f).await;
+        f.approve_for(&token, Window::H1).await;
+        let past = history(f).await;
         assert!(!past.contains(UNREADABLE), "{lost}: {past}");
 
         // Whatever damages a database keeps to no foreign key.
+        let agent = &f.agent;
         let damage = format!(
-            "SET session_replication_role = replica; {lost}; SET session_replication_role = origin"
+            "SET session_replication_role = replica;
+             {lost} IN (SELECT id FROM requests WHERE agent = '{agent}'
+                        UNION SELECT id FROM automatic_rules WHERE agent = '{agent}');
+             SET session_replication_role = origin"
         );
         sqlx::raw_sql(sqlx::AssertSqlSafe(damage))
             .execute(&f.broker.state().pool)
             .await
             .unwrap();
-        for path in ["/history", "/history?outcome=approved"] {
-            let past = f.broker.get(path).await.body;
+        for outcome in ["", "approved"] {
+            let path = format!("/history?agent={agent}&outcome={outcome}");
+            let past = f.broker.get(&path).await.body;
             assert_eq!(past.matches(UNREADABLE).count(), 1, "{lost} {path}: {past}");
         }
-        let path = format!("/v1/requests/{id}");
-        let told = f
-            .broker
-            .api_signed(&f.key, "launcher", "GET", &path, b"")
-            .await;
+        let told = f.api("GET", &format!("/v1/requests/{id}")).await;
         assert!(told.status.is_server_error(), "{lost}: {}", told.body);
-    }
+    }))
+    .await;
 }
 
 /// Whoever approves these would believe that the agent can now do something.
