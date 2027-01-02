@@ -287,6 +287,7 @@ mod tests {
 
     use super::{Environment, ListenerProbe, Live, PasskeyProbe};
     use crate::store;
+    use crate::testkit::ready_database;
 
     fn live() -> Live {
         Live::OnePassword(
@@ -323,7 +324,7 @@ mod tests {
     async fn counting_passkeys_leaves_the_database_unchanged() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("warden.db");
-        let pool = store::open(&db).await.unwrap();
+        let pool = ready_database(&db).await;
         sqlx::query(
             "INSERT INTO passkeys (id, label, credential, created_at) VALUES ('a', 'l', 'c', 1)",
         )
@@ -352,7 +353,7 @@ mod tests {
     async fn a_database_of_another_deployment_is_unreadable() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("warden.db");
-        let pool = store::open(&db).await.unwrap();
+        let pool = ready_database(&db).await;
         sqlx::query("UPDATE broker_identity SET deployment = repeat('0', 32)")
             .execute(&pool)
             .await
@@ -366,7 +367,7 @@ mod tests {
     async fn a_database_without_the_table_is_unreadable() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("warden.db");
-        let pool = store::open(&db).await.unwrap();
+        let pool = ready_database(&db).await;
         sqlx::query("DROP TABLE passkeys")
             .execute(&pool)
             .await

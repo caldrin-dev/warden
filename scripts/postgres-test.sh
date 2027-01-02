@@ -91,10 +91,12 @@ if [[ $workspace == true ]] && /usr/sbin/diskutil image create blank --help >/de
 fi
 "$bindir/initdb" -D "$data" -U "$PGUSER" --auth-host=reject --auth-local=trust \
     -E UTF8 --no-locale >/dev/null
-# Start the cluster in $1 with its socket in $2.
+# Start the cluster in $1 with its socket in $2. Where PostgreSQL has a compiler, as on the hosted
+# runner, it compiles a query that it expects to be costly. It knows nothing of tables that were
+# just made, so it expects that of joins over a few rows, and can compile for over a second.
 start_cluster() {
     "$bindir/pg_ctl" -D "$1" -l "$root/log" \
-        -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 ${3:-}" \
+        -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 -c jit=off ${3:-}" \
         -w start >/dev/null
 }
 start_cluster "$data" "$root"
@@ -259,7 +261,21 @@ start_cluster_per_slot() {
     triple=$(tr 'a-z-' 'A-Z_' <<<"$triple")
     export "CARGO_TARGET_${triple}_RUNNER=$PWD/scripts/postgres-slot.sh"
 }
+# On Linux each HTTP client reads every certificate that the system trusts when it is made, and
+# parses it: some 140, twice. A test makes several clients, and so does each program that it
+# starts. None of them reaches a public server, so the first certificate stands for all of them.
+# scripts/postgres-slot.sh names the file for the tests alone: cargo may have to download.
+trust_one_certificate() {
+    local bundle
+    for bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
+        [[ -r $bundle ]] || continue
+        awk '/BEGIN CERTIFICATE/ { found = 1 } found { print } /END CERTIFICATE/ { exit }' \
+            "$bundle" >"$root/ca.pem"
+        return
+    done
+}
 if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run ]]; then
     start_cluster_per_slot
+    [[ $OSTYPE != linux* ]] || trust_one_certificate
 fi
 "$@"

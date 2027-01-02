@@ -1,0 +1,77 @@
+name: lab-wvll25c
+on:
+  push:
+    branches: ["lab/wvll25-combined"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-wvll25c
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &toolchain
+        run: |
+          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
+      - &nextest
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-nextest@0.9.151
+          fallback: none
+      - run: cargo nextest archive --workspace --all-features --locked --zstd-level 1 --archive-file "$RUNNER_TEMP/tests.tar.zst"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests
+          path: ${{ runner.temp }}/tests.tar.zst
+          compression-level: 0
+          retention-days: 2
+  test-part:
+    name: test part (${{ matrix.part }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["1/3", "2/3", "3/3"]
+    steps:
+      - *checkout
+      - *toolchain
+      - *nextest
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tests
+          path: ${{ runner.temp }}/tests
+      - name: Prepare the machine as ci.yml does
+        run: |
+          scripts/apt-install.sh openssh-server openssh-client
+          sudo systemctl disable --now ssh.socket ssh.service
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          echo "$USER:$password" | sudo chpasswd
+          echo "WARDEN_TEST_LOGIN_PASSWORD=$password" >> "$GITHUB_ENV"
+          mounted="$(mktemp -d)"
+          printf 'policy\n' > "$mounted/source.toml"
+          chmod 600 "$mounted/source.toml"
+          touch "$mounted/mounted.toml"
+          sudo mount --bind "$mounted/source.toml" "$mounted/mounted.toml"
+          echo "WARDEN_TEST_BIND_MOUNT_SOURCE=$mounted/source.toml" >> "$GITHUB_ENV"
+          echo "WARDEN_TEST_BIND_MOUNTED_FILE=$mounted/mounted.toml" >> "$GITHUB_ENV"
+          grep -m1 'model name' /proc/cpuinfo
+      - env:
+          NEXTEST_TEST_THREADS: "4"
+          WARDEN_TEST_PART: "slice:${{ matrix.part }}"
+          WARDEN_TEST_ARCHIVE: ${{ runner.temp }}/tests/tests.tar.zst
+        run: scripts/gate.sh nextest

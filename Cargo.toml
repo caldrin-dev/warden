@@ -47,17 +47,25 @@ unused_workspace_dependencies = "warn"
 [profile.dev]
 debug = "line-tables-only"
 
-# Test brokers and their clients sign and verify on nearly every request.
+# Test brokers and their clients sign, hash and encrypt on nearly every request.
 # Optimize the shared arithmetic while keeping workspace assertions and checks.
-[profile.test.package.curve25519-dalek]
+# aws-lc-sys compiles its C code at this level too: TLS, RSA and ECDSA.
+[profile.test.package.aws-lc-sys]
+opt-level = 2
+
+[profile.test.package.base64]
 opt-level = 2
 
 [profile.test.package.crypto-bigint]
 opt-level = 2
 
+[profile.test.package.curve25519-dalek]
+opt-level = 2
+
 [profile.test.package.p256]
 opt-level = 2
 
+<<<<<<< ours
 # Every audit entry and launched call is hashed, and a body is encoded for its way.
 [profile.test.package.sha2]
 opt-level = 2
@@ -65,6 +73,11 @@ opt-level = 2
 [profile.test.package.base64]
 opt-level = 2
 
+=======
+[profile.test.package.sha2]
+opt-level = 2
+
+>>>>>>> theirs
 # An integer overflow panics, as in the dev profile, instead of wrapping: a limit
 # or an expiry computed from a wrapped number could allow what it should refuse.
 [profile.release]
