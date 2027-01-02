@@ -247,6 +247,9 @@ fn exact(template: &[&'static str], parts: &[Vec<u8>]) -> Option<Vec<Part>> {
 
 /// `part` of a path or a query without its percent escapes, or `None` if one is broken.
 pub(super) fn decoded(part: &str) -> Option<Vec<u8>> {
+    if !part.as_bytes().contains(&b'%') {
+        return Some(part.as_bytes().to_vec());
+    }
     let mut bytes = part.bytes();
     let digit = |byte: Option<u8>| char::from(byte?).to_digit(16);
     let mut out = Vec::with_capacity(part.len());
