@@ -7,6 +7,7 @@ use std::process::Output;
 
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+use warden_broker::testkit::another_rsa_key;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -53,9 +54,8 @@ fn read(path: &Path) -> Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn issuer_files_writes_both_files() {
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap();
-    let next = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap();
-    let server = connect(&key.serialize_pem()).await;
+    let (key, next) = (another_rsa_key(), another_rsa_key());
+    let server = connect(&key).await;
     let database = OwnDatabase::new().await;
     let url = server.uri();
     let mut settings = vec![
@@ -74,7 +74,7 @@ async fn issuer_files_writes_both_files() {
     let shown = dir.path().join("public").display().to_string();
     let files = dir.path().join("public/.well-known");
     let keys = files.join("jwks.json");
-    let secret = key.serialize_pem().lines().nth(1).unwrap().to_owned();
+    let secret = key.lines().nth(1).unwrap().to_owned();
     let write = |also: &[&str]| {
         let output = database.run(&settings, &[&["issuer", "files", &shown], also].concat());
         assert!(!said(&output).contains(&secret), "{}", said(&output));
@@ -99,14 +99,15 @@ async fn issuer_files_writes_both_files() {
 
     // The next key beside it, then a refusal that changes nothing.
     let public = dir.path().join("next.pem");
-    fs::write(&public, next.public_key_pem()).unwrap();
+    let half = rcgen::KeyPair::from_pem(&next).unwrap().public_key_pem();
+    fs::write(&public, half).unwrap();
     let public = public.display().to_string();
     let output = write(&["--also", &public]);
     assert!(output.status.success(), "{}", said(&output));
     let both = read(&keys);
     assert_eq!(both["keys"].as_array().unwrap().len(), 2);
     assert_eq!(both["keys"][0], alone["keys"][0]);
-    fs::write(&public, next.serialize_pem()).unwrap();
+    fs::write(&public, &next).unwrap();
     let output = write(&["--also", &public]);
     assert!(!output.status.success());
     assert!(said(&output).contains("private key"), "{}", said(&output));

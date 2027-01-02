@@ -8,7 +8,7 @@ use warden_broker_proto::doctor::{Check, Status};
 use super::{AuditTable, checks, probe, read};
 use crate::audit::{AuditEvent, AuditLog};
 use crate::store;
-use crate::testkit::{grant_documented, service_role};
+use crate::testkit::{grant_documented, ready_database, service_role};
 
 impl AuditTable {
     /// What a role with the documented grants finds.
@@ -39,7 +39,7 @@ struct Installation {
 impl Installation {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let admin = store::open(&dir.path().join("warden.db")).await.unwrap();
+        let admin = ready_database(&dir.path().join("warden.db")).await;
         let role = service_role(&admin).await;
         let schema = sqlx::query_scalar("SELECT current_schema()::text")
             .fetch_one(&admin)
@@ -99,9 +99,13 @@ impl Installation {
     /// The two checks, made by a session of the service role.
     async fn judge(&self) -> [Check; 2] {
         let pool = self.connect().await;
-        let table = read(&pool).await.unwrap();
+        let judged = Self::judge_by(&pool).await;
         pool.close().await;
-        checks(Ok(Some(table)))
+        judged
+    }
+
+    async fn judge_by(pool: &PgPool) -> [Check; 2] {
+        checks(Ok(Some(read(pool).await.unwrap())))
     }
 
     /// Run the statements that `failed` names. What is still wrong, if anything.
@@ -110,13 +114,15 @@ impl Installation {
         self.still_wrong(failed).await
     }
 
-    /// Judge again after the repair of `failed`, and add an entry to the log as the server does.
+    /// Judge again after the repair of `failed`, and add an entry to the log as the server does, both
+    /// in one new session.
     async fn still_wrong(&self, failed: &Check) -> Option<String> {
-        let [access, _] = self.judge().await;
+        let pool = self.connect().await;
+        let [access, _] = Self::judge_by(&pool).await;
         if access.status != Status::Pass {
+            pool.close().await;
             return Some(format!("{failed:?}, repaired: {access:?}"));
         }
-        let pool = self.connect().await;
         let entry = AuditEvent::Denied {
             id: Id::random(),
             app: None,

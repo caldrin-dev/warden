@@ -13,6 +13,8 @@ use warden_broker::audit::verify;
 use warden_broker::store;
 use warden_broker::testkit::{audit_text, break_audit_log, create_database, with_database};
 
+use crate::common::own_database::at_once;
+
 mod approver_devices;
 mod launchers;
 
@@ -676,6 +678,7 @@ async fn no_command_creates_a_missing_database() {
     // Only the observer shares a pool. Each command gets a fresh deployment,
     // with no schema or one without tables, as at the beginning of a restore.
     for empty in [false, true] {
+        let mut runs = Vec::new();
         for &args in commands {
             let missing = store::fixture::deployment(dir.path().join("missing"));
             if empty {
@@ -685,14 +688,20 @@ async fn no_command_creates_a_missing_database() {
                     .await
                     .unwrap();
             }
-            let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_warden-server"))
-                .args(args)
-                .env("WARDEN_DEPLOYMENT", missing.to_string())
-                .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
-                .stdin(Stdio::null())
-                .output()
-                .await
-                .unwrap();
+            runs.push((args, missing));
+        }
+        let outputs = at_once(runs.iter().map(|(args, missing)| {
+            move || {
+                Command::new(env!("CARGO_BIN_EXE_warden-server"))
+                    .args(*args)
+                    .env("WARDEN_DEPLOYMENT", missing.to_string())
+                    .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
+                    .stdin(Stdio::null())
+                    .output()
+                    .unwrap()
+            }
+        }));
+        for ((args, missing), output) in runs.into_iter().zip(outputs) {
             let said = stderr(&output);
             let case = format!("{empty} {args:?}: {said}");
             assert!(!output.status.success(), "{case}");

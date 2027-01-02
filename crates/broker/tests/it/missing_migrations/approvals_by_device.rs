@@ -3,10 +3,9 @@
 use sqlx::postgres::PgQueryResult;
 
 use super::{
-    APP_LAUNCHES, BY_DEVICE, BrokerLease, ENROLMENT, GIVING, LAUNCH_CALL_USES, LAUNCH_CALLS,
-    LAUNCHER_RULES, LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server, undo_app_launches,
+    BY_DEVICE, BrokerLease, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server, undo_app_launches,
     undo_by_device, undo_enrolment, undo_launch_call_uses, undo_launch_calls, undo_launcher_rules,
-    undo_left_calls, with_database,
+    undo_left_calls,
 };
 
 const UNDO_BY_DEVICE: &str = concat!(
@@ -30,38 +29,29 @@ const PHONE: &str = "INSERT INTO trusted_apps (id, name, public_key, key_fingerp
 #[test]
 fn without_0017_a_change_that_gives_access_names_it_and_the_others_work() {
     let server = Server::new(&[UNDO_BY_DEVICE]);
-    for args in GIVING {
-        server.names(args, "0017_approvals_by_device.sql");
-    }
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(&["app", "list"]);
-    server.succeeds(&["approver-device", "list"]);
+    server.all_name(&GIVING, "0017_approvals_by_device.sql");
+    server.all_succeed(&[
+        &["audit", "verify"],
+        &["app", "list"],
+        &["approver-device", "list"],
+    ]);
     // No phone could save a rule yet, so there is none to list.
     server.change(PHONE);
     let removed = server.run(&["approver-device", "remove", PHONE_ID]);
     assert!(removed.status.success(), "{removed:?}");
     let said = String::from_utf8_lossy(&removed.stderr);
     assert!(!said.contains("rule"), "{said}");
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
-    server.change(BY_DEVICE);
-    server.change(ENROLMENT);
-    server.change(APP_LAUNCHES);
-    server.change(LAUNCH_CALLS);
-    server.change(LAUNCH_CALL_USES);
-    server.change(LAUNCHER_RULES);
-    server.change(LEFT_CALLS);
+    server.all_succeed(&[REMOVE_PASSKEY, &["agent", "revoke", "bot"]]);
+    server.upgrade(BY_DEVICE);
     server.succeeds(&["agent", "add", "other"]);
 }
 
 #[test]
 fn the_database_refuses_0017_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::refuses_wrong_versions(BY_DEVICE, "lacks migration 0016");
-
     let server = Server::new(&[UNDO_BY_DEVICE]);
     // An earlier broker would serve on beside it until it loses its connections.
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses(BY_DEVICE, "a broker");
         drop(running);
@@ -74,6 +64,8 @@ fn the_database_refuses_0017_where_it_does_not_belong() {
                  AND attrelid IN ('automatic_rule_versions'::regclass,
                                   'proxy_operations'::regclass) AND NOT attisdropped";
     assert_eq!(server.count(added), 0);
+
+    server.refuses_wrong_versions(BY_DEVICE, "lacks migration 0016");
 }
 
 /// A database made by 0001 to 0016 and one made with 0017 have the same.
@@ -81,13 +73,7 @@ fn the_database_refuses_0017_where_it_does_not_belong() {
 fn applying_0017_leaves_what_a_new_database_has() {
     let (new, earlier) = Server::downgraded(&[UNDO_BY_DEVICE]);
     assert_ne!(earlier.schema(), new);
-    earlier.change(BY_DEVICE);
-    earlier.change(ENROLMENT);
-    earlier.change(APP_LAUNCHES);
-    earlier.change(LAUNCH_CALLS);
-    earlier.change(LAUNCH_CALL_USES);
-    earlier.change(LAUNCHER_RULES);
-    earlier.change(LEFT_CALLS);
+    earlier.upgrade(BY_DEVICE);
     assert_eq!(earlier.schema(), new);
     for line in [
         "automatic_rule_versions_approver_device_id_fkey FOREIGN KEY",
@@ -120,7 +106,7 @@ fn a_rule_and_a_call_have_one_approver() {
                 WHERE passkey_id = 'passkey-1' AND approver_device_id IS NULL";
     assert_eq!(server.count(kept), 1);
 
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let rule = "INSERT INTO automatic_rule_versions
                         (rule_id, revision, scope, created_at, passkey_id, approver_device_id)
                     VALUES ('rule', $1, '{}', 1, $2, $3)";
@@ -173,7 +159,7 @@ fn a_request_is_decided_through_one_thing_at_most() {
                                          approval_token_hash, status, created_at, expires_at)
                    VALUES ('asked', 'bot', 'fp', 'asked', '{}', 'asked', 'approved', 1, 2)";
     let server = Server::new(&[UNDO_BY_DEVICE, request, BY_DEVICE, PHONE]);
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let (phone, app) = (Some(PHONE_ID), Some("app"));
         let limit = Some("requests_decided_through".to_owned());
         for (phone, app, refused_by) in [
