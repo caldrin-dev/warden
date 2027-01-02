@@ -210,11 +210,11 @@ async fn assert_expired(broker: &TestBroker, id: &Id, end: i64) {
 
 #[tokio::test]
 async fn a_role_that_expired_stays_expired_whatever_comes_later() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
     // How long after its end the role is given again, or the app removed.
     for late in [0, 60] {
-        let broker = TestBroker::new().await;
-        broker.add_agent(AGENT).await;
-        let app = TrustedAppKey::new(&broker, "desk-app");
+        let app = TrustedAppKey::new(&broker, &format!("desk-app-{late}"));
         let end = broker.clock.now() + 86_400;
         let first = trust(&broker, &app, AppRole::Launcher, Window::D1).await;
         broker.clock.advance(86_400 + late);
@@ -225,7 +225,7 @@ async fn a_role_that_expired_stays_expired_whatever_comes_later() {
         assert_expired(&broker, &first, end).await;
 
         broker.clock.advance(86_400 + late);
-        sqlx::query("UPDATE trusted_apps SET removed_at = $1")
+        sqlx::query("UPDATE trusted_apps SET removed_at = $1 WHERE removed_at IS NULL")
             .bind(broker.clock.now())
             .execute(&broker.state().pool)
             .await

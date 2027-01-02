@@ -115,7 +115,7 @@ async fn enable_review(
     form: Value,
     review: &TestResponse,
 ) -> Id {
-    let mut authenticator = broker.enroll_soft_passkey().await;
+    broker.enroll_default().await;
     if let Some(upstream) = upstream {
         resolved(broker, upstream, 1001);
     }
@@ -125,7 +125,7 @@ async fn enable_review(
             &json!({"input":form,"digest":digest(review)}),
         )
         .await;
-    let (ceremony, credential) = TestBroker::sign(&mut authenticator, &started);
+    let (ceremony, credential) = broker.sign_with_default(&started).await;
     if let Some(upstream) = upstream {
         resolved(broker, upstream, 1001);
     }
@@ -144,6 +144,9 @@ async fn enable_review(
 
 #[tokio::test]
 async fn installation_approval_requires_the_whole_request_and_stops_when_paused() {
+    let (broker, upstream, key) = start().await;
+    broker.enroll_default().await;
+    let mut scenes = broker.into_scenes().await;
     for (mode, extras, approved) in [
         ("all", "", true),
         ("selected", "pull_requests:write,issues:read", false),
@@ -153,7 +156,7 @@ async fn installation_approval_requires_the_whole_request_and_stops_when_paused(
             true,
         ),
     ] {
-        let (broker, upstream, key) = start().await;
+        let broker = scenes.next().await;
         let mut form = input();
         form["rule"]["repositories"] = json!([]);
         form["rule"]["installation"] = json!("example-owner");
