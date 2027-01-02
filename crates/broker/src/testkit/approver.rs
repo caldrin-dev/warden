@@ -98,6 +98,7 @@ impl TrustedAppKey {
         broker.enroll_default().await;
         let _t = crate::testkit::probe::timed("store_trust");
         let passkey = broker.enrolled_passkey().await;
+        let passkey_id = passkey.passkey_id().expect("a passkey approves");
         let agent: AgentName = agent.parse().expect("valid agent name");
         let now = broker.clock.now();
         let waits_until = broker.state().requests.pending_until(now);
@@ -142,7 +143,7 @@ impl TrustedAppKey {
             .bind(now)
             .bind(waits_until)
             .bind(role.as_str())
-            .bind(passkey.passkey_id())
+            .bind(passkey_id)
             .bind(ends_at)
             .bind(self.fingerprint())
             .fetch_one(&mut *tx)
@@ -167,7 +168,7 @@ impl TrustedAppKey {
                 role: *role,
                 key_fingerprint: self.fingerprint(),
                 ends_at,
-                passkey_id: passkey.passkey_id().to_owned(),
+                passkey_id: passkey_id.to_owned(),
             });
         }
         commit_recorded(&broker.state().audit, tx, events)
