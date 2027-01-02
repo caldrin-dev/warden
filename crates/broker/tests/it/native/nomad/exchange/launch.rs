@@ -61,9 +61,9 @@ pub(crate) struct Fixture {
     /// The agent with the key.
     agent: AgentName,
     key: PrivateKey,
-    /// The passkey that approves for this launch. Launches that are approved at once each need
-    /// their own, as the answers of a passkey are numbered.
-    passkey: Mutex<Option<SoftAuthenticator>>,
+    /// The passkey that approves for this launch. Launches whose answers are signed before any
+    /// of them is sent each need their own, as the answers of a passkey are numbered.
+    passkey: Arc<Mutex<Option<SoftAuthenticator>>>,
     generation: Id,
     /// What the launch was registered with, and is renewed with.
     registration: Value,
@@ -127,6 +127,16 @@ impl Fixture {
         Self::all_speaking(&vec![Some(2); count]).await
     }
 
+    /// [`Self::several`], approved with one passkey.
+    async fn several_with_a_passkey(count: usize) -> Vec<Self> {
+        let mut launches = Self::several(count).await;
+        let passkey = launches[0].passkey.clone();
+        for launch in &mut launches {
+            launch.passkey = passkey.clone();
+        }
+        launches
+    }
+
     /// Launches on one broker whose launchers speak `protocols`.
     async fn all_speaking(protocols: &[Option<u8>]) -> Vec<Self> {
         let first = Box::pin(Self::speaking(protocols[0])).await;
@@ -174,7 +184,7 @@ impl Fixture {
             broker,
             agent: agent.parse().unwrap(),
             key,
-            passkey: Mutex::new(None),
+            passkey: Arc::default(),
             generation,
             registration,
             is_device: false,

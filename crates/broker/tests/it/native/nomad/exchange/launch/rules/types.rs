@@ -89,7 +89,7 @@ fn types_of_call() -> [(&'static str, Value, Value); 10] {
 async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
     let table = types_of_call();
     // Each row has an agent of its own, and all go through the same steps together.
-    let launches = Fixture::several(table.len()).await;
+    let launches = Fixture::several_with_a_passkey(table.len()).await;
     let broker = &launches[0].broker;
     let rows = join_all(
         launches
@@ -199,7 +199,7 @@ fn by_id(line: &str, id: &str, place: &str) -> Value {
 /// call names, nor to its region where a Nomad agent may not check that.
 #[tokio::test]
 async fn a_rule_for_calls_by_id_says_and_covers_every_namespace() {
-    let launches = Fixture::several(BY_ID.len()).await;
+    let launches = Fixture::several_with_a_passkey(BY_ID.len()).await;
     let rules = join_all(
         launches
             .iter()

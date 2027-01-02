@@ -486,7 +486,7 @@ fn purge(f: &Fixture) -> Value {
 
 #[tokio::test]
 async fn both_purge_forms_require_independent_approval() {
-    let launches = Fixture::several(2).await;
+    let launches = Fixture::several_with_a_passkey(2).await;
     let forms = [delete(&launches[0], "purge=true"), purge(&launches[1])];
     join_all(launches.iter().zip(forms).map(async |(f, request)| {
         register(f, false, true).await;
@@ -551,7 +551,7 @@ async fn ambiguous_or_failed_lookup_cannot_advance_cleanup() {
         NoDetail,
     }
     let rows = [Failed::Ambiguous, Failed::NoList, Failed::NoDetail];
-    let launches = Fixture::several(rows.len()).await;
+    let launches = Fixture::several_with_a_passkey(rows.len()).await;
     join_all(launches.iter().zip(rows).map(async |(f, failed)| {
         register(f, false, true).await;
         let (raw, reply) = match failed {
@@ -578,7 +578,11 @@ async fn ambiguous_or_failed_lookup_cannot_advance_cleanup() {
 
 #[tokio::test]
 async fn a_launch_can_deploy_again_once_its_deployment_is_over() {
-    for (f, cancelled) in Fixture::several(2).await.into_iter().zip([true, false]) {
+    for (f, cancelled) in Fixture::several_with_a_passkey(2)
+        .await
+        .into_iter()
+        .zip([true, false])
+    {
         let body = deploy(&f);
         let root = approve(&f, &body).await;
         assert_ne!(f.post("deploy", &body).await.status, StatusCode::OK);
@@ -604,7 +608,7 @@ async fn cleanup_rejects_other_jobs_and_revision_changes() {
         .iter()
         .flat_map(|row| [(row, true), (row, false)])
         .collect();
-    let launches = Fixture::several(rows.len()).await;
+    let launches = Fixture::several_with_a_passkey(rows.len()).await;
     join_all(
         launches
             .iter()

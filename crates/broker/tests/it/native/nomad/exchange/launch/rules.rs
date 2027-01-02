@@ -232,7 +232,7 @@ async fn a_deployment_with_a_log_needs_a_rule_that_allows_one() {
         (true, false, "approved"),
         (true, true, "approved"),
     ];
-    let mut launches = Fixture::several(table.len()).await;
+    let mut launches = Fixture::several_with_a_passkey(table.len()).await;
     join_all(launches.iter_mut().zip(table).map(async |(f, row)| {
         let (allowed, wanted, outcome) = row;
         Box::pin(always(f, "deploy", &deployment(f, "one", allowed))).await;
@@ -433,7 +433,7 @@ async fn removing_a_rule_stops_its_running_call() {
 async fn a_call_of_a_rule_keeps_what_ended_it_first() {
     let left = "the command stopped waiting, or lost contact with warden, after it was approved";
     let stopped = "the automatic approval rule behind it was stopped";
-    let launches = Fixture::several(2).await;
+    let launches = Fixture::several_with_a_passkey(2).await;
     for (f, (leaves_first, by, reason)) in launches.iter().zip([
         (true, "caller timeout", left),
         (false, "automatic approval rule stopped", stopped),

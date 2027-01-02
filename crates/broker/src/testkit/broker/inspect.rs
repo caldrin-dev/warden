@@ -65,16 +65,17 @@ impl TestBroker {
         }
     }
 
-    /// Hold `bytes` of what the calls of `agent` can take, so that small ones reach the limit.
+    /// Hold the room that `calls` calls of `agent` with `bytes` in all would take, so that few
+    /// and small ones reach its limits.
     ///
     /// # Panics
     /// If the agent has never made a call or has less left.
-    pub fn hold_call_bytes(&self, agent: &str, bytes: u32) -> LiveHold {
+    pub fn hold_room(&self, agent: &str, calls: u32, bytes: u32) -> LiveHold {
         let agent = AgentName::try_from(agent.to_owned()).expect("valid agent name");
         let reviews = &self.state.requests.reviews;
         let held = reviews
-            .hold_bytes(&agent, bytes)
-            .expect("reserve available bytes");
+            .hold_room(&agent, calls, bytes)
+            .expect("reserve available room");
         LiveHold {
             _held: Box::new(held),
         }

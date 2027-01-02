@@ -536,7 +536,7 @@ async fn an_agent_whose_calls_fill_its_share_is_told_to_wait() {
     let f = Fixture::new().await;
     // Its share is there from its first call on, which takes next to nothing of it.
     f.propose().await;
-    let _held = f.broker.hold_call_bytes("launcher", SHARE / 100 * 99);
+    let _held = f.broker.hold_room("launcher", 1, SHARE / 100 * 99);
     let body = json!({"generation":f.generation,"request":long_plan(6_000, 400)});
     for _ in 0..2 {
         let created = f.post("create", &body).await;
