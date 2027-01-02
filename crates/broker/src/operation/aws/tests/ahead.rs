@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use warden_broker_proto::aws::catalog::{self, Service, operations};
 use warden_broker_proto::permissions::OperationPermission;
 
-use super::super::{Limit, asked_at};
+use super::super::{Limit, Limits, asked_at, named};
 use super::s3::sample;
 use super::whole_catalog::{CATALOG, calls, in_parts};
 use super::*;
@@ -66,13 +66,15 @@ impl Ahead {
         let asked = wanted(prefix, name, "eu-west-1", Some(prefix));
         let asked = asked_at(&asked, target);
         for call in calls(service, name, routes) {
-            let Ok(found) = call.at_target(target) else {
+            // What commits to an approval of the call is no part of what a rule holds.
+            let Ok(found) = call.read(|request| named(request, Limits::of(target))) else {
                 assert!(asked.is_err(), "{prefix}:{name}");
                 continue;
             };
             match &asked {
                 Ok(asked) => {
-                    assert_eq!(*asked, held(found), "{prefix}:{name}");
+                    let place = found.permission.action.place(&found.provider);
+                    assert_eq!(*asked, (found.permission, place), "{prefix}:{name}");
                     self.equal += 1;
                     self.global += usize::from(service.global);
                 }
