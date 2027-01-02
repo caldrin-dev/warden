@@ -113,7 +113,8 @@ jobs:
       # takes longer than all of `host`. What a new module tests runs until it is named here.
       - name: Run the broker's tests
         env:
-          NEXTEST_TEST_THREADS: "10"
+          # One for each core, as in ci.yml.
+          NEXTEST_TEST_THREADS: "3"
           FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         run: |
           slow='approval|github_token|launcher|missing_migrations|native|permission_set_page'

@@ -25,7 +25,7 @@ For workspace tests on Macs with `diskutil image`, it keeps the servers' files i
 a private sparse disk image (16 GB maximum) and ejects it on exit. This avoids
 deleting each table and index individually. Package runs, the demo and Macs
 without image support use ordinary temporary storage.
-On Macs with more than ten CPUs, workspace runs default to ten workers to
+On Macs with more than ten CPUs, nextest runs default to ten workers to
 limit database contention. Set `NEXTEST_TEST_THREADS` to override this.
 Prefix individual nextest examples below with `bash scripts/postgres-test.sh`.
 
