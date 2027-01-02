@@ -17,7 +17,7 @@ use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
 
 use warden_broker::testkit::wait::{HANG, within_hang};
 
-use crate::common::hung::HungLog;
+use crate::common::hung::{HungLog, SHORT_STATEMENT};
 
 /// How long a change waits for its entries here: shorter than the real 2 s, so that these
 /// tests do not wait it out. The log hangs throughout, so the change gives up the same way
@@ -96,8 +96,7 @@ async fn api_grant() -> (TestBroker, String, Id) {
 /// lock held when this returns: the writer that whatever ends access must get past.
 async fn other_writer_hangs(broker: &TestBroker) -> HungLog {
     let state = broker.state();
-    // Shorter than the real 2 s each, and given up in the same way.
-    state.audit.set_statement_wait(Duration::from_millis(500));
+    state.audit.set_statement_wait(SHORT_STATEMENT);
     state.requests.set_audit_write_wait(SHORT_WRITE_WAIT).await;
     let hung = HungLog::new(&state.pool).await;
     let passkeys = state.passkeys.clone();

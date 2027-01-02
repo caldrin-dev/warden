@@ -22,7 +22,7 @@ use url::Url;
 
 use super::limits::due;
 use super::{Clock, Requests, begin};
-use crate::audit::{AuditError, DATABASE_LATE, DATABASE_WAIT};
+use crate::audit::{AuditError, DATABASE_LATE, DATABASE_WAIT_MS};
 use crate::notify::{Doorbell, Notifier, NotifyError};
 use crate::store::{self, Deployment};
 
@@ -197,7 +197,8 @@ async fn in_time<T>(
     query: impl Future<Output = Result<T, sqlx::Error>>,
     what: &'static str,
 ) -> Option<T> {
-    let e = match tokio::time::timeout(DATABASE_WAIT, query).await {
+    let wait = Duration::from_millis(DATABASE_WAIT_MS.get());
+    let e = match tokio::time::timeout(wait, query).await {
         Ok(Ok(done)) => return Some(done),
         Ok(Err(e)) => e.to_string(),
         Err(_) => DATABASE_LATE.to_owned(),

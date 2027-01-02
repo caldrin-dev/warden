@@ -188,6 +188,15 @@ opt-level = 1
 [profile.test.package.warden-broker-proto]
 opt-level = 2
 
+# The body of a launched call has up to 5 MiB, which are wiped one by one. At 2, a crate does
+# not share its instances of generic code, and each user builds its own without optimization.
+[profile.test.package.zeroize]
+opt-level = 1
+
+# Its `to_json` writes a body of up to 7 MB, byte by byte.
+[profile.test.package.warden-broker-proto]
+opt-level = 2
+
 # An integer overflow panics, as in the dev profile, instead of wrapping: a limit
 # or an expiry computed from a wrapped number could allow what it should refuse.
 [profile.release]

@@ -365,15 +365,14 @@ async fn a_server_that_lost_its_deployment_ends_though_nobody_reads_its_log() {
     while filler.write(b".").is_ok() {}
     filler.set_nonblocking(false).unwrap();
 
-    let ended: bool = sqlx::query_scalar(
-        "SELECT pg_terminate_backend(pid, 30000) FROM pg_locks \
-         WHERE locktype = 'advisory' AND granted \
-         AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(current_schema(), 1)",
-    )
-    .fetch_one(&pool)
+    let holder = "pid IN (SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted \
+         AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(current_schema(), 1))";
+    sqlx::raw_sql(sqlx::AssertSqlSafe(
+        warden_broker::store::fixture::end_sessions(holder),
+    ))
+    .execute(&pool)
     .await
     .unwrap();
-    assert!(ended);
     let status = within_hang("the server's exit", child.wait()).await;
     assert_eq!(status.unwrap().code(), Some(1));
     drop(lines);

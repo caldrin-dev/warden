@@ -264,6 +264,17 @@ pub struct Create {
     pub request: Request,
 }
 
+impl Create {
+    /// The body that is posted. Its request can have megabytes, and here this is built once, with
+    /// what this crate is optimized for.
+    ///
+    /// # Errors
+    /// Refuse an unencodable request.
+    pub fn to_json(&self) -> serde_json::Result<Vec<u8>> {
+        serde_json::to_vec(self)
+    }
+}
+
 /// Exact preflight and registration bytes captured by one supervisor.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -395,6 +406,16 @@ pub struct Close {
 pub struct Execute {
     pub operation_b64: String,
     pub request: Request,
+}
+
+impl Execute {
+    /// The body that is posted, as [`Create::to_json`] has it.
+    ///
+    /// # Errors
+    /// Refuse an unencodable request.
+    pub fn to_json(&self) -> serde_json::Result<Vec<u8>> {
+        serde_json::to_vec(self)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
