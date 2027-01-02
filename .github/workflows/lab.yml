@@ -2,6 +2,7 @@ name: lab-wvll12
 on: pull_request
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: lab-wvll12-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -16,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [main, awslc]
+        v: [hot, long, long1]
         mangle: [""]
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -74,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: ["main awslc awslc main", "awslc main main awslc"]
+        order: ["main hot long long1 deps2", "deps2 long1 long hot main"]
     steps:
       - *checkout
       - *toolchain
@@ -84,6 +85,12 @@ jobs:
         with:
           pattern: tests-*
           path: ${{ runner.temp }}/tests
+      - name: Get the archives of an earlier run
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          for v in main deps2; do
+            gh run download 53232154557 -n "tests-$v" -D "$RUNNER_TEMP/tests/tests-$v"
+          done
       - &machine
         name: Prepare the machine as ci.yml does
         run: |

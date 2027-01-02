@@ -7,7 +7,12 @@ def pkg(names, level):
 
 MAIN = ["curve25519-dalek", "crypto-bigint", "p256"]
 ALL = lambda n: f'[profile.test.package."*"]\nopt-level = {n}\n'
+HOT = """aws-lc-sys aws-lc-rs sha2 base64 tokio sqlx-core sqlx-postgres rustls hyper hyper-util http httparse bytes serde serde_core serde_json memchr mio futures-util futures-core ed25519-dalek elliptic-curve primeorder primefield ecdsa digest hmac block-buffer hybrid-array tracing tracing-core tracing-subscriber rustls-pki-types rustls-webpki zmij itoa hashbrown percent-encoding url""".split()
+LONG = """aws-lc-sys aws-lc-rs sha2 base64 tokio sqlx-core sqlx-postgres rustls hyper hyper-util http httparse bytes serde serde_core serde_json memchr mio futures-util futures-core ed25519-dalek elliptic-curve primeorder primefield ecdsa digest hmac block-buffer hybrid-array tracing tracing-core tracing-subscriber rustls-pki-types rustls-webpki zmij itoa hashbrown percent-encoding url ring reqwest axum axum-core tower tower-http tower-service matchit idna icu_normalizer icu_properties icu_collections zerovec sharded-slab regex-automata regex-syntax aho-corasick webauthn-rs webauthn-rs-core webauthn-rs-proto webauthn-authenticator-rs serde_cbor_2 x509-cert der spki sec1 pkcs8 crypto-glue rcgen yasna rustls-native-certs tokio-rustls hyper-rustls jiff jiff-core indexmap toml toml_parser winnow ssh-key ssh-encoding ssh-cipher russh russh-util russh-cryptovec rsa getrandom rand_chacha chacha20 ppv-lite86 typenum generic-array subtle zeroize parking_lot parking_lot_core crossbeam-queue smallvec slab http-body http-body-util tokio-util tokio-stream wiremock once_cell rustix uuid hkdf md-5 cpufeatures ctutils cmov bitflags either socket2 foldhash form_urlencoded maud quick-xml aws-sigv4 wnaf secrecy hex utf8parse""".split()
 V = {
+    "hot": pkg(MAIN + HOT, 2),
+    "long": pkg(MAIN + LONG, 2),
+    "long1": pkg(MAIN, 2) + pkg([n for n in LONG if n not in ("aws-lc-sys",)], 1) + pkg(["aws-lc-sys"], 2),
     "main": pkg(MAIN, 2),
     "deps1": ALL(1) + pkg(MAIN, 2),
     "deps2": ALL(2),
