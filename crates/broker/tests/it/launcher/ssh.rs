@@ -8,6 +8,7 @@ use base64::engine::general_purpose::STANDARD;
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, LineEnding, PrivateKey};
+use tokio::io::copy_bidirectional_with_sizes;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use warden_broker::policy::{Listing, RelayCredential, SshMode, SshTarget};
@@ -100,7 +101,8 @@ impl Host {
     }
 }
 
-/// A command that says that it started, and ends once it is told to.
+/// A command that says that it started, and ends once it is told to. It can run several times at
+/// once.
 struct Held {
     command: String,
     started: PathBuf,
@@ -114,7 +116,7 @@ impl Held {
         // One whose connection was closed runs on. It ends with the directory of its test, so that
         // no test leaves one behind.
         let command = format!(
-            "printf ready > {0} && while [ -e {0} ] && [ ! -e {1} ]; do sleep 0.02; done",
+            "printf x >> {0} && while [ -e {0} ] && [ ! -e {1} ]; do sleep 0.02; done",
             quoted(&started),
             quoted(&end)
         );
@@ -126,7 +128,13 @@ impl Held {
     }
 
     async fn started(&self) {
-        until("a command started", || self.started.is_file()).await;
+        self.started_times(1).await;
+    }
+
+    /// Once it runs `count` times.
+    async fn started_times(&self, count: u64) {
+        let said = || std::fs::metadata(&self.started).map_or(0, |file| file.len());
+        until("the commands started", || said() >= count).await;
     }
 
     fn end(&self) {
@@ -138,6 +146,9 @@ impl Held {
 fn quoted(path: &Path) -> String {
     format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"))
 }
+
+/// How much of a connection is passed on at once, which is more than one packet of SSH.
+const ROOM: usize = 64 * 1024;
 
 /// A connection that is passed on, until its task ends.
 struct Passing(JoinHandle<()>);
@@ -172,7 +183,7 @@ impl Between {
         let mut host = TcpStream::connect(("127.0.0.1", self.host)).await.unwrap();
         Passing(tokio::spawn(async move {
             // However it ends, it is over.
-            let _ = tokio::io::copy_bidirectional(&mut broker, &mut host).await;
+            let _ = copy_bidirectional_with_sizes(&mut broker, &mut host, ROOM, ROOM).await;
         }))
     }
 }

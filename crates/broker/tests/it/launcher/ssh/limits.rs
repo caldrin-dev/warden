@@ -3,11 +3,12 @@
 
 use futures_util::future::join_all;
 use warden_broker::relay::RelayLimits;
+use warden_broker::testkit::CopiedCall;
 use warden_broker::testkit::upstream::Gate;
 
-use super::super::git::limits::every_place_is_free;
+use super::super::git::limits::Places;
 use super::super::git::may_fetch;
-use super::super::github::{approved_at_once, at_github};
+use super::super::github::{approved_at_once, at_github, waiting_call};
 use super::*;
 use crate::relay::{approved_agent, hold_session, key_target};
 
@@ -44,6 +45,33 @@ async fn all_approved(
         .unzip();
     let operations = approved_at_once(broker, &calls).await;
     operations.into_iter().zip(bytes).collect()
+}
+
+/// The operation of `command` for each launch of `by`, and its bytes. The first asked for it and the
+/// owner approved it. The others are copies of that.
+async fn approved_for<const N: usize>(
+    broker: &TestBroker,
+    user: &str,
+    command: &str,
+    by: &[&(TestLauncher<'_>, TestLaunch); N],
+) -> ([Id; N], Vec<u8>) {
+    let launch = &by[0].1;
+    let (asked, bytes) = running(launch, user, command, "");
+    let (operation, link) = wait_for_owner(broker, launch, &asked).await;
+    let original = waiting_call(broker, launch, &operation).await;
+    approve(broker, &link).await;
+    let others: Vec<_> = by[1..]
+        .iter()
+        .map(|(launcher, launch)| CopiedCall {
+            launcher,
+            launch,
+            approver: None,
+        })
+        .collect();
+    let copies = broker.copies_of_call(&original, &others).await;
+    let copies = copies.into_iter().map(|copy| copy.operation);
+    let operations: Vec<_> = std::iter::once(operation).chain(copies).collect();
+    (operations.try_into().unwrap(), bytes)
 }
 
 /// That `launch` finds no place for the command `approved`, because of `why`, and can still use it.
@@ -116,48 +144,55 @@ async fn a_launch_does_not_share_the_places_of_a_relay_grant() {
 /// handed over, so every app sends as many other calls as ever.
 #[tokio::test]
 async fn running_commands_leave_every_app_the_room_for_its_other_calls() {
-    let (broker, upstream) = at_github(100).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(100)).await;
     let host = Host::start();
     host.logs_in(&broker, host.here());
     let user = current_user();
-    let (_, one) = commander_as("desk-app", &broker, &user, may_fetch()).await;
-    let ((_, other), (_, third)) = tokio::join!(
+    // The first also stores what all of them need.
+    let one = commander_as("desk-app", &broker, &user, may_fetch()).await;
+    let (other, third) = tokio::join!(
         commander_as("other-app", &broker, &user, may_fetch()),
         commander_as("third-app", &broker, &user, may_fetch()),
     );
+    let held = Held::named(&host, "held");
     let by = [&one, &one, &other, &other];
-    let held = ["a", "b", "c", "d"].map(|name| Held::named(&host, name));
-    let of_held = by.into_iter().zip(&held);
-    let mut asked: Vec<_> = of_held
-        .map(|(launch, held)| (launch, held.command.as_str()))
-        .collect();
-    asked.extend([(&one, "exit 0"), (&third, "exit 0")]);
-    let mut commands = all_approved(&broker, &user, &asked).await;
-    let of_third = commands.pop().unwrap();
-    let of_one = commands.pop().unwrap();
+    let (running, bytes) = approved_for(&broker, &user, &held.command, &by).await;
+    let (more, one_more) = approved_for(&broker, &user, "exit 0", &[&one, &third]).await;
+    let more = more.map(|operation| (operation, one_more.clone()));
+    let (one, third) = (&one.1, &third.1);
 
     let meanwhile = async {
-        join_all(held.iter().map(Held::started)).await;
-        every_place_is_free(&broker, &upstream, &one).await;
-        every_place_is_free(&broker, &upstream, &third).await;
+        let asking = async {
+            [
+                Places::of(&broker, one).await,
+                Places::of(&broker, third).await,
+            ]
+        };
+        let (places, ()) = tokio::join!(asking, held.started_times(4));
+        for places in places {
+            places.are_free(&broker, &upstream).await;
+        }
         tokio::join!(
-            finds_no_place(&broker, &one, &of_one, NO_PLACE),
-            finds_no_place(&broker, &third, &of_third, NO_PLACE),
+            finds_no_place(&broker, one, &more[0], NO_PLACE),
+            finds_no_place(&broker, third, &more[1], NO_PLACE),
         );
-        held.iter().for_each(Held::end);
+        held.end();
     };
     let using = by
-        .into_iter()
-        .zip(commands)
-        .map(async |(launch, (operation, bytes))| {
-            hand_over(&broker, launch, operation.as_str(), bytes).await
+        .iter()
+        .zip(running)
+        .map(async |((_, launch), operation)| {
+            hand_over(&broker, launch, operation.as_str(), bytes.clone()).await
         });
     let (answers, ()) = tokio::join!(join_all(using), meanwhile);
     for answer in answers {
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     }
-    for (launch, (operation, bytes)) in [(&one, of_one), (&third, of_third)] {
-        let answer = hand_over(&broker, launch, operation.as_str(), bytes).await;
+    let using = [one, third].into_iter().zip(more);
+    let using = using.map(async |(launch, (operation, bytes))| {
+        hand_over(&broker, launch, operation.as_str(), bytes).await
+    });
+    for answer in join_all(using).await {
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     }
 }
@@ -218,9 +253,9 @@ async fn a_command_gives_its_place_back_once() {
 /// The app is not given a part of the output as if it were all of it. The last command writes
 /// without end, so it is over only because the broker closed its connection. They run at once, and
 /// an app has two places.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_command_that_says_too_much_is_uncertain() {
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (host, user) = (Host::start(), current_user());
     let (_, launch) = commander(&broker, &user).await;
     let (_, other) = commander_as("other-app", &broker, &user, may(&["issues:write"])).await;

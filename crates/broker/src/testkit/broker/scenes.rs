@@ -117,8 +117,9 @@ impl TestBroker {
         }
     }
 
-    /// Wait for what the broker does in the background, such as ringing.
-    async fn finish_background(&self) {
+    /// Wait for what the broker does in the background, such as ringing the owner and the entry for
+    /// that.
+    pub async fn finish_background(&self) {
         let deadline = tokio::time::Instant::now() + crate::test_wait::HANG;
         self.state.requests.finish_at_shutdown(deadline).await;
     }

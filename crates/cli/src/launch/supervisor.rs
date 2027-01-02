@@ -37,6 +37,7 @@ pub(super) mod controller;
 mod deploy;
 mod http;
 mod nomad_node;
+mod output;
 #[cfg(test)]
 mod tests;
 
@@ -641,10 +642,9 @@ impl Session<'_> {
             unanswered: Mutex::default(),
             stdin: Mutex::new(launch.child.stdin.take()),
         };
-        let mut out = launch.child.stdout.take().context("missing stdout")?;
-        let mut err = launch.child.stderr.take().context("missing stderr")?;
-        let mut stdout = tokio::io::stdout();
-        let mut stderr = tokio::io::stderr();
+        let out = launch.child.stdout.take().context("missing stdout")?;
+        let err = launch.child.stderr.take().context("missing stderr")?;
+        let (failed, has_failed) = watch::channel(false);
         let drive = async {
             let tls = launch.tls.clone();
             let (exit, exited) = watch::channel(false);
@@ -702,14 +702,21 @@ impl Session<'_> {
                 }
             };
             patiently(rest, notice).await;
-            generation.outcome(status)
+            let outcome = generation.outcome(status);
+            if status.is_none() {
+                // The tool still runs, and could print for ever.
+                outcome?;
+                return Ok(Ok(()));
+            }
+            failed.send_replace(outcome.is_err());
+            Ok(outcome)
         };
-        tokio::try_join!(
+        let (outcome, (), ()) = tokio::try_join!(
             drive,
-            async { Ok(tokio::io::copy(&mut out, &mut stdout).await?) },
-            async { Ok(tokio::io::copy(&mut err, &mut stderr).await?) }
+            output::pass_on(out, tokio::io::stdout(), has_failed.clone()),
+            output::pass_on(err, tokio::io::stderr(), has_failed)
         )?;
-        Ok(())
+        outcome
     }
 }
 

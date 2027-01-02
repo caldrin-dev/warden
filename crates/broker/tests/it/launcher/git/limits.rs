@@ -1,7 +1,7 @@
 //! What a fetch holds while it streams, and that it gives it back once, however it ends.
 
 use futures_util::future::join_all;
-use warden_broker::testkit::hold_write_lock;
+use warden_broker::testkit::{Copied, hold_write_lock};
 
 use super::super::github::approved_at_once;
 use super::super::github::busy::NO_ROOM;
@@ -73,6 +73,38 @@ async fn finds_no_place(broker: &TestBroker, launch: &TestLaunch, operation: &Id
     assert_eq!(answer.json()["error"], NO_ROOM);
 }
 
+/// The approved calls by which one app finds out how many it can send at once.
+pub(in crate::launcher) struct Places<'a> {
+    launch: &'a TestLaunch,
+    fetches: Vec<Copied>,
+}
+
+impl<'a> Places<'a> {
+    /// One call more than `launch` can send at once.
+    pub(in crate::launcher) async fn of(broker: &TestBroker, launch: &'a TestLaunch) -> Self {
+        let asked = fetching(launch, ADVERTISE);
+        let (operation, link) = wait_for_owner(broker, launch, &asked).await;
+        let original = waiting_call(broker, launch, &operation).await;
+        approve(broker, &link).await;
+        let fetches = broker.more_of_call(&original, launch, AT_ONCE + 1).await;
+        Self { launch, fetches }
+    }
+
+    /// That the app can send as many calls at once as if there never was another, and no more.
+    pub(in crate::launcher) async fn are_free(self, broker: &TestBroker, upstream: &HttpsUpstream) {
+        let (last, fetches) = self.fetches.split_last().unwrap();
+        let gates: Vec<_> = fetches.iter().map(|_| Held::new()).collect();
+        for held in &gates {
+            answers(broker, upstream, held.answer(START, "b"));
+        }
+        let streams = fetches
+            .iter()
+            .map(async |of| started(fetch_soon(broker, self.launch, &of.operation).await).await);
+        let _streams = join_all(streams).await;
+        finds_no_place(broker, self.launch, &last.operation).await;
+    }
+}
+
 /// That the app of `launch` can send as many calls at once as if there never was another, and no
 /// more.
 pub(in crate::launcher) async fn every_place_is_free(
@@ -80,21 +112,8 @@ pub(in crate::launcher) async fn every_place_is_free(
     upstream: &HttpsUpstream,
     launch: &TestLaunch,
 ) {
-    let asked = fetching(launch, ADVERTISE);
-    let (operation, link) = wait_for_owner(broker, launch, &asked).await;
-    let original = waiting_call(broker, launch, &operation).await;
-    approve(broker, &link).await;
-    let more = broker.more_of_call(&original, launch, AT_ONCE + 1).await;
-    let (last, fetches) = more.split_last().unwrap();
-    let gates: Vec<_> = fetches.iter().map(|_| Held::new()).collect();
-    for held in &gates {
-        answers(broker, upstream, held.answer(START, "b"));
-    }
-    let streams = fetches
-        .iter()
-        .map(async |of| started(fetch_soon(broker, launch, &of.operation).await).await);
-    let _streams = join_all(streams).await;
-    finds_no_place(broker, launch, &last.operation).await;
+    let places = Places::of(broker, launch).await;
+    places.are_free(broker, upstream).await;
 }
 
 #[tokio::test]

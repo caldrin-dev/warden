@@ -34,6 +34,8 @@ All notable changes to this project are recorded here. The format follows
   and the PostgreSQL log said "too many connections for role".
 - The SSH relay sends small packets to the agent's side at once, as it already did to the target. Each echo of a keystroke,
   and each step of a login, could wait about 40 ms before.
+- `warden launch` prints everything that a tool printed before it ended, also when the launch fails. The last of it could
+  be missing, such as the tool's own error message.
 
 ## [0.49.0] - 2027-01-01
 

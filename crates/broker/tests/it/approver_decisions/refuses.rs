@@ -131,6 +131,8 @@ async fn a_device_removed_before_the_commit_approves_nothing() {
     let (broker, app, phone) = ready().await;
     let (id, _) = waiting(&broker, "Check disks", Window::M15).await;
     let begun = begin(&broker, &app, &phone, (&id, "15m")).await;
+    // The entry for the ring would wait for the lock too, and look like the decision.
+    broker.finish_background().await;
     let before = (given(&broker).await, entries(&broker).await);
     let mut lock = hold_write_lock(&broker.state().pool).await;
     let removal = async {
