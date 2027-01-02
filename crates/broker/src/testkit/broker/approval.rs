@@ -99,6 +99,7 @@ impl TestBroker {
     /// # Panics
     /// If any step fails.
     pub async fn enroll_soft_passkey(&self) -> SoftAuthenticator {
+        let _t = crate::testkit::probe::timed("ENROLL");
         let code = self.enrollment_code().await;
         let mut auth = SoftPasskey::new(true);
         let begin = self
@@ -191,6 +192,7 @@ impl TestBroker {
         auth: &mut SoftAuthenticator,
         begin: &TestResponse,
     ) -> (Value, PublicKeyCredential) {
+        let _t = crate::testkit::probe::timed("sign_passkey");
         assert_eq!(begin.status, StatusCode::OK, "{}", begin.body);
         let begin = begin.json();
         let options: RequestChallengeResponse =

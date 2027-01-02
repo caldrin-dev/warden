@@ -19,6 +19,7 @@ mod keyed_server;
 mod launcher;
 mod notify;
 mod passes;
+pub mod probe;
 mod relay_key;
 mod soft_device;
 pub mod sshd;

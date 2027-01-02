@@ -201,6 +201,7 @@ struct Files {
 impl Files {
     /// Those of a new broker, in a directory of their own.
     async fn fresh() -> Self {
+        let _t = crate::testkit::probe::timed("FRESH");
         let dir = tempfile::tempdir().expect("temp dir");
         let db_path = dir.path().join("warden.db");
         Self {
@@ -216,6 +217,7 @@ impl Files {
 
 impl Drop for TestBroker {
     fn drop(&mut self) {
+        crate::testkit::probe::said();
         if let Ok(servers) = self.servers.get_mut() {
             for server in servers.drain(..) {
                 server.abort();
@@ -628,6 +630,7 @@ impl TestBroker {
         limits: Limits,
         relay: Option<String>,
     ) -> Self {
+        let _t = crate::testkit::probe::timed("BUILD");
         let PolicySources {
             fake: backend,
             asked: policy_source,

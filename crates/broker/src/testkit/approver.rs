@@ -96,6 +96,7 @@ impl TrustedAppKey {
         (roles, window): (&[AppRole], Window),
     ) {
         broker.enroll_default().await;
+        let _t = crate::testkit::probe::timed("store_trust");
         let passkey = broker.enrolled_passkey().await;
         let agent: AgentName = agent.parse().expect("valid agent name");
         let now = broker.clock.now();

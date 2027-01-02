@@ -55,7 +55,7 @@ enum For {
 pub(crate) async fn connection_options() -> Result<PgConnectOptions> {
     #[cfg(any(test, feature = "testkit"))]
     if let Some(options) = fixture::chosen() {
-        return Ok(options.disable_statement_logging());
+        return Ok(options);
     }
     let host = std::env::var("PGHOST").context("missing PostgreSQL host or socket")?;
     ensure!(

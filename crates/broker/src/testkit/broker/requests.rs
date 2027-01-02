@@ -404,6 +404,11 @@ impl TestBroker {
     /// # Panics
     /// If the router or body fails.
     pub async fn send(&self, req: Request<Body>) -> TestResponse {
+        let _t = crate::testkit::probe::timed(format!(
+            "UI {} {}",
+            req.method(),
+            short(req.uri().path())
+        ));
         read(
             self.router
                 .clone()
@@ -445,6 +450,11 @@ impl TestBroker {
     /// # Panics
     /// If the router or body fails.
     pub async fn api_send(&self, req: Request<Body>) -> TestResponse {
+        let _t = crate::testkit::probe::timed(format!(
+            "API {} {}",
+            req.method(),
+            short(req.uri().path())
+        ));
         read(self.api_stream(req).await).await
     }
 
@@ -534,4 +544,11 @@ async fn read(resp: axum::response::Response) -> TestResponse {
         headers,
         body: String::from_utf8(bytes.to_vec()).expect("body is UTF-8"),
     }
+}
+
+fn short(path: &str) -> String {
+    path.split('/')
+        .map(|part| if part.len() > 20 { "*" } else { part })
+        .collect::<Vec<_>>()
+        .join("/")
 }

@@ -86,6 +86,7 @@ impl TestBroker {
     /// # Panics
     /// If the database cannot be copied, or the broker logs in as a role of its own, which may not.
     pub async fn into_scenes(mut self) -> TestScenes {
+        let _t = crate::testkit::probe::timed("INTO_SCENES");
         assert!(self.operator.is_none(), "the broker has a role of its own");
         self.finish_background().await;
         let is_enrolled = self.default_passkey.lock().await.is_some();
@@ -123,6 +124,7 @@ impl TestScenes {
     /// # Panics
     /// If the database cannot be put back, or any part of the setup fails.
     pub async fn next(&mut self) -> TestBroker {
+        let _t = crate::testkit::probe::timed("SCENE");
         let before = self.live.lock().expect("pool lock poisoned").clone();
         before.close().await;
         let pool = store::open(&self.db_path).await.expect("open database");
