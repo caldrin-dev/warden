@@ -71,12 +71,12 @@ pub fn postgres_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)
 /// waits for, until the result is dropped. No release has this.
 #[must_use = "the server waits as before once this is dropped"]
 pub fn settle_sooner() -> Option<[Lowered; 5]> {
-    use crate::lease::{PING_EVERY_MS, SETTLE_MS, STANDBY_RETRY_MS, STANDBY_ROLE_MS};
+    use crate::lease::{PING_MS, SETTLE_MS, STANDBY_RETRY_MS, STANDBY_ROLE_MS};
 
     std::env::var_os(SETTLE_SOONER).map(|_| {
         [
             SETTLE_MS.lower(0),
-            PING_EVERY_MS.lower(100),
+            PING_MS.lower(100),
             STANDBY_RETRY_MS.lower(20),
             STANDBY_ROLE_MS.lower(5),
             crate::standalone::start::RETRY_MS.lower(50),

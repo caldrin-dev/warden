@@ -30,8 +30,8 @@ enum Fault {
 
 /// How long a statement on the log that hangs may take here, and how long what ends access
 /// waits for the log: shorter than the real 30 s and 2 s, and given up in the same way.
-const HUNG_STATEMENT: Duration = Duration::from_millis(30);
-const HUNG_WRITE: Duration = Duration::from_millis(10);
+const HUNG_STATEMENT: Duration = Duration::from_millis(15);
+const HUNG_WRITE: Duration = Duration::from_millis(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ending {

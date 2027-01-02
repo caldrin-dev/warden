@@ -15,8 +15,8 @@ use crate::limit::Limit;
 /// How long after a ping that was answered was sent the next one is sent.
 const PING_EVERY: Duration = Duration::from_secs(1);
 
-/// [`PING_EVERY`] in milliseconds. A test that ends the session of a broker lowers it.
-pub(crate) static PING_EVERY_MS: Limit = Limit::new(PING_EVERY.as_secs() * 1000);
+/// [`PING_EVERY`] in milliseconds, for the time between two. A test that starts a server lowers it.
+pub(crate) static PING_MS: Limit = Limit::new(PING_EVERY.as_secs() * 1000);
 
 /// How long that next ping may take, or less if the one before took more than [`PING_EVERY`].
 const PING_LIMIT: Duration = Duration::from_secs(3);
@@ -186,10 +186,9 @@ async fn settle(session: &mut impl Session) -> Result<Instant> {
 /// it unless a later ping is answered, which moves both on.
 async fn watch(mut session: impl Session, mut held_at: Instant) {
     loop {
-        let due = held_at + Duration::from_millis(PING_EVERY_MS.get());
-        tokio::time::sleep_until(due).await;
+        tokio::time::sleep_until(held_at + Duration::from_millis(PING_MS.get())).await;
         let asked = Instant::now();
-        let limit = due + PING_LIMIT;
+        let limit = held_at + PING_EVERY + PING_LIMIT;
         if !matches!(
             tokio::time::timeout_at(limit, session.answers()).await,
             Ok(true)
@@ -293,7 +292,7 @@ mod tests {
         let pool = new_database(&dir.path().join("warden.db")).await;
         let settle_ms = 50;
         let _sooner = SETTLE_MS.lower(settle_ms);
-        let _often = PING_EVERY_MS.lower(20);
+        let _often = PING_MS.lower(20);
         let (tell, told) = tokio::sync::oneshot::channel();
         let before = Instant::now();
         let lease = BrokerLease::claim(&pool, || tell.send(()).unwrap())

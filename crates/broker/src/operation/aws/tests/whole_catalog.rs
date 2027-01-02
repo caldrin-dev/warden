@@ -1,5 +1,8 @@
 //! Every operation of the generated file, in each way that a tool can call it.
 
+use std::iter::{Skip, StepBy};
+use std::{slice, thread};
+
 use warden_broker_proto::aws::catalog::{self, Service};
 
 use super::super::Whole;
@@ -60,6 +63,25 @@ pub(super) fn calls<'a>(service: &Service, name: &str, routes: &'a str) -> Vec<C
     calls
 }
 
+/// What `check` returns for each part of `all`, one part for each CPU and all at once. Checking a
+/// call takes much of a CPU in a test build, and the catalog has thousands.
+pub(super) fn in_parts<T: Sync, R: Send>(
+    all: &[T],
+    check: impl Fn(StepBy<Skip<slice::Iter<'_, T>>>) -> R + Sync,
+) -> Vec<R> {
+    let threads = thread::available_parallelism().map_or(1, usize::from);
+    let check = &check;
+    thread::scope(|scope| {
+        let parts = (0..threads).map(|first| {
+            let part = all.iter().skip(first).step_by(threads);
+            scope.spawn(move || check(part))
+        });
+        let parts: Vec<_> = parts.collect();
+        let joined = parts.into_iter().map(|part| part.join().unwrap());
+        joined.collect()
+    })
+}
+
 #[test]
 fn every_operation_of_the_catalog_is_found_as_itself() {
     let mut operations = Vec::new();
@@ -76,20 +98,12 @@ fn every_operation_of_the_catalog_is_found_as_itself() {
         }
     }
     let target = &target_in("eu-west-1", "");
-    let operations = &operations;
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    let known: usize = std::thread::scope(|scope| {
-        let parts: Vec<_> = (0..threads)
-            .map(|first| {
-                let part = operations.iter().skip(first).step_by(threads);
-                scope.spawn(move || {
-                    part.map(|(service, name, routes)| known_calls(service, name, routes, target))
-                        .sum::<usize>()
-                })
-            })
-            .collect();
-        parts.into_iter().map(|part| part.join().unwrap()).sum()
-    });
+    let known: usize = in_parts(&operations, |part| {
+        part.map(|(service, name, routes)| known_calls(service, name, routes, target))
+            .sum::<usize>()
+    })
+    .into_iter()
+    .sum();
     assert!(known > 19_000, "{known}");
 }
 

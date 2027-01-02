@@ -4,6 +4,7 @@
 use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use futures_util::future::join_all;
 use serde_json::{Value, json};
 use std::time::Duration;
 use warden_broker::audit::{AppendStall, AuditEvent};
@@ -238,7 +239,7 @@ async fn a_release_that_is_still_a_draft_was_not_published() {
     let h = harness(Shape::PublishOnly).await;
     let github = h.upstream.github_release();
     // Only the first four are GitHub's decision not to publish.
-    for (status, reads) in [
+    let cases = [
         (401, 1),
         (403, 1),
         (422, 1),
@@ -247,9 +248,14 @@ async fn a_release_that_is_still_a_draft_was_not_published() {
         (408, 5),
         (409, 5),
         (500, 5),
-    ] {
-        let tag = format!("v1.2.{status}");
-        let draft = ready_tag(&h, &tag).await;
+    ];
+    let tags = cases.map(|(status, _)| format!("v1.2.{status}"));
+    let mut drafts = Vec::new();
+    // No more at once than an agent may have waiting.
+    for tags in tags.chunks(4) {
+        drafts.extend(join_all(tags.iter().map(|tag| ready_tag(&h, tag))).await);
+    }
+    for (((status, reads), tag), draft) in cases.into_iter().zip(&tags).zip(drafts) {
         let body = json!({"repository": REPO, "tag": tag});
         let publish = || {
             h.broker
