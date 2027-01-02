@@ -438,19 +438,21 @@ async fn a_poll_that_got_no_answer_is_repeated_and_a_refused_one_is_not() {
 #[tokio::test]
 async fn an_operation_that_ended_says_why_and_what_to_do_next() {
     // An older broker does not say what ended it: then the causes are listed.
-    for (status, cause, next) in [
+    let statuses = [
         ("denied", "", "Ask the owner"),
         ("expired", "five minutes", "when the owner is there"),
         ("cancelled", "withdrawn", "Run the command again"),
         ("revoked", "broker restarted", "Run the command again"),
         ("uncertain", "", "Find out what it did"),
-    ] {
+    ];
+    // All at once: each has a server, a key and an agent of its own.
+    let told = statuses.map(async |(status, cause, next)| {
         let (decided, _) = polled(vec![Scripted::with_body(200, status)]).await;
         let said = decided.unwrap_err();
         assert!(said.contains(next), "{status}: {said}");
         assert!(said.contains(cause), "{status}: {said}");
         if cause.is_empty() {
-            continue;
+            return;
         }
         let told = format!("{status}|cause|this\u{1b}happened");
         let (decided, _) = polled(vec![Scripted::with_body(200, told)]).await;
@@ -458,7 +460,8 @@ async fn an_operation_that_ended_says_why_and_what_to_do_next() {
         assert!(said.contains(next), "{status}: {said}");
         assert!(said.contains("this?happened"), "{status}: {said}");
         assert!(!said.contains(cause), "{status}: {said}");
-    }
+    });
+    futures_util::future::join_all(told).await;
     let told = "revoked|owner|the owner revoked it";
     let (decided, _) = polled(vec![Scripted::with_body(200, told)]).await;
     let said = decided.unwrap_err();

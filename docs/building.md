@@ -21,7 +21,10 @@ the same definitions and initial data. Each in-process test broker still
 gets its own schema, deployment and audience. Database initialization and
 migration tests use the original migrations. Without `pg_dump`, every broker
 applies those migrations itself.
-For workspace tests on Macs with `diskutil image`, it keeps the servers' files in
+On a macOS virtual machine where `sudo` asks for no password, as on a CI worker, a nextest
+run keeps the servers' files in memory, in at most half of it. A full run makes more than
+that, so each test that makes a schema also drops what earlier tests left on its server.
+Otherwise, for workspace tests on Macs with `diskutil image`, it keeps the servers' files in
 a private sparse disk image (16 GB maximum) and ejects it on exit. This avoids
 deleting each table and index individually. Package runs, the demo and Macs
 without image support use ordinary temporary storage.
