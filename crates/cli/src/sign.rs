@@ -365,8 +365,8 @@ pub(crate) mod testing {
             }
         }
 
-        /// Load `key` into the agent with `ssh-add`, as the agent's owner
-        /// would: the CLI itself only adds Ed25519 grant keys.
+        /// Load `key` into the agent as its owner does with `ssh-add`: the CLI
+        /// itself only adds Ed25519 grant keys.
         pub(crate) fn add(&self, key: &PrivateKey) {
             warden_broker::test_keys::ssh_add(key, &self.socket);
         }
