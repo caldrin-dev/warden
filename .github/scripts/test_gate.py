@@ -54,8 +54,11 @@ LINT_NAMES = [
 TEST = [
     "pg_config --bindir",
     "initdb",
-    "pg_ctl",
+    "pg_ctl start",
     "psql",
+    "pg_ctl stop",
+    "pg_ctl start for a slot",
+    "rustc -vV",
     "cargo nextest run --workspace --all-features --locked",
     "cargo test --doc --workspace --all-features --locked",
 ]
@@ -93,6 +96,10 @@ PYTHON = """case "$*" in
     ;;
 esac
 """
+# The server that is prepared has the default limits, and that of a slot its own.
+PG_CTL = """call="pg_ctl ${!#}"
+[[ "$*" != *max_wal_size* ]] || call+=" for a slot"
+"""
 
 
 class GateTest(unittest.TestCase):
@@ -114,8 +121,10 @@ class GateTest(unittest.TestCase):
         self.tool("bin/python3", PYTHON)
         self.tool("bin/pg_config", 'dirname "$0"\n')
         # The cluster directory is generated anew for each run.
-        for name in ("initdb", "pg_ctl", "psql"):
+        for name in ("initdb", "psql"):
             self.tool(f"bin/{name}", 'call="${0##*/}"\n')
+        self.tool("bin/pg_ctl", PG_CTL)
+        self.tool("bin/rustc", "echo 'host: aarch64-example-os'\n")
 
     def tool(self, path: str, extra: str = "") -> None:
         """Write a recording tool."""
@@ -130,7 +139,13 @@ class GateTest(unittest.TestCase):
         result = subprocess.run(
             ["bash", "scripts/gate.sh", *args],
             cwd=self.root,
-            env={"PATH": f"{self.root}/bin:{os.environ['PATH']}", "GATE_LOG": str(log), **env},
+            env={
+                "PATH": f"{self.root}/bin:{os.environ['PATH']}",
+                "GATE_LOG": str(log),
+                # One test at a time has the one server that is prepared.
+                "NEXTEST_TEST_THREADS": "1",
+                **env,
+            },
             capture_output=True,
             text=True,
             check=False,
@@ -180,7 +195,7 @@ class GateTest(unittest.TestCase):
             f"cargo nextest run --archive-file tests.tar.zst --extract-to {self.root} "
             f"--workspace-remap {self.root} --partition slice:2/2"
         )
-        self.assertEqual((status, calls), (0, [*TEST[:4], run]))
+        self.assertEqual((status, calls), (0, [*TEST[:7], run]))
 
     def test_nextest_runner_owns_postgres_even_when_submission_fails(self) -> None:
         """warden-5fr2.5: the gate must not create a second cluster on the submitter."""
@@ -237,7 +252,7 @@ class GateTest(unittest.TestCase):
         ended = "FATAL:  terminating connection due to idle-in-transaction timeout"
         lines = f"1 [2] {ended}\\n1 [2] STATEMENT:  SELECT 1\\n"
         # Called as: pg_ctl -D <data> -l <log> ...
-        self.tool("bin/pg_ctl", f'call="${{0##*/}}"\nprintf \'{lines}\' > "$4"\n')
+        self.tool("bin/pg_ctl", f"{PG_CTL}printf '{lines}' > \"$4\"\n")
         status, _, errors = self.gate("nextest", FAIL_ON="cargo nextest")
         self.assertNotEqual(status, 0)
         self.assertIn(ended, errors)

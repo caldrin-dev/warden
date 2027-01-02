@@ -10,14 +10,18 @@ by hand: a test compares its digest with the one in the script.
 Install PostgreSQL 16 or later with `pg_config`, `initdb`, `pg_ctl` and
 `psql` from the same installation. Run broker tests with
 `bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked`.
-The gate creates a disposable database with a private Unix socket.
+The gate creates disposable databases with private Unix sockets, one server for
+each test that runs at a time. `scripts/postgres-slot.sh` gives a test the server of
+its nextest slot, as creating schemas at once on one server takes each several times
+longer. Set the number of workers with `NEXTEST_TEST_THREADS`, not `--test-threads`:
+a worker without a server fails its tests.
 When the same PostgreSQL installation includes `pg_dump`, the test harness
 applies the migrations once and checks that recreating the schema produces
 the same definitions and initial data. Each in-process test broker still
 gets its own schema, deployment and audience. Database initialization and
 migration tests use the original migrations. Without `pg_dump`, every broker
 applies those migrations itself.
-For workspace tests on Macs with `diskutil image`, it keeps the cluster in
+For workspace tests on Macs with `diskutil image`, it keeps the servers' files in
 a private sparse disk image (16 GB maximum) and ejects it on exit. This avoids
 deleting each table and index individually. Package runs, the demo and Macs
 without image support use ordinary temporary storage.

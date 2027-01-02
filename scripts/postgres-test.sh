@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Run a test command against an empty PostgreSQL cluster with no TCP listener.
+# nextest gets one such cluster for each test that it runs at a time.
 set -euo pipefail
 umask 077
 # A remote runner provisions this same fixture beside the tests. Hand off
@@ -30,11 +31,13 @@ export PGHOST="$root" PGDATABASE=postgres PGUSER=warden_test PGPORT=5432
 unset PGSERVICE PGSERVICEFILE PGHOSTADDR PGOPTIONS PGPASSWORD PGPASSFILE
 data="$root/data"
 cleanup() {
-    if [[ -f "$data/postmaster.pid" ]]; then
-        # This private cluster is discarded, never restarted. Skip the shutdown
+    local cluster
+    for cluster in "$data" "$data".[0-9]*; do
+        [[ -f "$cluster/postmaster.pid" ]] || continue
+        # These private clusters are discarded, never restarted. Skip the shutdown
         # checkpoint for thousands of test relations, still wait before removal.
-        "$bindir/pg_ctl" -D "$data" -m immediate -w stop >/dev/null || return 1
-    fi
+        "$bindir/pg_ctl" -D "$cluster" -m immediate -w stop >/dev/null || return 1
+    done
     # The hosted macOS runner is thrown away with its disk, and unlinking the files of a
     # full run there takes minutes.
     if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == macOS ]]; then
@@ -85,8 +88,13 @@ if [[ $workspace == true ]] && /usr/sbin/diskutil image create blank --help >/de
 fi
 "$bindir/initdb" -D "$data" -U "$PGUSER" --auth-host=reject --auth-local=trust \
     -E UTF8 --no-locale >/dev/null
-"$bindir/pg_ctl" -D "$data" -l "$root/log" \
-    -o "-k $root -h '' -c max_connections=200 -c max_prepared_transactions=10" -w start >/dev/null
+# Start the cluster in $1 on port $2, which only names its socket.
+start_cluster() {
+    "$bindir/pg_ctl" -D "$1" -l "$root/log" \
+        -o "-k $root -p $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 ${3:-}" \
+        -w start >/dev/null
+}
+start_cluster "$data" "$PGPORT"
 # The doctor fixture pins this metadata and serves a disposable key through wiremock.
 "$bindir/psql" -Xq -v ON_ERROR_STOP=1 -f crates/broker/postgres/0002_catalog.sql \
     -f crates/broker/postgres/0013_federation_kinds.sql \
@@ -158,5 +166,38 @@ unset TESTKIT_SCHEMA_SNAPSHOT
 if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run && -x "$bindir/pg_dump" ]]; then
     prepare_snapshot
     export TESTKIT_SCHEMA_SNAPSHOT=1
+fi
+
+# Creating a schema takes several times longer while other tests create theirs on
+# the same server: they wait for its lock table, and every session follows the
+# catalog changes of all others. Tests that run at once therefore share no server.
+# Each is a copy of the one prepared above, with the same settings.
+start_cluster_per_slot() {
+    local slots=${NEXTEST_TEST_THREADS:-} slot triple wal starting=()
+    [[ $slots =~ ^[1-9][0-9]{0,2}$ ]] || slots=$(getconf _NPROCESSORS_ONLN)
+    export NEXTEST_TEST_THREADS=$slots
+    # All the logs together may take what one server would keep by default.
+    wal=$((1024 / slots))
+    ((wal >= 64)) || wal=64
+    "$bindir/pg_ctl" -D "$data" -w stop >/dev/null
+    for ((slot = 1; slot < slots; slot++)); do
+        cp -R "$data" "$data.$slot"
+    done
+    for ((slot = 0; slot < slots; slot++)); do
+        start_cluster "$data$( ((slot == 0)) || echo ".$slot")" "$((PGPORT + slot))" \
+            "-c min_wal_size=32MB -c max_wal_size=${wal}MB" &
+        starting+=($!)
+    done
+    for slot in "${starting[@]}"; do
+        wait "$slot"
+    done
+    # nextest starts every test through this, which picks the server of its slot.
+    triple=$(rustc -vV | awk '$1 == "host:" { print $2 }')
+    [[ $triple =~ ^[a-z0-9_-]+$ ]]
+    triple=$(tr 'a-z-' 'A-Z_' <<<"$triple")
+    export "CARGO_TARGET_${triple}_RUNNER=$PWD/scripts/postgres-slot.sh"
+}
+if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run ]]; then
+    start_cluster_per_slot
 fi
 "$@"
