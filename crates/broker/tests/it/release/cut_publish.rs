@@ -184,7 +184,7 @@ async fn a_report_that_cannot_be_stored_is_made_again() {
 /// them, without a second outcome, and the one after that does not.
 #[tokio::test]
 async fn a_notice_that_was_cut_is_sent_at_the_next_start() {
-    for is_public in [false, true] {
+    let is_sent_later = async |is_public: bool| {
         let h = quiet(harness(Shape::PublishOnly)).await;
         let _draft = ready(&h).await;
         let github = h.upstream.github_release();
@@ -226,7 +226,12 @@ async fn a_notice_that_was_cut_is_sent_at_the_next_start() {
         report(&h).await;
         assert_eq!(h.broker.capture.rung().len(), 0);
         assert_eq!(recorded(&h, event).await, 1);
-    }
+    };
+    // Each at a broker of its own, so both go on at once.
+    tokio::join!(
+        Box::pin(is_sent_later(false)),
+        Box::pin(is_sent_later(true))
+    );
 }
 
 /// The release was recorded as published, and the broker stopped before it compared it:

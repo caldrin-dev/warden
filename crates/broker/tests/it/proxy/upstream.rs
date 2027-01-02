@@ -335,7 +335,7 @@ async fn untrusted_cert_refused_without_ca_pem() {
     let other = HttpsUpstream::start().await;
     let pem = other.ca_pem().to_owned();
     let s = quiet(setup_with(ProxyLimits::default(), move |p| {
-        p.ca_pem = Some(pem)
+        p.ca_pem = Some(pem);
     }))
     .await;
     let resp = get(&s, "/v1/hello").await;
