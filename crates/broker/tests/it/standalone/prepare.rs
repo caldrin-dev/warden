@@ -314,7 +314,7 @@ async fn a_database_that_is_not_this_modes_is_refused() {
     assert!(made.status.success(), "{made:?}");
     refused("hosted", &hosted, &role).await;
 
-    let mut database = OwnDatabase::new().await;
+    let database = OwnDatabase::new().await;
     database
         .change("CREATE TABLE public.theirs (x INTEGER)")
         .await;

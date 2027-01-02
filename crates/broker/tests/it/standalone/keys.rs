@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use warden_broker::approver::new_receipt_file;
 use warden_broker::audit::AuditLog;
-
 use warden_broker::standalone::keys::{Keys, KeysError, open};
 use warden_broker::store::standalone::prepare::prepare;
 use warden_broker::store::standalone::start_over::{start_over, what_is_forgotten};
