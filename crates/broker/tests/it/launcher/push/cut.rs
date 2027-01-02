@@ -1,6 +1,7 @@
 //! A push that ends while git has its pack. Whether the branch moved is not known then, so nobody is
 //! told that it did or that it did not, and nothing sends the pack again.
 
+use axum::http::Request;
 use futures_util::FutureExt as _;
 use futures_util::future::LocalBoxFuture;
 use warden_broker::testkit::look_at_calls_sooner;
@@ -114,6 +115,16 @@ async fn until_sent(upstream: &HttpsUpstream, path: &str) {
     within_hang("the request to git", sent).await;
 }
 
+/// What hands over the pack of `asked` and says how long it is, as an app does. Without that it takes
+/// the room of the longest until git answers, and there is room for two of those.
+fn of_known_length(asked: &Asked) -> Request<Body> {
+    let ((launch, operation), bytes) = (asked.named(), pack());
+    let length = bytes.len().into();
+    let mut request = handing_over(launch, operation.as_str(), Body::from(bytes));
+    request.headers_mut().insert(header::CONTENT_LENGTH, length);
+    request
+}
+
 /// A push that git has.
 enum Sent<'a> {
     /// What its app waits for, and what holds the answer of git back.
@@ -129,7 +140,6 @@ impl<'a> Sent<'a> {
         upstream: &HttpsUpstream,
         asked: &'a Asked,
     ) -> Self {
-        let (launch, operation) = asked.named();
         match at {
             At::Unanswered => {
                 let (gate, before) = (Gate::new(), packs(upstream));
@@ -137,7 +147,7 @@ impl<'a> Sent<'a> {
                 takes(broker, upstream, answer);
                 let using = async move {
                     loop {
-                        let answer = use_push(broker, launch, operation, &pack()).await;
+                        let answer = broker.api_send(of_known_length(asked)).await;
                         // What ended before can have its place for a moment still.
                         if answer.status != StatusCode::TOO_MANY_REQUESTS {
                             return answer;
@@ -158,10 +168,7 @@ impl<'a> Sent<'a> {
                 // Whatever git still sends, only the broker closes the connection.
                 let held = Held::endless();
                 takes(broker, upstream, held.answer(START, "b"));
-                let using = async || {
-                    let request = handing_over(launch, operation.as_str(), Body::from(pack()));
-                    broker.api_stream(request).await
-                };
+                let using = async || broker.api_stream(of_known_length(asked)).await;
                 let body = started(soon(using).await).await;
                 Self::Answering(body, held)
             }
@@ -169,7 +176,7 @@ impl<'a> Sent<'a> {
     }
 
     /// That it ends by the broker alone, which closes the connection to git, unless its app left it.
-    async fn is_cut(self, is_left: bool) {
+    async fn ends(self, is_left: bool) {
         match self {
             Self::Unanswered(using, gate) => {
                 if is_left {
@@ -212,13 +219,13 @@ async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[((Cut, A
     let (timed, others): (Vec<_>, Vec<_>) =
         sent.into_iter().partition(|(cut, _)| *cut == Cut::TimeOver);
     for (cut, sent) in others {
-        sent.is_cut(cut == Cut::AppGone).await;
+        sent.ends(cut == Cut::AppGone).await;
     }
     if !timed.is_empty() {
         broker.clock.advance(LIVE_SECS);
     }
     for (_, sent) in timed {
-        sent.is_cut(false).await;
+        sent.ends(false).await;
     }
 }
 

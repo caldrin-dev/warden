@@ -60,9 +60,9 @@ pub(in crate::launcher) async fn placed<'a>(
     let held = broker.held_call(&serde_json::from_value(request).unwrap());
 
     let causes = wanted.iter().map(|(_, cause)| *cause);
-    let (launchers, launches) = apps(broker, (launcher, launch), causes).await;
+    let (launchers, begun) = apps(broker, (launcher, launch), causes).await;
 
-    let mut calls = Vec::new();
+    let mut copies = Vec::new();
     for is_waiting in [true, false] {
         if !is_waiting {
             approve(broker, &link).await;
@@ -71,20 +71,20 @@ pub(in crate::launcher) async fn placed<'a>(
         let of: Vec<_> = of.collect();
         let copied = |at: &usize| CopiedCall {
             launcher: &launchers[*at],
-            launch: &launches[*at],
+            launch: &begun[*at],
             approver: approvers[*at].as_ref().map(copied_as),
         };
         let copied: Vec<_> = of.iter().map(copied).collect();
-        calls.extend(
+        copies.extend(
             of.into_iter()
                 .zip(broker.copies_of_call(&held, &copied).await),
         );
     }
-    calls.sort_by_key(|(at, _)| *at);
+    copies.sort_by_key(|(at, _)| *at);
 
     let mut cells = Vec::new();
-    let all = launchers.into_iter().zip(launches).zip(approvers);
-    for (((launcher, launch), approver), (_, call)) in all.zip(calls) {
+    let all = launchers.into_iter().zip(begun).zip(approvers);
+    for (((launcher, launch), approver), (_, call)) in all.zip(copies) {
         cells.push(Cell {
             asked: Asked {
                 app: launcher.name().to_string(),
@@ -116,8 +116,8 @@ pub(in crate::launcher) async fn apps<'a>(
         (app, if is_lapsing { soon } else { launch.end_before })
     });
     let leases: Vec<_> = leases.collect();
-    let launches = launcher.copies_of_launch(launch, &leases).await;
-    (launchers, launches)
+    let begun = launcher.copies_of_launch(launch, &leases).await;
+    (launchers, begun)
 }
 
 const fn copied_as(approver: &Approver) -> CopiedApprover<'_> {

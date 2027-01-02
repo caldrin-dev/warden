@@ -32,11 +32,11 @@ async fn fetches_by_rule<'a>(
     causes: &[Cause],
 ) -> Vec<(Cause, Cell<'a>)> {
     let wanted = causes.iter().map(|cause| Some(*cause));
-    let (launchers, launches) = apps(broker, (launcher, launch), wanted).await;
+    let (launchers, begun) = apps(broker, (launcher, launch), wanted).await;
     always(broker, launch, &fetching(launch, ADVERTISE), "session").await;
-    let to: Vec<_> = launchers.iter().zip(&launches).collect();
+    let to: Vec<_> = launchers.iter().zip(&begun).collect();
     launcher.copies_of_rule(launch, &to).await;
-    let each = causes.iter().zip(launchers).zip(launches);
+    let each = causes.iter().zip(launchers).zip(begun);
     let cells = each.map(|((cause, launcher), launch)| async move {
         let (operation, _) = passed(broker, &launch, &fetching(&launch, ADVERTISE)).await;
         let request = told(broker, &launch, &operation).await["request"].clone();
