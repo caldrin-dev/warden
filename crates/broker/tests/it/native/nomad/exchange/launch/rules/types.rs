@@ -3,7 +3,7 @@
 use futures_util::future::join_all;
 
 use super::{Fixture, StatusCode, request, state, stop};
-use super::{STANDARD, TEST_START, Value, always, asked, call, enable, history, json, proposal};
+use super::{TEST_START, Value, always, asked, call, enable, history, json, proposal};
 
 const NODE: &str = "01234567-89ab-cdef-0123-456789abcdef";
 const ALLOC: &str = "22222222-2222-4222-8222-222222222222";
