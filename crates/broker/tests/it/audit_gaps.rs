@@ -746,7 +746,7 @@ async fn a_revocation_goes_through_once_a_change_that_hangs_on_the_log_is_given_
     let other = tokio::spawn(async move { passkeys.create_enrollment_code().await });
     hanging.until_hung(1).await;
     let revoke = state.requests.revoke_grant(&grant, "owner");
-    let revoke = hanging.end_both_before(&state.audit, revoke);
+    let revoke = Box::pin(hanging.end_both_before(&state.audit, revoke));
     let outcome = revoke.await.unwrap();
     assert_eq!(outcome, AuditOutcome::Missing);
     assert_eq!(status(&broker, &created).await, RequestStatus::Revoked);
