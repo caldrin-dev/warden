@@ -186,7 +186,7 @@ start_cluster_per_slot() {
     for ((slot = 0; slot < slots; slot++)); do
         mkdir "$root/$slot"
         start_cluster "$data$( ((slot == 0)) || echo ".$slot")" "$root/$slot" \
-            "-c min_wal_size=32MB -c max_wal_size=${wal}MB" &
+            "-c shared_buffers=${LAB_BUFFERS:-128}MB -c min_wal_size=32MB -c max_wal_size=${wal}MB" &
         starting+=($!)
     done
     for slot in "${starting[@]}"; do
@@ -214,6 +214,10 @@ df -T "$data"; grep -m1 'model name' /proc/cpuinfo; "$bindir/postgres" --version
 labbench 1; labbench 4
 lab start
 status=0
+(while sleep 2; do
+  pss=0; for p in $(pgrep -x postgres); do v=$(awk '/^Pss:/{print $2}' /proc/$p/smaps_rollup 2>/dev/null); pss=$((pss+${v:-0})); done
+  echo "$pss $(awk '/MemAvailable/{print $2}' /proc/meminfo)"; done) > "$root/mem" & sampler=$!
 "$@" || status=$?
+kill $sampler; awk '{if($1>m)m=$1; s+=$1; if(!a||$2<a)a=$2} END{printf "LAB memory postgres peak %d MB mean %d MB, least available %d MB\n", m/1024, s/NR/1024, a/1024}' "$root/mem"
 lab end; echo "LAB times"; times
 exit 0

@@ -47,13 +47,15 @@ unused_workspace_dependencies = "warn"
 [profile.dev]
 debug = "line-tables-only"
 
-# Nearly every test runs a broker and its clients, which sign, encrypt, parse and query.
-# Unoptimized, that is most of the time of a test. Debug assertions and overflow checks
-# stay on, as in the dev profile.
-[profile.test]
-opt-level = 1
+# Test brokers and their clients sign and verify on nearly every request.
+# Optimize the shared arithmetic while keeping workspace assertions and checks.
+[profile.test.package.curve25519-dalek]
+opt-level = 2
 
-[profile.test.package."*"]
+[profile.test.package.crypto-bigint]
+opt-level = 2
+
+[profile.test.package.p256]
 opt-level = 2
 
 # An integer overflow panics, as in the dev profile, instead of wrapping: a limit
