@@ -201,6 +201,9 @@ struct Files {
 impl Files {
     /// Those of a new broker, in a directory of their own.
     async fn fresh() -> Self {
+        // The first TLS connection or certificate of a process waits some 20 ms for its random
+        // generator to be seeded. Most tests need one, and the database takes longer.
+        std::thread::spawn(|| aws_lc_rs::rand::fill(&mut [0]));
         let dir = tempfile::tempdir().expect("temp dir");
         let db_path = dir.path().join("warden.db");
         Self {

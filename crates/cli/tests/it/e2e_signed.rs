@@ -82,7 +82,7 @@ impl TestAgent {
         Self { child, socket }
     }
 
-    /// Load `key` with `ssh-add`, from a private temporary file.
+    /// Load `key`, as `ssh-add` does.
     fn add(&self, key: &PrivateKey) {
         warden_broker::test_keys::ssh_add(key, &self.socket);
     }
