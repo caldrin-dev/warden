@@ -53,6 +53,7 @@ pub(in crate::launcher) async fn owner_revokes(
 
 #[tokio::test]
 async fn an_owner_who_revokes_a_call_under_way_is_not_told_that_it_was_not_sent() {
+    let _few = warden_broker::testkit::few_sessions();
     let (broker, upstream) = at_github(10).await;
     let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
     let mut scenes = broker.into_scenes().await;
@@ -118,6 +119,7 @@ async fn a_launch_that_lapses_during_the_mint_stops_its_call() {
 /// again.
 #[tokio::test]
 async fn a_call_whose_app_or_broker_goes_away_is_uncertain() {
+    let _few = warden_broker::testkit::few_sessions();
     let (broker, upstream) = at_github(10).await;
     let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
     let mut scenes = broker.into_scenes().await;

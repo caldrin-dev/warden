@@ -98,8 +98,14 @@ fi
 # runner, it compiles a query that it expects to be costly. It knows nothing of tables that were
 # just made, so it expects that of joins over a few rows, and can compile for over a second.
 start_cluster() {
+    local speed=()
+    # A session plans a statement anew for each of its first uses, and few tests use one more
+    # often. So it makes the plan that it keeps at once. Nor does a table of a test live long
+    # enough to be vacuumed, or hold enough for workers to build an index of it.
+    speed=(-c plan_cache_mode=force_generic_plan -c autovacuum=off
+        -c max_parallel_maintenance_workers=0)
     "$bindir/pg_ctl" -D "$1" -l "$root/log" \
-        -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 -c jit=off ${3:-}" \
+        -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 -c jit=off ${speed[*]} ${3:-}" \
         -w start >/dev/null
 }
 start_cluster "$data" "$root"

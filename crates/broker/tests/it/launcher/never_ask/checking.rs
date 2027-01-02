@@ -126,6 +126,7 @@ async fn a_check_says_what_create_would_and_asks_nobody() {
 
 #[tokio::test]
 async fn every_kind_of_call_is_checked_as_it_is_asked_for() {
+    let _few = warden_broker::testkit::few_sessions();
     let (broker, _upstream) = at_github(10).await;
     has_targets(&broker);
     let commits = signs_in(&[(PROJECT, REPOSITORY)]);
@@ -173,6 +174,7 @@ async fn covered_once_saved(
 /// A rule that does not hold any more is stopped once the call is asked for, and not by a check.
 #[tokio::test]
 async fn a_rule_that_does_not_hold_any_more_covers_nothing_and_is_left_as_it_is() {
+    let _few = warden_broker::testkit::few_sessions();
     let (upstream, elsewhere) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
@@ -276,6 +278,7 @@ async fn a_launcher_learns_nothing_of_another_one() {
 /// What warden would not take from anybody has no reason that a rule could change.
 #[tokio::test]
 async fn a_call_that_is_not_taken_at_all_has_no_reason() {
+    let _few = warden_broker::testkit::few_sessions();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;

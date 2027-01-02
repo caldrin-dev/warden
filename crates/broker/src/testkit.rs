@@ -28,6 +28,7 @@ pub mod tailscale;
 mod tls;
 pub mod upstream;
 
+pub use crate::store::fixture::few_sessions;
 /// Waiting on a condition, bounded by one hang guard.
 pub use crate::test_wait as wait;
 pub use approver::{TrustedAppKey, proof_by};

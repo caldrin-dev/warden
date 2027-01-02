@@ -40,6 +40,9 @@ static SERVING_LOCK_MS: Limit = Limit::new(10_000);
 /// short read of the audit log. The slowest is a page of the history, which takes far less.
 static SERVING_STATEMENT_MS: Limit = Limit::new(30_000);
 
+/// Most sessions that a pool has at once, unless it only reads.
+static SESSIONS: Limit = Limit::new(8);
+
 /// Who uses the connections of a pool.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum For {
@@ -100,7 +103,11 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
     let expected = deployment.clone();
     // SQLx returns a connection asynchronously. Even sequential reads can
     // otherwise start a second connection while the first is being returned.
-    let sessions = if used == For::Reading { 1 } else { 8 };
+    let sessions = if used == For::Reading {
+        1
+    } else {
+        u32::try_from(SESSIONS.get())?
+    };
     let pool = PgPoolOptions::new().max_connections(sessions)
         .after_connect(move |conn,_|{
             let expected = expected.clone();

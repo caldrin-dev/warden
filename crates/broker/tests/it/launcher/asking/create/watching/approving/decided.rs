@@ -183,9 +183,9 @@ async fn the_owner_revokes_an_approved_call() {
 
 #[tokio::test]
 async fn the_end_of_its_launch_ends_an_approved_call() {
-    let broker = TestBroker::new().await;
-    let (_, launch) = with_calls(&broker, "desk-app").await;
-    let mut scenes = broker.into_scenes().await;
+    let _few = warden_broker::testkit::few_sessions();
+    let mut broker = TestBroker::new().await;
+    let mut ended = Vec::new();
     for (what, by) in [
         ("closed", "launch closed"),
         ("without the role", "launch closed"),
@@ -193,7 +193,8 @@ async fn the_end_of_its_launch_ends_an_approved_call() {
         ("lapsed", "launch not renewed"),
         ("restarted", "broker restarted"),
     ] {
-        let mut broker = scenes.next().await;
+        // Each time another app of the same name.
+        let (_, launch) = with_calls(&broker, "desk-app").await;
         // So that its own time is not over with the lease.
         broker.clock.advance(LEASE - 1);
         let (operation, _) = approved(&broker, &launch).await;
@@ -214,15 +215,20 @@ async fn the_end_of_its_launch_ends_an_approved_call() {
         }
         // The operator's command leaves its entries for the broker to write.
         broker.state().requests.flush_waiting_entries().await;
-        let row = row(&broker).await;
-        assert_eq!(row["operation"], json!(operation), "{what}");
+        let row: Value =
+            sqlx::query_scalar("SELECT to_jsonb(o) FROM proxy_operations o WHERE operation = $1")
+                .bind(operation.as_str())
+                .fetch_one(&broker.state().pool)
+                .await
+                .unwrap();
         assert_eq!(row["phase"], "revoked", "{what}");
         assert_eq!(row["ended_by"], by, "{what}");
-        assert_eq!(
-            ends(&broker).await,
-            [(json!("revoked"), json!(by))],
-            "{what}"
-        );
+        ended.push((json!("revoked"), json!(by)));
+        assert_eq!(ends(&broker).await, ended, "{what}");
+        if what != "removed" {
+            let (pool, now) = (&broker.state().pool, broker.clock.now());
+            assert!(remove_app(pool, &name, None, now).await.is_ok(), "{what}");
+        }
     }
 }
 

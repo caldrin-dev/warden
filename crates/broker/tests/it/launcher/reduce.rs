@@ -71,6 +71,7 @@ async fn stops(broker: &TestBroker) -> Vec<(Value, Value)> {
 
 #[tokio::test]
 async fn a_launcher_pauses_and_removes_a_rule_and_its_calls_end() {
+    let _few = warden_broker::testkit::few_sessions();
     let _sooner = warden_broker::testkit::look_at_calls_every(50);
     let (broker, upstream) = at_github(10).await;
     let (app, launch) = fetcher(&broker, APP).await;
@@ -161,6 +162,7 @@ async fn a_launcher_pauses_and_removes_a_rule_and_its_calls_end() {
 
 #[tokio::test]
 async fn a_launcher_reaches_no_other_rules() {
+    let _few = warden_broker::testkit::few_sessions();
     let (broker, _upstream) = at_github(10).await;
     let rights = may(&["issues:write"]);
     let agents = a_rule_of_an_agent(&broker).await;
@@ -258,6 +260,7 @@ async fn nothing_here_gives_access() {
 
 #[tokio::test]
 async fn a_rule_is_removed_while_the_audit_log_is_unusable() {
+    let _few = warden_broker::testkit::few_sessions();
     for (change, state) in [("pause", "paused"), ("remove", "deleted")] {
         let (broker, _upstream) = at_github(10).await;
         let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;

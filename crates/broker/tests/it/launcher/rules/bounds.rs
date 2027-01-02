@@ -9,6 +9,7 @@ use super::*;
 
 #[tokio::test]
 async fn a_call_with_two_rights_needs_a_rule_for_both() {
+    let _few = warden_broker::testkit::few_sessions();
     let reads = github_payload("GET", "/repos/example/service/pulls", "", "");
     let (broker, _upstream) = at_github(10).await;
     let rights = ["issues:write", "pull_requests:read"];

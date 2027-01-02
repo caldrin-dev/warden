@@ -40,6 +40,7 @@ async fn a_review_says_what_becomes_of_the_rule_that_it_replaces() {
 #[tokio::test]
 async fn the_forms_for_agents_neither_change_nor_enable_a_rule_of_an_app() {
     const WHY: &str = "this rule is for the calls of a launcher";
+    let _few = warden_broker::testkit::few_sessions();
     let (broker, _upstream) = at_github(10).await;
     let (app, launch) = fetcher(&broker, APP).await;
     let asked = || fetching(&launch, ADVERTISE);

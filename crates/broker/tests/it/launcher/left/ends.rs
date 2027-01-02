@@ -1,7 +1,7 @@
 //! What ends a pass before it is used, or refuses it: it lasts no longer than what let the app ask and
 //! than the trust in whoever answered.
 
-use warden_broker::requests::FAR_FUTURE;
+use warden_broker::requests::{Clock as _, FAR_FUTURE, remove_app};
 
 use super::super::endings::{Cause, happen};
 use super::super::github::approver::Approver;
@@ -39,16 +39,22 @@ async fn given_to<'a>(
     launch: TestLaunch,
 ) -> Given<'a> {
     let (asked, _) = reading(&launch);
+    let mut open = passes_of(broker).await;
     let call = left(broker, &launch, &asked).await;
     approve(broker, &call.link).await;
-    let open = [(call.request.to_string(), None, false)];
-    assert_eq!(passes_of(broker).await, open);
+    open.push((call.request.to_string(), None, false));
+    assert_eq!(sorted(passes_of(broker).await), sorted(open));
     Given {
         app,
         launch,
         asked,
         call,
     }
+}
+
+fn sorted<T: Ord>(mut rows: Vec<T>) -> Vec<T> {
+    rows.sort();
+    rows
 }
 
 /// How the entries of the audit log say that a pass ended.
@@ -60,11 +66,10 @@ async fn ended_by(broker: &TestBroker) -> Vec<Value> {
 
 #[tokio::test]
 async fn a_pass_does_not_outlive_its_authority() {
+    let _few = warden_broker::testkit::few_sessions();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
-    let (app, launch) = asker(&broker, &upstream).await;
-    let app = app.kept();
-    let mut scenes = broker.into_scenes().await;
+    let (mut passes, mut ends) = (Vec::new(), Vec::new());
     for (cause, by) in [
         (Cause::LaunchClosed, "launch closed"),
         (Cause::AppRemoved, "launch closed"),
@@ -72,14 +77,16 @@ async fn a_pass_does_not_outlive_its_authority() {
         (Cause::RoleRemoved, "launch closed"),
         (Cause::RoleOver, "launch closed"),
     ] {
-        let broker = scenes.next().await;
-        let pass = given_to(&broker, app.on(&broker), launch.clone()).await;
+        // Each time another app of the same name, which the owner trusted anew.
+        let pass = given(&broker, &upstream).await;
         let named = (&pass.launch, &pass.call.operation);
         happen(cause, &pass.app, &broker, named, None).await;
         broker.state().requests.flush_waiting_entries().await;
-        let ended = [(pass.call.request.to_string(), None, true)];
-        assert_eq!(passes_of(&broker).await, ended, "{cause:?}");
-        assert_eq!(ended_by(&broker).await, [json!(by)], "{cause:?}");
+        passes.push((pass.call.request.to_string(), None, true));
+        let stored = sorted(passes_of(&broker).await);
+        assert_eq!(stored, sorted(passes.clone()), "{cause:?}");
+        ends.push(json!(by));
+        assert_eq!(ended_by(&broker).await, ends, "{cause:?}");
         let retry = json!(again(&pass.launch, &pass.asked));
         let answer = pass.launch.post(&broker, "/v1/launch/create", &retry).await;
         assert!(
@@ -87,6 +94,11 @@ async fn a_pass_does_not_outlive_its_authority() {
             "{cause:?}: {}",
             answer.body
         );
+        if !matches!(cause, Cause::AppRemoved | Cause::AppRemovedByCommand) {
+            let (name, now) = ("launch-app".parse().unwrap(), broker.clock.now());
+            let removed = remove_app(&broker.state().pool, &name, None, now).await;
+            assert!(removed.is_ok(), "{cause:?}");
+        }
     }
 }
 
@@ -167,29 +179,31 @@ async fn a_pass_ends_with_the_passkey_that_answered() {
 /// Also by an unusable clock, as nothing else would refuse the pass once that is right again.
 #[tokio::test]
 async fn a_restart_ends_a_pass() {
+    let _few = warden_broker::testkit::few_sessions();
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
-    let (app, launch) = asker(&broker, &upstream).await;
-    let app = app.kept();
-    let mut scenes = broker.into_scenes().await;
+    let mut broker = TestBroker::new().await;
+    let app = asker(&broker, &upstream).await.0.kept();
+    let mut passes = Vec::new();
     for is_clock_usable in [true, false] {
-        let broker = scenes.next().await;
+        let launch = app.on(&broker).register(&Id::random()).await;
         let Given {
             launch,
             asked,
             call,
             ..
-        } = given_to(&broker, app.on(&broker), launch.clone()).await;
+        } = given_to(&broker, app.on(&broker), launch).await;
         let now = broker.clock.now();
         if !is_clock_usable {
             broker.clock.set(FAR_FUTURE);
         }
-        let broker = broker.restart().await;
+        broker = broker.restart().await;
         broker.clock.set(now);
-        let ended = [(call.request.to_string(), None, true)];
-        assert_eq!(passes_of(&broker).await, ended, "{is_clock_usable}");
+        passes.push((call.request.to_string(), None, true));
+        let stored = sorted(passes_of(&broker).await);
+        assert_eq!(stored, sorted(passes.clone()), "{is_clock_usable}");
         broker.state().requests.flush_waiting_entries().await;
-        assert_eq!(ended_by(&broker).await, [json!("broker restarted")]);
+        let ends = vec![json!("broker restarted"); passes.len()];
+        assert_eq!(ended_by(&broker).await, ends, "{is_clock_usable}");
         let retry = by_pass(&broker, &launch, &again(&launch, &asked)).await;
         assert_eq!(retry, None, "{is_clock_usable}");
     }

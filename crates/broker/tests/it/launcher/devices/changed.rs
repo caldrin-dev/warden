@@ -38,6 +38,7 @@ async fn prefixes(broker: &TestBroker, rule: &str) -> Value {
 /// Each scope is chosen for a call of a session of its own, so no rule is for the call of another.
 #[tokio::test]
 async fn the_rule_is_the_one_that_was_displayed() {
+    let _few = warden_broker::testkit::few_sessions();
     let two = ["topic/", "fix/"];
     let (broker, _github) = at_github(10).await;
     let app = TestLauncher::stored(&broker, APP, &may_push(&two)).await;
@@ -87,6 +88,7 @@ async fn the_rule_is_the_one_that_was_displayed() {
 
 #[tokio::test]
 async fn nothing_is_saved_for_a_call_that_goes_elsewhere_or_is_not_enrolled_any_more() {
+    let _few = warden_broker::testkit::few_sessions();
     let (upstream, other) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
     let entries = may_call(&[("GET", "/v1/status")]);
     let broker = TestBroker::new().await;
@@ -124,6 +126,7 @@ async fn nothing_is_saved_for_a_call_that_goes_elsewhere_or_is_not_enrolled_any_
 /// After all checks, while the approval waits to be stored.
 #[tokio::test]
 async fn what_changes_right_before_the_rule_is_stored_is_found() {
+    let _few = warden_broker::testkit::few_sessions();
     let (broker, _github) = at_github(10).await;
     let (app, launch) = pusher(&broker, APP).await;
     let phone = Phone::enrol(&broker, &app.app).await;

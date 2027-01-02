@@ -179,6 +179,7 @@ async fn a_device_approves_a_call_once() {
 /// The page says how much it does not show, so the owner can still approve the call there.
 #[tokio::test]
 async fn a_device_is_not_offered_what_it_cannot_show() {
+    let _few = warden_broker::testkit::few_sessions();
     let long = vec![b'x'; Shown::MAX + 1];
     let left_out = Shown::unshown(br#"{"title":"a new one"}"#);
     let broker = TestBroker::new().await;

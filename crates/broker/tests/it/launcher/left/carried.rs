@@ -323,6 +323,7 @@ async fn the_status_of_an_answered_call_says_what_its_approval_covers() {
 /// Once nothing can use the approval any more, there is no word of it.
 #[tokio::test]
 async fn the_status_of_an_answered_call_names_no_pass_that_is_over() {
+    let _few = warden_broker::testkit::few_sessions();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (_app, launch) = reader(&broker, &upstream).await;

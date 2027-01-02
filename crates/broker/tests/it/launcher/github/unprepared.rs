@@ -33,6 +33,7 @@ async fn ended_by(broker: &TestBroker, launch: &TestLaunch, operation: &Id) -> [
 
 #[tokio::test]
 async fn a_check_that_refuses_a_spent_call_is_not_told_as_a_refused_login() {
+    let _few = warden_broker::testkit::few_sessions();
     let right = [("issues", "write"), ("pull_requests", "read")];
     let (broker, upstream) = at_github(10).await;
     let rights = ["issues:write", "pull_requests:read"];

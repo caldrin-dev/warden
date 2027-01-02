@@ -142,6 +142,7 @@ fn hash_in(answer: &Value) -> [u8; 32] {
 
 #[tokio::test]
 async fn a_device_saves_a_rule_with_the_scope_it_signed() {
+    let _few = warden_broker::testkit::few_sessions();
     let other = "example/other";
     // What the launcher calls the session cannot close the quotes of the notice.
     let named = r#"Only in the session "fix \u{22}it\u{22}" (from the launcher)."#;

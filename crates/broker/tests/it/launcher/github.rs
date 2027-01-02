@@ -344,6 +344,7 @@ fn lying(mut asked: CreateCall, payload: &Value) -> CreateCall {
 
 #[tokio::test]
 async fn bytes_that_are_not_the_described_call_send_nothing() {
+    let _few = warden_broker::testkit::few_sessions();
     let rights = ["issues:read", "issues:write", "pull_requests:read"];
     let (broker, upstream) = at_github(10).await;
     let (_, launch) = launcher(&broker, "desk-app", &rights).await;

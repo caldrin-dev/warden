@@ -101,6 +101,16 @@ const BRIEF_MS: u64 = 100;
 #[cfg(feature = "testkit")]
 pub(crate) const SHORT_RUN_WAIT: &str = "TESTKIT_SHORT_RUN_WAIT";
 
+/// Have each pool that is opened from now on use 2 sessions at most instead of 8, until the result is
+/// dropped. A query that directly follows another one otherwise opens a session, as the first has not
+/// given its own back yet, and each session parses and plans every statement for itself. Only for a
+/// test that does one thing after another: calls at once would wait for a session here and not where
+/// the test wants them to meet.
+#[cfg(feature = "testkit")]
+pub fn few_sessions() -> crate::limit::Lowered {
+    super::SESSIONS.lower(2)
+}
+
 /// With the other session already holding the advisory lock, exercise the
 /// same timed retries in a tenth of a second. Restore the wait on drop.
 #[cfg(feature = "testkit")]

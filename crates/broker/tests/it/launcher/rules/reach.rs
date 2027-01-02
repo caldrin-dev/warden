@@ -52,6 +52,7 @@ pub(super) async fn writing_to(
 /// The name of a repository can come to mean another one, which GitHub gives another ID.
 #[tokio::test]
 async fn another_repository_with_the_same_name_has_a_rule_of_its_own() {
+    let _few = warden_broker::testkit::few_sessions();
     let (broker, _upstream) = at_github(10).await;
     let app = TestLauncher::stored(&broker, APP, &in_each(&[(REPOSITORY, 1001)])).await;
     let launch = app.register(&Id::random()).await;
@@ -78,6 +79,7 @@ async fn another_repository_with_the_same_name_has_a_rule_of_its_own() {
 /// Each account has a GitHub App of its own, and the rule names the one of its call.
 #[tokio::test]
 async fn a_rule_stays_in_the_account_of_its_call() {
+    let _few = warden_broker::testkit::few_sessions();
     let (same, other) = ("example/other", "example-org/service");
     let (broker, _upstream) = at_github(10).await;
     two_accounts(&broker);

@@ -114,7 +114,7 @@ impl Held {
         // One whose connection was closed runs on. It ends with the directory of its test, so that
         // no test leaves one behind.
         let command = format!(
-            "printf ready > {0} && while [ -e {0} ] && [ ! -e {1} ]; do sleep 0.1; done",
+            "printf ready > {0} && while [ -e {0} ] && [ ! -e {1} ]; do sleep 0.02; done",
             quoted(&started),
             quoted(&end)
         );
@@ -252,6 +252,15 @@ pub(super) async fn command_asker(broker: &TestBroker) -> (TestLauncher<'_>, Tes
     commander(broker, "deploy").await
 }
 
+/// How the ledger has the call `operation`: its phase, and its exit status.
+async fn kept_of(broker: &TestBroker, operation: &Id) -> (String, Option<i64>) {
+    sqlx::query_as("SELECT phase, exit_status FROM proxy_operations WHERE operation = $1")
+        .bind(operation.as_str())
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap()
+}
+
 /// How the ledger has the only call: its phase, and its exit status.
 async fn kept(broker: &TestBroker) -> (String, Option<i64>) {
     sqlx::query_as("SELECT phase, exit_status FROM proxy_operations")
@@ -262,6 +271,7 @@ async fn kept(broker: &TestBroker) -> (String, Option<i64>) {
 
 #[tokio::test]
 async fn a_command_is_shown_whole_and_only_it_runs() {
+    let _few = warden_broker::testkit::few_sessions();
     let broker = TestBroker::new().await;
     let user = current_user();
     let principal = ssh_ca::principal(&TARGET.parse().unwrap(), &user.parse().unwrap());
@@ -470,6 +480,7 @@ enum Meanwhile {
 /// command starts.
 #[tokio::test]
 async fn a_command_does_not_start_after_a_change_while_warden_logs_in() {
+    let _few = warden_broker::testkit::few_sessions();
     let broker = TestBroker::new().await;
     let (host, user) = (Host::start(), current_user());
     let (_launcher, launch) = commander(&broker, &user).await;
@@ -506,6 +517,7 @@ async fn a_command_does_not_start_after_a_change_while_warden_logs_in() {
 
 #[tokio::test]
 async fn a_command_that_never_started_is_not_sent() {
+    let _few = warden_broker::testkit::few_sessions();
     let host = Host::start();
     let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let nobody = free.local_addr().unwrap().port();
@@ -566,6 +578,7 @@ async fn a_command_whose_connection_is_lost_is_uncertain() {
 
 #[tokio::test]
 async fn a_day_has_its_uses_of_commands() {
+    let _few = warden_broker::testkit::few_sessions();
     let broker = TestBroker::with_relay_sessions_per_day(1).await;
     let host = Host::start();
     host.logs_in(&broker, host.here());

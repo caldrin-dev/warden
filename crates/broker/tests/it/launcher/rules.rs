@@ -266,6 +266,7 @@ pub(super) fn signs_in(places: &[(&str, &str)]) -> Value {
 
 #[tokio::test]
 async fn a_rule_reaches_what_it_says_and_no_further() {
+    let _few = warden_broker::testkit::few_sessions();
     let other = "example/other";
     let places = [
         (PROJECT, REPOSITORY),
@@ -315,6 +316,7 @@ async fn a_rule_reaches_what_it_says_and_no_further() {
 
 #[tokio::test]
 async fn a_right_is_covered_at_exactly_its_level() {
+    let _few = warden_broker::testkit::few_sessions();
     let pulls = "/repos/example/service/pulls";
     let reads = github_payload("GET", pulls, "", "");
     let body = json!({"title": "Fix it", "head": "topic/a", "base": "main"}).to_string();
@@ -478,6 +480,7 @@ async fn an_app_with_an_old_name_gets_nothing_of_the_old_one() {
 
 #[tokio::test]
 async fn a_rule_that_is_stopped_ends_what_it_approved() {
+    let _few = warden_broker::testkit::few_sessions();
     let _sooner = warden_broker::testkit::look_at_calls_every(50);
     let (broker, upstream) = at_github(10).await;
     let (_app, launch) = fetcher(&broker, APP).await;

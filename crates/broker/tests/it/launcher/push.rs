@@ -278,6 +278,7 @@ async fn a_push_reaches_the_upstream_once() {
 /// GitHub says before it whether there is such a branch.
 #[tokio::test]
 async fn a_push_creates_a_branch_only_if_there_is_none() {
+    let _few = warden_broker::testkit::few_sessions();
     let bytes = commands(
         &[(ZERO, NEW, &format!("refs/heads/{BRANCH}"))],
         CAPABILITIES,
@@ -319,6 +320,7 @@ async fn a_push_creates_a_branch_only_if_there_is_none() {
 /// The app gave the true hash of its bytes, and described another push than they make.
 #[tokio::test]
 async fn a_push_goes_to_the_described_branch_only() {
+    let _few = warden_broker::testkit::few_sessions();
     let (broker, upstream) = at_github(10).await;
     let (_, launch) = pusher(&broker, "desk-app").await;
     let bytes = pack();
@@ -376,6 +378,7 @@ async fn a_push_goes_to_the_described_branch_only() {
 
 #[tokio::test]
 async fn a_push_outside_the_prefixes_or_to_a_protected_branch_is_refused() {
+    let _few = warden_broker::testkit::few_sessions();
     let (broker, upstream) = at_github(20).await;
     let launcher = TestLauncher::stored(&broker, "desk-app", &may_push(&["topic/"])).await;
     let launch = launcher.register(&Id::random()).await;

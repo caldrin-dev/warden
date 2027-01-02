@@ -44,6 +44,7 @@ async fn one_of_two_uses_at_once_is_sent() {
 /// Between the last look at the backend and the spending, and between that and the mint.
 #[tokio::test]
 async fn what_changes_right_before_the_approval_is_spent_counts() {
+    let _few = warden_broker::testkit::few_sessions();
     let (broker, upstream) = at_github(10).await;
     let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
     let mut scenes = broker.into_scenes().await;
@@ -79,6 +80,7 @@ async fn what_changes_right_before_the_approval_is_spent_counts() {
 /// may have been sent, as one of an agent does.
 #[tokio::test]
 async fn what_ends_during_the_mint_stops_the_call() {
+    let _few = warden_broker::testkit::few_sessions();
     let (broker, upstream) = at_github(10).await;
     let (launcher, _) = launcher(&broker, "desk-app", &["issues:write"]).await;
     for (what, code) in [

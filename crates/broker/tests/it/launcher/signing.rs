@@ -226,6 +226,7 @@ async fn at_once(broker: &TestBroker, uses: [(&TestLaunch, &Id, Vec<u8>); 2]) ->
 
 #[tokio::test]
 async fn only_a_commit_object_is_signed() {
+    let _few = warden_broker::testkit::few_sessions();
     let broker = TestBroker::new().await;
     broker
         .backend
@@ -497,6 +498,7 @@ async fn a_changed_signing_key_after_the_approval_signs_nothing() {
 /// The limit is that of the app, whichever launch has the commit signed. Other apps have their own.
 #[tokio::test]
 async fn a_day_has_its_signatures() {
+    let _few = warden_broker::testkit::few_sessions();
     let broker = TestBroker::with_commit_signing_per_day(1).await;
     let (launcher, launch) = signer(&broker).await;
     let (_, of_other) = signer_as("other-app", &broker).await;
@@ -543,6 +545,7 @@ async fn a_commit_whose_approval_ends_before_it_is_signed_has_no_signature() {
 /// Nor has one whose launch or whose app is gone by then.
 #[tokio::test]
 async fn a_commit_whose_launch_or_app_goes_before_it_is_signed_has_no_signature() {
+    let _few = warden_broker::testkit::few_sessions();
     let broker = TestBroker::new().await;
     let (launcher, launch) = signer(&broker).await;
     let launcher = launcher.kept();

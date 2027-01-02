@@ -27,6 +27,7 @@ async fn sends(
 
 #[tokio::test]
 async fn a_changed_enrolment_sends_nothing() {
+    let _few = warden_broker::testkit::few_sessions();
     let (broker, upstream) = at_github(10).await;
     let (launcher, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
     let launcher = launcher.kept();
@@ -56,6 +57,7 @@ async fn a_changed_enrolment_sends_nothing() {
 /// is, or too much is read for the app, nothing is known, and the app can try again.
 #[tokio::test]
 async fn a_changed_github_app_sends_nothing() {
+    let _few = warden_broker::testkit::few_sessions();
     let (broker, upstream) = at_github(10).await;
     let (launcher, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
     for what in [
@@ -115,6 +117,7 @@ async fn a_changed_github_app_sends_nothing() {
 
 #[tokio::test]
 async fn a_launch_that_is_over_sends_nothing() {
+    let _few = warden_broker::testkit::few_sessions();
     let (broker, upstream) = at_github(10).await;
     let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
     let mut scenes = broker.into_scenes().await;

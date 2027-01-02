@@ -35,6 +35,7 @@ async fn of_two_rules_that_cover_a_push_the_same_one_is_always_taken() {
 
 #[tokio::test]
 async fn a_rule_that_cannot_be_read_approves_nothing_and_leaves_the_others() {
+    let _few = warden_broker::testkit::few_sessions();
     let ways = [
         "UPDATE automatic_rule_versions SET scope = '{}' WHERE rule_id = $1",
         "UPDATE automatic_rules SET repository = 'launch:another' WHERE id = $1",

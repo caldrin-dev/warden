@@ -63,6 +63,7 @@ async fn finds_no_place(
 /// The sessions of agents take places too, so there can be none before an app has its two commands.
 #[tokio::test]
 async fn a_command_without_a_free_session_keeps_its_approval() {
+    let _few = warden_broker::testkit::few_sessions();
     let broker = TestBroker::with_relay_sessions(1).await;
     let host = Host::start();
     host.logs_in(&broker, host.here());
@@ -163,6 +164,7 @@ async fn running_commands_leave_every_app_the_room_for_its_other_calls() {
 /// One that ends and one that the owner cuts each leave one place.
 #[tokio::test]
 async fn a_command_gives_its_place_back_once() {
+    let _few = warden_broker::testkit::few_sessions();
     let _sooner = warden_broker::testkit::look_at_calls_every(50);
     let broker = TestBroker::new().await;
     let host = Host::start();
@@ -220,13 +222,11 @@ async fn a_command_that_says_too_much_is_uncertain() {
     let broker = TestBroker::new().await;
     let (host, user) = (Host::start(), current_user());
     let (_launcher, launch) = commander(&broker, &user).await;
-    let mut scenes = broker.into_scenes().await;
     for (command, whole) in [
         (format!("head -c {MOST} /dev/zero"), true),
         (format!("head -c {MOST} /dev/zero; printf x >&2"), false),
         ("exec yes".to_owned(), false),
     ] {
-        let broker = scenes.next().await;
         let between = Between::before(&host).await;
         host.logs_in(&broker, host.at(between.port()));
         let (asked, bytes) = running(&launch, &user, &command, "");
@@ -250,6 +250,6 @@ async fn a_command_that_says_too_much_is_uncertain() {
             "{command}: {why}"
         );
         let left = ("consumed".to_owned(), None);
-        assert_eq!(kept(&broker).await, left, "{command}");
+        assert_eq!(kept_of(&broker, &operation).await, left, "{command}");
     }
 }
