@@ -629,3 +629,1006 @@ async fn a_view_of_the_log_among_wardens_tables_stops_the_grants_and_an_update()
     database.change(format!("DROP VIEW {view}")).await;
     updates(&database, &role, &deployment).await;
 }
+
+mod stress {
+    #[test]
+    fn r000() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r001() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r002() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r003() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r004() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r005() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r006() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r007() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r008() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r009() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r010() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r011() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r012() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r013() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r014() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r015() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r016() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r017() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r018() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r019() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r020() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r021() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r022() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r023() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r024() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r025() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r026() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r027() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r028() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r029() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r030() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r031() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r032() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r033() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r034() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r035() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r036() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r037() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r038() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r039() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r040() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r041() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r042() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r043() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r044() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r045() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r046() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r047() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r048() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r049() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r050() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r051() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r052() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r053() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r054() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r055() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r056() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r057() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r058() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r059() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r060() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r061() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r062() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r063() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r064() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r065() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r066() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r067() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r068() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r069() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r070() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r071() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r072() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r073() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r074() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r075() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r076() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r077() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r078() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r079() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r080() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r081() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r082() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r083() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r084() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r085() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r086() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r087() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r088() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r089() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r090() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r091() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r092() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r093() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r094() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r095() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r096() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r097() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r098() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r099() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r100() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r101() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r102() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r103() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r104() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r105() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r106() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r107() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r108() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r109() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r110() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r111() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r112() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r113() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r114() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r115() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r116() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r117() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r118() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r119() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r120() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r121() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r122() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r123() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r124() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r125() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r126() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r127() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r128() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r129() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r130() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r131() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r132() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r133() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r134() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r135() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r136() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r137() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r138() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r139() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r140() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r141() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r142() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r143() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r144() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r145() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r146() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r147() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r148() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn r149() {
+        super::a_transaction_that_is_prepared_during_the_wait_is_not_taken_for_ended();
+    }
+    #[test]
+    fn s000() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s001() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s002() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s003() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s004() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s005() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s006() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s007() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s008() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s009() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s010() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s011() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s012() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s013() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s014() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s015() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s016() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s017() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s018() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s019() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s020() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s021() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s022() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s023() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s024() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s025() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s026() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s027() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s028() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s029() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s030() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s031() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s032() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s033() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s034() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s035() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s036() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s037() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s038() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s039() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s040() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s041() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s042() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s043() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s044() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s045() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s046() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s047() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s048() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    fn s049() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m000() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m001() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m002() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m003() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m004() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m005() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m006() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m007() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m008() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m009() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m010() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m011() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m012() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m013() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m014() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m015() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m016() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m017() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m018() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m019() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m020() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m021() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m022() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m023() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m024() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m025() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m026() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m027() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m028() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m029() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m030() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m031() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m032() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m033() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m034() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m035() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m036() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m037() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m038() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+    #[test]
+    #[should_panic]
+    fn m039() {
+        super::a_transaction_that_began_during_the_wait_is_waited_for_too();
+    }
+}
