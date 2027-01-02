@@ -537,7 +537,8 @@ async fn an_agent_whose_calls_fill_its_share_is_told_to_wait() {
     // Its share is there from its first call on, which takes next to nothing of it.
     f.propose().await;
     let _held = f.broker.hold_room("launcher", 1, SHARE / 100 * 99);
-    let body = json!({"generation":f.generation,"request":long_plan(6_000, 400)});
+    // What is left has room for the bodies of three of these, but not for their headers as well.
+    let body = json!({"generation":f.generation,"request":long_plan(5_000, 3_000)});
     for _ in 0..2 {
         let created = f.post("create", &body).await;
         assert_eq!(created.status, StatusCode::OK, "{}", created.body);

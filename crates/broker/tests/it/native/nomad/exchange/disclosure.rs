@@ -7,9 +7,19 @@ use warden_broker::{
     operation::Reply,
     testkit::{HttpsUpstream, TestBroker},
 };
-use warden_broker_proto::{Id, operation::Scope};
+use warden_broker_proto::{
+    Id,
+    operation::{Provider, Scope},
+};
 
 const UNPLACED: &str = "why a group could not be placed";
+
+fn nomad_in(namespace: &str, region: &str) -> Provider {
+    Provider::Nomad {
+        namespace: namespace.into(),
+        region: region.into(),
+    }
+}
 
 fn body(method: &Method) -> &'static [u8] {
     if method == Method::PUT {
@@ -39,13 +49,14 @@ impl Nomad {
         }
     }
 
-    /// What the agent gets of `data`, which Nomad answers `request` with.
-    async fn send(&self, request: Request<'_>, data: Value) -> Option<Reply> {
+    /// What the agent gets of `data`, which Nomad answers `request` with, where the owner approved
+    /// a call to `provider`.
+    async fn send(&self, request: Request<'_>, provider: Provider, data: Value) -> Option<Reply> {
         let policy = classify(request).unwrap();
         let scope = Scope {
             operation: Id::random(),
             nonce: Id::random(),
-            provider: Some(policy.provider),
+            provider: Some(provider),
             authority: policy.authority,
             output: policy.output,
             ..self.base.clone()
@@ -67,7 +78,7 @@ impl Nomad {
             body: body(method),
             ..jobs(&path)
         };
-        self.send(request, data).await
+        self.send(request, nomad_in("build", "west"), data).await
     }
 }
 
@@ -147,7 +158,10 @@ async fn one_node_status_never_returns_the_inventory_or_node_secrets() {
     let id = "01234567-89ab-cdef-0123-456789abcdef";
     let path = format!("/v1/node/{id}?warden_status=1").parse().unwrap();
     let nomad = Nomad::new().await;
-    let send_node = async |route: &PathAndQuery, data: Value| nomad.send(jobs(route), data).await;
+    let send_node = async |route: &PathAndQuery, data: Value| {
+        let provider = nomad_in("default", "global");
+        nomad.send(jobs(route), provider, data).await
+    };
     let expected = json!({
         "ID":id, "Drain":false, "Status":"ready", "SchedulingEligibility":"eligible",
         "NodeResources":{"Cpu":{"CpuShares":2000},"Memory":{"MemoryMB":7168}}

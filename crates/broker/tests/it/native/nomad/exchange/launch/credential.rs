@@ -642,11 +642,13 @@ async fn a_body_shown_with_a_credential_is_bounded() {
         let answer = f.post(action, &long).await;
         assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE, "{action}");
     }
-    // A call of a megabyte is within them.
+    // A call of a megabyte is within them, signed or not.
     let plan = super::requests::long_plan(520_000, 40_000);
-    let create = json!({"generation":f.generation,"request":plan});
-    let created = f.post("create", &create).await;
-    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    for launch in [&f, &f.another("signer").await] {
+        let create = json!({"generation":launch.generation,"request":plan});
+        let created = launch.post("create", &create).await;
+        assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    }
 }
 
 /// Only its hash is stored, and nothing that is logged, audited or shown has either.
