@@ -13,6 +13,8 @@ use super::requests::{PATH, answer};
 use super::rules::{always, deployment, proposal, stop};
 use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, request, token};
 
+mod the_agent_history_and_the_audit_log_say_the_same_when;
+
 /// What happens to a call once the owner approved it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Then {
@@ -692,59 +694,4 @@ async fn history_counts_the_reads_that_were_answered() {
     let page = history(&f).await;
     let said = "<span>Registration completed, then 1 read</span>";
     assert!(page.contains(said), "{page}");
-}
-
-/// One test for each ending. A test runs on one thread, and the broker gives each check of a call
-/// under way one second: with the brokers of all endings on that thread, a check waited for the
-/// work of the others, and on a slow machine the broker stopped the call.
-macro_rules! the_agent_history_and_the_audit_log_say_the_same_when {
-    ($($name:ident => $then:ident,)+) => {
-        mod the_agent_history_and_the_audit_log_say_the_same_when {
-            use super::{Then, assert_all_say_the_same};
-            $(
-                #[tokio::test]
-                async fn $name() {
-                    assert_all_say_the_same(Then::$then).await;
-                }
-            )+
-        }
-    };
-}
-
-the_agent_history_and_the_audit_log_say_the_same_when! {
-    nothing => Nothing,
-    expired => Expired,
-    expired_then_closed => ExpiredThenClosed,
-    revoked_by_owner => RevokedByOwner,
-    cancelled_by_agent => CancelledByAgent,
-    abandoned => Abandoned,
-    launch_closed => LaunchClosed,
-    launch_lapsed => LaunchLapsed,
-    closed_at_wrong_time_then_restarted => ClosedAtWrongTimeThenRestarted,
-    agent_revoked => AgentRevoked,
-    broker_restarted => BrokerRestarted,
-    rule_removed => RuleRemoved,
-    rule_removed_at_wrong_time => RuleRemovedAtWrongTime,
-    lost_then_rule_removed => LostThenRuleRemoved,
-    plan_then_rule_removed => PlanThenRuleRemoved,
-    answered_then_closed => AnsweredThenClosed,
-    closed_in_flight => ClosedInFlight,
-    lost_then_closed => LostThenClosed,
-    lost_then_expired_then_closed => LostThenExpiredThenClosed,
-    lost_then_revoked => LostThenRevoked,
-    lost_then_restarted => LostThenRestarted,
-    plan_revoked => PlanRevoked,
-    unsent_registration_revoked => UnsentRegistrationRevoked,
-    lost_registration_revoked => LostRegistrationRevoked,
-    registered_revoked => RegisteredRevoked,
-    plan_then_closed => PlanThenClosed,
-    plan_then_closed_then_restarted => PlanThenClosedThenRestarted,
-    plan_then_agent_revoked => PlanThenAgentRevoked,
-    plan_then_restarted => PlanThenRestarted,
-    refused => Refused,
-    failed => Failed,
-    plan_refused => PlanRefused,
-    plan_failed => PlanFailed,
-    registration_refused => RegistrationRefused,
-    registration_failed => RegistrationFailed,
 }
