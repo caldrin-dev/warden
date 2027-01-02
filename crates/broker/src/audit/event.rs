@@ -31,7 +31,7 @@ pub use self::relay::{
     RelayLoginRefused, RelayLoginsRefusedHeld, RelaySessionEnded, RelaySessionRefused,
     RelaySessionStarted,
 };
-pub use self::standalone::StartedOver;
+pub use self::standalone::{FormerSecretsRemoving, ServiceKeysMade, StartRefused, StartedOver};
 
 /// Something worth recording in the audit trail.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -778,6 +778,12 @@ pub enum AuditEvent {
     },
     /// A standalone deployment was deleted, and this one took over its log.
     StartedOver(StartedOver),
+    /// The standalone service made its keys, at its first start.
+    ServiceKeysMade(ServiceKeysMade),
+    /// A start of the standalone service was refused, until it is started again.
+    StartRefused(StartRefused),
+    /// The standalone service is about to delete the secrets of a deployment that is gone.
+    FormerSecretsRemoving(FormerSecretsRemoving),
     /// An internal error worth recording.
     Error {
         /// Where it happened.

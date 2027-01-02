@@ -11,9 +11,13 @@
 #           is origin/main.
 #
 # Groups:
-#   lint     fmt fuzz-lock reqwest demo plugin-version docs-blocks sign-release
-#            inner-allow clippy clippy-shipped doc doc-private
+#   lint     lint-workspace lint-shipped
 #   test     nextest doctest
+# The two halves of lint, which CI runs in parallel jobs. Each clippy and
+# doc check works through the whole workspace again, as none can use another's results:
+#   lint-workspace  fmt fuzz-lock reqwest demo plugin-version docs-blocks sign-release
+#                   inner-allow clippy
+#   lint-shipped    clippy-shipped doc doc-private
 # Other checks:
 #   deny scripts crate-age dco zizmor
 #   advisories  the part of deny that the nightly check runs; not run unless named
@@ -75,6 +79,7 @@ run_scripts() {
   "$lint_env/bin/ruff" format --check .github/scripts
   python -m unittest discover -s .github/scripts -p 'test_*.py'
   python -m unittest discover -s scripts -p test_aws_catalog.py
+  python -m unittest discover -s scripts -p test_macos_tests.py
 }
 
 run() {
@@ -133,10 +138,13 @@ fi
 # Every name is resolved before anything runs, so that a mistyped one is refused
 # at once and never passes by running nothing.
 checks=()
+lint_workspace=(fmt fuzz-lock reqwest demo plugin-version docs-blocks sign-release inner-allow clippy)
+lint_shipped=(clippy-shipped doc doc-private)
 for name in "$@"; do
   case "$name" in
-    lint) checks+=(fmt fuzz-lock reqwest demo plugin-version docs-blocks sign-release inner-allow
-      clippy clippy-shipped doc doc-private) ;;
+    lint) checks+=("${lint_workspace[@]}" "${lint_shipped[@]}") ;;
+    lint-workspace) checks+=("${lint_workspace[@]}") ;;
+    lint-shipped) checks+=("${lint_shipped[@]}") ;;
     test) checks+=(nextest doctest) ;;
     fmt | fuzz-lock | reqwest | demo | plugin-version | docs-blocks | sign-release | \
       inner-allow | clippy | clippy-shipped | doc | doc-private | nextest | doctest | deny | \

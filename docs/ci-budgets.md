@@ -17,6 +17,13 @@ up to 7.2 minutes and the required checks 10.5. The build runs doctests once. Th
 required `test` check requires the build and every part to pass. Only a release tag can reuse
 successful main CI on the exact commit. The new jobs have no measured p95 yet.
 
+`lint` was one job until 2027-01-01. By then it took up to 3.7 minutes with a cache, and
+four runs without one were stopped at its limit of 5. Two clippy and two rustdoc checks
+each work through the whole workspace, and the broker's source had more than doubled in ten
+days. None can use another's results: clippy keeps its results apart from the
+compiler's, and the checks differ in features or in rustdoc's arguments. So two jobs now
+share the checks, and the required `lint` passes only when both do.
+
 On pull requests, compare the merge commit with its first parent, counting
 both paths of a rename. Only the prose files listed in
 [`ci_scope.py`](../.github/scripts/ci_scope.py) can omit Rust compilation and tests.
@@ -37,12 +44,14 @@ Releases do not run it, as the broker is released for Linux only. On 2026-12-31,
 cache, the 3-core runner took 2.1 minutes to check the broker, 6.3 to build its tests and 23.5
 to run all 4279 of them: 32.4 for the job, and 31.9 the second time. The daily run does all of
 that, and so does one started by hand (`gh workflow run server-macos.yml --ref <branch>`).
-Every other run builds all the tests and leaves out most of the longest integration modules.
-The workflow names those, and the tests in them that depend on the machine, which every run
-has. Without a cache that job took 9.0, 13.7 and 12.7 minutes before those 61 tests were
-added, and 14.3, 14.0, 12.9, 15.1 and 14.7 with them. One more run, on a slower runner, was
-stopped at a limit of 19 minutes with 14 of 2558 tests left: its build alone took 9.7. The
-whole suite once took 41 minutes on a slow runner.
+Every other run builds all the tests and runs the ones that need macOS, which
+[`scripts/macos-tests.json`](../scripts/macos-tests.json) lists
+([Tests that need macOS](building.md#tests-that-need-macos)). The times below are from before
+that list, when those runs left out only most of the longest integration modules. Without a
+cache the job then took 9.0, 13.7 and 12.7 minutes, and 14.3, 14.0, 12.9, 15.1 and 14.7 with
+61 more tests. One more run, on a slower runner, was stopped at a limit of 19 minutes with 14
+of 2558 tests left: its build alone took 9.7. The whole suite once took 41 minutes on a slow
+runner.
 
 So eight of the nine took longer than the 10 minutes in which a pull request should be green.
 On 2026-12-31 the owner agreed to that exception, for a check that is not required, has a
@@ -72,7 +81,8 @@ The new workflow keeps the same analysis categories and default queries.
 
 | Workflow | Job | Budget (minutes) | Measured p95 (minutes) |
 |---|---|---:|---:|
-| ci | `lint` (required) | 5 | 2.2 |
+| ci | `lint-workspace`, `lint-shipped` | 5 | not yet measured; 2.2 was the p95 of the one job that they replaced |
+| ci | `lint` (required) | 5 | not measured, it only reads the results of the two above |
 | ci | `test-build` (includes doctests and upload) | 8 | not yet measured |
 | ci | `test part (*)` (includes download) | 8 | not yet measured |
 | ci | `test` (required) | 5 | not measured, it only reads the result of the parts |

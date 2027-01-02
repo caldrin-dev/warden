@@ -21,6 +21,14 @@ pub(crate) enum Reason {
     AuditUnreadable,
     /// The audit log does not verify, so it takes no entry.
     AuditRefused,
+    /// The service's keys are lost, damaged, not its alone, or those of a deployment that the
+    /// database does not know. Or its state directory is missing or not its alone, or has something
+    /// that it has to delete and does not.
+    KeysRefused,
+    /// As [`Self::DatabaseNotPrepared`], but the service has keys: it had a database before.
+    DatabaseLost,
+    /// Reading or writing in the state directory failed.
+    StateUnwritable,
 }
 
 impl Reason {
@@ -35,6 +43,9 @@ impl Reason {
             Self::AnotherService => "another_service",
             Self::AuditUnreadable => "audit_unreadable",
             Self::AuditRefused => "audit_refused",
+            Self::KeysRefused => "keys_refused",
+            Self::DatabaseLost => "database_lost",
+            Self::StateUnwritable => "state_unwritable",
         }
     }
 
@@ -64,7 +75,25 @@ impl Reason {
                 "Another warden service uses the database. This one starts by itself once the \
                  other has stopped."
             }
-            Self::AuditUnreadable => "Warden cannot read its audit log. It keeps trying.",
+            Self::AuditUnreadable => {
+                "Warden cannot read its audit log, or its database runs with fsync off. The \
+                 service's log says which. It keeps trying."
+            }
+            Self::KeysRefused => {
+                "Warden cannot use its keys, or the directory where it keeps them. It never makes \
+                 new keys in place of lost ones. Its log says what is wrong and what helps. Once \
+                 that is corrected, start warden again. To start over forgets every phone and \
+                 agent, so do that only if the log says so."
+            }
+            Self::DatabaseLost => {
+                "The database is empty, and warden had another one before. Bring that one back, or \
+                 its backup. If it is lost, prepare this one and then start warden over. Warden \
+                 keeps looking."
+            }
+            Self::StateUnwritable => {
+                "Warden cannot read or write in the directory where it keeps its keys, as when the \
+                 disk is full. It keeps trying."
+            }
             Self::AuditRefused => {
                 "The audit log does not verify: something in it was changed, removed or damaged. \
                  Warden adds nothing to it and does not run. What the service logged says what is \
@@ -80,8 +109,13 @@ impl Reason {
             | Self::DatabaseNotPrepared
             | Self::DatabaseOlder
             | Self::AnotherService
-            | Self::AuditUnreadable => true,
-            Self::DatabaseNewer | Self::DatabaseRefused | Self::AuditRefused => false,
+            | Self::AuditUnreadable
+            | Self::DatabaseLost
+            | Self::StateUnwritable => true,
+            Self::DatabaseNewer
+            | Self::DatabaseRefused
+            | Self::AuditRefused
+            | Self::KeysRefused => false,
         }
     }
 }
@@ -114,7 +148,7 @@ mod tests {
 
     use super::{Reason, ServiceState};
 
-    const ALL: [Reason; 8] = [
+    const ALL: [Reason; 11] = [
         Reason::DatabaseUnreachable,
         Reason::DatabaseNotPrepared,
         Reason::DatabaseOlder,
@@ -123,6 +157,9 @@ mod tests {
         Reason::AnotherService,
         Reason::AuditUnreadable,
         Reason::AuditRefused,
+        Reason::KeysRefused,
+        Reason::DatabaseLost,
+        Reason::StateUnwritable,
     ];
 
     #[test]
@@ -137,6 +174,9 @@ mod tests {
             ("another_service", true),
             ("audit_unreadable", true),
             ("audit_refused", false),
+            ("keys_refused", false),
+            ("database_lost", true),
+            ("state_unwritable", true),
         ];
         assert_eq!(ALL.map(|reason| (reason.code(), reason.can_pass())), table);
         let sentences: HashSet<_> = ALL.map(Reason::says).into();

@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::fmt;
 
 use super::sources::Settings;
-use super::standalone::{CONTROL_SOCKET, DATABASE_UID, MODE};
+use super::standalone::{CONTROL_SOCKET, DATABASE_UID, MODE, STATE_DIR};
 use super::{ALLOW_PLAIN_HTTP, LOCAL_POLICY_FILE, LOCAL_SECRETS_DIR, ONE_PASSWORD_VARIABLES};
 use crate::notify::ChannelKind;
 use crate::store::DEPLOYMENT;
@@ -57,7 +57,7 @@ const OTHER_SETTINGS: [&str; 15] = [
 ];
 
 /// The settings of the standalone mode.
-pub(super) const STANDALONE_SETTINGS: [&str; 3] = [MODE, CONTROL_SOCKET, DATABASE_UID];
+pub(super) const STANDALONE_SETTINGS: [&str; 4] = [MODE, STATE_DIR, CONTROL_SOCKET, DATABASE_UID];
 
 /// The variables of the `warden` CLI and of the shell client in
 /// `docs/agent-protocol.md`: a machine that runs both sides can have them.

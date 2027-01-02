@@ -49,7 +49,7 @@ impl fmt::Debug for ReceiptKey {
 }
 
 impl ReceiptKey {
-    fn new(key: PrivateKey) -> Self {
+    pub(crate) fn new(key: PrivateKey) -> Self {
         let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
         Self { key, fingerprint }
     }

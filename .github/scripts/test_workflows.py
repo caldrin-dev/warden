@@ -229,6 +229,39 @@ class MainCheckTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode == 0, passes)
 
+    def test_both_halves_of_lint_are_required_without_verified_main(self) -> None:
+        """Prose alone skips the half that only compiles. Nothing else may skip one."""
+        _, steps = jobs((WORKFLOWS / "ci.yml").read_text())["lint"]
+        command = steps[0].split("run: |\n", 1)[1]
+        for workspace, shipped, reused, docs, passes in [
+            ("success", "success", "false", "false", True),
+            ("failure", "success", "false", "false", False),
+            ("cancelled", "success", "false", "false", False),
+            ("skipped", "success", "false", "false", False),
+            ("success", "failure", "false", "false", False),
+            ("success", "cancelled", "false", "false", False),
+            ("success", "skipped", "false", "false", False),
+            ("success", "skipped", "false", "true", True),
+            ("failure", "skipped", "false", "true", False),
+            ("skipped", "skipped", "false", "true", False),
+            ("skipped", "skipped", "true", "false", True),
+            ("skipped", "skipped", "false", "false", False),
+        ]:
+            with self.subTest(workspace=workspace, shipped=shipped, reused=reused, docs=docs):
+                result = subprocess.run(
+                    ["bash", "-eu", "-c", command],
+                    env={
+                        "WORKSPACE": workspace,
+                        "SHIPPED": shipped,
+                        "REUSED": reused,
+                        "DOCS": docs,
+                        "GITHUB_SHA": "abc",
+                    },
+                    check=False,
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode == 0, passes)
+
 
 class ReleaseImageTest(unittest.TestCase):
     """The image's tag is set by the script that refuses to move it."""
