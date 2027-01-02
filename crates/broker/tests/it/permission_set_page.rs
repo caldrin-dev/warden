@@ -19,9 +19,34 @@ mod races;
 struct Set {
     broker: TestBroker,
     auth: SoftAuthenticator,
+    agent: String,
     key: String,
     token: String,
     ids: Vec<String>,
+    /// What there was before this set was asked for.
+    before: Decided,
+}
+
+/// How many grants, rules and entries of an approval there are.
+#[derive(Debug, Default, PartialEq)]
+struct Decided {
+    grants: i64,
+    rules: i64,
+    approvals: usize,
+}
+
+impl Decided {
+    async fn on(broker: &TestBroker) -> Self {
+        let query = "SELECT (SELECT count(*) FROM grants), (SELECT count(*) FROM automatic_rules)";
+        let pool = &broker.state().pool;
+        let (grants, rules) = sqlx::query_as(query).fetch_one(pool).await.unwrap();
+        let approvals = broker.audit_events("approved").await.len();
+        Self {
+            grants,
+            rules,
+            approvals,
+        }
+    }
 }
 
 fn needs(slot: usize) -> Vec<Value> {
@@ -61,17 +86,22 @@ impl Set {
         Self {
             broker,
             auth,
+            agent: "bot".to_owned(),
             key,
             token,
             ids,
+            before: Decided::default(),
         }
     }
 
     /// A set that another agent of the same broker asks for. Nothing of the first is decided.
     async fn by_another(self, agent: &str) -> Self {
+        let before = Decided::on(&self.broker).await;
         let key = self.broker.add_agent(agent).await;
         let (ids, token) = ask(&self.broker, &key, needs(1)).await;
         Self {
+            agent: agent.to_owned(),
+            before,
             key,
             token,
             ids,
@@ -123,9 +153,7 @@ impl Set {
     /// Nothing was approved, and the requests are as `statuses` says.
     async fn assert_nothing_approved(&self, statuses: &[&str]) {
         assert_eq!(self.statuses().await, statuses);
-        assert_eq!(self.count("SELECT count(*) FROM grants").await, 0);
-        assert_eq!(self.count("SELECT count(*) FROM automatic_rules").await, 0);
-        assert_eq!(self.broker.audit_events("approved").await, [] as [Value; 0]);
+        assert_eq!(Decided::on(&self.broker).await, self.before);
     }
 }
 
@@ -471,8 +499,14 @@ async fn a_refusal_tells_nobody_else_which_requests_ended() {
 /// page then shows the others, which can still be decided.
 #[tokio::test]
 async fn a_member_that_ends_meanwhile_refuses_the_decision() {
-    for (how, status) in [("cancel", "cancelled"), ("deny", "denied")] {
-        let mut set = Set::waiting().await;
+    let mut set = Set::waiting().await;
+    for (n, (how, status)) in [("cancel", "cancelled"), ("deny", "denied")]
+        .into_iter()
+        .enumerate()
+    {
+        if n > 0 {
+            set = set.by_another("bot-2").await;
+        }
         let entries = set
             .entries(&[approve("15m"), approve("15m"), leave_out()])
             .await;

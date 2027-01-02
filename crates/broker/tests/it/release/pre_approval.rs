@@ -5,8 +5,9 @@ use axum::http::StatusCode;
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
-use warden_broker::policy::ReleaseSigningKey;
+use warden_broker::policy::{ReleaseAppKey, ReleaseSigningKey};
 use warden_broker::requests::Clock as _;
+use warden_broker::testkit::github_app::RSA2048_PKCS8;
 use warden_broker::testkit::{CapturingNotifier, TestBroker};
 use warden_broker_proto::permissions::Answer;
 use warden_broker_proto::{
@@ -82,6 +83,12 @@ async fn ready() -> (Harness, PrivateKey) {
     let h = harness(Shape::Everything).await;
     let key = h.broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     (h, key)
+}
+
+/// The release App with this `id`.
+fn release_app(id: &str) -> ReleaseAppKey {
+    let pem = std::str::from_utf8(RSA2048_PKCS8).unwrap();
+    ReleaseAppKey::new(id.to_owned(), pem).unwrap()
 }
 
 fn random_key() -> PrivateKey {

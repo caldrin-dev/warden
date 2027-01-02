@@ -23,6 +23,8 @@ use crate::proxy::device_post;
 
 const KINDS: [&str; 5] = ["ssh", "api", "commit_signing", "github_token", "release"];
 const REPO: &str = "acme/home-lab";
+/// An agent that has nothing and asks for nothing.
+const OTHER: &str = "other";
 const QUARTER: i64 = 900;
 const DAY: i64 = 86_400;
 
@@ -38,6 +40,8 @@ struct Asker {
 struct Ready {
     broker: Arc<TestBroker>,
     key: PrivateKey,
+    /// The key of [`OTHER`].
+    other: PrivateKey,
     github: Arc<HttpsUpstream>,
 }
 
@@ -45,9 +49,11 @@ impl Ready {
     async fn new() -> Self {
         let (broker, _, github) = super::ready_for_every_kind().await;
         let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+        let other = broker.add_signing_agent(OTHER, Algorithm::Ed25519).await;
         Self {
             broker: Arc::new(broker),
             key,
+            other,
             github: Arc::new(github),
         }
     }
@@ -65,6 +71,16 @@ impl Ready {
         };
         asker.let_github_answer();
         asker
+    }
+
+    /// What the check says to an agent that has nothing, about the same.
+    async fn check_as_another(&self, access: &Access, secs: i64) -> Answer {
+        let body = need(&serde_json::to_value(access).unwrap(), secs).to_string();
+        let response = self
+            .broker
+            .api_signed(&self.other, OTHER, "POST", PATH, body.as_bytes())
+            .await;
+        answer(&response)
     }
 }
 
@@ -130,18 +146,6 @@ impl Asker {
         )
     }
 
-    /// What the check says to an agent that has nothing, about the same.
-    async fn check_as_another(&self, access: &Access, secs: i64) -> Answer {
-        let broker = &self.broker;
-        let name = format!("other-{}", self.kind.replace('_', "-"));
-        let other = broker.add_signing_agent(&name, Algorithm::Ed25519).await;
-        let body = need(&serde_json::to_value(access).unwrap(), secs).to_string();
-        let response = broker
-            .api_signed(&other, &name, "POST", PATH, body.as_bytes())
-            .await;
-        answer(&response)
-    }
-
     /// What the check says, and then the real request for the same.
     async fn check_then_ask(&self, window: Window) -> (Answer, CreatedResponse) {
         let request = self.request(window);
@@ -174,7 +178,6 @@ impl Asker {
         let review = self.broker.get(&path).await;
         let input = json!({"approval":null,"rule":{"agent":AGENT,"repositories":[],
             "cap":"15m","extras":null,"expires_at":end,"replace":rule}});
-        let mut passkey = self.broker.enroll_soft_passkey().await;
         let begun = begin(&self.broker, &input, &review).await;
         assert_eq!(
             begun.status,
@@ -183,7 +186,7 @@ impl Asker {
             self.kind,
             begun.body
         );
-        let (ceremony, credential) = TestBroker::sign(&mut passkey, &begun);
+        let (ceremony, credential) = self.broker.sign_with_default(&begun).await;
         let finish = json!({"input":input,"ceremony":ceremony,"credential":credential});
         let saved = self.broker.post_json("/automatic/finish", &finish).await;
         assert_eq!(
@@ -233,7 +236,7 @@ async fn check_agrees_with_the_real_request() {
 
         // Another agent learns nothing of the grant, or that its key is taken, as a request
         // with that key does.
-        let theirs = asker.check_as_another(access, QUARTER - 60).await;
+        let theirs = ready.check_as_another(access, QUARTER - 60).await;
         if let Answer::Impossible { reason, .. } = &theirs {
             assert_eq!(kind, "ssh");
             let refused = submit(broker, &asker.key, &request).await;
@@ -263,7 +266,7 @@ async fn check_agrees_with_what_a_rule_does() {
         assert_eq!(answer, Answer::Allowed { until: None }, "{kind}");
         assert!(created.automatic.is_some(), "{kind}");
         let access = asker.request(Window::M15).access;
-        let theirs = asker.check_as_another(&access, QUARTER).await;
+        let theirs = ready.check_as_another(&access, QUARTER).await;
         assert_eq!(theirs, Answer::NeedsApproval, "{kind}");
 
         asker.pause(&rule).await;
@@ -533,18 +536,22 @@ async fn an_unknown_field_of_a_permission_is_refused_by_its_name() {
 
 /// What the check could change: what is stored, how often the owner was notified and how often
 /// GitHub was asked.
-async fn traces(asker: &Asker) -> (Vec<(String, String)>, usize, usize) {
-    let broker = &asker.broker;
+async fn traces(at: &Ready) -> (Vec<(String, String)>, usize, usize) {
+    let broker = &at.broker;
     let rung = broker.capture.rung().len();
     // That a notification was sent is recorded after it was.
     broker.wait_for_audit_kind("notified", rung).await;
-    let calls = asker.github.as_ref().map_or(0, |g| g.received().len());
-    (stored(broker).await, rung, calls)
+    (stored(broker).await, rung, at.github.received().len())
 }
 
-/// Check for a short and a long time while no secret can be read. Returns the first answer.
-async fn check_unnoticed(asker: &Asker, access: &Access, state: &str) -> Answer {
-    let backend = &asker.broker.backend;
+/// Check every one of `wanted` for a short and a long time while no secret can be read. Returns
+/// the first answer about each.
+async fn check_unnoticed(
+    at: &Ready,
+    wanted: &[(Asker, CreateRequest)],
+    state: &str,
+) -> Vec<(&'static str, Answer)> {
+    let backend = &at.broker.backend;
     let fail = |detail| {
         backend.set_api_outage(detail);
         backend.set_target_outage(detail);
@@ -553,37 +560,54 @@ async fn check_unnoticed(asker: &Asker, access: &Access, state: &str) -> Answer 
         backend.set_release_app_outage(detail);
         backend.set_release_signing_outage(detail);
     };
-    let before = traces(asker).await;
+    let before = traces(at).await;
     fail(Some("the check must not read this"));
-    let answer = asker.check(access, QUARTER).await;
-    asker.check(access, DAY).await;
+    let mut answers = Vec::new();
+    for (asker, request) in wanted {
+        let kind = asker.kind;
+        answers.push((kind, asker.check(&request.access, QUARTER).await));
+        asker.check(&request.access, DAY).await;
+        assert_eq!(traces(at).await, before, "{kind}: {state}");
+    }
     fail(None);
-    assert_eq!(traces(asker).await, before, "{}: {state}", asker.kind);
-    answer
+    answers
 }
 
 #[tokio::test]
 async fn check_changes_nothing() {
     let ready = Box::pin(Ready::new()).await;
-    for kind in KINDS {
+    let broker = &ready.broker;
+    let wanted = KINDS.map(|kind| {
         let asker = ready.asker(kind);
-        let broker = &asker.broker;
         let request = asker.request(Window::M15);
-        let access = &request.access;
-        let answer = check_unnoticed(&asker, access, "nothing").await;
-        assert_eq!(answer, Answer::NeedsApproval, "{kind}");
-        let waiting = create(broker, &asker.key, &request).await;
-        drop(broker.capture.next().await);
-        let answer = check_unnoticed(&asker, access, "pending").await;
-        assert_eq!(answer, Answer::Pending { id: waiting.id }, "{kind}");
-        // The check does not end a request that nobody answered in time.
-        broker.clock.advance(1800);
-        let answer = check_unnoticed(&asker, access, "overdue").await;
-        assert_eq!(answer, Answer::NeedsApproval, "{kind}");
-        broker.state().requests.sweep_expired().await.unwrap();
+        (asker, request)
+    });
+    let none = KINDS.map(|kind| (kind, Answer::NeedsApproval));
+    assert_eq!(check_unnoticed(&ready, &wanted, "nothing").await, none);
+
+    let mut pending = Vec::new();
+    for (asker, request) in &wanted {
+        // What was for the kind before is not for this one.
+        ready.github.clear_github_tokens();
         asker.let_github_answer();
-        Box::pin(enable(broker, &asker.key, &request)).await;
-        let answer = check_unnoticed(&asker, access, "grant and rule").await;
+        let id = create(broker, &asker.key, request).await.id;
+        drop(broker.capture.next().await);
+        pending.push((asker.kind, Answer::Pending { id }));
+    }
+    assert_eq!(check_unnoticed(&ready, &wanted, "pending").await, pending);
+
+    // The check does not end a request that nobody answered in time.
+    broker.clock.advance(1800);
+    assert_eq!(check_unnoticed(&ready, &wanted, "overdue").await, none);
+
+    broker.state().requests.sweep_expired().await.unwrap();
+    for (asker, request) in &wanted {
+        // GitHub answers from now on, for an hour.
+        ready.asker(asker.kind);
+        Box::pin(enable(broker, &asker.key, request)).await;
+    }
+    let answers = check_unnoticed(&ready, &wanted, "grant and rule").await;
+    for (kind, answer) in answers {
         assert!(matches!(answer, Answer::Allowed { .. }), "{kind}");
     }
 }

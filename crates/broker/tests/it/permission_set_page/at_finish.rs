@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use warden_broker::testkit::upstream::{Gate, HttpsUpstream, Received, Scripted};
 use warden_broker::testkit::wait::within_hang;
 
-use super::{Set, approve, ask, needs};
+use super::{Decided, Set, approve, ask, needs};
 
 /// The end of the path that GitHub is asked for the tag of the release.
 const TAG_REF: &str = "/git/ref/tags/v1.2.3";
@@ -42,9 +42,11 @@ async fn with_release() -> (Set, HttpsUpstream) {
     let set = Set {
         broker,
         auth,
+        agent: "build-agent".to_owned(),
         key,
         token,
         ids,
+        before: Decided::default(),
     };
     (set, github)
 }

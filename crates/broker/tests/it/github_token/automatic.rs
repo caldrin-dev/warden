@@ -136,10 +136,8 @@ async fn enable_review(
         )
         .await;
     assert_eq!(finish.status, StatusCode::OK, "{}", finish.body);
-    serde_json::from_value(
-        broker.audit_events("automatic_rule_enabled").await[0]["rule_id"].clone(),
-    )
-    .unwrap()
+    let enabled = broker.audit_events("automatic_rule_enabled").await;
+    serde_json::from_value(enabled.last().unwrap()["rule_id"].clone()).unwrap()
 }
 
 #[tokio::test]
