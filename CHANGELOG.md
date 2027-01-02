@@ -21,6 +21,10 @@ All notable changes to this project are recorded here. The format follows
   `WARDEN_MODE` set, every other command is refused too. They were unknown names that gave a warning at the start, and
   are now reserved for a mode that no release has yet: unset them.
 
+- On macOS, `warden launch` and `warden doctor --proxy` check who opened a connection faster where the limit on open
+  files is high: with a limit of 1,048,576, each connection of a tool waited about 100 ms longer for its answer. The
+  launcher now lowers its own limit to at most 4096. The tool still gets the limit that the launcher was started with.
+
 ### Fixed
 
 - `warden-server` no longer says that migration 0013 is missing if it starts, or runs a command, at the moment that

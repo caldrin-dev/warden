@@ -2,7 +2,7 @@
 //! remote service, secret, or global proxy settings are needed.
 
 use std::net::{Ipv4Addr, TcpListener};
-use std::process::Command;
+use std::process::{Command, Output};
 
 const WARDEN: &str = env!("CARGO_BIN_EXE_warden");
 
@@ -55,6 +55,43 @@ fn concurrent_checks_isolate_their_own_http_clients() {
     });
     for mut child in children {
         assert!(child.wait().unwrap().success());
+    }
+}
+
+/// Start the step before the isolated client with `limit`, in a process with the soft and hard
+/// limits `own` on open files. The client prints its own limits.
+fn limited(own: (&str, &str), limit: &str) -> Output {
+    const LIMITED: &str = r#"ulimit -S -n "$1" && ulimit -H -n "$2" && shift 2 && exec "$@""#;
+    Command::new("/bin/sh")
+        .env_clear()
+        .env("WARDEN_LAUNCH_INPUT", "/dev/null")
+        .args(["-c", LIMITED, "sh", own.0, own.1, WARDEN])
+        .args(["--internal-client-bootstrap", limit])
+        .args(["1", "/dev/null", "", ""])
+        .args(["/bin/bash", "-c", "ulimit -S -n; ulimit -H -n; echo $#"])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_client_gets_exactly_the_limit_on_open_files_that_it_is_due() {
+    // Raised and lowered, up to the hard limit.
+    for (own, limit) in [("256", "255"), ("256", "256"), ("256", "5003")] {
+        let client = limited((own, "5003"), limit);
+        assert!(client.status.success(), "{client:?}");
+        let said = String::from_utf8(client.stdout).unwrap();
+        assert_eq!(said, format!("{limit}\n5003\n0\n"));
+    }
+}
+
+#[test]
+fn no_client_starts_without_the_limit_on_open_files_that_it_is_due() {
+    for limit in ["5004", "unlimited", "", "-1", "many"] {
+        let client = limited(("256", "5003"), limit);
+        assert_eq!(client.status.code(), Some(1), "{limit:?}: {client:?}");
+        assert!(client.stdout.is_empty(), "{limit:?}: {client:?}");
+        let said = String::from_utf8(client.stderr).unwrap();
+        assert!(said.contains("cannot isolate client"), "{limit:?}: {said}");
     }
 }
 

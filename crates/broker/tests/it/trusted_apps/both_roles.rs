@@ -39,12 +39,12 @@ async fn told(broker: &TestBroker, app: &TrustedAppKey, role: AppRole) -> (Strin
 
 #[tokio::test]
 async fn the_second_role_says_what_both_allow_whichever_it_is() {
-    for [first, second] in ORDERS {
-        let broker = TestBroker::new().await;
-        broker.add_agent(AGENT).await;
-        let app = TrustedAppKey::new(&broker, "desk-app");
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    for (n, [first, second]) in ORDERS.into_iter().enumerate() {
+        let app = TrustedAppKey::new(&broker, &format!("desk-app-{n}"));
         // One role alone, new and renewed, and so with another app that has the other one.
-        let other = TrustedAppKey::new(&broker, "other-app");
+        let other = TrustedAppKey::new(&broker, &format!("other-app-{n}"));
         trust(&broker, &other, second, Window::D1).await;
         for _ in 0..2 {
             let (token, is_told) = told(&broker, &app, first).await;

@@ -125,9 +125,9 @@ async fn stop_rule(broker: &TestBroker, key: &PrivateKey, request: &CreateReques
 }
 
 async fn save(broker: &TestBroker, review: &TestResponse, input: &Value) {
-    let mut authenticator = broker.enroll_soft_passkey().await;
+    broker.enroll_default().await;
     let begun = begin(broker, input, review).await;
-    let (ceremony, credential) = TestBroker::sign(&mut authenticator, &begun);
+    let (ceremony, credential) = broker.sign_with_default(&begun).await;
     let finish = json!({"input": input, "ceremony": ceremony, "credential": credential});
     let saved = broker.post_json("/automatic/finish", &finish).await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
@@ -136,15 +136,21 @@ async fn save(broker: &TestBroker, review: &TestResponse, input: &Value) {
 #[tokio::test]
 async fn review_and_enable_clears_a_changed_destination() {
     let (broker, key) = start().await;
-    let (again, other_key) = start().await;
-    // The same destination changes in two ways, each on a broker of its own.
-    for (broker, key, kind) in [
-        (&broker, &key, Kind::SshHost),
-        (&again, &other_key, Kind::SshHostKey),
-        (&broker, &key, Kind::Api),
-        (&again, &other_key, Kind::ApiHeaderAndCa),
-        (&broker, &key, Kind::CommitSigning),
+    let (broker, key) = (&broker, &key);
+    let host = broker.backend.target("pi");
+    for kind in [
+        Kind::SshHost,
+        Kind::SshHostKey,
+        Kind::Api,
+        Kind::ApiHeaderAndCa,
+        Kind::CommitSigning,
     ] {
+        // Two kinds change the same destination, each from what it was at first.
+        broker.backend.set_target(host.clone());
+        broker
+            .backend
+            .set_api_secret(FakeBackend::example_api_secret(), API_SECRET);
+
         let (_, rule) = enable(broker, key, &kind.request("First")).await;
         let shown = kind.change(broker);
         stop_rule(broker, key, &kind.request("Stopped")).await;
@@ -162,6 +168,12 @@ async fn review_and_enable_clears_a_changed_destination() {
 
         let next = create(broker, key, &kind.request("Next")).await;
         assert_eq!(next.automatic, Some(AutomaticApproval::Granted), "{kind:?}");
+
+        let enabled = broker.audit_events("automatic_rule_enabled").await;
+        let rule = enabled.last().unwrap()["rule_id"].as_str().unwrap();
+        let path = format!("/automatic/{rule}/delete");
+        let deleted = broker.post_json(&path, &json!({})).await;
+        assert_eq!(deleted.status, StatusCode::OK, "{kind:?}: {}", deleted.body);
     }
 }
 
