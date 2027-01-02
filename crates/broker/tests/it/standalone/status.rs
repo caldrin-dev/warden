@@ -1,6 +1,6 @@
 //! What the service says of the setup, and `standalone status`, which prints it.
 
-use std::io::{Read as _, Write as _};
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -328,11 +328,16 @@ fn answered(code: &str, body: &str, args: &[&str]) -> (Option<i32>, String, Stri
             }
             assert!(request.starts_with(b"GET /v1/status HTTP/1.1\r\n"));
             let length = body.len();
-            write!(
+            let written = write!(
                 stream,
                 "HTTP/1.1 {code}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
-            )
-            .unwrap();
+            );
+            // Who asks hangs up once it has read more than an answer of warden has.
+            if let Err(error) = written {
+                let kind = error.kind();
+                let hung_up = [ErrorKind::BrokenPipe, ErrorKind::ConnectionReset];
+                assert!(hung_up.contains(&kind), "{error}");
+            }
         });
         asked(&socket, args)
     })
@@ -398,7 +403,8 @@ fn what_is_not_warden_has_no_status() {
             ("200 OK", "ok \u{1b}[2J"),
             ("404 Not Found", "{}"),
             ("302 Found", "{}"),
-            ("200 OK", &"1".repeat(70_000)),
+            // More than the socket holds, so that the other side always sees the end.
+            ("200 OK", &"1".repeat(4_000_000)),
         ] {
             let (code, said, error) = answered(code, body, args);
             assert_eq!(code, Some(1), "{said}{error}");
