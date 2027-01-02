@@ -4,14 +4,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::StatusCode;
 use futures_util::future::join_all;
+use warden_broker::approval::passkeys::Assertion;
 use warden_broker::audit::{self, AuditEvent};
 use warden_broker::requests::{self, AuditOutcome, Clock, FAR_FUTURE, RequestError, Requests};
 use warden_broker::testkit::{
     TestBroker, break_audit_log, hold_write_lock, repair_audit_log, wait,
 };
-use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
+use warden_broker_proto::{
+    AgentName, GrantAccess, GrantView, Id, RequestStatus, SshGrant, UnixUser, Window,
+};
 
 use crate::common::hung::{HungLog, SHORT_STATEMENT, USUAL_STATEMENT};
 
@@ -101,6 +103,29 @@ impl Case {
             first: (first.id, first_token),
             second: (second.id, second_token),
         }
+    }
+
+    /// Approve the second request, as the page does once the passkey has signed.
+    async fn approve(&self, broker: &TestBroker) {
+        let now = broker.clock.now();
+        let grant = GrantView {
+            grant_id: Id::random(),
+            not_before: now,
+            not_after: now + 900,
+            withheld: None,
+            access: GrantAccess::Ssh(SshGrant {
+                certificate: "ssh-ed25519-cert-v01@openssh.com AAAA".to_owned(),
+                host: "192.0.2.10".to_owned(),
+                port: 22,
+                user: UnixUser::try_from("alice".to_owned()).unwrap(),
+                host_keys: vec![],
+            }),
+        };
+        let state = broker.state();
+        let assertion = Assertion::by_test_passkey(&state.pool, "passkey").await;
+        let (token, requests) = (&self.second.1, &state.requests);
+        let approved = requests.mark_approved(token, Window::M15, grant, assertion, &[]);
+        Box::pin(approved).await.unwrap();
     }
 
     async fn status(&self, broker: &TestBroker, id: &Id) -> RequestStatus {
@@ -301,8 +326,7 @@ async fn all_end(fault: Fault, endings: &[Ending]) {
         .wait_for_audit_kind("notified", 2 * cases.len())
         .await;
     for case in cases.iter().filter(|case| case.ending.is_of_a_grant()) {
-        let approved = broker.approve(&case.second.1, Window::M15).await;
-        assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+        case.approve(&broker).await;
     }
     let requests = &broker.state().requests;
     let pool = &broker.state().pool;
