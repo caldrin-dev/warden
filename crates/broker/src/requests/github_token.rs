@@ -17,6 +17,7 @@ use super::github_pick::{Candidate, Pick, pick};
 use super::trimmed::never_granted;
 use super::{LimitRefusal, RequestError, Requests, parse};
 use crate::audit::{AuditEvent, GithubTokenRefused, bounded_text};
+use crate::limit::Limit;
 use crate::per_agent::AgentPeriods;
 use crate::policy::GithubTokenPolicy;
 
@@ -62,7 +63,12 @@ pub const MINTS_PER_HOUR: u32 = 60;
 /// a token is given out only under the policy as it is then. On a trusted device every
 /// `git` and `gh` command makes one, so this is ten a second for a whole minute: more than
 /// several sessions that run `gh` in a loop make, as each command also waits for GitHub.
-const TOKEN_CALLS: u32 = 600;
+pub(crate) static TOKEN_CALLS: Limit = Limit::new(600);
+
+/// What [`TOKEN_CALLS`] is now.
+fn most_token_calls() -> u32 {
+    u32::try_from(TOKEN_CALLS.get()).unwrap_or(0)
+}
 
 /// The period [`TOKEN_CALLS`] counts in, in seconds, and so the longest that limit can
 /// hold an agent back.
@@ -70,7 +76,7 @@ const CALL_PERIOD_SECS: u32 = 60;
 
 /// The counter for [`TOKEN_CALLS`].
 pub(super) fn token_calls() -> AgentPeriods {
-    AgentPeriods::new(TOKEN_CALLS, CALL_PERIOD_SECS)
+    AgentPeriods::new(most_token_calls(), CALL_PERIOD_SECS)
 }
 
 /// An active GitHub token grant as its row says, for whatever repository.
@@ -204,7 +210,7 @@ impl Requests {
             .take(agent, self.clock.now())
             .map_err(|retry_after_secs| {
                 RequestError::Limited(LimitRefusal::TokenCalls {
-                    max: TOKEN_CALLS,
+                    max: most_token_calls(),
                     period_secs: CALL_PERIOD_SECS,
                     retry_after_secs,
                 })

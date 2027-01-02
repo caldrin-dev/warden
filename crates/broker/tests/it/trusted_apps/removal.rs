@@ -44,10 +44,17 @@ fn assert_gone(answer: &TestResponse) {
 async fn with_both_roles() -> (TestBroker, TrustedAppKey, Id, Id) {
     let broker = TestBroker::new().await;
     broker.add_agent(AGENT).await;
-    let app = TrustedAppKey::new(&broker, "desk-app");
-    let launcher = trust(&broker, &app, AppRole::Launcher, Window::D1).await;
-    let screen = trust(&broker, &app, AppRole::ApprovalScreen, Window::D1).await;
+    let (app, launcher, screen) = trust_in_both_roles(&broker, "desk-app").await;
     (broker, app, launcher, screen)
+}
+
+/// Trust an app `name` in both roles for a day. Returns it with the requests for the launcher and
+/// for the approval screen.
+async fn trust_in_both_roles(broker: &TestBroker, name: &str) -> (TrustedAppKey, Id, Id) {
+    let app = TrustedAppKey::new(broker, name);
+    let launcher = trust(broker, &app, AppRole::Launcher, Window::D1).await;
+    let screen = trust(broker, &app, AppRole::ApprovalScreen, Window::D1).await;
+    (app, launcher, screen)
 }
 
 #[tokio::test]
@@ -223,10 +230,13 @@ async fn an_app_is_removed_while_the_clock_is_wrong() {
 
 #[tokio::test]
 async fn a_role_that_expired_stays_expired_when_it_or_its_app_is_removed() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
     // At the end itself, and later.
     for late in [0, 60] {
-        for role in [None, Some(AppRole::Launcher)] {
-            let (broker, _, launcher, _) = with_both_roles().await;
+        // The one whose app is removed comes first, so `app_id` always has one app to find.
+        for (role, name) in [(None, "app"), (Some(AppRole::Launcher), "launcher")] {
+            let (_, launcher, _) = trust_in_both_roles(&broker, &format!("{name}-{late}")).await;
             let id = app_id(&broker).await;
             let end = broker.clock.now() + 86_400;
             broker.clock.advance(86_400 + late);
@@ -234,6 +244,9 @@ async fn a_role_that_expired_stays_expired_when_it_or_its_app_is_removed() {
             assert_expired(&broker, &launcher, end).await;
             let page = broker.get("/apps").await.body;
             assert!(page.contains(&format!("Ended {}", utc(end))), "{page}");
+            if role.is_some() {
+                assert_removed(&remove(&broker, &id, None).await);
+            }
         }
     }
 }

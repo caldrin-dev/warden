@@ -45,7 +45,7 @@ async fn a_waiting_audit_entry_that_cannot_be_read_is_not_quoted() {
 }
 
 /// The time by which [`seed_calls_of_a_rule`] ends, when the sweep looks for launches to end.
-const SWEPT: i64 = 20_000;
+const SWEPT: i64 = 4_000;
 
 /// The query plan of `sql`, one step per line.
 async fn plan(pool: &sqlx::PgPool, sql: &str) -> Vec<String> {
@@ -116,22 +116,33 @@ async fn the_earlier_grants_of_a_release_are_found_by_its_slot() {
 
 /// PostgreSQL plans an empty relation differently from a broker with old history.
 pub(super) async fn seed_history(pool: &sqlx::PgPool) {
-    sqlx::raw_sql("INSERT INTO agents(name,key_hash,created_at) VALUES('past','h',-10000);
+    seed_rows(pool, "INSERT INTO agents(name,key_hash,created_at) VALUES('past','h',-10000);
     INSERT INTO requests(id,agent,fingerprint,dedupe_key,body,approval_token_hash,status,created_at,expires_at)
         SELECT i::text,'past','f',i::text,'{}',i::text,'approved',i-10000,i-9000 FROM generate_series(1,5000) i;
     INSERT INTO grants(id,request_id,agent,window_secs,not_before,not_after,view)
         SELECT id,id,agent,300,created_at,created_at+300,'{}' FROM requests;
     INSERT INTO automatic_checks(agent,started_at) SELECT agent,created_at FROM requests;
-    ANALYZE requests; ANALYZE grants; ANALYZE automatic_checks;").execute(pool).await.unwrap();
+    ANALYZE requests; ANALYZE grants; ANALYZE automatic_checks;").await;
 }
 
-/// 20000 calls of `bot` that a rule approved, one a second from time 1 on, all sent and answered.
+/// Run `sql`, which adds thousands of rows that refer to each other, without a check of each
+/// reference and without the trigger of each request: that takes several times as long as the
+/// rows. What the trigger would add, `sql` adds itself.
+async fn seed_rows(pool: &sqlx::PgPool, sql: &'static str) {
+    let sql = format!("BEGIN; SET LOCAL session_replication_role = replica; {sql} COMMIT;");
+    // Test-only: a constant statement.
+    let seeded = sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(pool);
+    seeded.await.unwrap();
+}
+
+/// 4000 calls of `bot` that a rule approved, one a second from time 1 on, all sent and answered.
 /// Call `i` has the id `call-<i>` and the operation `op-<i>`. The caller adds what is to be found
 /// among them, then runs `ANALYZE`, which reads all rows of tables as small as these: the plans
 /// do not depend on chance. It names the tables that were filled: without names it locks those of
 /// every test on the server at once, which are more than the server has locks for.
 pub(super) async fn seed_calls_of_a_rule(pool: &sqlx::PgPool) {
-    sqlx::raw_sql(
+    seed_rows(
+        pool,
         "INSERT INTO agents(name,key_hash,created_at) VALUES('bot','b',0),('other','o',0);
         INSERT INTO passkeys(id,label,credential,created_at) VALUES('key','key','{}',0);
         INSERT INTO automatic_rules(id,agent,repository,extras,revision,state,generation)
@@ -141,20 +152,18 @@ pub(super) async fn seed_calls_of_a_rule(pool: &sqlx::PgPool) {
                              created_at,expires_at)
             SELECT 'call-'||i,'bot','f','bot|operation|op-'||i,
                 '{\"access\":{\"kind\":\"operation\",\"repository\":\"example/service\"}}',
-                'automatic:call-'||i,'approved',i,i+900 FROM generate_series(1,20000) i;
+                'automatic:call-'||i,'approved',i,i+900 FROM generate_series(1,4000) i;
         INSERT INTO history_repositories(repository,request_id)
-            SELECT 'example/service',id FROM requests ON CONFLICT DO NOTHING;
+            SELECT 'example/service',id FROM requests;
         INSERT INTO proxy_operations(operation,nonce,principal,generation,revision,envelope,digest,
                                      phase,changed,passkey_id,request_id,live_until,deployment,
                                      http_status)
             SELECT 'op-'||i,'n'||i,'agent:bot','g',0,'',repeat('0',64),'completed',i,'key',
-                'call-'||i,i+300,false,200 FROM generate_series(1,20000) i;
+                'call-'||i,i+300,false,200 FROM generate_series(1,4000) i;
         INSERT INTO automatic_decisions(request_id,rule_id,revision,operation,reused)
-            SELECT 'call-'||i,repeat('a',32),1,'op-'||i,0 FROM generate_series(1,20000) i;",
+            SELECT 'call-'||i,repeat('a',32),1,'op-'||i,0 FROM generate_series(1,4000) i;",
     )
-    .execute(pool)
-    .await
-    .unwrap();
+    .await;
 }
 
 /// How many rows of tables PostgreSQL looks at to run `explained`, which is a statement after
@@ -215,8 +224,9 @@ async fn a_live_call_is_found_without_reading_those_that_are_over() {
     .await
     .unwrap();
 
+    // Over half of the answered calls still have time left, and are not read either.
     let live: Vec<String> = sqlx::query(ACTIVE)
-        .bind(10_000_i64)
+        .bind(2_000_i64)
         .bind(None::<i64>)
         .fetch_all(&pool)
         .await
@@ -228,13 +238,13 @@ async fn a_live_call_is_found_without_reading_those_that_are_over() {
     // Test-only: the statements are constant queries of this module's siblings.
     let explained = |sql| sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}"));
     let query = sqlx::query_scalar(explained(ACTIVE))
-        .bind(10_000_i64)
+        .bind(2_000_i64)
         .bind(None::<i64>);
     let read = rows_read(&pool, query).await;
-    assert!(read < 100.0, "{read} rows");
+    assert!(read < 20.0, "{read} rows");
 
     for (operation, expected) in [
-        ("op-4000", Some("call-4000")),
+        ("op-800", Some("call-800")),
         ("op-waiting", Some("waiting")),
         ("op-none", None),
     ] {
@@ -255,7 +265,7 @@ async fn a_live_call_is_found_without_reading_those_that_are_over() {
             .bind(&slot)
             .bind(operation);
         let read = rows_read(&pool, query).await;
-        assert!(read < 100.0, "{operation}: {read} rows");
+        assert!(read < 20.0, "{operation}: {read} rows");
     }
 }
 
@@ -265,48 +275,47 @@ async fn the_plan_of_the_lapsed_lookup_uses_the_index() {
     let dir = tempfile::tempdir().unwrap();
     let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
     seed_calls_of_a_rule(&pool).await;
-    // 10000 launches each of an agent, of an app that keeps its role and of one that was removed.
+    // 2000 launches each of an agent, of an app that keeps its role and of one that was removed.
     // All are over but the last ones, and two more of the removed app, of which one was closed.
     // Those of the apps that are over were closed too, but for two of the first app, and one more of
     // its last ones is open. One each of the agent and of the first app has a call that can be sent.
-    sqlx::raw_sql(
+    seed_rows(
+        &pool,
         "INSERT INTO trusted_apps(id,name,public_key,key_fingerprint,created_at,removed_at)
             VALUES(repeat('b',32),'desk-app','one','SHA256:one',0,NULL),
-                  (repeat('c',32),'desk-app','two','SHA256:two',0,9000);
+                  (repeat('c',32),'desk-app','two','SHA256:two',0,1800);
         INSERT INTO trusted_app_roles(request_id,app_id,role,passkey_id,approved_at,ends_at)
             VALUES('call-1',repeat('b',32),'launcher','key',0,90000),
                   ('call-2',repeat('c',32),'launcher','key',0,90000);
         INSERT INTO proxy_launches(agent,generation,session_id,project,repository,target,goal,
                                    revision,origin,started,end_before,confirmed_before)
             SELECT 'bot',lpad(i::text,32,'0'),'s','p','example/service','cluster','goal',1,'o',i,
-                i+900,i+900 FROM generate_series(1,10000) i;
+                i+900,i+900 FROM generate_series(1,2000) i;
         INSERT INTO proxy_launches(launcher_app,generation,session_id,project,provider,
                                    project_label,session_label,credential_hash,started,end_before,
                                    confirmed_before,is_open)
-            SELECT CASE WHEN i<=20000 THEN repeat('b',32) ELSE repeat('c',32) END,
+            SELECT CASE WHEN i<=4000 THEN repeat('b',32) ELSE repeat('c',32) END,
                 lpad(i::text,32,'0'),'s','p','claude','service','goal',lpad(i::text,64,'0'),
-                at,at+900,at+900,i IN (12000,15000,19500,30002)
-            FROM generate_series(10001,30002) i, LATERAL (SELECT CASE WHEN i<=20000 THEN i
-                WHEN i<=30000 THEN i-20000 ELSE 20000 END AS at) started;
+                at,at+900,at+900,i IN (2400,3000,3900,6002)
+            FROM generate_series(2001,6002) i, LATERAL (SELECT CASE WHEN i<=4000 THEN i
+                WHEN i<=6000 THEN i-4000 ELSE 4000 END AS at) started;
         INSERT INTO proxy_closed SELECT principal,generation FROM proxy_launches WHERE NOT is_open;
         UPDATE proxy_operations SET phase='approved',http_status=NULL,live_until=30000,
-            generation=lpad('5000',32,'0') WHERE operation='op-5000';
+            generation=lpad('1000',32,'0') WHERE operation='op-1000';
         UPDATE proxy_operations SET phase='approved',http_status=NULL,live_until=30000,
-            principal='launcher:'||repeat('b',32),generation=lpad('15000',32,'0')
-            WHERE operation='op-15000';
+            principal='launcher:'||repeat('b',32),generation=lpad('3000',32,'0')
+            WHERE operation='op-3000';
         ANALYZE agents, requests, proxy_operations, proxy_launches, proxy_closed, trusted_apps,
             trusted_app_roles;",
     )
-    .execute(&pool)
-    .await
-    .unwrap();
+    .await;
 
     let agent = "agent:bot".to_owned();
     let app = |digit: &str| format!("launcher:{}", digit.repeat(32));
     for (sql, expected) in [
-        (LAPSED, vec![(agent, 5000), (app("b"), 15000)]),
-        (IDLE, vec![(app("b"), 12000), (app("b"), 15000)]),
-        (WITHOUT_ROLE, vec![(app("c"), 30002)]),
+        (LAPSED, vec![(agent, 1000), (app("b"), 3000)]),
+        (IDLE, vec![(app("b"), 2400), (app("b"), 3000)]),
+        (WITHOUT_ROLE, vec![(app("c"), 6002)]),
     ] {
         let mut found: Vec<(String, i64)> = sqlx::query(sql)
             .bind(SWEPT)
@@ -330,7 +339,7 @@ async fn the_plan_of_the_lapsed_lookup_uses_the_index() {
         };
         let explained = sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}"));
         let read = rows_read(&pool, sqlx::query_scalar(explained).bind(SWEPT)).await;
-        assert!(read < 100.0, "{read} rows: {steps:#?}");
+        assert!(read < 20.0, "{read} rows: {steps:#?}");
         assert!(steps.iter().any(|s| s.contains(index)), "{steps:#?}");
     }
 
@@ -352,7 +361,7 @@ async fn the_plan_of_the_lapsed_lookup_uses_the_index() {
         .bind(SWEPT)
         .bind(since);
     let read = rows_read(&pool, query).await;
-    assert!(read < 200.0, "{read} rows");
+    assert!(read < 120.0, "{read} rows");
 }
 
 #[tokio::test]

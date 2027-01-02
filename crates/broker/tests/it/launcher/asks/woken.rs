@@ -106,7 +106,7 @@ async fn many_messages_are_one_read() {
         row(&broker, &second.request).await;
     }
     assert!(!next.is_finished());
-    tokio::time::advance(AGAIN_AFTER - NOT_YET).await;
+    tokio::time::advance(AGAIN_AFTER.saturating_sub(NOT_YET)).await;
     let event = next.await.unwrap();
     assert!(event.is("ended", &second.request), "{}", event.name);
 }

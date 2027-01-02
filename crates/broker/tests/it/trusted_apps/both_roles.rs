@@ -64,11 +64,12 @@ async fn the_second_role_says_what_both_allow_whichever_it_is() {
 
 #[tokio::test]
 async fn a_role_that_is_over_or_removed_does_not_count() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
     for [first, second] in ORDERS {
         for is_removed in [false, true] {
-            let broker = TestBroker::new().await;
-            broker.add_agent(AGENT).await;
-            let app = TrustedAppKey::new(&broker, "desk-app");
+            let name = format!("{}-{is_removed}", first.as_str().replace('_', "-"));
+            let app = TrustedAppKey::new(&broker, &name);
             trust(&broker, &app, first, Window::D1).await;
             if is_removed {
                 sqlx::query("UPDATE trusted_app_roles SET removed_at = $1")
@@ -79,8 +80,10 @@ async fn a_role_that_is_over_or_removed_does_not_count() {
             } else {
                 broker.clock.advance(86_400);
             }
-            let (_, is_told) = told(&broker, &app, second).await;
+            let (token, is_told) = told(&broker, &app, second).await;
             assert!(!is_told, "{first:?} {is_removed}");
+            // The list of what waits tells of the next app alone.
+            assert_eq!(broker.deny(&token).await.status, StatusCode::OK);
         }
     }
 }
