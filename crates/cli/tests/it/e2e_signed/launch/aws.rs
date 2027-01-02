@@ -210,7 +210,10 @@ async fn the_target_decides_whether_a_launch_is_of_aws() {
         }
         agent.end().await;
     };
-    tokio::join!(named, unread);
+    // Each on a task of its own, as starting a broker and its agent takes the processor.
+    let named = tokio::spawn(named);
+    unread.await;
+    named.await.unwrap();
 }
 
 /// The broker fails to say which targets are of AWS, once. Nothing else tells that the command does
@@ -540,32 +543,36 @@ async fn a_call_that_was_not_answered_is_not_repeated_and_names_aws() {
             ["withheld: the answer is larger than 1 MiB", "smaller page"],
         ),
     ];
-    let unanswered = unanswered.map(async |(name, is_lost, causes)| {
-        let (agent, fake) = enrolled_as(name, name, &broker, "ec2").await;
-        if is_lost {
-            fake.cut_next();
-        } else {
-            fake.answer_next(200, &too_large);
+    let on = broker.clone();
+    let unanswered = all_at_once(unanswered, move |(name, is_lost, causes)| {
+        let (broker, too_large) = (on.clone(), too_large.clone());
+        async move {
+            let (agent, fake) = enrolled_as(name, name, &broker, "ec2").await;
+            if is_lost {
+                fake.cut_next();
+            } else {
+                fake.answer_next(200, &too_large);
+            }
+            let asking = launch(&agent, &args);
+            agent.approve(&agent.rung().await, Window::M15).await;
+            let (_, said) = ended(asking, 1).await;
+            for part in [
+                "The call was sent to AWS",
+                "check the state before you repeat it",
+                "the outcome is unknown for DescribeInstances at AWS",
+            ]
+            .iter()
+            .chain(&causes)
+            {
+                assert!(said.contains(part), "{part}: {said}");
+            }
+            // Warden does not know it better than the page of the call.
+            for part in ["launch state unavailable", "only reads)"] {
+                assert!(!said.contains(part), "{part}: {said}");
+            }
+            assert_eq!(sent(&fake, "ec2").len(), 1);
+            agent.end().await;
         }
-        let asking = launch(&agent, &args);
-        agent.approve(&agent.rung().await, Window::M15).await;
-        let (_, said) = ended(asking, 1).await;
-        for part in [
-            "The call was sent to AWS",
-            "check the state before you repeat it",
-            "the outcome is unknown for DescribeInstances at AWS",
-        ]
-        .iter()
-        .chain(&causes)
-        {
-            assert!(said.contains(part), "{part}: {said}");
-        }
-        // Warden does not know it better than the page of the call.
-        for part in ["launch state unavailable", "only reads)"] {
-            assert!(!said.contains(part), "{part}: {said}");
-        }
-        assert_eq!(sent(&fake, "ec2").len(), 1);
-        agent.end().await;
     });
 
     let refused = async {
@@ -579,5 +586,5 @@ async fn a_call_that_was_not_answered_is_not_repeated_and_names_aws() {
         assert_eq!(sent(&fake, "ec2").len(), 0);
         agent.end().await;
     };
-    tokio::join!(join_all(unanswered), refused);
+    tokio::join!(unanswered, refused);
 }
