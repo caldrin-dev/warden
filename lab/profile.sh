@@ -1,7 +1,7 @@
 set -eu
 grep -m1 'model name' /proc/cpuinfo
 export RUSTFLAGS='-C force-frame-pointers=yes -C symbol-mangling-version=v0'
-bash lab/build.sh base
+bash lab/build.sh base --config 'profile.test.package.warden-broker-proto.opt-level="s"'
 sudo apt-get install -y -qq linux-tools-azure linux-tools-common > /dev/null 2>&1
 perf=$(sudo find /usr/lib /usr/bin -name perf -type f -size +500k | tail -1)
 sudo sysctl -qw kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
