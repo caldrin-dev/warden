@@ -1,6 +1,7 @@
 //! Calls to AWS that an agent asks for ahead: what the owner approves is a rule that the real calls
 //! then match, and that no other call does.
 
+use futures_util::future::join_all;
 use http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::testkit::{CapturingNotifier, TestResponse};
@@ -66,11 +67,10 @@ async fn comes_to(calls: &Calls, raw: &Value) -> String {
 /// The agent names the target alone, which its owner can have hidden: the broker knows the role.
 #[tokio::test]
 async fn the_name_of_the_target_is_enough() {
-    let shared = Shared::new().await;
-    for listed in ["full", "name", "hidden"] {
+    // Each at a broker of its own, which remembers what it last read of the target.
+    let rows = ["full", "name", "hidden"].map(async |listed| {
         let fields = [("list", listed), TWO_REGIONS];
-        let agent = format!("for-{listed}");
-        let calls = Box::pin(Calls::at(shared.clone(), &agent, &fields)).await;
+        let calls = Box::pin(Calls::new(&fields)).await;
         let offers = calls.api("GET", "/v1/offers", &[]).await;
         let offers: Offers = serde_json::from_value(offers.json()).unwrap();
         // Only who may launch there knows a hidden one, and by its name alone.
@@ -87,7 +87,7 @@ async fn the_name_of_the_target_is_enough() {
         // The agent compares it with what it sent.
         let sent = json!({"goal":"Watch the instances at night","access":access,"window":"1h"});
         let sent = serde_json::from_value(sent).unwrap();
-        let of = fingerprint(&agent.parse().unwrap(), &sent);
+        let of = fingerprint(&calls.agent.parse().unwrap(), &sent);
         assert_eq!(asked.json()["fingerprint"], of.as_str());
 
         let token = CapturingNotifier::token(&calls.rung().await);
@@ -122,7 +122,8 @@ async fn the_name_of_the_target_is_enough() {
         };
         assert!(!reason.contains("warden-build"), "{reason}");
         assert!(!ask(&calls, &access).await.status.is_success());
-    }
+    });
+    join_all(rows).await;
 }
 
 /// The name of a target of AWS can also be that of a cluster, and an agent that may launch at the
@@ -262,29 +263,27 @@ async fn a_service_without_regions_is_asked_for_in_any_of_the_target() {
 /// what the call sends does not matter.
 #[tokio::test]
 async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
-    let shared = Shared::new().await;
-    for (agent, operation, fields, said) in [
+    // Each at a broker of its own, which remembers what it last read of the target.
+    let rows = [
         (
-            "reads",
             "DescribeInstances",
             &[][..],
             "The credential for this call allows only: ec2:DescribeInstances.",
         ),
         (
-            "deletes",
             "TerminateInstances",
             &[],
             "It deletes something in the account.",
         ),
         (
-            "whole",
             "DescribeInstances",
             WHOLE_ROLE,
             "AWS limits this call only by the role warden-build: the target lists this operation \
              in whole_role.",
         ),
-    ] {
-        let calls = Box::pin(Calls::at(shared.clone(), agent, fields)).await;
+    ];
+    let rows = rows.map(async |(operation, fields, said)| {
+        let calls = Box::pin(Calls::new(fields)).await;
         let (_, token) = calls
             .propose(&ec2(&format!("Action={operation}&Version=2016-11-15")))
             .await;
@@ -299,7 +298,8 @@ async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
         ] {
             assert!(ahead.contains(said), "{said}: {ahead}");
         }
-    }
+    });
+    join_all(rows).await;
 }
 
 /// The notification, the pending list and History say whether anything but the role limits them, and

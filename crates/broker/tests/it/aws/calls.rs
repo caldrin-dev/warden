@@ -80,7 +80,7 @@ pub(crate) struct Shared {
 
 impl Shared {
     pub(crate) async fn new() -> Self {
-        Self::of(TestBroker::new().await)
+        Self::of(TestBroker::with_sessions(2, TestBroker::new()).await)
     }
 
     fn of(broker: TestBroker) -> Self {
@@ -94,7 +94,7 @@ impl Shared {
 impl Calls {
     /// A launch to the target `build`, with `fields` of its item.
     pub(crate) async fn new(fields: &[(&str, &str)]) -> Self {
-        Self::of(TestBroker::new().await, fields).await
+        Self::at(Shared::new().await, "launcher", fields).await
     }
 
     /// [`Self::new`] at `broker`.

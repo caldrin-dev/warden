@@ -175,21 +175,30 @@ async fn stores_nothing_of_the_call_but_the_name_of_its_job() {
     let mut unknown = request();
     unknown["path_and_query"] = json!(format!("/v1/job/demo?{QUERY}=1"));
 
+    // Each list has all the calls, first as they wait and then as they are approved.
+    let lists = async |has_all: &str| {
+        for list in ["/pending", "/grants", "/history"] {
+            let page = f.broker.get(list).await.body;
+            assert!(!page.contains("marker-in-"), "{list}: {page}");
+            assert!(!page.contains("purge=true"), "{list}: {page}");
+            if list == has_all {
+                let calls = page.matches("/v1/jobs").count() + page.matches("/v1/job/demo").count();
+                assert!(calls >= 5, "{list}: {page}");
+            }
+        }
+    };
     let mut pages = String::new();
+    let mut urls = Vec::new();
     for raw in [read, plan, search, purge, unknown] {
         let (_, url, _) = f.propose_request(&raw).await;
         pages.push_str(&f.broker.get(&url).await.body);
-        let lists = async || {
-            for list in ["/pending", "/grants", "/history"] {
-                let page = f.broker.get(list).await.body;
-                assert!(!page.contains("marker-in-"), "{list}: {page}");
-                assert!(!page.contains("purge=true"), "{list}: {page}");
-            }
-        };
-        lists().await;
-        f.approve(&url).await;
-        lists().await;
+        urls.push(url);
     }
+    lists("/pending").await;
+    for url in &urls {
+        f.approve(url).await;
+    }
+    lists("/grants").await;
     let stored = dump(&f).await;
     let told = format!("{:?}", f.broker.capture.rung());
     for marker in [QUERY, HEADER, BODY] {
