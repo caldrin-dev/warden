@@ -68,15 +68,13 @@ pub(in crate::launcher) async fn placed<'a>(
         let approvers = approvers(broker, phone, wanted).await;
         (by_phone, approvers)
     };
-    let by_passkey = async {
-        let (original, link) = wait_for_owner(broker, launch, asked).await;
-        let held = waiting_call(broker, &original).await;
-        let causes = wanted.iter().map(|(_, cause)| *cause);
-        let apps = apps(broker, (launcher, launch), causes).await;
-        (original, link, held, apps)
-    };
-    let ((by_phone, approvers), (original, link, held, (launchers, begun))) =
-        tokio::join!(by_phone, by_passkey);
+    let causes = wanted.iter().map(|(_, cause)| *cause);
+    let apps = apps(broker, (launcher, launch), causes);
+    let ((by_phone, approvers), (launchers, begun)) = tokio::join!(by_phone, apps);
+
+    // Only now, as the phone looks at the last notice that the owner got.
+    let (original, link) = wait_for_owner(broker, launch, asked).await;
+    let held = waiting_call(broker, &original).await;
 
     let duplicate = async |held: &HeldCall, of: Vec<usize>| {
         let copied = |at: &usize| CopiedCall {
