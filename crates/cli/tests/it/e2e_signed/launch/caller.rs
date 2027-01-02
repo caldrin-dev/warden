@@ -526,10 +526,18 @@ async fn an_approval_that_meets_a_tool_that_leaves_sends_nothing() {
             let (mut f, _) = Fixture::start(&broker, "stay-fixture", false, None).await;
             let token = f.token().await;
             let approved_first = route == "status";
-            if approved_first && answered {
+            let hold = if approved_first && answered {
+                // No look of the launcher may meet the approval before the hold is there, or it
+                // sends the call. So it waits in the one before.
+                let before = f.front.hold(route, true);
+                within_hang(route, before.reached.notified()).await;
                 f.approve(&token).await;
-            }
-            let hold = f.front.hold(route, answered);
+                let hold = f.front.hold(route, answered);
+                before.release.notify_one();
+                hold
+            } else {
+                f.front.hold(route, answered)
+            };
             if !approved_first {
                 f.leave().await;
             }
