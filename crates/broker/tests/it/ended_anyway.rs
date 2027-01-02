@@ -4,15 +4,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::future::join_all;
 use warden_broker::approval::passkeys::Assertion;
 use warden_broker::audit::{self, AuditEvent};
-use warden_broker::requests::{self, AuditOutcome, Clock, FAR_FUTURE, RequestError, Requests};
+use warden_broker::requests::{
+    self, AuditOutcome, Clock, FAR_FUTURE, RequestError, Requests, sha256_hex,
+};
 use warden_broker::testkit::{
     TestBroker, break_audit_log, hold_write_lock, repair_audit_log, wait,
 };
 use warden_broker_proto::{
-    AgentName, GrantAccess, GrantView, Id, RequestStatus, SshGrant, UnixUser, Window,
+    AgentName, CreateRequest, GrantAccess, GrantView, Id, RequestStatus, SshGrant, UnixUser,
+    Window, fingerprint,
 };
 
 use crate::common::hung::HungLog;
@@ -89,19 +91,60 @@ struct Case {
     second: (Id, String),
 }
 
+/// The two requests of an agent.
+fn asked() -> [CreateRequest; 2] {
+    [
+        TestBroker::commit_signing_request("first", Window::D30),
+        TestBroker::pi_request("second", Window::H1),
+    ]
+}
+
 impl Case {
     async fn new(broker: &TestBroker, ending: Ending, name: &str) -> Self {
         broker.add_agent(name).await;
-        let signing = TestBroker::commit_signing_request("first", Window::D30);
-        let (first, first_token) = broker.create_request(name, signing).await;
-        let (second, second_token) = broker
-            .create_request(name, TestBroker::pi_request("second", Window::H1))
-            .await;
+        let [first, second] = asked();
+        let (first, first_token) = broker.create_request(name, first).await;
+        let (second, second_token) = broker.create_request(name, second).await;
         Self {
             ending,
             agent: name.parse().unwrap(),
             first: (first.id, first_token),
             second: (second.id, second_token),
+        }
+    }
+
+    /// The case of another agent, whose requests are stored as those of `self` are. The broker
+    /// notified nobody of them, and the log has no entry of them.
+    async fn another(&self, broker: &TestBroker, ending: Ending, name: &str) -> Self {
+        broker.add_agent(name).await;
+        let agent: AgentName = name.parse().unwrap();
+        let store = async |like: &Id, asked: CreateRequest| {
+            let (id, token) = (Id::random(), Id::random().to_string());
+            let stored = sqlx::query(
+                "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
+                     approval_token_hash, status, created_at, expires_at) \
+                 SELECT $1, $2, $3, $2 || substr(dedupe_key, length(agent) + 1), $4, $5, \
+                     status, created_at, expires_at \
+                 FROM requests WHERE id = $6",
+            )
+            .bind(id.as_str())
+            .bind(name)
+            .bind(fingerprint(&agent, &asked).as_str())
+            .bind(serde_json::to_string(&asked).unwrap())
+            .bind(sha256_hex(&token))
+            .bind(like.as_str())
+            .execute(&broker.state().pool)
+            .await
+            .unwrap();
+            assert_eq!(stored.rows_affected(), 1);
+            (id, token)
+        };
+        let [first, second] = asked();
+        Self {
+            ending,
+            first: store(&self.first.0, first).await,
+            second: store(&self.second.0, second).await,
+            agent,
         }
     }
 
@@ -314,13 +357,14 @@ async fn ends(
 /// They are written once the fault is gone, in order.
 async fn all_end(fault: Fault, endings: &[Ending]) {
     let broker = TestBroker::new().await;
-    let names: Vec<_> = (0..endings.len()).map(|n| format!("bot-{n}")).collect();
-    let cases = endings.iter().zip(&names);
-    let cases = cases.map(|(ending, name)| Case::new(&broker, *ending, name));
-    let cases = join_all(cases).await;
-    broker
-        .wait_for_audit_kind("notified", 2 * cases.len())
-        .await;
+    let (first, others) = endings.split_first().unwrap();
+    let mut cases = vec![Case::new(&broker, *first, "bot-0").await];
+    for (ending, n) in others.iter().zip(1..) {
+        let name = format!("bot-{n}");
+        let case = cases[0].another(&broker, *ending, &name).await;
+        cases.push(case);
+    }
+    broker.wait_for_audit_kind("notified", 2).await;
     for case in cases.iter().filter(|case| case.ending.is_of_a_grant()) {
         case.approve(&broker).await;
     }
