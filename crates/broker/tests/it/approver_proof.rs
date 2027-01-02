@@ -139,8 +139,9 @@ async fn an_app_without_its_role_at_the_commit_records_nothing() {
 async fn refused_once(broker: &TestBroker, change: &'static str, reason: &str) {
     let request = TestBroker::pi_request("Check the disks", Window::M15);
     let (id, token, _, proof) = decided_again(broker, request).await;
-    let pool = &broker.state().pool;
-    let mut lock = hold_write_lock(pool).await;
+    // The entry for the ring would wait for the lock too, and look like the decision.
+    broker.finish_background().await;
+    let mut lock = hold_write_lock(&broker.state().pool).await;
     let removal = async {
         within_hang("the decision waiting for the write lock", async {
             let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks held JOIN pg_locks waits

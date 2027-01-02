@@ -2,6 +2,7 @@
 //! recorded.
 
 use axum::http::StatusCode;
+use sqlx::PgConnection;
 use warden_broker::approval::passkeys;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{TestBroker, TestResponse, hold_write_lock};
@@ -43,11 +44,20 @@ async fn decided(broker: &TestBroker) -> String {
 }
 
 /// Every stored counter, which a verified assertion raises.
-async fn counters(broker: &TestBroker) -> i64 {
+async fn counters(conn: &mut PgConnection) -> i64 {
     sqlx::query_scalar("SELECT sum(counter)::bigint FROM passkeys")
-        .fetch_one(&broker.state().pool)
+        .fetch_one(conn)
         .await
         .unwrap()
+}
+
+/// What is decided and the kinds of the entries, once nothing is under way in the background. The
+/// entry for a ring is written after the answer. Later it would wait for the write lock with one of
+/// the sessions of the broker, which a small pool does not have left for the decision then, until
+/// it gives up after 5 s.
+async fn settled(broker: &TestBroker) -> (String, Vec<String>) {
+    broker.finish_background().await;
+    (decided(broker).await, broker.audit_types().await)
 }
 
 /// The answer to `finish`, which sends a signed decision, when passkey `removed` goes
@@ -57,12 +67,12 @@ async fn finish_while_removing(
     removed: &str,
     finish: impl Future<Output = TestResponse>,
 ) -> TestResponse {
-    let before = counters(broker).await;
     // The decision cannot start its transaction while this is held.
     let mut lock = hold_write_lock(&broker.state().pool).await;
+    let before = counters(&mut lock).await;
     let removal = async {
         within_hang("the assertion being verified", async {
-            while counters(broker).await == before {
+            while counters(&mut lock).await == before {
                 tokio::task::yield_now().await;
             }
         })
@@ -85,7 +95,7 @@ pub(crate) async fn assert_refused_once_removed(
     finish: impl Future<Output = TestResponse>,
 ) {
     let signer = only_passkey(broker).await;
-    let (state, entries) = (decided(broker).await, broker.audit_types().await);
+    let (state, entries) = settled(broker).await;
     let answer = finish_while_removing(broker, &signer, finish).await;
     assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.body);
     assert!(
@@ -108,7 +118,7 @@ pub(crate) async fn assert_made_without_another(
     finish: impl Future<Output = TestResponse>,
 ) {
     let other = another_passkey(broker).await;
-    let (state, entries) = (decided(broker).await, broker.audit_types().await);
+    let (state, entries) = settled(broker).await;
     let answer = finish_while_removing(broker, &other, finish).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     assert_ne!(decided(broker).await, state);
