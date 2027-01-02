@@ -7,6 +7,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use futures_util::future::join_all;
 use warden_broker::audit::AuditEvent;
+use warden_broker::requests::sha256_hex;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker_proto::Id;
 
@@ -232,6 +233,7 @@ enum Rival {
 /// A call that waits, with the signed answer that approves it.
 struct Waiting<'a> {
     f: &'a Fixture,
+    request: Id,
     reference: Value,
     url: String,
     finish: Value,
@@ -245,8 +247,17 @@ impl<'a> Waiting<'a> {
 
     async fn of(f: &'a Fixture, (reference, url, digest): (Value, String, String)) -> Self {
         let finish = signed(f, &url, &digest).await;
+        let token = url.strip_prefix("/approve/").unwrap();
+        let request = sqlx::query_scalar::<_, String>(
+            "SELECT id FROM requests WHERE approval_token_hash = $1",
+        )
+        .bind(sha256_hex(token))
+        .fetch_one(&f.broker.state().pool)
+        .await
+        .unwrap();
         Self {
             f,
+            request: Id::try_from(request).unwrap(),
             reference,
             url,
             finish,
@@ -255,9 +266,21 @@ impl<'a> Waiting<'a> {
 
     /// Have the launcher listen for the answer, and stop.
     async fn stop_listening(&self) {
-        let id = Id::try_from(self.f.pending().await.remove(0)).unwrap();
         let requests = &self.f.broker.state().requests;
-        drop(requests.listen(&id).await);
+        drop(requests.listen(&self.request).await);
+    }
+
+    /// The state of the request, and those of its rows in the ledger.
+    async fn stored(&self) -> (String, Vec<String>) {
+        let pool = &self.f.broker.state().pool;
+        let status = sqlx::query_scalar("SELECT status FROM requests WHERE id = $1");
+        let ledger = sqlx::query_scalar("SELECT phase FROM proxy_operations WHERE request_id = $1");
+        let id = self.request.as_str();
+        tokio::try_join!(
+            status.bind(id).fetch_one(pool),
+            ledger.bind(id).fetch_all(pool)
+        )
+        .unwrap()
     }
 
     async fn approve(&self) -> StatusCode {
@@ -287,13 +310,8 @@ impl<'a> Waiting<'a> {
                 at_once.cancel_unheard().await.unwrap();
             }
             Rival::Cancel => {
-                let id =
-                    sqlx::query_scalar::<_, String>("SELECT id FROM requests WHERE agent = $1")
-                        .bind(f.launcher())
-                        .fetch_one(&f.broker.state().pool)
-                        .await
-                        .unwrap();
-                drop(f.api("POST", &format!("/v1/requests/{id}/cancel")).await);
+                let path = format!("/v1/requests/{}/cancel", self.request);
+                drop(f.api("POST", &path).await);
             }
             Rival::Abandon => {
                 let ended = f.post("abandon", &self.reference).await;
@@ -318,18 +336,20 @@ impl<'a> Waiting<'a> {
     }
 
     async fn stays_ended(&self, rival: Rival) {
-        let (requests, ledger) = stored(self.f).await;
-        assert_ne!(requests, ["approved"], "{rival:?}");
+        let (status, ledger) = self.stored().await;
+        assert_ne!(status, "approved", "{rival:?}");
         if matches!(rival, Rival::Expiry) {
-            assert_eq!(requests, ["expired"]);
+            assert_eq!(status, "expired");
         }
         assert!(ledger.is_empty(), "{rival:?}: {ledger:?}");
         assert!(!self.is_usable().await, "{rival:?}");
     }
 
     /// The owner approves the call, and `rival` ends it after the broker found that it still
-    /// waits and before it stores the approval. Whether the broker approved it all the same.
-    async fn is_approved_during(&self, rival: Rival) -> bool {
+    /// waits and before it stores the approval. Returns what the owner is told, which has to be
+    /// that the request was decided: a constraint of the database refuses the approval as well,
+    /// but as a failure of the broker.
+    async fn approved_during(&self, rival: Rival) -> StatusCode {
         let audit = &self.f.broker.state().audit;
         let stall = audit.stall_appends(
             |event| matches!(event, AuditEvent::ProxyOperation(call) if call.outcome == "approved"),
@@ -340,79 +360,86 @@ impl<'a> Waiting<'a> {
             self.end(rival).await;
             drop(stall);
         };
-        let (approved, ()) = tokio::join!(self.approve(), ending);
-        approved.is_success()
+        let (told, ()) = tokio::join!(self.approve(), ending);
+        told
     }
 }
 
-/// What ends the one call, whenever that is.
+/// What ends a call, whenever that is. The last one ends all those of its launch.
 const RIVALS: [Rival; 5] = [
-    Rival::Close,
     Rival::Deny,
     Rival::Unheard,
     Rival::Cancel,
     Rival::Abandon,
+    Rival::Close,
 ];
 
 /// Each rival ends one call before the owner's approval, and another during it.
 #[tokio::test]
 async fn one_decision_wins() {
-    let mut launches = Fixture::several(2 * RIVALS.len() + 4).await;
-    let late = launches.split_off(2 * RIVALS.len());
-    let waiting = join_all(launches.iter().map(Waiting::now)).await;
-    let (ended, raced) = waiting.split_at(RIVALS.len());
-    join_all(RIVALS.iter().zip(ended).map(async |(&rival, w)| {
+    // A launch has room for five calls that wait.
+    let launches = Fixture::several(3).await;
+    let of_each = launches[..2].iter().map(|f| proposals(f, RIVALS.len()));
+    let mut of_each = join_all(of_each).await;
+    let raced = of_each.pop().unwrap();
+    let ended = of_each.pop().unwrap();
+    for (rival, call) in RIVALS.into_iter().zip(ended) {
+        let w = Waiting::of(&launches[0], call).await;
         if matches!(rival, Rival::Unheard) {
             w.stop_listening().await;
         }
         w.end(rival).await;
         w.lost_to(rival).await;
-    }))
-    .await;
-    // One after the other, as the broker stores one approval at a time.
-    let mut approved = Vec::new();
-    for (&rival, w) in RIVALS.iter().zip(raced) {
+    }
+    let mut wrong = Vec::new();
+    for (rival, call) in RIVALS.into_iter().zip(raced) {
+        let w = Waiting::of(&launches[1], call).await;
         if matches!(rival, Rival::Unheard) {
             w.stop_listening().await;
         }
-        if w.is_approved_during(rival).await {
-            approved.push(rival);
+        let told = w.approved_during(rival).await;
+        if told != StatusCode::CONFLICT {
+            wrong.push((rival, told));
+        }
+        if !told.is_success() {
+            w.stays_ended(rival).await;
         }
     }
-    assert!(approved.is_empty(), "approved once ended by {approved:?}");
-    let raced = RIVALS.iter().zip(raced);
-    join_all(raced.map(|(&rival, w)| w.stays_ended(rival))).await;
-    Box::pin(one_decision_wins_over_time(&late)).await;
-    assert!(late[0].upstream.received().is_empty(), "a call was sent");
+    assert!(wrong.is_empty(), "told once it had ended: {wrong:?}");
+    Box::pin(one_decision_wins_over_time(&launches[2])).await;
+    let sent = launches[0].upstream.received();
+    assert!(sent.is_empty(), "a call was sent");
+}
+
+/// Ask for `count` calls.
+async fn proposals(f: &Fixture, count: usize) -> Vec<(Value, String, String)> {
+    let mut proposed = Vec::new();
+    for _ in 0..count {
+        proposed.push(f.propose().await);
+    }
+    proposed
 }
 
 /// The same for the end of the time of a call. Two calls have a minute less than the other two.
-async fn one_decision_wins_over_time(launches: &[Fixture]) {
-    let clock = &launches[0].broker.clock;
-    let renew = async || {
-        join_all(launches.iter().map(Fixture::renew)).await;
-    };
-    let (deadline, expiry) = launches.split_at(2);
-    let of_deadline = join_all(deadline.iter().map(Fixture::propose)).await;
+async fn one_decision_wins_over_time(f: &Fixture) {
+    let clock = &f.broker.clock;
+    let of_deadline = proposals(f, 2).await;
     clock.advance(60);
-    let of_expiry = join_all(expiry.iter().map(Fixture::propose)).await;
+    let of_expiry = proposals(f, 2).await;
     for _ in 0..2 {
         clock.advance(800);
-        renew().await;
+        f.renew().await;
     }
     clock.advance(80);
     // The last minute of each, in which neither the lease nor the signed answer ends.
-    for (rival, launches, proposed) in [
-        (Rival::Deadline, deadline, of_deadline),
-        (Rival::Expiry, expiry, of_expiry),
-    ] {
-        let waiting = launches
-            .iter()
-            .zip(proposed)
-            .map(|(f, call)| Waiting::of(f, call));
-        let waiting = join_all(waiting).await;
-        let is_approved = waiting[0].is_approved_during(rival).await;
-        assert!(!is_approved, "approved after {rival:?}");
+    for (rival, proposed) in [(Rival::Deadline, of_deadline), (Rival::Expiry, of_expiry)] {
+        // Both are signed while the calls wait, and sent in that order.
+        let mut waiting = Vec::new();
+        for call in proposed {
+            waiting.push(Waiting::of(f, call).await);
+        }
+        let told = waiting[0].approved_during(rival).await;
+        assert_eq!(told, StatusCode::CONFLICT, "{rival:?}");
         waiting[0].stays_ended(rival).await;
         waiting[1].lost_to(rival).await;
     }
