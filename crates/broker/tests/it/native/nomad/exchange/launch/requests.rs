@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use base64::Engine as _;
+use futures_util::future::join_all;
 use warden_broker_proto::Id;
 
 use super::recorded::signed;
@@ -71,15 +72,21 @@ async fn a_url_that_would_be_changed_on_the_way_is_refused_with_the_reason() {
     assert!(received.iter().any(|call| call.path_and_query == ESCAPED));
 }
 
-/// The state of each request and of each row in the ledger.
+/// The state of each request of the launcher and of each of its rows in the ledger.
 async fn stored(f: &Fixture) -> (Vec<String>, Vec<String>) {
     let pool = &f.broker.state().pool;
-    let requests = sqlx::query_scalar("SELECT status FROM requests ORDER BY rowid");
-    let ledger = sqlx::query_scalar("SELECT phase FROM proxy_operations ORDER BY changed");
-    (
-        requests.fetch_all(pool).await.unwrap(),
-        ledger.fetch_all(pool).await.unwrap(),
+    let requests =
+        sqlx::query_scalar("SELECT status FROM requests WHERE agent = $1 ORDER BY rowid");
+    let ledger = sqlx::query_scalar(
+        "SELECT o.phase FROM proxy_operations o JOIN requests r ON r.id = o.request_id
+         WHERE r.agent = $1 ORDER BY o.changed",
+    );
+    let (agent, pool) = (f.launcher(), pool);
+    tokio::try_join!(
+        requests.bind(agent).fetch_all(pool),
+        ledger.bind(agent).fetch_all(pool),
     )
+    .unwrap()
 }
 
 /// Every row of every table of the broker, as text.
@@ -213,28 +220,21 @@ enum Rival {
 }
 
 /// A call that waits, with the signed answer that approves it.
-struct Waiting {
-    f: Fixture,
+struct Waiting<'a> {
+    f: &'a Fixture,
     reference: Value,
     url: String,
     finish: Value,
 }
 
-impl Waiting {
-    async fn against(rival: Rival) -> Self {
-        let f = Fixture::new().await;
-        let (reference, url, digest) = f.propose().await;
-        if matches!(rival, Rival::Deadline | Rival::Expiry) {
-            // Its last minute, in which neither the lease nor the signed answer ends.
-            f.wait(25).await;
-            f.broker.clock.advance(240);
-        }
-        let finish = signed(&f, &url, &digest).await;
-        if matches!(rival, Rival::Unheard) {
-            let id = Id::try_from(f.pending().await.remove(0)).unwrap();
-            let requests = &f.broker.state().requests;
-            drop(requests.listen(&id).await);
-        }
+impl<'a> Waiting<'a> {
+    /// A call that is asked for now.
+    async fn now(f: &'a Fixture) -> Self {
+        Self::of(f, f.propose().await).await
+    }
+
+    async fn of(f: &'a Fixture, (reference, url, digest): (Value, String, String)) -> Self {
+        let finish = signed(f, &url, &digest).await;
         Self {
             f,
             reference,
@@ -243,13 +243,20 @@ impl Waiting {
         }
     }
 
+    /// Have the launcher listen for the answer, and stop.
+    async fn stop_listening(&self) {
+        let id = Id::try_from(self.f.pending().await.remove(0)).unwrap();
+        let requests = &self.f.broker.state().requests;
+        drop(requests.listen(&id).await);
+    }
+
     async fn approve(&self) -> StatusCode {
         let path = format!("{}/finish", self.url);
         self.f.broker.post_json(&path, &self.finish).await.status
     }
 
     async fn end(&self, rival: Rival) {
-        let f = &self.f;
+        let f = self.f;
         let requests = &f.broker.state().requests;
         match rival {
             Rival::Close => {
@@ -270,10 +277,12 @@ impl Waiting {
                 at_once.cancel_unheard().await.unwrap();
             }
             Rival::Cancel => {
-                let id = sqlx::query_scalar::<_, String>("SELECT id FROM requests")
-                    .fetch_one(&f.broker.state().pool)
-                    .await
-                    .unwrap();
+                let id =
+                    sqlx::query_scalar::<_, String>("SELECT id FROM requests WHERE agent = $1")
+                        .bind(f.launcher())
+                        .fetch_one(&f.broker.state().pool)
+                        .await
+                        .unwrap();
                 drop(f.api("POST", &format!("/v1/requests/{id}/cancel")).await);
             }
             Rival::Abandon => {
@@ -287,41 +296,27 @@ impl Waiting {
 
     /// Whether the agent could still have the call sent.
     async fn is_usable(&self) -> bool {
-        answer(&self.f);
+        answer(self.f);
         let send = json!({"operation_b64":self.reference["operation_b64"],"request":request()});
         self.f.post("use", &send).await.status == StatusCode::OK
     }
-}
 
-const RIVALS: [Rival; 7] = [
-    Rival::Close,
-    Rival::Deny,
-    Rival::Deadline,
-    Rival::Expiry,
-    Rival::Unheard,
-    Rival::Cancel,
-    Rival::Abandon,
-];
-
-#[tokio::test]
-async fn one_decision_wins() {
-    for rival in RIVALS {
-        // It ended first.
-        let w = Waiting::against(rival).await;
-        w.end(rival).await;
-        assert!(!w.approve().await.is_success(), "{rival:?}");
-        let (requests, ledger) = stored(&w.f).await;
+    /// `rival` ended the call, which the owner approves after that.
+    async fn lost_to(&self, rival: Rival) {
+        assert!(!self.approve().await.is_success(), "{rival:?}");
+        let (requests, ledger) = stored(self.f).await;
         assert_ne!(requests, ["approved"], "{rival:?}");
         if matches!(rival, Rival::Expiry) {
             assert_eq!(requests, ["expired"]);
         }
         assert!(ledger.is_empty(), "{rival:?}: {ledger:?}");
-        assert!(!w.is_usable().await, "{rival:?}");
+        assert!(!self.is_usable().await, "{rival:?}");
+    }
 
-        // Both at once.
-        let w = Waiting::against(rival).await;
-        let (approved, ()) = tokio::join!(w.approve(), w.end(rival));
-        let (requests, ledger) = stored(&w.f).await;
+    /// The owner approves the call while `rival` ends it.
+    async fn races(&self, rival: Rival) {
+        let (approved, ()) = tokio::join!(self.approve(), self.end(rival));
+        let (requests, ledger) = stored(self.f).await;
         assert_eq!(
             approved.is_success(),
             requests == ["approved"],
@@ -333,23 +328,94 @@ async fn one_decision_wins() {
             "{rival:?}: {ledger:?}"
         );
         if matches!(rival, Rival::Close | Rival::Abandon) {
-            assert!(!w.is_usable().await, "{rival:?}: the call was sent");
+            assert!(!self.is_usable().await, "{rival:?}: the call was sent");
         }
+    }
+}
+
+/// What ends the one call, whenever that is.
+const RIVALS: [Rival; 5] = [
+    Rival::Close,
+    Rival::Deny,
+    Rival::Unheard,
+    Rival::Cancel,
+    Rival::Abandon,
+];
+
+/// Each rival ends one call before the owner's approval, and another at the same time.
+#[tokio::test]
+async fn one_decision_wins() {
+    let mut launches = Fixture::several(2 * RIVALS.len() + 4).await;
+    let late = launches.split_off(2 * RIVALS.len());
+    let waiting = join_all(launches.iter().map(Waiting::now)).await;
+    let (ended, raced) = waiting.split_at(RIVALS.len());
+    join_all(
+        RIVALS
+            .iter()
+            .zip(ended.iter().zip(raced))
+            .map(async |(&rival, (one, other))| {
+                // One after the other, as this ends every call whose launcher has stopped listening.
+                for (w, is_over) in [(one, true), (other, false)] {
+                    if matches!(rival, Rival::Unheard) {
+                        w.stop_listening().await;
+                    }
+                    if is_over {
+                        w.end(rival).await;
+                        w.lost_to(rival).await;
+                    } else {
+                        w.races(rival).await;
+                    }
+                }
+            }),
+    )
+    .await;
+    Box::pin(one_decision_wins_over_time(&late)).await;
+    assert!(late[0].upstream.received().is_empty(), "a call was sent");
+}
+
+/// The same for the end of the time of a call. Two calls have a minute less than the other two.
+async fn one_decision_wins_over_time(launches: &[Fixture]) {
+    let clock = &launches[0].broker.clock;
+    let renew = async || {
+        join_all(launches.iter().map(Fixture::renew)).await;
+    };
+    let (deadline, expiry) = launches.split_at(2);
+    let of_deadline = join_all(deadline.iter().map(Fixture::propose)).await;
+    clock.advance(60);
+    let of_expiry = join_all(expiry.iter().map(Fixture::propose)).await;
+    for _ in 0..2 {
+        clock.advance(800);
+        renew().await;
+    }
+    clock.advance(80);
+    // The last minute of each, in which neither the lease nor the signed answer ends.
+    for (rival, launches, proposed) in [
+        (Rival::Deadline, deadline, of_deadline),
+        (Rival::Expiry, expiry, of_expiry),
+    ] {
+        let waiting = launches
+            .iter()
+            .zip(proposed)
+            .map(|(f, call)| Waiting::of(f, call));
+        let waiting = join_all(waiting).await;
+        waiting[0].races(rival).await;
+        waiting[1].lost_to(rival).await;
     }
 }
 
 #[tokio::test]
 async fn closing_a_launch_after_the_approval_revokes_it() {
-    let w = Waiting::against(Rival::Close).await;
+    let f = Fixture::new().await;
+    let w = Waiting::now(&f).await;
     assert!(w.approve().await.is_success());
     w.end(Rival::Close).await;
-    let (requests, ledger) = stored(&w.f).await;
+    let (requests, ledger) = stored(&f).await;
     assert_eq!(
         (requests, ledger),
         (vec!["approved".into()], vec!["revoked".into()])
     );
     assert!(!w.is_usable().await);
-    let history = w.f.broker.get("/history?outcome=revoked").await.body;
+    let history = f.broker.get("/history?outcome=revoked").await.body;
     assert!(history.contains("GET /v1/jobs"), "{history}");
 }
 
@@ -382,7 +448,7 @@ async fn closing_a_launch_cancels_its_requests() {
 async fn restart_cancels_waiting_operations() {
     let mut f = Fixture::new().await;
     let (reference, url, _) = f.propose().await;
-    f.broker = f.broker.restart().await;
+    f = f.restarted().await;
     assert_eq!(f.pending().await.len(), 0);
     let page = f.broker.get(&url).await;
     assert_eq!(page.status, StatusCode::NOT_FOUND);
@@ -397,7 +463,7 @@ async fn restart_cancels_waiting_operations() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["by"], "broker restarted");
     // The next start finds nothing to cancel.
-    f.broker = f.broker.restart().await;
+    f = f.restarted().await;
     assert_eq!(f.broker.audit_events("request_ended").await.len(), 1);
 }
 

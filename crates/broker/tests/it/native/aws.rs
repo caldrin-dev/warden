@@ -68,15 +68,18 @@ async fn a_target_without_a_service_is_of_no_use_to_a_controller() {
     let action = json!({"kind":"aws","request":{"target":"build","resource":"*","actions":["ec2:DescribeInstances"],"method":"POST","path":"/"}});
     let payload = json!({"query":[],"content_type":null,"body_b64":""}).to_string();
     // The same limit is enough for a target that has a service.
-    for (fields, status) in [("none", 403), ("custom", 403), ("custom, service", 200)] {
-        let (_server, backend) = if status == 200 {
-            crate::policy::aws::regional(&aws, false).await
-        } else {
-            crate::policy::aws::without_service(&aws, fields == "custom").await
-        };
-        let b = TestBroker::with_secret_backend(Arc::new(backend)).await;
-        let key = b.add_delegate("controller").await;
-        let i = intent(&b, 1, action.clone(), payload.as_bytes());
+    let (server, backend) = crate::policy::aws::regional(&aws, false).await;
+    let b = TestBroker::with_secret_backend(Arc::new(backend)).await;
+    let key = b.add_delegate("controller").await;
+    for (n, fields, status) in [
+        (1, "custom, service", 200),
+        (2, "none", 403),
+        (3, "custom", 403),
+    ] {
+        if status != 200 {
+            crate::policy::aws::remove_service(&server, fields == "custom").await;
+        }
+        let i = intent(&b, n, action.clone(), payload.as_bytes());
         let entry = json!({"session":i["session"],"generation":i["generation"],"project":PROJECT,"repository":REPO,"permission":{"kind":"aws","target":"build","resource":"*","action":"ec2:DescribeInstances"}});
         configure(&b, json!([entry])).await;
         let asked = b.api_post_json(&key, CREATE, &i).await;

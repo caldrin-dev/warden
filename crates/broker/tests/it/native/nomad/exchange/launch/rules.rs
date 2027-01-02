@@ -1,6 +1,7 @@
 //! Rules that always approve a type of call.
 
 use base64::Engine as _;
+use futures_util::future::join_all;
 use warden_broker::testkit::upstream::Gate;
 use warden_broker::testkit::wait::until;
 
@@ -60,26 +61,28 @@ pub(super) fn deployment(f: &Fixture, image: &str, logs: bool) -> Value {
 
 /// Have the owner sign the rule that the review at `path` shows, saved with `input`.
 pub(super) async fn save(f: &Fixture, path: &str, input: &Value) -> TestResponse {
-    saved_rule::save(&f.broker, path, input).await
+    let mut passkey = f.passkey().await;
+    saved_rule::save_with(&f.broker, &mut passkey, path, input).await
 }
 
 /// Always approve what `body` proposes to `action`. Returns the rule, the page that the
 /// owner reviewed and the reference to the call, which is approved with it.
 pub(crate) async fn always(f: &Fixture, action: &str, body: &Value) -> (Id, String, Value) {
     // The page offers a rule only once there is a passkey to sign it with.
-    f.broker.enroll_soft_passkey().await;
+    drop(f.passkey().await);
     let asked = f.post(action, body).await;
     assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
     assert_eq!(asked.json()["status"], "pending");
-    let token = CapturingNotifier::token(&f.broker.capture.next().await);
+    let token = CapturingNotifier::token(&f.rung().await);
     let page = f.broker.get(&format!("/approve/{token}")).await.body;
     assert!(page.contains("Always approve…"), "{page}");
-    let input = json!({"approval":{"token":token,"window":"15m"},"rule":{"agent":"launcher",
+    let input = json!({"approval":{"token":token,"window":"15m"},"rule":{"agent":f.launcher(),
         "repositories":[],"cap":"15m","extras":null,"expires_at":null,"replace":null}});
     let review = save(f, &format!("/approve/{token}/automatic"), &input).await;
     let reference = json!({"operation_b64":asked.json()["operation_b64"]});
     assert_eq!(f.status(&reference).await, "approved");
-    let rule = sqlx::query_scalar::<_, String>("SELECT id FROM automatic_rules")
+    let rule = sqlx::query_scalar::<_, String>("SELECT id FROM automatic_rules WHERE agent = $1")
+        .bind(f.launcher())
         .fetch_one(&f.broker.state().pool)
         .await
         .unwrap();
@@ -90,9 +93,10 @@ pub(crate) async fn always(f: &Fixture, action: &str, body: &Value) -> (Id, Stri
 pub(super) async fn enable(f: &Fixture, rule: &Id, expires_at: Option<i64>) -> String {
     let end = expires_at.map_or_else(String::new, |end| format!("&expires_at={end}"));
     let path = format!(
-        "/automatic/review?agent=launcher&repositories=&extras=&cap=15m&replace={rule}{end}"
+        "/automatic/review?agent={}&repositories=&extras=&cap=15m&replace={rule}{end}",
+        f.agent
     );
-    let input = json!({"approval":null,"rule":{"agent":"launcher","repositories":[],
+    let input = json!({"approval":null,"rule":{"agent":f.agent,"repositories":[],
         "cap":"15m","extras":null,"expires_at":expires_at,"replace":rule}});
     save(f, &path, &input).await.body
 }
@@ -110,8 +114,10 @@ pub(crate) async fn asked(f: &Fixture, action: &str, body: &Value) -> String {
     answer.json()["status"].as_str().unwrap().to_owned()
 }
 
+/// The state of the one rule of the agent with the key.
 pub(super) async fn state(f: &Fixture) -> String {
-    sqlx::query_scalar("SELECT state FROM automatic_rules")
+    sqlx::query_scalar("SELECT state FROM automatic_rules WHERE agent = $1")
+        .bind(f.agent.as_str())
         .fetch_one(&f.broker.state().pool)
         .await
         .unwrap()
@@ -133,9 +139,10 @@ async fn relaunch_on(f: &mut Fixture, project: &str, repository: &str, target: &
 /// The project that the launcher was enrolled for first.
 pub(super) async fn project(f: &Fixture) -> String {
     sqlx::query_scalar(
-        "SELECT project FROM proxy_launcher_policy WHERE agent = 'launcher'
+        "SELECT project FROM proxy_launcher_policy WHERE agent = $1
          ORDER BY revision LIMIT 1",
     )
+    .bind(f.agent.as_str())
     .fetch_one(&f.broker.state().pool)
     .await
     .unwrap()
@@ -197,36 +204,70 @@ async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
             call("POST", "/v1/acl/token?x=1", r#"{"Type":"management"}"#),
         ),
     ];
-    for (says, first, same) in table {
-        let f = Box::pin(Fixture::new()).await;
-        let (rule, review, _) = always(&f, "create", &proposal(&f, &first)).await;
-        assert!(review.contains(says), "{says}: {review}");
-        let rung = f.broker.capture.rung().len();
-        let version = format!("href=\"/automatic/{rule}/versions/1\"");
-        let access = f.broker.get("/grants").await.body;
-        assert!(access.contains("Rule linked"), "{says}: {access}");
-        assert!(!access.contains("Auto-approved"), "{says}: {access}");
-        assert_eq!(access.matches(&version).count(), 1, "{says}: {access}");
-
-        let same = proposal(&f, &same);
-        assert_eq!(asked(&f, "create", &same).await, "approved", "{says}");
-        let access = f.broker.get("/grants").await.body;
-        assert!(access.contains("Auto-approved"), "{says}: {access}");
-        assert_eq!(access.matches(&version).count(), 2, "{says}: {access}");
-        assert_eq!(f.broker.capture.rung().len(), rung, "{says}");
-        assert_eq!(history(&f).await.matches(&version).count(), 1, "{says}");
-        let events = f.broker.audit_events("proxy_operation").await;
-        let approved = events.last().unwrap();
-        assert_eq!(approved["outcome"], "approved", "{says}");
-        assert_eq!(approved["rule_id"], json!(rule), "{says}");
-
-        stop(&f, &rule, "pause").await;
-        assert_eq!(asked(&f, "create", &same).await, "pending", "{says}");
-        enable(&f, &rule, Some(TEST_START + 86_400)).await;
-        assert_eq!(asked(&f, "create", &same).await, "approved", "{says}");
-        stop(&f, &rule, "delete").await;
-        assert_eq!(asked(&f, "create", &same).await, "pending", "{says}");
+    // Each row has an agent of its own, and all go through the same steps together.
+    let launches = Fixture::several(table.len()).await;
+    let broker = &launches[0].broker;
+    let rows = join_all(
+        launches
+            .iter()
+            .zip(&table)
+            .map(async |(f, (says, first, same))| {
+                let (rule, review, _) = Box::pin(always(f, "create", &proposal(f, first))).await;
+                assert!(review.contains(says), "{says}: {review}");
+                let version = format!("href=\"/automatic/{rule}/versions/1\"");
+                (f, *says, proposal(f, same), rule, version)
+            }),
+    )
+    .await;
+    let rung = broker.capture.rung().len();
+    let access = broker.get("/grants").await.body;
+    assert_eq!(
+        access.matches("Rule linked").count(),
+        rows.len(),
+        "{access}"
+    );
+    assert!(!access.contains("Auto-approved"), "{access}");
+    for (_, says, _, _, version) in &rows {
+        assert_eq!(access.matches(version).count(), 1, "{says}: {access}");
     }
+
+    let before = broker.audit_events("proxy_operation").await.len();
+    let come_to = async |outcome: &str| {
+        join_all(rows.iter().map(async |(f, says, same, ..)| {
+            assert_eq!(asked(f, "create", same).await, outcome, "{says}");
+        }))
+        .await;
+    };
+    come_to("approved").await;
+    let access = broker.get("/grants").await.body;
+    let auto_approved = access.matches("Auto-approved").count();
+    assert_eq!(auto_approved, rows.len(), "{access}");
+    assert_eq!(broker.capture.rung().len(), rung);
+    let events = broker.audit_events("proxy_operation").await;
+    let approved = &events[before..];
+    assert_eq!(approved.len(), rows.len(), "{approved:?}");
+    assert!(approved.iter().all(|event| event["outcome"] == "approved"));
+    join_all(rows.iter().map(async |(f, says, _, rule, version)| {
+        assert_eq!(access.matches(version).count(), 2, "{says}: {access}");
+        assert_eq!(history(f).await.matches(version).count(), 1, "{says}");
+        let by_rule = approved.iter().filter(|e| e["rule_id"] == json!(rule));
+        assert_eq!(by_rule.count(), 1, "{says}");
+        stop(f, rule, "pause").await;
+    }))
+    .await;
+    come_to("pending").await;
+    join_all(
+        rows.iter()
+            .map(|(f, _, _, rule, _)| enable(f, rule, Some(TEST_START + 86_400))),
+    )
+    .await;
+    come_to("approved").await;
+    join_all(
+        rows.iter()
+            .map(|(f, _, _, rule, _)| stop(f, rule, "delete")),
+    )
+    .await;
+    come_to("pending").await;
 }
 
 /// Calls that name one object by its ID: what a rule for them says, whether the region that
@@ -274,43 +315,79 @@ fn by_id(line: &str, id: &str, place: &str) -> Value {
 /// call names, nor to its region where a Nomad agent may not check that.
 #[tokio::test]
 async fn a_rule_for_calls_by_id_says_and_covers_every_namespace() {
-    for (says, in_region, line) in BY_ID {
-        let f = Box::pin(Fixture::new()).await;
-        let first = proposal(&f, &by_id(line, ALLOC, "namespace=default"));
-        let (_, review, _) = always(&f, "create", &first).await;
-        let saved = f.broker.get("/automatic").await.body;
-        let place = if *in_region {
-            " of any namespace</h2>"
-        } else {
-            " of any namespace and any region</h2>"
-        };
-        for page in [&review, &saved] {
-            assert!(page.contains(says), "{says}: {page}");
-            assert!(page.contains(place), "{says}: {page}");
-        }
-        assert_eq!(saved.contains("region <bdi>"), *in_region, "{says}");
+    let launches = Fixture::several(BY_ID.len()).await;
+    let rules = join_all(
+        launches
+            .iter()
+            .zip(BY_ID)
+            .map(async |(f, (says, in_region, line))| {
+                let first = proposal(f, &by_id(line, ALLOC, "namespace=default"));
+                let (rule, review, _) = Box::pin(always(f, "create", &first)).await;
+                assert_covers(&review, says, *in_region);
+                rule
+            }),
+    )
+    .await;
+    let saved = launches[0].broker.get("/automatic").await.body;
+    join_all(
+        launches
+            .iter()
+            .zip(BY_ID)
+            .zip(&rules)
+            .map(async |((f, row), rule)| {
+                let (says, in_region, line) = row;
+                let mut cards = saved.split("<section class=\"card rule-card").skip(1);
+                let card = cards.find(|card| card.contains(rule.as_str())).unwrap();
+                assert_covers(card, says, *in_region);
+                assert_eq!(card.contains("region <bdi>"), *in_region, "{says}");
 
-        let elsewhere = if *in_region { "pending" } else { "approved" };
-        for (place, outcome) in [
-            ("namespace=prod", "approved"),
-            ("namespace=prod&region=west", elsewhere),
-        ] {
-            let other = proposal(&f, &by_id(line, OTHER_ALLOC, place));
-            let asked = asked(&f, "create", &other).await;
-            assert_eq!(asked, outcome, "{says} {place}");
-        }
-    }
+                let elsewhere = if *in_region { "pending" } else { "approved" };
+                for (place, outcome) in [
+                    ("namespace=prod", "approved"),
+                    ("namespace=prod&region=west", elsewhere),
+                ] {
+                    let other = proposal(f, &by_id(line, OTHER_ALLOC, place));
+                    let asked = asked(f, "create", &other).await;
+                    assert_eq!(asked, outcome, "{says} {place}");
+                }
+            }),
+    )
+    .await;
+}
+
+/// Assert that `page` says what a rule of [`BY_ID`] covers.
+fn assert_covers(page: &str, says: &str, in_region: bool) {
+    let place = if in_region {
+        " of any namespace</h2>"
+    } else {
+        " of any namespace and any region</h2>"
+    };
+    assert!(page.contains(says), "{says}: {page}");
+    assert!(page.contains(place), "{says}: {page}");
+}
+
+/// Ask for `raw`, which the saved rule of `f` must not cover, and withdraw it again.
+async fn asks_the_owner(f: &Fixture, raw: &Value, what: &str) {
+    let answer = f.post("create", &proposal(f, raw)).await;
+    assert_eq!(answer.status, StatusCode::OK, "{what}: {}", answer.body);
+    assert_eq!(answer.json()["status"], "pending", "{what}");
+    assert_eq!(state(f).await, "enabled", "{what}");
+    // An agent can have five that wait.
+    let reference = json!({"operation_b64":answer.json()["operation_b64"]});
+    let withdrawn = f.post("cancel", &reference).await;
+    assert_eq!(withdrawn.json()["status"], "cancelled", "{what}");
 }
 
 #[tokio::test]
 async fn a_rule_for_a_job_matches_no_call_by_id() {
+    let f = Fixture::new().await;
+    let job = proposal(&f, &call("GET", "/v1/job/web?namespace=default", ""));
+    always(&f, "create", &job).await;
     for (says, _, line) in BY_ID {
-        let f = Box::pin(Fixture::new()).await;
-        let job = call("GET", "/v1/job/web?namespace=default", "");
-        always(&f, "create", &proposal(&f, &job)).await;
-        let by_id = proposal(&f, &by_id(line, ALLOC, "namespace=default"));
-        assert_eq!(asked(&f, "create", &by_id).await, "pending", "{says}");
+        asks_the_owner(&f, &by_id(line, ALLOC, "namespace=default"), says).await;
     }
+    // The rule still does what it is for.
+    assert_eq!(asked(&f, "create", &job).await, "approved");
 }
 
 /// Nomad tells through a filter what the answer withholds, so the owner of a rule to list the
@@ -331,6 +408,8 @@ async fn a_rule_for_a_list_matches_no_search() {
 async fn asks_outside_the_context() {
     let stop = |path: &str| call("DELETE", path, "");
     let first = stop("/v1/job/web");
+    let mut f = Box::pin(Fixture::new()).await;
+    always(&f, "create", &proposal(&f, &first)).await;
     for (what, other) in [
         ("another job", stop("/v1/job/db")),
         ("another namespace", stop("/v1/job/web?namespace=prod")),
@@ -340,15 +419,10 @@ async fn asks_outside_the_context() {
         ("an encoded name", stop("/v1/job/w%65b")),
         ("a trailing slash", stop("/v1/job/web/")),
     ] {
-        let f = Box::pin(Fixture::new()).await;
-        always(&f, "create", &proposal(&f, &first)).await;
-        let other = proposal(&f, &other);
-        assert_eq!(asked(&f, "create", &other).await, "pending", "{what}");
-        assert_eq!(state(&f).await, "enabled", "{what}");
+        asks_the_owner(&f, &other, what).await;
     }
+    assert_eq!(asked(&f, "create", &proposal(&f, &first)).await, "approved");
 
-    let mut f = Box::pin(Fixture::new()).await;
-    always(&f, "create", &proposal(&f, &first)).await;
     let pool = f.broker.state().pool.clone();
     let project = project(&f).await;
     let other = Id::random();
@@ -408,21 +482,24 @@ async fn a_rule_for_one_target_matches_no_other() {
 
 #[tokio::test]
 async fn a_deployment_with_a_log_needs_a_rule_that_allows_one() {
-    for (allowed, wanted, outcome) in [
+    let table = [
         (false, false, "approved"),
         (false, true, "pending"),
         (true, false, "approved"),
         (true, true, "approved"),
-    ] {
-        let mut f = Box::pin(Fixture::new()).await;
-        always(&f, "deploy", &deployment(&f, "one", allowed)).await;
+    ];
+    let mut launches = Fixture::several(table.len()).await;
+    join_all(launches.iter_mut().zip(table).map(async |(f, row)| {
+        let (allowed, wanted, outcome) = row;
+        Box::pin(always(f, "deploy", &deployment(f, "one", allowed))).await;
         // A launch makes one deployment.
-        let project = project(&f).await;
-        relaunch(&mut f, &project, "example/service").await;
-        let next = deployment(&f, "two", wanted);
-        let asked = asked(&f, "deploy", &next).await;
+        let project = project(f).await;
+        relaunch(f, &project, "example/service").await;
+        let next = deployment(f, "two", wanted);
+        let asked = asked(f, "deploy", &next).await;
         assert_eq!(asked, outcome, "rule {allowed}, deployment {wanted}");
-    }
+    }))
+    .await;
 }
 
 /// What a rule for calls is bound to and can change under it.
@@ -478,8 +555,14 @@ impl Changed {
 
 #[tokio::test]
 async fn a_changed_destination_needs_review() {
+    // One after the other, as the target is the same for every launch. Each starts with the
+    // target as it was.
+    let original = Box::pin(Fixture::new()).await;
     for changed in [Changed::Login, Changed::Address, Changed::Policy] {
-        let mut f = Box::pin(Fixture::new()).await;
+        replace_single_item(&original.catalog, &original.item).await;
+        let mut f = original
+            .another(&format!("for-{changed:?}").to_lowercase())
+            .await;
         let (rule, ..) = always(&f, "create", &proposal(&f, &request())).await;
         let project = project(&f).await;
         changed.make(&mut f).await;
@@ -488,10 +571,14 @@ async fn a_changed_destination_needs_review() {
         assert_eq!(asked(&f, "create", &body).await, "pending", "{changed:?}");
         assert_eq!(state(&f).await, "needs_review", "{changed:?}");
         // The call that was approved with the rule, and not sent.
-        let ended: Option<String> = sqlx::query_scalar("SELECT ended_by FROM proxy_operations")
-            .fetch_one(&f.broker.state().pool)
-            .await
-            .unwrap();
+        let ended: Option<String> = sqlx::query_scalar(
+            "SELECT o.ended_by FROM proxy_operations o JOIN requests r ON r.id = o.request_id
+             WHERE r.agent = $1",
+        )
+        .bind(f.launcher())
+        .fetch_one(&f.broker.state().pool)
+        .await
+        .unwrap();
         let cause = Some("automatic approval rule stopped");
         assert_eq!(ended.as_deref(), cause, "{changed:?}");
 
@@ -602,14 +689,15 @@ async fn removing_a_rule_stops_its_running_call() {
 async fn a_call_of_a_rule_keeps_what_ended_it_first() {
     let left = "the command stopped waiting, or lost contact with warden, after it was approved";
     let stopped = "the automatic approval rule behind it was stopped";
-    for (leaves_first, by, reason) in [
+    let launches = Fixture::several(2).await;
+    for (f, (leaves_first, by, reason)) in launches.iter().zip([
         (true, "caller timeout", left),
         (false, "automatic approval rule stopped", stopped),
-    ] {
-        let f = Fixture::new().await;
-        let body = proposal(&f, &request());
-        let (rule, _, first) = always(&f, "create", &body).await;
-        answer(&f);
+    ]) {
+        let earlier = f.broker.audit_events("proxy_operation").await.len();
+        let body = proposal(f, &request());
+        let (rule, _, first) = always(f, "create", &body).await;
+        answer(f);
         let send = json!({"operation_b64":first["operation_b64"],"request":request()});
         assert_eq!(f.post("use", &send).await.status, StatusCode::OK);
         let made = f.post("create", &body).await.json();
@@ -618,9 +706,9 @@ async fn a_call_of_a_rule_keeps_what_ended_it_first() {
 
         if leaves_first {
             assert_eq!(f.post("abandon", &call).await.status, StatusCode::OK);
-            stop(&f, &rule, "delete").await;
+            stop(f, &rule, "delete").await;
         } else {
-            stop(&f, &rule, "delete").await;
+            stop(f, &rule, "delete").await;
             assert_eq!(f.post("abandon", &call).await.status, StatusCode::OK);
         }
 
@@ -629,19 +717,23 @@ async fn a_call_of_a_rule_keeps_what_ended_it_first() {
         let cause = json!({"by": by, "reason": reason});
         assert_eq!(told["ended"], cause, "{by}");
         let id: String = sqlx::query_scalar(
-            "SELECT id FROM requests WHERE approval_token_hash LIKE 'automatic:%'",
+            "SELECT id FROM requests WHERE approval_token_hash LIKE 'automatic:%' AND agent = $1",
         )
+        .bind(f.launcher())
         .fetch_one(&f.broker.state().pool)
         .await
         .unwrap();
         let answer = f.api("GET", &format!("/v1/requests/{id}")).await.json();
         assert_eq!(answer["status"], "revoked", "{by}");
         assert_eq!(answer["ended"], cause, "{by}");
-        let page = f.broker.get("/history?outcome=caller_timeout").await.body;
+        let path = format!("/history?outcome=caller_timeout&agent={}", f.launcher());
+        let page = f.broker.get(&path).await.body;
         assert_eq!(page.contains("/v1/jobs"), leaves_first, "{by}: {page}");
-        assert!(history(&f).await.contains(by), "{by}");
+        assert!(history(f).await.contains(by), "{by}");
         let events = f.broker.audit_events("proxy_operation").await;
-        let ended = events.iter().filter(|event| !event["by"].is_null());
+        let ended = events[earlier..]
+            .iter()
+            .filter(|event| !event["by"].is_null());
         let causes: Vec<_> = ended.map(|event| &event["by"]).collect();
         assert_eq!(causes, [by]);
         assert_eq!(f.broker.audit_events("request_ended").await.len(), 0);

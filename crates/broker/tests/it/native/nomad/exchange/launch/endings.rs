@@ -443,7 +443,7 @@ async fn deploy(mut f: Fixture, then: Then) -> Fixture {
             }
         }
         assert_none_listed(&f).await;
-        f.broker = f.broker.restart().await;
+        f = f.restarted().await;
         return f;
     }
     let run = planned(&f).await;
@@ -464,10 +464,10 @@ async fn deploy(mut f: Fixture, then: Then) -> Fixture {
     match then {
         Then::PlanThenClosed => close(&f).await,
         Then::PlanThenAgentRevoked => revoke_agent(&f).await,
-        Then::PlanThenRestarted => f.broker = f.broker.restart().await,
+        Then::PlanThenRestarted => f = f.restarted().await,
         Then::PlanThenClosedThenRestarted => {
             close(&f).await;
-            f.broker = f.broker.restart().await;
+            f = f.restarted().await;
         }
         _ => revoke(&f).await,
     }
@@ -565,10 +565,10 @@ async fn after(then: Then) -> Fixture {
             let ledger = Ledger::new(f.broker.state());
             ledger.close(&who, &f.generation).await.unwrap();
             f.broker.clock.set(now);
-            f.broker = f.broker.restart().await;
+            f = f.restarted().await;
         }
         Then::AgentRevoked => revoke_agent(&f).await,
-        Then::BrokerRestarted => f.broker = f.broker.restart().await,
+        Then::BrokerRestarted => f = f.restarted().await,
         Then::AnsweredThenClosed => {
             answer(&f);
             assert_eq!(f.post("use", &send).await.status, StatusCode::OK);
@@ -591,7 +591,7 @@ async fn after(then: Then) -> Fixture {
         }
         Then::LostThenRestarted => {
             lose(&f, &send).await;
-            f.broker = f.broker.restart().await;
+            f = f.restarted().await;
         }
         _ => {}
     }

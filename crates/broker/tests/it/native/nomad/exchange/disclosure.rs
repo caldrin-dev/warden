@@ -7,10 +7,7 @@ use warden_broker::{
     operation::Reply,
     testkit::{HttpsUpstream, TestBroker},
 };
-use warden_broker_proto::{
-    Id,
-    operation::{Provider, Scope},
-};
+use warden_broker_proto::{Id, operation::Scope};
 
 const UNPLACED: &str = "why a group could not be placed";
 
@@ -22,17 +19,56 @@ fn body(method: &Method) -> &'static [u8] {
     }
 }
 
-async fn send(method: &Method, route: &str, data: Value) -> Option<Reply> {
-    let path: PathAndQuery = format!("/v1/{route}?namespace=build&region=west")
-        .parse()
-        .unwrap();
-    let request = Request {
-        method,
-        body: body(method),
-        ..jobs(&path)
-    };
-    let (_server, upstream, broker, scope, _) = setup(request).await;
-    send_request(request, data, &broker, &upstream, scope).await
+/// A Nomad that answers any number of calls, each with an approval of its own.
+struct Nomad {
+    _catalog: wiremock::MockServer,
+    upstream: HttpsUpstream,
+    broker: TestBroker,
+    base: Scope,
+}
+
+impl Nomad {
+    async fn new() -> Self {
+        let any = PathAndQuery::from_static("/v1/jobs");
+        let (catalog, upstream, broker, base, _) = setup(jobs(&any)).await;
+        Self {
+            _catalog: catalog,
+            upstream,
+            broker,
+            base,
+        }
+    }
+
+    /// What the agent gets of `data`, which Nomad answers `request` with.
+    async fn send(&self, request: Request<'_>, data: Value) -> Option<Reply> {
+        let policy = classify(request).unwrap();
+        let scope = Scope {
+            operation: Id::random(),
+            nonce: Id::random(),
+            provider: Some(policy.provider),
+            authority: policy.authority,
+            output: policy.output,
+            ..self.base.clone()
+        };
+        let reply = send_request(request, data, &self.broker, &self.upstream, scope).await;
+        // Nomad was asked, whether its answer was withheld or not: the login and the call.
+        let received = self.upstream.received();
+        let last = received.last().unwrap();
+        assert_eq!(last.path_and_query, request.path_and_query.as_str());
+        reply
+    }
+
+    async fn send_to(&self, method: &Method, route: &str, data: Value) -> Option<Reply> {
+        let path: PathAndQuery = format!("/v1/{route}?namespace=build&region=west")
+            .parse()
+            .unwrap();
+        let request = Request {
+            method,
+            body: body(method),
+            ..jobs(&path)
+        };
+        self.send(request, data).await
+    }
 }
 
 async fn send_request(
@@ -110,22 +146,8 @@ async fn an_older_node_policy_cannot_authorize_status_disclosure() {
 async fn one_node_status_never_returns_the_inventory_or_node_secrets() {
     let id = "01234567-89ab-cdef-0123-456789abcdef";
     let path = format!("/v1/node/{id}?warden_status=1").parse().unwrap();
-    let (_server, remote, broker, base, _) = setup(jobs(&path)).await;
-    let send_node = async |route: &PathAndQuery, data: Value| {
-        let policy = classify(jobs(route)).unwrap();
-        let scope = Scope {
-            operation: Id::random(),
-            nonce: Id::random(),
-            authority: policy.authority,
-            output: policy.output,
-            provider: Some(Provider::Nomad {
-                namespace: "default".into(),
-                region: "global".into(),
-            }),
-            ..base.clone()
-        };
-        send_request(jobs(route), data, &broker, &remote, scope).await
-    };
+    let nomad = Nomad::new().await;
+    let send_node = async |route: &PathAndQuery, data: Value| nomad.send(jobs(route), data).await;
     let expected = json!({
         "ID":id, "Drain":false, "Status":"ready", "SchedulingEligibility":"eligible",
         "NodeResources":{"Cpu":{"CpuShares":2000},"Memory":{"MemoryMB":7168}}
@@ -188,6 +210,7 @@ fn the_owner_reads_which_text_is_withheld() {
 
 #[tokio::test]
 async fn job_lifecycle_discloses_operational_fields_without_specs_or_warnings() {
+    let nomad = Nomad::new().await;
     for (method, route, data, expected) in [
         (
             Method::PUT,
@@ -257,7 +280,7 @@ async fn job_lifecycle_discloses_operational_fields_without_specs_or_warnings() 
             json!({"EvalID":"f"}),
         ),
     ] {
-        let reply = send(&method, route, data).await.unwrap();
+        let reply = nomad.send_to(&method, route, data).await.unwrap();
         assert_eq!(reply.status, 200);
         assert_eq!(
             reply.headers,
@@ -276,6 +299,7 @@ async fn job_lifecycle_discloses_operational_fields_without_specs_or_warnings() 
 
 #[tokio::test]
 async fn malformed_or_oversize_job_and_token_echo_are_withheld() {
+    let nomad = Nomad::new().await;
     for data in [
         // warden-wnic.2: never make special job types look ordinary to stop.
         json!({"ID":"demo","Periodic":{"Enabled":true}}),
@@ -287,6 +311,7 @@ async fn malformed_or_oversize_job_and_token_echo_are_withheld() {
         json!({"ID":{"secret":"value"}}),
         json!({"ID":"demo","Other":"x".repeat(1024*1024)}),
     ] {
-        assert!(send(&Method::GET, "job/demo", data).await.is_none());
+        let reply = nomad.send_to(&Method::GET, "job/demo", data).await;
+        assert!(reply.is_none());
     }
 }

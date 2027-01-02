@@ -226,8 +226,9 @@ async fn admission_budget_survives_withdrawal_and_never_blocks_cancellation() {
     let key = b.add_delegate("controller").await;
     configure(&b, &[json!({"kind":"commit"})]).await.unwrap();
     let first = request(&b, &key, &commit(&b, 1)).await;
-    for n in 2..=128 {
-        request(&b, &key, &commit(&b, n)).await;
+    let more: Vec<_> = (2..=128).map(|n| commit(&b, n)).collect();
+    for some in more.chunks(16) {
+        futures_util::future::join_all(some.iter().map(|i| request(&b, &key, i))).await;
     }
     assert_eq!(
         b.api_post_json(&key, CREATE, &commit(&b, 129)).await.status,

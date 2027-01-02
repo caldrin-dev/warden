@@ -250,7 +250,30 @@ impl Drop for HttpsUpstream {
 }
 
 type Log = watch::Sender<Vec<Received>>;
-type ScriptedRoutes = Arc<Mutex<VecDeque<(String, Scripted)>>>;
+type ScriptedRoutes = Arc<Mutex<Routes>>;
+
+/// The responses to specific paths that no call has taken, oldest first.
+#[derive(Default)]
+struct Routes {
+    queue: VecDeque<(String, Scripted)>,
+    /// Whether a call can take the first one for its path, not only the first of all.
+    in_any_order: bool,
+}
+
+impl Routes {
+    fn take(&mut self, path: &str) -> Option<Scripted> {
+        let nth = if self.in_any_order {
+            self.queue.iter().position(|(name, _)| name == path)?
+        } else {
+            0
+        };
+        let (name, _) = self.queue.get(nth)?;
+        if name != path {
+            return None;
+        }
+        self.queue.remove(nth).map(|(_, reply)| reply)
+    }
+}
 
 /// What the handlers share.
 #[derive(Clone)]
@@ -453,7 +476,25 @@ impl HttpsUpstream {
         self.routes
             .lock()
             .unwrap()
+            .queue
             .push_back((path.to_owned(), answer));
+    }
+
+    /// Let calls to different paths arrive in another order than their responses were queued in,
+    /// for several callers at once.
+    ///
+    /// # Panics
+    /// If the local fixture lock is poisoned.
+    pub fn answer_in_any_order(&self) {
+        self.routes.lock().unwrap().in_any_order = true;
+    }
+
+    /// Drop the responses to specific paths that no call has taken.
+    ///
+    /// # Panics
+    /// If the local fixture lock is poisoned.
+    pub fn clear_routes(&self) {
+        self.routes.lock().unwrap().queue.clear();
     }
 
     /// Queue the response for the next call to the GitHub token route.
@@ -582,8 +623,7 @@ fn scripted_reply(
         .routes
         .lock()
         .unwrap()
-        .pop_front_if(|(name, _)| name == path)
-        .map(|(_, reply)| reply)
+        .take(path)
         .or_else(|| cloudflare_child(method, path, body))
 }
 

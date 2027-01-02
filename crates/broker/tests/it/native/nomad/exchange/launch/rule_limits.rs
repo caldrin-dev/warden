@@ -1,6 +1,7 @@
 //! What the calls that a rule approves count against: a daily limit of the rule, and not the
 //! agent's limit on requests, which protects the owner from being rung.
 
+use futures_util::future::join_all;
 use warden_broker::requests::Clock as _;
 
 use super::deploy::execute;
@@ -39,11 +40,26 @@ async fn ordinary(f: &Fixture, raw: &Value) -> TestResponse {
     answer
 }
 
+/// Make the call of `body` `times` times, each of which the rule must approve. Several at
+/// once, as nothing here depends on their order.
+async fn approved(f: &Fixture, body: &Value, times: usize) {
+    for first in (0..times).step_by(10) {
+        let some = (first..times.min(first + 10)).map(async |nth| {
+            assert_eq!(asked(f, "create", body).await, "approved", "{nth}");
+        });
+        join_all(some).await;
+    }
+}
+
 /// Assert that the agent can make `left` more requests and no other.
 async fn assert_requests_left(f: &Fixture, left: usize) {
-    for nth in 0..left {
-        let answer = ordinary(f, &uncovered()).await;
-        assert_eq!(answer.status, StatusCode::OK, "{nth}: {}", answer.body);
+    // An agent can have five that wait.
+    for first in (0..left).step_by(5) {
+        let some = (first..left.min(first + 5)).map(async |nth| {
+            let answer = ordinary(f, &uncovered()).await;
+            assert_eq!(answer.status, StatusCode::OK, "{nth}: {}", answer.body);
+        });
+        join_all(some).await;
     }
     let refused = ordinary(f, &uncovered()).await;
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
@@ -86,9 +102,7 @@ async fn calls_of_a_rule_take_no_place_among_the_requests() {
     let body = proposal(&f, &request());
     // The first asks the owner, so it is one of the ten.
     always(&f, "create", &body).await;
-    for nth in 0..30 {
-        assert_eq!(asked(&f, "create", &body).await, "approved", "{nth}");
-    }
+    approved(&f, &body, 30).await;
     assert_requests_left(&f, 9).await;
     // Nor does the limit on requests stop the calls of the rule.
     assert_eq!(asked(&f, "create", &body).await, "approved");
@@ -100,10 +114,8 @@ async fn a_mixed_run_counts_only_the_calls_that_ask_the_owner() {
     let body = proposal(&f, &request());
     always(&f, "create", &body).await;
     for nth in 0..9 {
-        for _ in 0..3 {
-            assert_eq!(asked(&f, "create", &body).await, "approved", "{nth}");
-        }
-        let answer = ordinary(&f, &uncovered()).await;
+        let other = uncovered();
+        let ((), answer) = tokio::join!(approved(&f, &body, 3), ordinary(&f, &other));
         assert_eq!(answer.status, StatusCode::OK, "{nth}: {}", answer.body);
     }
     assert_requests_left(&f, 0).await;
@@ -274,13 +286,14 @@ async fn a_call_of_a_rule_that_ends_as_a_caller_timeout_takes_no_place() {
     let f = limited_fixture().await;
     let body = proposal(&f, &request());
     always(&f, "create", &body).await;
-    for nth in 0..10 {
+    join_all((0..10).map(async |nth| {
         let made = f.post("create", &body).await.json();
         assert_eq!(made["status"], "approved", "{nth}");
         let call = json!({"operation_b64":made["operation_b64"]});
         let left = f.post("abandon", &call).await.json();
         assert_eq!(left["ended"]["by"], "caller timeout", "{nth}: {left}");
-    }
+    }))
+    .await;
     assert_requests_left(&f, 9).await;
 }
 
@@ -303,9 +316,7 @@ async fn the_calls_of_a_rule_leave_room_for_other_agents() {
     let mut f = limited_fixture().await;
     let body = proposal(&f, &request());
     always(&f, "create", &body).await;
-    for nth in 1..40 {
-        assert_eq!(asked(&f, "create", &body).await, "approved", "{nth}");
-    }
+    approved(&f, &body, 39).await;
     let refused = f.post("create", &body).await;
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(

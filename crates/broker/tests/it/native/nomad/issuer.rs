@@ -1,12 +1,14 @@
 //! warden's own issuer in the vault: one item, whose key no other item has.
 use super::fixture;
-use crate::policy::{api_item, with_items};
+use crate::policy::{THROWAWAY_RSA_PKCS8 as OWN_KEY, api_item, with_items};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use warden_broker::policy::{PolicyError, SecretBackend as _};
 use warden_broker::testkit::github_app::RSA2048_PKCS8;
 use wiremock::MockServer;
 
+/// A key that no other test item has. Making one takes as long as chance has it, so the issuer
+/// has [`OWN_KEY`].
 fn rsa_key() -> String {
     rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256)
         .unwrap()
@@ -44,7 +46,7 @@ async fn refused(items: &[&Value], parts: &[&str]) {
 #[tokio::test]
 async fn an_issuer_with_a_key_of_its_own_is_read() {
     let (_upstream, nomad) = fixture().await;
-    let (issuer, agents) = (issuer(&rsa_key()), app("warden:github-app", &rsa_key()));
+    let (issuer, agents) = (issuer(OWN_KEY), app("warden:github-app", &rsa_key()));
     let mut releases = app("warden:github-release-app", &rsa_key());
     releases["id"] = json!("app2");
     releases["fields"][0]["value"] = json!("654321");
@@ -69,7 +71,7 @@ async fn asked(server: &MockServer) -> BTreeMap<String, usize> {
 #[tokio::test]
 async fn comparing_keys_reads_the_listing_and_each_nomad_item_once() {
     let (_upstream, nomad) = fixture().await;
-    let issuer = issuer(&rsa_key());
+    let issuer = issuer(OWN_KEY);
     let releases = app("warden:github-release-app", &rsa_key());
     let nomad_path = format!("/items/{}", nomad["id"].as_str().unwrap());
     let reads = |asked: &BTreeMap<String, usize>, end: &str| -> usize {
@@ -92,8 +94,8 @@ async fn comparing_keys_reads_the_listing_and_each_nomad_item_once() {
 
 #[tokio::test]
 async fn two_release_apps_of_one_owner_are_named_as_such() {
-    let owned = |id: &str, app_id: &str| {
-        let mut releases = app("warden:github-release-app", &rsa_key());
+    let owned = |id: &str, app_id: &str, key: &str| {
+        let mut releases = app("warden:github-release-app", key);
         releases["id"] = json!(id);
         releases["title"] = json!(id);
         releases["fields"][0]["value"] = json!(app_id);
@@ -103,9 +105,11 @@ async fn two_release_apps_of_one_owner_are_named_as_such() {
             .push(json!({"label":"owner","value":"example-owner"}));
         releases
     };
-    let (one, two) = (owned("app1", "123456"), owned("app2", "654321"));
+    let fixed = std::str::from_utf8(RSA2048_PKCS8).unwrap();
+    let one = owned("app1", "123456", fixed);
+    let two = owned("app2", "654321", &rsa_key());
     let parts = ["cannot be read or used", "duplicate release App owner"];
-    refused(&[&issuer(&rsa_key()), &one, &two], &parts).await;
+    refused(&[&issuer(OWN_KEY), &one, &two], &parts).await;
 }
 
 #[tokio::test]
@@ -114,25 +118,21 @@ async fn a_signer_shared_with_a_nomad_item_is_refused() {
     let shared = issuer(std::str::from_utf8(RSA2048_PKCS8).unwrap());
     refused(&[&shared, &nomad], &["issuer", "jwt_key", "Nomad"]).await;
     // Nor as the key of its TLS identity.
-    let signer = rsa_key();
-    let key = rcgen::KeyPair::from_pem(&signer).unwrap();
+    let signer = OWN_KEY;
+    let key = rcgen::KeyPair::from_pem(signer).unwrap();
     let cert = rcgen::CertificateParams::new(vec!["broker.example".to_owned()])
         .unwrap()
         .self_signed(&key)
         .unwrap();
     nomad["fields"][2]["value"] = json!(format!("{}{signer}", cert.pem()));
-    refused(&[&issuer(&signer), &nomad], &["jwt_key", "Nomad"]).await;
+    refused(&[&issuer(signer), &nomad], &["jwt_key", "Nomad"]).await;
 }
 
 #[tokio::test]
 async fn a_signer_shared_with_a_github_app_is_refused() {
-    let key = rsa_key();
+    let key = OWN_KEY;
     for tag in ["warden:github-app", "warden:github-release-app"] {
-        refused(
-            &[&issuer(&key), &app(tag, &key)],
-            &["jwt_key", "GitHub App"],
-        )
-        .await;
+        refused(&[&issuer(key), &app(tag, key)], &["jwt_key", "GitHub App"]).await;
     }
 }
 
@@ -140,7 +140,7 @@ async fn a_signer_shared_with_a_github_app_is_refused() {
 async fn a_key_that_cannot_be_compared_refuses_the_issuer() {
     let (_upstream, mut nomad) = fixture().await;
     nomad["fields"][6]["value"] = json!("unreadable");
-    let issuer = issuer(&rsa_key());
+    let issuer = issuer(OWN_KEY);
     refused(&[&issuer, &nomad], &["Nomad", "cannot be read"]).await;
     let damaged = app("warden:github-app", "unreadable");
     refused(&[&issuer, &damaged], &["GitHub App", "cannot be read"]).await;
@@ -148,8 +148,8 @@ async fn a_key_that_cannot_be_compared_refuses_the_issuer() {
 
 #[tokio::test]
 async fn several_issuers_or_an_unknown_field_are_refused() {
-    let one = issuer(&rsa_key());
-    let mut two = issuer(&rsa_key());
+    let one = issuer(OWN_KEY);
+    let mut two = issuer(std::str::from_utf8(RSA2048_PKCS8).unwrap());
     two["id"] = json!("issuer2");
     two["title"] = json!("another");
     refused(&[&one, &two], &["warden:issuer", "2 items"]).await;
