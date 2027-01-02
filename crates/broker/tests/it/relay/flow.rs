@@ -9,13 +9,15 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt as _;
 use warden_broker::policy::RelayCredential;
 use warden_broker::relay::RelayLimits;
+use warden_broker::testkit::TestBroker;
+use warden_broker::testkit::sshd::{Sshd, SshdLogin};
 use warden_broker::testkit::wait::{self, HANG};
 
 use super::{
     Agent, OpenSsh, Setup, TARGET, WATCH_EVERY, approved_agent, assert_each_start_ended,
-    audit_events, await_events, collect, events_of, key_target, key_target_with, login, nas,
-    nas_pinned, openssh_private, pass_until, random_key, reply, run_here, small_buffers, text,
-    too_many, without_grant_checks,
+    audit_events, await_events, collect, events_of, key_target, key_target_started,
+    key_target_with, login, nas, nas_pinned, openssh_private, pass_until, random_key, reply,
+    run_here, small_buffers, text, too_many, without_grant_checks,
 };
 
 /// The default limits for a session that stops making progress: with small buffers, which
@@ -34,13 +36,17 @@ fn soon_held() -> RelayLimits {
 #[tokio::test(flavor = "multi_thread")]
 async fn large_transfers_both_ways() {
     const SIZE: usize = 5 * 1024 * 1024;
+    // On both connections. What is tested does not depend on the cipher, and the usual one,
+    // which the other tests here use, takes half as long again for this much data.
+    const CIPHER: &str = "aes256-gcm@openssh.com";
     // All eight log in at once, from one address.
-    let s = key_target_with(&RelayLimits {
+    let limits = RelayLimits {
         max_unauthenticated_per_ip: 10,
         buffers: small_buffers(),
         ..RelayLimits::default()
-    })
-    .await;
+    };
+    let start = |login: &SshdLogin| Sshd::start_with_cipher(login, CIPHER);
+    let s = key_target_started(TestBroker::new().await, &limits, start).await;
     let agents: [Agent; 2] = tokio::join!(
         approved_agent(&s.broker, "bot"),
         approved_agent(&s.broker, "other"),
@@ -65,7 +71,9 @@ async fn large_transfers_both_ways() {
         let mut payload = random.clone();
         payload.rotate_left(i * SIZE / 8);
         transfers.push(tokio::spawn(async move {
-            let out = ssh.run_as(TARGET, &[], &["cat"], &payload).await;
+            let out = ssh
+                .run_as(TARGET, &["-c", CIPHER], &["cat"], &payload)
+                .await;
             assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
             assert_eq!(out.stdout.len(), payload.len());
             // Not `assert_eq`, which would print both.

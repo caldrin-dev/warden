@@ -19,10 +19,14 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{ErrorKind, Write as _};
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use getrandom::{SysRng, rand_core::UnwrapErr};
@@ -104,10 +108,85 @@ impl HostKeyType {
     }
 }
 
-/// A running `sshd`, killed on drop.
-pub struct Sshd {
-    child: Child,
+/// A port where each connection gets an `sshd` of its own (`sshd -i`), all killed on drop.
+///
+/// `sshd` starts a new process for each connection also where it listens itself. Here it does
+/// not have to be waited for, no port has to be found for it, and its small writes go out at
+/// once: for a command without a terminal it leaves them to Nagle's algorithm, where each can
+/// wait 40 ms for the other side to acknowledge the one before.
+struct PerConnection {
     port: u16,
+    stop: Arc<AtomicBool>,
+    accepting: Option<JoinHandle<()>>,
+}
+
+impl PerConnection {
+    /// With the configuration at `config`, logging to `log`.
+    fn start(config: PathBuf, log: PathBuf) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind a loopback port");
+        let port = listener.local_addr().expect("the bound address").port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let accepting = std::thread::spawn(move || {
+            let mut running = Vec::new();
+            for socket in listener.incoming() {
+                if stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                let socket = socket.expect("accept a connection for sshd");
+                running.retain_mut(|child: &mut Child| {
+                    child.try_wait().expect("the status of an sshd").is_none()
+                });
+                running.push(serve(socket, &config, &log));
+            }
+            for mut child in running {
+                // One that has ended by itself is as good as killed.
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        });
+        Self {
+            port,
+            stop,
+            accepting: Some(accepting),
+        }
+    }
+}
+
+impl Drop for PerConnection {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        // Wakes the thread, which otherwise waits for a connection. One that failed has ended.
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+        let ended = self.accepting.take().map(JoinHandle::join);
+        assert!(
+            std::thread::panicking() || !matches!(ended, Some(Err(_))),
+            "the sshd of a connection failed"
+        );
+    }
+}
+
+/// An `sshd` for the connection `socket` alone.
+fn serve(socket: TcpStream, config: &Path, log: &Path) -> Child {
+    // The client may have left.
+    let _ = socket.set_nodelay(true);
+    let output = socket.try_clone().expect("a second handle of a socket");
+    Command::new(SSHD)
+        .arg("-i")
+        .arg("-E")
+        .arg(log)
+        .arg("-f")
+        .arg(config)
+        .stdin(OwnedFd::from(socket))
+        .stdout(OwnedFd::from(output))
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot start {SSHD}: {e}"))
+}
+
+/// An `sshd` that takes connections, killed on drop.
+pub struct Sshd {
+    server: PerConnection,
     host_keys: Vec<PublicKey>,
     log: PathBuf,
     /// The `AuthorizedKeysFile` of a key login.
@@ -116,19 +195,12 @@ pub struct Sshd {
     hold: std::sync::OnceLock<fs::File>,
 }
 
-impl Drop for Sshd {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 impl Sshd {
     /// Start an `sshd` for the current user that accepts only `login`, with
     /// an Ed25519 host key.
     ///
     /// # Panics
-    /// If `sshd` is missing or does not start listening within [`HANG`].
+    /// If `sshd` is missing.
     #[must_use]
     pub fn start(login: &SshdLogin) -> Self {
         Self::start_with(login, &[HostKeyType::Ed25519])
@@ -137,10 +209,24 @@ impl Sshd {
     /// Like [`Sshd::start`], with a host key of each type in `host_keys`.
     ///
     /// # Panics
-    /// If `sshd` or `ssh-keygen` is missing or fails, or `sshd` does not
-    /// start listening within [`HANG`].
+    /// If `sshd` is missing, or `ssh-keygen` is missing or fails.
     #[must_use]
     pub fn start_with(login: &SshdLogin, host_keys: &[HostKeyType]) -> Self {
+        Self::configured(login, host_keys, "")
+    }
+
+    /// Like [`Sshd::start`], talking only `cipher`, by its OpenSSH name.
+    ///
+    /// # Panics
+    /// As [`Sshd::start`]. With a `cipher` that it does not know, it takes no connection.
+    #[must_use]
+    pub fn start_with_cipher(login: &SshdLogin, cipher: &str) -> Self {
+        let only = format!("Ciphers {cipher}\n");
+        Self::configured(login, &[HostKeyType::Ed25519], &only)
+    }
+
+    /// Like [`Sshd::start_with`], with the lines `more` in its configuration.
+    fn configured(login: &SshdLogin, host_keys: &[HostKeyType], more: &str) -> Self {
         assert!(!host_keys.is_empty(), "an sshd needs a host key");
         assert!(
             Path::new(SSHD).exists(),
@@ -159,6 +245,7 @@ impl Sshd {
              AllowTcpForwarding no\nX11Forwarding no\nAllowAgentForwarding no\n\
              AcceptEnv LANG LC_* EVIL\n",
         );
+        config.push_str(more);
         let home = dir.path().join("home");
         fs::create_dir(&home).expect("create a home directory");
         // Without one, zsh asks a new user what to put in it.
@@ -209,10 +296,9 @@ impl Sshd {
         write_private(&config_path, &config);
         let log = dir.path().join("sshd.log");
 
-        let (child, port) = spawn_listening(&config_path, &log);
+        let server = PerConnection::start(config_path, log.clone());
         Self {
-            child,
-            port,
+            server,
             host_keys: public_keys,
             log,
             authorized_keys,
@@ -247,7 +333,7 @@ impl Sshd {
     /// The loopback port it listens on.
     #[must_use]
     pub const fn port(&self) -> u16 {
-        self.port
+        self.server.port
     }
 
     /// Its first host public key.

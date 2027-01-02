@@ -166,12 +166,21 @@ async fn key_target_daily(sessions: u32, limits: &RelayLimits) -> Setup {
 const FORCED_CLOSE_WAIT: Duration = Duration::from_millis(20);
 
 async fn key_target_on(broker: TestBroker, limits: &RelayLimits) -> Setup {
+    key_target_started(broker, limits, Sshd::start).await
+}
+
+/// Like [`key_target_on`], with the `sshd` that `start` starts for a login.
+async fn key_target_started(
+    broker: TestBroker,
+    limits: &RelayLimits,
+    start: impl FnOnce(&SshdLogin) -> Sshd,
+) -> Setup {
     let limits = RelayLimits {
         forced_close_wait: FORCED_CLOSE_WAIT,
         ..*limits
     };
     let onward = random_key();
-    let sshd = Sshd::start(&SshdLogin::Key(onward.public_key().clone()));
+    let sshd = start(&SshdLogin::Key(onward.public_key().clone()));
     broker
         .backend
         .set_relay_target(nas(&sshd), RelayCredential::Key(openssh_private(&onward)));
@@ -219,12 +228,19 @@ pub(crate) async fn approved_agent(broker: &TestBroker, name: &str) -> Agent {
     let (_, token) = broker.create_request(name, request).await;
     let approved = broker.approve(&token, Window::M15).await;
     assert!(approved.status.is_success(), "{}", approved.body);
-    let grants = broker
-        .state()
-        .requests
-        .grants_for(&AgentName::try_from(name.to_owned()).unwrap())
-        .await
-        .unwrap();
+    // Agents made at once can each have taken the doorbell of the other, and approved its
+    // request. This one's grant is then there once the other is done too.
+    let name = AgentName::try_from(name.to_owned()).unwrap();
+    let grants = wait::within_hang("the grant of the agent", async {
+        loop {
+            let grants = broker.state().requests.grants_for(&name).await.unwrap();
+            if !grants.is_empty() {
+                return grants;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     assert_eq!(grants.len(), 1);
     Agent {
         key,

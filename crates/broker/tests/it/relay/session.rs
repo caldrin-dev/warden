@@ -10,7 +10,7 @@ use warden_broker::testkit::wait::{self, HANG};
 #[cfg(target_os = "linux")]
 use super::password_target;
 use super::{
-    OpenSsh, TARGET, approved_agent, await_events, collect, key_target, login, reply,
+    Agent, OpenSsh, Setup, TARGET, approved_agent, await_events, collect, key_target, login, reply,
     reply_keeping_stderr, run_here, sshd_connections, text,
 };
 
@@ -85,8 +85,14 @@ async fn relay_shell_and_exec_work_with_password_target() {
 async fn window_change_and_signals_are_forwarded() {
     let s = key_target().await;
     let agent = approved_agent(&s.broker, "bot").await;
-    let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
+    tokio::join!(
+        Box::pin(window_change_is_forwarded(&s, &agent)),
+        Box::pin(signal_is_forwarded(&s, &agent)),
+    );
+}
 
+async fn window_change_is_forwarded(s: &Setup, agent: &Agent) {
+    let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
     let mut channel = c.handle.channel_open_session().await.unwrap();
     channel
         .request_pty(true, "xterm", 80, 24, 0, 0, &[])
@@ -110,7 +116,9 @@ async fn window_change_and_signals_are_forwarded() {
         "{}",
         text(&out.stdout)
     );
+}
 
+async fn signal_is_forwarded(s: &Setup, agent: &Agent) {
     let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
     let mut channel = c.handle.channel_open_session().await.unwrap();
     channel
@@ -208,20 +216,24 @@ async fn exit_status_propagates() {
     let s = key_target().await;
     let agent = approved_agent(&s.broker, "bot").await;
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
-    let out = ssh.run(&["exit", "7"]).await;
-    assert_eq!(out.status.code(), Some(7), "{}", text(&out.stderr));
-    let ended = await_events(&s.broker, "relay_session_ended", 1).await;
-    assert_eq!(ended[0]["exit_status"], 7);
-    assert_eq!(ended[0]["reason"], "exited");
-
     // A command killed by a signal reports the signal.
-    let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
-    let mut channel = c.handle.channel_open_session().await.unwrap();
-    channel.exec(true, "kill -TERM $$").await.unwrap();
-    assert!(reply(&mut channel).await);
-    let out = collect(&mut channel).await;
-    assert!(matches!(out.exit_signal, Some(Sig::TERM)), "{out:?}");
-    assert_eq!(out.exit_status, None, "{out:?}");
+    let killed = async {
+        let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
+        let mut channel = c.handle.channel_open_session().await.unwrap();
+        channel.exec(true, "kill -TERM $$").await.unwrap();
+        assert!(reply(&mut channel).await);
+        collect(&mut channel).await
+    };
+    let (exited, killed) = tokio::join!(ssh.run(&["exit", "7"]), killed);
+    assert_eq!(exited.status.code(), Some(7), "{}", text(&exited.stderr));
+    assert!(matches!(killed.exit_signal, Some(Sig::TERM)), "{killed:?}");
+    assert_eq!(killed.exit_status, None, "{killed:?}");
+
+    let ended = await_events(&s.broker, "relay_session_ended", 2).await;
+    // Either may have ended first.
+    let of_exited: Vec<_> = ended.iter().filter(|e| e["exit_status"] == 7).collect();
+    assert_eq!(of_exited.len(), 1, "{ended:?}");
+    assert_eq!(of_exited[0]["reason"], "exited");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -286,9 +298,10 @@ async fn session_audited_start_before_bytes_and_end() {
     assert!(cut.ends_with('…'));
 
     // If the start cannot be recorded, as another writer holds the write lock for longer
-    // than an append waits, nothing reaches the target.
+    // than an append waits, nothing reaches the target. The ends of the sessions before are
+    // recorded first: one still to come would wait for the lock as long as usual.
+    await_events(&s.broker, "relay_session_ended", 3).await;
     let before = sshd_connections(&s.sshd);
-
     let holder = warden_broker::testkit::hold_write_lock(&s.broker.state().pool).await;
     let soon = warden_broker::testkit::give_up_on_the_lock_soon();
     let out = run_here(&s, &agent.key, "echo unrecorded").await;
