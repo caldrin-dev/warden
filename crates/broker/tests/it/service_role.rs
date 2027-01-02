@@ -7,14 +7,14 @@ use sqlx::{AssertSqlSafe, PgPool};
 use warden_broker::store;
 use warden_broker::testkit::{
     CapturingNotifier, SoftDevice, TestBroker, TestLaunch, TestLauncher, github_app_key,
-    github_payload, grant, role_without_grants, service_role,
+    github_payload, grant, service_role,
 };
 use warden_broker_proto::launch::call::Decided;
 use warden_broker_proto::{AppRole, Id, Window};
 
 use crate::common::logs::Logs;
 use crate::common::own_database::OwnDatabase;
-use crate::missing_migrations::{UNDO_0_39, without_broker_wait};
+use crate::missing_migrations::without_broker_wait;
 use crate::tailscale::calls::{Calls, SCOPES, devices};
 
 const UPGRADING: &str = include_str!("../../../../docs/upgrading.md");
@@ -173,12 +173,12 @@ async fn run(operator: &PgPool, sql: String) {
         .unwrap();
 }
 
-/// Bring a new database back to 0.38.0, with a service role that has the grants of then, and apply
-/// the migrations and then `grants` as the upgrade does. Returns the role.
-async fn upgrade(operator: &PgPool, grants: &[String]) -> String {
-    run(operator, UNDO_0_39.join(";\n")).await;
-    let role = role_without_grants(operator).await;
-    grant(operator, &role, GRANTS_OF_0_38).await;
+/// Apply the migrations to a database of 0.38.0, whose service roles are `roles`, as the upgrade
+/// does.
+async fn upgrade(operator: &PgPool, roles: &[String]) {
+    for role in roles {
+        grant(operator, role, GRANTS_OF_0_38).await;
+    }
     let migrations = MIGRATIONS.map(|(file, sql)| match file {
         "0013_federation_kinds.sql" | "0024_cloudflare_catalog.sql" => {
             assert!(sql.contains("warden_catalog"));
@@ -191,9 +191,6 @@ async fn upgrade(operator: &PgPool, grants: &[String]) -> String {
         format!("BEGIN; {} COMMIT;", migrations.join("\n")),
     )
     .await;
-    // Unqualified in the command, which sets the search path. So does the pool.
-    run(operator, grants.join(" ").replace("run_warden", &role)).await;
-    role
 }
 
 /// What `docs/upgrading.md` says to run on a database that has the grants of the release 0.39.0.
@@ -205,33 +202,76 @@ fn repair() -> Vec<String> {
     grants_in(command)
 }
 
+/// An empty database with a policy catalog as 0.38.0 had it, and a directory for a broker's files.
+/// The upgrade changes the catalog, which the deployments of a database share. This process uses
+/// that database from then on.
+async fn own_database() -> (tempfile::TempDir, OwnDatabase) {
+    let own = OwnDatabase::new().await;
+    own.change(CATALOG).await;
+    store::fixture::connect_with(own.options(None));
+    (tempfile::tempdir().unwrap(), own)
+}
+
+/// A database that 0.38.0 made and that is upgraded once, with a service role for each of `ways`
+/// to give the grants.
+async fn of_0_38<const N: usize>(ways: [Made; N]) -> (tempfile::TempDir, PgPool, [String; N]) {
+    let (dir, own) = own_database().await;
+    let path = dir.path().join("warden.db");
+    let made = store::fixture::initialize_before(&path, MIGRATIONS[0].0).await;
+    let operator = made.unwrap();
+    let mut roles = ways.map(|_| String::new());
+    for role in &mut roles {
+        *role = own.service_role().await.to_string();
+    }
+    upgrade(&operator, &roles).await;
+    for (made, role) in ways.iter().zip(&roles) {
+        made.grant_the_rest(&operator, role).await;
+    }
+    (dir, operator, roles)
+}
+
 impl Made {
-    /// Such a database, in a directory for the broker's files, and its service role. The upgrade
-    /// changes the policy catalog, which the deployments of a database share, so each has a
-    /// database of its own. This process uses it from then on.
+    /// Such a database, in a directory for the broker's files, and its service role. This process
+    /// uses it from then on.
     async fn database(self) -> (tempfile::TempDir, PgPool, String) {
-        let dir = tempfile::tempdir().unwrap();
-        let own = OwnDatabase::new().await;
-        own.change(CATALOG).await;
-        store::fixture::connect_with(own.options(None));
-        let operator = store::fixture::open(&dir.path().join("warden.db"))
-            .await
-            .unwrap();
-        let role = match self {
-            Self::New => service_role(&operator).await,
-            Self::Upgraded => upgrade(&operator, &upgrade_grants()).await,
-            Self::Repaired => {
-                let role = upgrade(&operator, &[]).await;
-                grant(&operator, &role, UPGRADE_OF_0_39).await;
-                grant(&operator, &role, &repair().join(" ")).await;
-                grant(&operator, &role, &later_grants().join(" ")).await;
-                role
+        let (dir, operator, [role]) = match self {
+            Self::New => {
+                let (dir, own) = own_database().await;
+                let made = store::fixture::initialize(&dir.path().join("warden.db")).await;
+                let operator = made.unwrap();
+                let role = service_role(&operator).await;
+                drop(own);
+                (dir, operator, [role])
             }
+            Self::Upgraded | Self::Repaired => of_0_38([self]).await,
         };
         (dir, operator, role)
     }
 
+    /// Give `role` what it lacks once the migrations of the upgrade are applied.
+    async fn grant_the_rest(self, operator: &PgPool, role: &str) {
+        match self {
+            Self::New => {}
+            // Unqualified in the command, which sets the search path. So does the pool.
+            Self::Upgraded => {
+                let grants = upgrade_grants().join(" ");
+                run(operator, grants.replace("run_warden", role)).await;
+            }
+            Self::Repaired => {
+                grant(operator, role, UPGRADE_OF_0_39).await;
+                grant(operator, role, &repair().join(" ")).await;
+                grant(operator, role, &later_grants().join(" ")).await;
+            }
+        }
+    }
+
+    /// A broker on such a database. One request at a time asks it, so it has as few sessions as
+    /// serve that.
     async fn broker(self) -> TestBroker {
+        TestBroker::with_sessions(2, self.broker_with_those_sessions()).await
+    }
+
+    async fn broker_with_those_sessions(self) -> TestBroker {
         let (dir, operator, role) = self.database().await;
         let broker = TestBroker::as_role(dir, operator, &role).await;
         let login: (String, bool) = sqlx::query_as(
@@ -277,12 +317,13 @@ async fn privileges(operator: &PgPool, role: &str) -> Vec<String> {
 /// Every way to a database of this release gives the service role the same.
 #[tokio::test]
 async fn an_upgraded_database_has_the_grants_of_a_new_one() {
-    let mut found = Vec::new();
-    for made in [Made::New, Made::Upgraded, Made::Repaired] {
-        let (_dir, operator, role) = made.database().await;
-        found.push(privileges(&operator, &role).await);
-    }
-    let [new, upgraded, repaired] = <[Vec<String>; 3]>::try_from(found).unwrap();
+    let (_dir, operator, role) = Made::New.database().await;
+    let new = privileges(&operator, &role).await;
+    // The upgrade is the same for both. They differ in what each role is granted after it.
+    let (_dir, operator, roles) = of_0_38([Made::Upgraded, Made::Repaired]).await;
+    let [upgraded, repaired] = &roles;
+    let upgraded = privileges(&operator, upgraded).await;
+    let repaired = privileges(&operator, repaired).await;
     assert_eq!(upgraded, new);
     assert_eq!(repaired, new);
     let limits = new.iter().filter(|may| may.contains(" on request_limits"));

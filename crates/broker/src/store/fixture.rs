@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use sqlx::PgPool;
 use sqlx::postgres::PgConnectOptions;
 use warden_broker_proto::Id;
@@ -143,10 +143,27 @@ pub fn wait_for_no_service() -> crate::limit::Lowered {
 /// # Errors
 /// The database cannot be initialized, or the file cannot be written.
 pub async fn initialize(path: &Path) -> Result<PgPool> {
+    initialize_with(path, &MIGRATIONS, STATE_VERSION).await
+}
+
+/// As [`initialize`], by an earlier version of this program: the one whose last migration came just
+/// before `file`.
+///
+/// # Errors
+/// As [`initialize`], or there is no such version.
+pub async fn initialize_before(path: &Path, file: &str) -> Result<PgPool> {
+    let at = MIGRATIONS.iter().position(|next| next.name == file);
+    let earlier = &MIGRATIONS[..at.context("there is no such migration")?];
+    let version = earlier.iter().rev().find_map(|last| last.makes);
+    let version = version.context("no version came before that migration")?;
+    initialize_with(path, earlier, version).await
+}
+
+async fn initialize_with(path: &Path, migrations: &[Migration], version: i64) -> Result<PgPool> {
     // No broker ran on a new database, so what a test does to it waits for none to end.
     #[cfg(feature = "testkit")]
     std::mem::forget(crate::lease::SETTLE_MS.lower(0));
-    let (pool, deployment) = super::initialize().await?;
+    let (pool, deployment) = super::initialize_with(migrations, version).await?;
     tokio::fs::write(path, deployment.to_string()).await?;
     Ok(pool)
 }
@@ -171,7 +188,57 @@ const HELPERS: &str = "CREATE FUNCTION json_set(body text, path text, replacemen
 pub(crate) async fn initialize_with_helpers(path: &Path) -> Result<PgPool> {
     let pool = initialize(path).await?;
     sqlx::raw_sql(HELPERS).execute(&pool).await?;
+    if chosen().is_none() {
+        drop_left_schemas(&pool, &deployment(path)).await?;
+    }
     Ok(pool)
+}
+
+/// Where the servers of `scripts/postgres-test.sh` are in memory, drop what earlier tests on this
+/// one left, so that a full run fits. `made` is of this test. A server has one test at a time,
+/// and nextest gives each a name of its own, which the programs that it starts have too.
+#[cfg(feature = "testkit")]
+async fn drop_left_schemas(pool: &PgPool, made: &Deployment) -> Result<()> {
+    /// More than the one that most tests make, so that those of a test with many go too.
+    const AT_ONCE: i64 = 2;
+
+    if std::env::var_os("TESTKIT_DROP_LEFT_SCHEMAS").is_none() {
+        return Ok(());
+    }
+    let attempt = std::env::var("NEXTEST_ATTEMPT_ID")?;
+    let mut db = pool.acquire().await?;
+    sqlx::query("INSERT INTO testkit_snapshot.made (schema, attempt) VALUES ($1, $2)")
+        .bind(made.schema())
+        .bind(&attempt)
+        .execute(&mut *db)
+        .await?;
+    let left: Vec<String> = sqlx::query_scalar(
+        "DELETE FROM testkit_snapshot.made WHERE schema IN \
+             (SELECT schema FROM testkit_snapshot.made WHERE attempt <> $1 LIMIT $2) \
+         RETURNING schema",
+    )
+    .bind(&attempt)
+    .bind(AT_ONCE)
+    .fetch_all(&mut *db)
+    .await?;
+    for schema in left {
+        // A session of a program that was killed may still hold a lock there. That schema stays.
+        let sql = format!(
+            "BEGIN; SET LOCAL lock_timeout = '100ms'; SET LOCAL client_min_messages = warning; \
+             DROP SCHEMA IF EXISTS {schema} CASCADE; COMMIT"
+        );
+        let dropped = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *db)
+            .await;
+        if let Err(why) = dropped {
+            let locked = why
+                .as_database_error()
+                .and_then(sqlx::error::DatabaseError::code);
+            anyhow::ensure!(locked.as_deref() == Some("55P03"), why);
+            sqlx::raw_sql("ROLLBACK").execute(&mut *db).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Only for an in-process test broker on the private cluster. Explicit connections,
@@ -215,6 +282,7 @@ pub(crate) async fn fresh_broker(path: &Path) -> Result<PgPool> {
     // helpers here to avoid a second pool checkout and commit for every broker.
     sqlx::raw_sql(HELPERS).execute(&mut *tx).await?;
     tx.commit().await?;
+    drop_left_schemas(&pool, &deployment).await?;
     tokio::fs::write(path, deployment.to_string()).await?;
     Ok(pool)
 }

@@ -29,7 +29,7 @@ pub use deployment::{DEPLOYMENT, Deployment, WrongDatabase};
 #[cfg(any(test, feature = "testkit"))]
 pub use fixture::open;
 pub(crate) use migrations::{CATALOG, use_schema};
-use migrations::{MIGRATIONS, STATE_VERSION, make_state};
+use migrations::{MIGRATIONS, Migration, STATE_VERSION, make_state};
 
 /// Longest a statement of the server waits for a lock, in milliseconds. Twice what a write
 /// transaction waits (`requests::LOCK_WAIT`), so that a change under way ends first, and
@@ -199,13 +199,18 @@ async fn existing(deployment: &Deployment, used: For) -> Result<PgPool> {
 /// # Errors
 /// Fails if the database cannot be initialized.
 pub async fn initialize() -> Result<(PgPool, Deployment)> {
+    initialize_with(&MIGRATIONS, STATE_VERSION).await
+}
+
+/// [`initialize`] with the list of migrations and the version it leads to.
+async fn initialize_with(migrations: &[Migration], version: i64) -> Result<(PgPool, Deployment)> {
     let deployment = Deployment::random();
     let pool = connect(&deployment, For::Command, true).await?;
     let mut tx = pool.begin().await?;
     if standalone::is_standalone(&mut tx).await? {
         return Err(WrongDatabase::Standalone(deployment).into());
     }
-    make_state(&mut tx, &deployment, &MIGRATIONS, STATE_VERSION).await?;
+    make_state(&mut tx, &deployment, migrations, version).await?;
     tx.commit().await?;
     Ok((pool, deployment))
 }

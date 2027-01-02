@@ -244,8 +244,6 @@ const UNDO_UNSENT: &str = "ALTER TABLE proxy_operations DROP CONSTRAINT proxy_op
      UPDATE broker_identity SET version = 4; \
      ALTER TABLE broker_identity \
          ADD CONSTRAINT broker_identity_version_check CHECK (version = 4)";
-/// What makes a new database one of 0.38.0, in this order.
-pub(crate) const UNDO_0_39: [&str; 3] = [UNDO_CHILDREN, UNDO_APPROVERS, UNDO_UNSENT];
 /// The constraint and the indexes of 0011 on requests go with its columns.
 const UNDO_SETS: &str = "ALTER TABLE requests DROP COLUMN set_id, DROP COLUMN set_position, \
          DROP COLUMN set_token_hash, DROP COLUMN counted_by_set; \
@@ -767,17 +765,24 @@ impl Server {
             // Each test database is a schema of its own, whose name an index and a view may hold.
             sqlx::query_scalar::<_, String>(
                 "SELECT replace(line, current_schema() || '.', '') FROM (
-                     SELECT concat_ws(' ', table_name, column_name, data_type, is_nullable,
-                                      column_default) AS line
-                     FROM information_schema.columns WHERE table_schema = current_schema()
+                     SELECT concat_ws(' ', c.relname, a.attname,
+                                      format_type(a.atttypid, a.atttypmod),
+                                      CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END,
+                                      pg_get_expr(d.adbin, d.adrelid)) AS line
+                     FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+                         LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+                     WHERE c.relnamespace = current_schema()::regnamespace
+                         AND c.relkind IN ('r', 'v') AND a.attnum > 0 AND NOT a.attisdropped
                      UNION ALL
                      SELECT conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
                      WHERE connamespace = current_schema()::regnamespace
                      UNION ALL
-                     SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema()
+                     SELECT pg_get_indexdef(i.indexrelid)
+                     FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                     WHERE c.relnamespace = current_schema()::regnamespace
                      UNION ALL
-                     SELECT viewname || ' ' || definition FROM pg_views
-                     WHERE schemaname = current_schema()
+                     SELECT relname || ' ' || pg_get_viewdef(oid) FROM pg_class
+                     WHERE relnamespace = current_schema()::regnamespace AND relkind = 'v'
                      UNION ALL
                      SELECT replace(pg_get_functiondef(oid), current_schema(), 'state')
                      FROM pg_proc WHERE pronamespace = current_schema()::regnamespace

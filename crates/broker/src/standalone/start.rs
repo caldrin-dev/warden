@@ -26,7 +26,7 @@ use crate::store::standalone::next_run::{
     of_faults, of_keys_to_correct, of_lost_keys, of_unknown_keys,
 };
 use crate::store::standalone::prepare::check_own_way_to_log;
-use crate::store::standalone::{Found, directory, look};
+use crate::store::standalone::{Found, directory, look, look_on};
 use crate::store::{Deployment, MissingMigration, WrongDatabase, open_serving};
 
 /// How long the service waits before it tries the steps again.
@@ -369,13 +369,19 @@ async fn take_lease(
         Ok(Err(error)) => return Err(look_again(deployment, without_names(&error)).await),
         Err(_) => return Err(look_again(deployment, LATE.to_owned()).await),
     };
-    is_still(deployment).await?;
+    is_still(deployment, async {
+        look_on(&mut *pool.acquire().await?).await
+    })
+    .await?;
     Ok(lease)
 }
 
-/// That the database still has `deployment` in use, at this program's version.
-async fn is_still(deployment: &Deployment) -> Result<(), Kept> {
-    if found(look()).await? == *deployment {
+/// That the database still has `deployment` in use, at this program's version, by what `look` says.
+async fn is_still(
+    deployment: &Deployment,
+    look: impl Future<Output = Result<Found>>,
+) -> Result<(), Kept> {
+    if found(look).await? == *deployment {
         Ok(())
     } else {
         Err(Kept::unreachable(
@@ -387,7 +393,7 @@ async fn is_still(deployment: &Deployment) -> Result<(), Kept> {
 /// What keeps the service from running after a step on `deployment` failed for `why`. That can be
 /// a migration that has just run, which a new connection does not say, so the database is asked.
 async fn look_again(deployment: &Deployment, why: String) -> Kept {
-    match is_still(deployment).await {
+    match is_still(deployment, look()).await {
         Ok(()) => Kept::unreachable(why),
         Err(kept) => kept,
     }
@@ -404,7 +410,7 @@ async fn open_log(
     let log = AuditLog::open(pool).await?;
     audit.send_replace(Some(log.clone()));
     log.refuse_if_broken()?;
-    match timeout(LOOK_TAKES, audit_log_rights(deployment)).await {
+    match timeout(LOOK_TAKES, audit_log_rights(pool)).await {
         Ok(Ok(faults)) if faults.is_empty() => {}
         Ok(Ok(faults)) => return Err(Kept::refused(of_faults(&faults).to_string())),
         // What the server said can name the role.
@@ -415,7 +421,7 @@ async fn open_log(
         }
         Err(_) => return Err(Kept::unreachable(LATE)),
     }
-    match timeout(LOOK_TAKES, check_own_way_to_log(deployment)).await {
+    match timeout(LOOK_TAKES, check_own_way_to_log(deployment, pool)).await {
         Ok(Ok(())) => Ok(log),
         Ok(Err(error)) => Err(match error.downcast_ref::<sqlx::Error>() {
             Some(error) => Kept::unreachable(database_error(error)),

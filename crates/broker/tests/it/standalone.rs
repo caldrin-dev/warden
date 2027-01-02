@@ -81,8 +81,15 @@ fn put_the_server_in(path: &Path, mode: u32) {
 
 /// Every schema, relation, right and row of the database of `pool`, to see that nothing changed.
 async fn snapshot(pool: &PgPool) -> Vec<String> {
-    const USERS: &str = "n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\\_%'";
-    let mut seen: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+    [rights(pool).await, rows(pool).await].concat()
+}
+
+/// The schemas that are not the server's own.
+const USERS: &str = "n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\\_%'";
+
+/// What [`snapshot`] gives but the rows.
+async fn rights(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT concat_ws(' ', 'database', datacl::text) FROM pg_database \
              WHERE datname = current_database() \
          UNION ALL SELECT concat_ws(' ', 'schema', n.nspname, n.nspacl::text) \
@@ -93,7 +100,11 @@ async fn snapshot(pool: &PgPool) -> Vec<String> {
     )))
     .fetch_all(pool)
     .await
-    .unwrap();
+    .unwrap()
+}
+
+/// Every row that [`snapshot`] gives.
+async fn rows(pool: &PgPool) -> Vec<String> {
     let tables: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT format('%I.%I', n.nspname, c.relname) FROM pg_class c \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -117,9 +128,9 @@ async fn snapshot(pool: &PgPool) -> Vec<String> {
         .await
         .unwrap();
     assert_eq!(rows.len(), tables.len());
-    seen.extend(tables.iter().zip(rows).map(|(table, row)| {
+    let each = tables.iter().zip(rows).map(|(table, row)| {
         let rows: String = row.get(0);
         format!("rows of {table}: {rows}")
-    }));
-    seen
+    });
+    each.collect()
 }
