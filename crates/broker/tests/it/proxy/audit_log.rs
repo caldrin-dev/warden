@@ -295,7 +295,7 @@ async fn a_call_refused_after_its_start_still_has_its_result() {
         .broker
         .state()
         .audit
-        .stall_appends(|event| matches!(event, AuditEvent::ProxyCallStarted { .. }));
+        .stall_appends(|event| matches!(event, AuditEvent::ProxyCallStarted(_)));
     let call = get(&s, "/v1/hello");
     let revoke = async {
         stall.until_holding(1).await;

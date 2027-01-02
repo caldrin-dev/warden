@@ -565,7 +565,7 @@ async fn a_role_that_ends_while_it_is_given_again_revives_no_launch() {
     let stall = broker
         .state()
         .audit
-        .stall_appends(|event| matches!(event, AuditEvent::TrustedAppEnabled { .. }));
+        .stall_appends(|event| matches!(event, AuditEvent::TrustedAppEnabled(_)));
     tokio::join!(trust(&broker, &app, AppRole::Launcher), async {
         stall.until_holding(1).await;
         broker.clock.advance(1);

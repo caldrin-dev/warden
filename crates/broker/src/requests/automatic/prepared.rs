@@ -7,7 +7,7 @@ use super::{
     REVIEWED_RULE_CHANGED, Revoked, RulePlan, RuleTarget, end_rule_grants, file, refused, releases,
 };
 use crate::approver::proof::{Approver, Enrolled};
-use crate::audit::AuditEvent;
+use crate::audit::{AuditEvent, AutomaticRuleEnabled};
 use crate::requests::RequestError;
 
 pub(super) async fn check_plan(
@@ -120,15 +120,15 @@ impl<'a> PreparedRules<'a> {
         &self,
         approver: &Approver,
     ) -> impl Iterator<Item = AuditEvent> {
-        self.writes
-            .iter()
-            .map(move |write| AuditEvent::AutomaticRuleEnabled {
+        self.writes.iter().map(move |write| {
+            AuditEvent::AutomaticRuleEnabled(AutomaticRuleEnabled {
                 rule_id: write.id.clone(),
                 revision: write.revision,
                 passkey_id: approver.passkey_id().map(str::to_owned),
                 approver_device_id: approver.device_id().cloned(),
                 scope: write.scope.clone(),
             })
+        })
     }
 
     pub(in crate::requests) async fn store(

@@ -163,7 +163,7 @@ async fn a_release_taken_while_the_edit_is_saved_refuses_it() {
         .broker
         .state()
         .audit
-        .stall_appends(|event| matches!(event, AuditEvent::AutomaticRuleEnabled { .. }));
+        .stall_appends(|event| matches!(event, AuditEvent::AutomaticRuleEnabled(_)));
     let finishing = h.broker.post_json("/automatic/finish", &finish);
     let (refused, ()) = tokio::join!(finishing, async {
         stall.until_holding(1).await;
