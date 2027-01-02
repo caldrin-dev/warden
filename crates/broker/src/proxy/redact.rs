@@ -164,44 +164,47 @@ struct Scratch {
 /// itself, or a space if it is `+`.
 const ESCAPES: &[u8] = b"%\\&";
 
-/// Whether `rest` starts with a spelling of needle byte `b`, and in how
-/// many bytes, for each accepted form (see [`redact`] for the list). A new form
-/// needs its first byte in [`ESCAPES`].
-fn spellings(b: u8, rest: &[u8]) -> [Option<usize>; 6] {
-    let first = rest.first().copied();
-    let json_short = match (b, rest.get(..2)) {
-        (b'/', Some(b"\\/")) | (b'"', Some(b"\\\"")) | (b'\\', Some(b"\\\\")) => Some(2),
+/// A needle byte, and how many bytes of the data spell it.
+type Spelled = (u8, usize);
+
+/// Each needle byte that `rest` starts with a spelling of, in any accepted form (see
+/// [`redact`] for the list): its first byte as itself, and what an escape there stands
+/// for. No data starts with two escapes, as their first bytes or the ones after differ.
+/// A new form needs its first byte in [`ESCAPES`].
+fn spelled(rest: &[u8]) -> [Option<Spelled>; 2] {
+    let Some(&first) = rest.first() else {
+        return [None, None];
+    };
+    let escape = match first {
+        b'+' => Some((b' ', 1)),
+        b'%' => hex_byte(rest.get(1..3)).map(|b| (b, 3)),
+        b'\\' => match rest.get(1) {
+            Some(&b @ (b'/' | b'"' | b'\\')) => Some((b, 2)),
+            Some(b'u') if rest.starts_with(b"\\u00") => hex_byte(rest.get(4..6)).map(|b| (b, 6)),
+            _ => None,
+        },
+        b'&' => html_named(rest).or_else(|| html_numeric(rest)),
         _ => None,
     };
-    [
-        (first == Some(b) || (b == b' ' && first == Some(b'+'))).then_some(1),
-        (first == Some(b'%') && hex_byte(rest.get(1..3)) == Some(b)).then_some(3),
-        json_short,
-        (rest.starts_with(b"\\u00") && hex_byte(rest.get(4..6)) == Some(b)).then_some(6),
-        html_named(b, rest),
-        html_numeric(b, rest),
-    ]
+    [Some((first, 1)), escape]
 }
 
-/// `&amp;`, `&quot;`, `&lt;`, `&gt;` or `&apos;` for the byte they name.
-fn html_named(b: u8, rest: &[u8]) -> Option<usize> {
-    let name: &[u8] = match b {
-        b'&' => b"&amp;",
-        b'"' => b"&quot;",
-        b'<' => b"&lt;",
-        b'>' => b"&gt;",
-        b'\'' => b"&apos;",
-        _ => return None,
-    };
-    rest.starts_with(name).then_some(name.len())
+/// The byte that `&amp;`, `&quot;`, `&lt;`, `&gt;` or `&apos;` names.
+fn html_named(rest: &[u8]) -> Option<Spelled> {
+    let names: [(u8, &[u8]); 5] = [
+        (b'&', b"&amp;"),
+        (b'"', b"&quot;"),
+        (b'<', b"&lt;"),
+        (b'>', b"&gt;"),
+        (b'\'', b"&apos;"),
+    ];
+    let (b, name) = names.iter().find(|(_, name)| rest.starts_with(name))?;
+    Some((*b, name.len()))
 }
 
-/// `&#NN;` (decimal) or `&#xHH;` / `&#XHH;` (hex, either case) for a
-/// printable ASCII byte, with up to [`MAX_ENTITY_DIGITS`] digits.
-fn html_numeric(b: u8, rest: &[u8]) -> Option<usize> {
-    if !(b' '..=b'~').contains(&b) {
-        return None;
-    }
+/// The printable ASCII byte that `&#NN;` (decimal) or `&#xHH;` / `&#XHH;` (hex, either
+/// case) stands for, with up to [`MAX_ENTITY_DIGITS`] digits.
+fn html_numeric(rest: &[u8]) -> Option<Spelled> {
     let body = rest.strip_prefix(b"&#")?;
     let (radix, marker_len) = match body.first() {
         Some(b'x' | b'X') => (16, 1),
@@ -218,7 +221,10 @@ fn html_numeric(b: u8, rest: &[u8]) -> Option<usize> {
     if count == 0 || digits.get(count) != Some(&b';') {
         return None;
     }
-    (value == u32::from(b)).then_some(2 + marker_len + count + 1)
+    let b = u8::try_from(value).ok()?;
+    (b' '..=b'~')
+        .contains(&b)
+        .then_some((b, 2 + marker_len + count + 1))
 }
 
 /// The byte two hex digits (either case) stand for.
@@ -235,7 +241,7 @@ fn hex_byte(digits: Option<&[u8]>) -> Option<u8> {
 }
 
 /// The length of the longest spelling of `needle` at the start of `data`,
-/// where each needle byte may be written in any form [`spellings`] accepts.
+/// where each needle byte may be written in any form [`spelled`] accepts.
 ///
 /// Forms can overlap (a needle `%` is both itself and the start of `%25`),
 /// so this tracks every data offset reachable after each needle byte, a set
@@ -261,9 +267,8 @@ fn match_len(needle: &[u8], data: &[u8], scratch: &mut Scratch) -> Option<usize>
         scratch.next.clear();
         for &at in &scratch.current {
             let rest = data.get(at..).unwrap_or_default();
-            scratch
-                .next
-                .extend(spellings(b, rest).into_iter().flatten().map(|len| at + len));
+            let of_b = spelled(rest).into_iter().flatten().filter(|s| s.0 == b);
+            scratch.next.extend(of_b.map(|(_, len)| at + len));
         }
         if scratch.next.is_empty() {
             return None;
@@ -384,9 +389,10 @@ fn occurrences(data: &[u8], needles: &[&[u8]]) -> Vec<Region> {
             continue;
         }
         let rest = &data[at..];
+        let begun = spelled(rest);
         let longest = groups
             .iter()
-            .filter(|(first, _)| can_start(*first, byte, rest))
+            .filter(|(first, _)| begun.iter().flatten().any(|(b, _)| b == first))
             .flat_map(|(_, group)| *group)
             .filter_map(|needle| match_len(needle, rest, &mut scratch))
             .max();
@@ -395,15 +401,6 @@ fn occurrences(data: &[u8], needles: &[&[u8]]) -> Vec<Region> {
         }
     }
     regions
-}
-
-/// Whether `rest`, which starts with `byte`, starts with a spelling of `first`.
-fn can_start(first: u8, byte: u8, rest: &[u8]) -> bool {
-    if ESCAPES.contains(&byte) {
-        spellings(first, rest).iter().any(Option::is_some)
-    } else {
-        first == byte || (first, byte) == (b' ', b'+')
-    }
 }
 
 /// For each byte, whether an occurrence of one of `needles` can start with it.
