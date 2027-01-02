@@ -191,6 +191,7 @@ struct Files {
 impl Files {
     /// Those of a new broker, in a directory of their own.
     async fn fresh() -> Self {
+        super::lab::mark("enter");
         let dir = tempfile::tempdir().expect("temp dir");
         let db_path = dir.path().join("warden.db");
         Self {
@@ -205,6 +206,8 @@ impl Files {
 
 impl Drop for TestBroker {
     fn drop(&mut self) {
+        super::lab::mark("drop");
+        super::lab::dump(self.state.pool.size());
         if let Ok(servers) = self.servers.get_mut() {
             for server in servers.drain(..) {
                 server.abort();
@@ -636,9 +639,11 @@ impl TestBroker {
             fake: backend,
             asked: policy_source,
         } = sources;
+        super::lab::mark("build");
         let audit = AuditLog::open(&pool);
         let audit = Arc::new(audit.await.expect("open audit log"));
         audit.set_clock(clock.clone());
+        super::lab::mark("audit");
         let directory = db_path.parent().expect("the database is in a directory");
         let deployment = store::fixture::setting(&db_path);
         let mut config = Config::from_lookup(|var| match var {
@@ -656,8 +661,11 @@ impl TestBroker {
         }
         config.body_read_timeout = limits.body_read_timeout;
         let config = Arc::new(config);
+        super::lab::mark("config");
         let relay_endpoint = relay_endpoint(directory, &config);
+        super::lab::mark("relaykey");
         let audience = store::audience(&pool).await.expect("audience");
+        super::lab::mark("audience");
         let capture = Arc::new(CapturingNotifier::new());
         let requests = Requests::new(
             pool.clone(),
@@ -676,11 +684,14 @@ impl TestBroker {
         .with_github_api(limits.github_api.clone())
         .with_link_hosts(limits.link_hosts.clone())
         .with_call_limits(config.proxy.max_calls_per_agent, config.proxy.max_calls);
+        super::lab::mark("requests");
         requests
             .end_unscoped_github()
             .await
             .expect("ending unscoped GitHub grants");
+        super::lab::mark("unscoped");
         let passkeys = passkey_service(&pool, &audit, &config, clock.clone());
+        super::lab::mark("passkeys");
         let app = AppState {
             pool,
             limits: Arc::new(ServingLimits::from(config.as_ref())),
@@ -696,17 +707,21 @@ impl TestBroker {
             repository_offers: Arc::new(RepositoryOfferCache::new()),
             approver: approver_state(directory, limits.approver_devices),
         };
+        super::lab::mark("app");
         Box::pin(Ledger::new(&app).end_lost_calls())
             .await
             .expect("ending the calls of the last run");
+        super::lab::mark("ledger");
         let api_load = ApiLoad::default();
         let api_router = crate::api::router(app.clone(), api_load.clone());
+        super::lab::mark("apirouter");
         let state = ApprovalState {
             app,
             config: config.clone(),
             passkeys,
         };
         let router = crate::approval::router(state.clone());
+        super::lab::mark("done");
         Self {
             state,
             router,

@@ -16,6 +16,7 @@ pub mod github_release;
 mod hung;
 mod identity;
 mod keyed_server;
+pub mod lab;
 mod launcher;
 mod notify;
 mod passes;

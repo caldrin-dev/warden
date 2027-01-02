@@ -163,14 +163,17 @@ pub(crate) async fn fresh_broker(path: &Path) -> Result<PgPool> {
     std::mem::forget(crate::lease::SETTLE_MS.lower(0));
     let deployment = Deployment::random();
     let pool = connect(&deployment, For::Command, true).await?;
+    crate::testkit::lab::mark("connected");
     let mut tx = pool.begin().await?;
     if standalone::is_standalone(&mut tx).await? {
         return Err(WrongDatabase::Standalone(deployment).into());
     }
+    crate::testkit::lab::mark("begun");
     sqlx::query("SELECT testkit_snapshot.make_state($1)")
         .bind(deployment.schema())
         .execute(&mut *tx)
         .await?;
+    crate::testkit::lab::mark("schema");
     super::migrations::use_schema(&mut tx, &deployment).await?;
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *tx)
@@ -183,8 +186,12 @@ pub(crate) async fn fresh_broker(path: &Path) -> Result<PgPool> {
         .await?;
     // The transaction already targets this broker's private schema. Install the
     // helpers here to avoid a second pool checkout and commit for every broker.
+    crate::testkit::lab::mark("rows");
     sqlx::raw_sql(HELPERS).execute(&mut *tx).await?;
+    crate::testkit::lab::mark("helpers");
     tx.commit().await?;
+    crate::testkit::lab::mark("committed");
+    
     tokio::fs::write(path, deployment.to_string()).await?;
     Ok(pool)
 }

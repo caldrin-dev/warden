@@ -85,6 +85,8 @@ mod image;
 #[cfg(test)]
 mod issuer_files;
 #[cfg(test)]
+mod lab25;
+#[cfg(test)]
 mod launch;
 #[cfg(test)]
 mod launcher;
