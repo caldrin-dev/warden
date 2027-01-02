@@ -347,8 +347,8 @@ impl<'a> Waiting<'a> {
 
     /// The owner approves the call, and `rival` ends it after the broker found that it still
     /// waits and before it stores the approval. Returns what the owner is told, which has to be
-    /// that the request was decided: a constraint of the database refuses the approval as well,
-    /// but as a failure of the broker.
+    /// that the request is over: a constraint of the database refuses the approval of most as
+    /// well, but as a failure of the broker.
     async fn approved_during(&self, rival: Rival) -> StatusCode {
         let audit = &self.f.broker.state().audit;
         let stall = audit.stall_appends(
@@ -439,7 +439,7 @@ async fn one_decision_wins_over_time(f: &Fixture) {
             waiting.push(Waiting::of(f, call).await);
         }
         let told = waiting[0].approved_during(rival).await;
-        assert_eq!(told, StatusCode::CONFLICT, "{rival:?}");
+        assert_eq!(told, StatusCode::GONE, "{rival:?}");
         waiting[0].stays_ended(rival).await;
         waiting[1].lost_to(rival).await;
     }
