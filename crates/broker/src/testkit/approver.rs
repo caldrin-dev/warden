@@ -11,7 +11,7 @@ use warden_broker_proto::{
 };
 
 use super::TestBroker;
-use crate::audit::AuditEvent;
+use crate::audit::{AuditEvent, TrustedAppEnabled};
 use crate::requests::{Clock as _, begin, commit_recorded, sha256_hex};
 
 /// The key of an app, for the broker it was made for.
@@ -160,7 +160,7 @@ impl TrustedAppKey {
                 session: None,
                 by: None,
             });
-            events.push(AuditEvent::TrustedAppEnabled {
+            events.push(AuditEvent::TrustedAppEnabled(TrustedAppEnabled {
                 id,
                 app_id: app_id.parse().expect("the ID of the app"),
                 app: self.app.clone(),
@@ -168,7 +168,7 @@ impl TrustedAppKey {
                 key_fingerprint: self.fingerprint(),
                 ends_at,
                 passkey_id: passkey_id.to_owned(),
-            });
+            }));
         }
         commit_recorded(&broker.state().audit, tx, events)
             .await

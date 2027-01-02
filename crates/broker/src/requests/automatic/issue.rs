@@ -14,7 +14,7 @@ use super::{
     ExactDetails, GithubScope, Rule, RuleScope, RuleTarget, enrolled_key, require_installation,
 };
 use crate::approval::grant::checked_grant;
-use crate::audit::AuditEvent;
+use crate::audit::{AuditEvent, AutomaticallyApproved};
 use crate::github_app;
 use crate::policy::SshMode;
 use crate::requests::create::Checked;
@@ -496,7 +496,7 @@ fn approval_events(
     if let Some(resolution) = &candidate.resolution {
         events.push(resolution_event(id, resolution));
     }
-    events.push(AuditEvent::AutomaticallyApproved {
+    events.push(AuditEvent::AutomaticallyApproved(AutomaticallyApproved {
         id: id.clone(),
         grant_id: grant.grant_id.clone(),
         rule_id: candidate.rule.id.clone(),
@@ -508,7 +508,7 @@ fn approval_events(
             _ => checked.subject.clone(),
         },
         reused,
-    });
+    }));
     if matches!(grant.access, GrantAccess::Ssh(_)) {
         events.push(AuditEvent::CertIssued {
             key_id: ssh_ca::key_id(&snapshot.agent, &grant.grant_id),

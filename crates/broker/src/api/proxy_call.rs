@@ -10,7 +10,7 @@ use super::{
     ApiJson, Failure, POLICY_CHANGED, READ_POLICY_CHANGED, off_runtime, parse_id, status_of,
 };
 use crate::AppState;
-use crate::audit::{AuditEvent, bounded_text};
+use crate::audit::{AuditEvent, ProxyCall, ProxyCallStarted, bounded_text};
 use crate::identity::AuthedAgent;
 use crate::policy::{ApiScope, ApiTransport, PolicyError};
 use crate::proxy::{self, CallEnd, CallInfo, CallSlot, GrantState, Needles};
@@ -238,7 +238,7 @@ async fn audited_call(
         Err(failure) => failure.outcome(),
     });
     tracing::info!(agent = %agent, grant = %grant_id, url = %record.url, outcome = %outcome, "proxy call");
-    let event = AuditEvent::ProxyCall {
+    let event = AuditEvent::ProxyCall(ProxyCall {
         grant_id: grant_id.clone(),
         method: record.method,
         url: record.url,
@@ -247,7 +247,7 @@ async fn audited_call(
         redactions: record.redactions,
         outcome,
         aborted: record.aborted,
-    };
+    });
     if record.aborted.is_some() {
         state.requests.record_stopped_call(event).await;
         return result;
@@ -475,11 +475,11 @@ async fn send_call(
             ),
         ));
     }
-    let started = AuditEvent::ProxyCallStarted {
+    let started = AuditEvent::ProxyCallStarted(ProxyCallStarted {
         grant_id: grant_id.clone(),
         method: record.method.clone(),
         url: record.url.clone(),
-    };
+    });
     if let Err(e) = state.audit.append(started).await {
         tracing::error!(grant = %grant_id, error = %e, "could not audit a proxy call start; not sending it");
         return Err(Failure::Request(RequestError::Audit(e)));
