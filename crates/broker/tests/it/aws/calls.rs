@@ -75,7 +75,7 @@ impl Calls {
         let key = broker
             .add_signing_agent("launcher", Algorithm::Ed25519)
             .await;
-        let project = Id::random();
+        let (project, generation) = (Id::random(), Id::random());
         sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
             SELECT name,key_fingerprint,$1,'example/service','build',$2 FROM agents WHERE name='launcher'")
             .bind(project.as_str())
@@ -83,26 +83,20 @@ impl Calls {
             .execute(broker.operator())
             .await
             .unwrap();
-        let mut calls = Self {
+        let calls = Self {
             broker,
             aws,
             key,
             project,
-            generation: Id::random(),
+            generation,
         };
         calls.change(fields);
-        calls.launch().await;
-        calls
-    }
-
-    /// Launch the tool, again if it was: a launch does not last for ever.
-    pub(crate) async fn launch(&mut self) {
-        self.generation = Id::random();
         let registration = json!({"protocol":2,"session":Id::random(),
-            "generation":self.generation,"project":self.project,
+            "generation":calls.generation,"project":calls.project,
             "repository":"example/service","target":"build","goal":"look at the instances"});
-        let registered = self.post("register", &registration).await;
+        let registered = calls.post("register", &registration).await;
         assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+        calls
     }
 
     /// Give the item of the target `fields`, and what [`FakeAws::target`] has beside them.
