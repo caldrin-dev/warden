@@ -104,7 +104,7 @@ async fn snapshot(pool: &PgPool) -> Vec<String> {
     .unwrap();
     // PostgreSQL quoted the names. One message reads all the tables, and each statement gives one
     // row, in their order.
-    let all: String = tables
+    let all: Vec<String> = tables
         .iter()
         .map(|table| {
             format!(
@@ -112,7 +112,7 @@ async fn snapshot(pool: &PgPool) -> Vec<String> {
             )
         })
         .collect();
-    let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(all))
+    let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(all.concat()))
         .fetch_all(pool)
         .await
         .unwrap();
