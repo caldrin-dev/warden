@@ -62,8 +62,8 @@ pub struct Scripted {
     pub body: Vec<u8>,
     /// When set, the response is held back until the gate opens.
     pub gate: Option<Gate>,
-    /// Whether the body goes in 1 KiB chunks, with no `Content-Length`.
-    pub chunked: bool,
+    /// The size of the chunks the body goes in, with no `Content-Length`, if it does.
+    pub chunk: Option<usize>,
     /// Send just headers and leave the response open until disconnected.
     pub stall_body: bool,
     /// Where the connection breaks, if it does.
@@ -103,7 +103,7 @@ impl Scripted {
             headers: Vec::new(),
             body: Vec::new(),
             gate: None,
-            chunked: false,
+            chunk: None,
             stall_body: false,
             breaks: None,
             rest: None,
@@ -151,8 +151,14 @@ impl Scripted {
 
     /// Send the body in 1 KiB chunks, with no `Content-Length`.
     #[must_use]
-    pub const fn chunked(mut self) -> Self {
-        self.chunked = true;
+    pub const fn chunked(self) -> Self {
+        self.in_chunks_of(1024)
+    }
+
+    /// Send the body in chunks of `bytes`, with no `Content-Length`.
+    #[must_use]
+    pub const fn in_chunks_of(mut self, bytes: usize) -> Self {
+        self.chunk = Some(bytes);
         self
     }
 
@@ -250,7 +256,30 @@ impl Drop for HttpsUpstream {
 }
 
 type Log = watch::Sender<Vec<Received>>;
-type ScriptedRoutes = Arc<Mutex<VecDeque<(String, Scripted)>>>;
+type ScriptedRoutes = Arc<Mutex<Routes>>;
+
+/// The responses to specific paths that no call has taken, oldest first.
+#[derive(Default)]
+struct Routes {
+    queue: VecDeque<(String, Scripted)>,
+    /// Whether a call can take the first one for its path, not only the first of all.
+    in_any_order: bool,
+}
+
+impl Routes {
+    fn take(&mut self, path: &str) -> Option<Scripted> {
+        let nth = if self.in_any_order {
+            self.queue.iter().position(|(name, _)| name == path)?
+        } else {
+            0
+        };
+        let (name, _) = self.queue.get(nth)?;
+        if name != path {
+            return None;
+        }
+        self.queue.remove(nth).map(|(_, reply)| reply)
+    }
+}
 
 /// What the handlers share.
 #[derive(Clone)]
@@ -416,6 +445,22 @@ impl HttpsUpstream {
         self.received.borrow().clone()
     }
 
+    /// Have received nothing, and have no answer queued, as at its start. For the next scene of a
+    /// test, once the calls of the last one are over.
+    ///
+    /// # Panics
+    /// If a lock is poisoned.
+    pub fn forget(&self) {
+        self.received.send_replace(Vec::new());
+        self.token_calls.send_replace(0);
+        self.abandoned.send_replace(0);
+        self.released.send_replace(false);
+        *self.routes.lock().expect("routes lock poisoned") = Routes::default();
+        for queued in [&self.scripts, &self.installations] {
+            queued.lock().expect("scripts lock poisoned").clear();
+        }
+    }
+
     /// Wait until a matching request has arrived, even if it arrived before
     /// the wait began. The caller bounds the wait.
     pub async fn wait_for_request(&self, matches: impl Fn(&Received) -> bool) {
@@ -453,7 +498,25 @@ impl HttpsUpstream {
         self.routes
             .lock()
             .unwrap()
+            .queue
             .push_back((path.to_owned(), answer));
+    }
+
+    /// Let calls to different paths arrive in another order than their responses were queued in,
+    /// for several callers at once.
+    ///
+    /// # Panics
+    /// If the local fixture lock is poisoned.
+    pub fn answer_in_any_order(&self) {
+        self.routes.lock().unwrap().in_any_order = true;
+    }
+
+    /// Drop the responses to specific paths that no call has taken.
+    ///
+    /// # Panics
+    /// If the local fixture lock is poisoned.
+    pub fn clear_routes(&self) {
+        self.routes.lock().unwrap().queue.clear();
     }
 
     /// Queue the response for the next call to the GitHub token route.
@@ -582,8 +645,7 @@ fn scripted_reply(
         .routes
         .lock()
         .unwrap()
-        .pop_front_if(|(name, _)| name == path)
-        .map(|(_, reply)| reply)
+        .take(path)
         .or_else(|| cloudflare_child(method, path, body))
 }
 
@@ -765,8 +827,8 @@ pub(super) async fn answer_scripted(scripted: Scripted) -> Response {
             Ok(Bytes::from(scripted.body)),
             Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
         ]))
-    } else if scripted.chunked {
-        in_chunks(scripted.body)
+    } else if let Some(bytes) = scripted.chunk {
+        in_chunks(scripted.body, bytes)
     } else {
         Body::from(scripted.body)
     };

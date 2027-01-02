@@ -90,9 +90,12 @@ async fn a_fetch_that_never_began_is_not_sent() {
 async fn what_git_does_not_answer_as_git_has_no_head() {
     let refusal = || Scripted::with_body(403, "no").header("content-type", REFS_MEDIA);
     let page = || Scripted::with_body(200, "hello").header("content-type", "text/html");
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = fetcher(&broker, "desk-app").await;
+    let mut scenes = broker.into_scenes().await;
     for answer in [refusal(), page(), Scripted::unanswered()] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = fetcher(&broker, "desk-app").await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let operation = approved(&broker, &launch, ADVERTISE).await;
         mints(&broker, &upstream, &[("contents", "read")]);
         upstream.script_route(REFS, answer);

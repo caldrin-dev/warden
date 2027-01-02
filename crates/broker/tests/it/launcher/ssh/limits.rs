@@ -81,9 +81,8 @@ async fn a_launch_does_not_share_the_places_of_a_relay_grant() {
     let host = Host::start();
     host.logs_in(&relay.broker, host.here());
     let user = current_user();
-    // Before the agent asks: how an app is trusted reads the oldest notification.
     let entries = json!([may_run(&user)]);
-    let launcher = TestLauncher::new(&relay.broker, APP, &entries).await;
+    let launcher = TestLauncher::stored(&relay.broker, APP, &entries).await;
     let agent = approved_agent(&relay.broker, "bot").await;
     let mut registration = launcher.registration(&Id::random());
     registration["generation"] = json!(agent.grant_id);
@@ -106,7 +105,6 @@ async fn running_commands_leave_every_app_the_room_for_its_other_calls() {
     let host = Host::start();
     host.logs_in(&broker, host.here());
     let user = current_user();
-    // All before the first call: how an app is trusted reads the oldest notification.
     let (_, one) = commander_as("desk-app", &broker, &user, may_fetch()).await;
     let (_, other) = commander_as("other-app", &broker, &user, may_fetch()).await;
     let (_, third) = commander_as("third-app", &broker, &user, may_fetch()).await;
@@ -197,17 +195,18 @@ async fn a_command_gives_its_place_back_once() {
 /// without end, so it is over only because the broker closed its connection.
 #[tokio::test]
 async fn a_command_that_says_too_much_is_uncertain() {
+    let broker = TestBroker::new().await;
+    let (host, user) = (Host::start(), current_user());
+    let (_launcher, launch) = commander(&broker, &user).await;
+    let mut scenes = broker.into_scenes().await;
     for (command, whole) in [
         (format!("head -c {MOST} /dev/zero"), true),
         (format!("head -c {MOST} /dev/zero; printf x >&2"), false),
         ("exec yes".to_owned(), false),
     ] {
-        let broker = TestBroker::new().await;
-        let host = Host::start();
+        let broker = scenes.next().await;
         let between = Between::before(&host).await;
         host.logs_in(&broker, host.at(between.port()));
-        let user = current_user();
-        let (_launcher, launch) = commander(&broker, &user).await;
         let (asked, bytes) = running(&launch, &user, &command, "");
         let operation = approved_as(&broker, &launch, &asked).await;
         let passes = async {

@@ -83,7 +83,7 @@ async fn a_damaged_call_of_an_app_ends_as_the_page_says() {
 async fn damaged_call_ends(is_removed: bool) {
     let broker = TestBroker::new().await;
     let project = Id::random().to_string();
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[&project])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[&project])).await;
     let launch = launcher.register(&Id::random()).await;
     ask(&launcher, &launch, "waiting").await;
     let approved = ask(&launcher, &launch, "approved").await;
@@ -134,7 +134,7 @@ async fn damaged_call_ends(is_removed: bool) {
 async fn what_an_app_wrote_is_no_markup_on_the_pages() {
     let broker = TestBroker::new().await;
     let project = Id::random().to_string();
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[&project])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[&project])).await;
     let launch = launcher.register(&Id::random()).await;
     let mut access = launcher.call(&launch, "POST", "/", RIGHT).await;
     access.project_label = "<i>label</i>".parse().unwrap();
@@ -168,7 +168,7 @@ async fn the_calls_of_an_app_take_no_place_of_an_agent() {
     })
     .await;
     let project = Id::random().to_string();
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[&project])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[&project])).await;
     let launch = launcher.register(&Id::random()).await;
     for last in ["first", "second"] {
         ask(&launcher, &launch, last).await;
@@ -191,7 +191,7 @@ async fn the_calls_of_an_app_take_no_place_of_an_agent() {
 async fn no_rule_is_made_from_the_call_of_an_app() {
     let broker = TestBroker::new().await;
     let project = Id::random().to_string();
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[&project])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[&project])).await;
     let launch = launcher.register(&Id::random()).await;
     let call = ask(&launcher, &launch, "issues").await;
     let review = broker
@@ -227,7 +227,7 @@ async fn no_agent_names_the_operation_of_an_app() {
         .add_signing_agent("other-agent", Algorithm::Ed25519)
         .await;
     let project = Id::random().to_string();
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[&project])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[&project])).await;
     let launch = launcher.register(&Id::random()).await;
     let waiting = ask(&launcher, &launch, "waiting").await;
     let approved = ask(&launcher, &launch, "approved").await;
@@ -257,7 +257,7 @@ async fn no_agent_names_the_operation_of_an_app() {
 async fn the_owner_revokes_an_approved_call_and_reads_what_became_of_it() {
     let broker = TestBroker::new().await;
     let project = Id::random().to_string();
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[&project])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[&project])).await;
     let launch = launcher.register(&Id::random()).await;
     let history = async |last: &str| {
         let history = page(&broker, "/history").await;

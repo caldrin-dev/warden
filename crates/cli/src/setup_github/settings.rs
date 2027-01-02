@@ -15,13 +15,12 @@
 //! those it kept, which it prints before it removes them.
 
 use anyhow::{Context as _, Result, anyhow, ensure};
-use warden_broker_proto::output::println;
 
 use super::{HELPER_KEY, USE_HTTP_PATH_KEY, helper_program, helper_value};
 use crate::doctor::github::{Entry, in_the_way, is_in, leftover_action, places, wardens_helpers};
 use crate::git_settings::{
-    Scope, add_value, bool_values, ensure_exists, ensure_readable, is_warden, left_elsewhere,
-    replace_values, values,
+    At, Scope, add_value, already_bools, bool_values, ensure_exists, ensure_readable, is_warden,
+    left_elsewhere, matching, replace_values, say,
 };
 
 /// Have git ask the warden at `exe` alone, and send it the repository.
@@ -29,64 +28,84 @@ use crate::git_settings::{
 /// # Errors
 /// If git cannot read the settings, nothing is changed. If it refuses a value, the message
 /// says so; what was changed before stays changed.
-pub(super) fn write(scope: Scope, exe: &str) -> Result<()> {
-    let old = values(scope, HELPER_KEY).context("nothing was changed")?;
-    let paths = bool_values(scope, USE_HTTP_PATH_KEY).context("nothing was changed")?;
+pub(super) fn write(at: At<'_>, exe: &str) -> Result<()> {
+    let (old, paths) = read(at).context("nothing was changed")?;
     let kept = without_warden(&old);
     let again = kept != old;
     // In this order, so that the helper is never there without warden's `useHttpPath`.
-    add_use_http_path(scope, &paths, again)?;
-    set_helper(scope, &old, kept, &helper_value(exe))
+    add_use_http_path(at, &paths, again)?;
+    set_helper(at, &old, kept, &helper_value(exe))
 }
 
-/// Add warden's `true` after `old`, the values of [`USE_HTTP_PATH_KEY`] in `scope`: git
+/// The values in `at` of [`HELPER_KEY`], and of [`USE_HTTP_PATH_KEY`] as booleans.
+fn read(at: At<'_>) -> Result<(Vec<String>, Vec<String>)> {
+    let entries = matching(
+        at,
+        r"^credential\.https://github\.com\.(helper|usehttppath)$",
+    )?;
+    let (helpers, paths): (Vec<_>, Vec<_>) =
+        entries.into_iter().partition(|(key, _)| key == HELPER_KEY);
+    let helpers = helpers.into_iter().map(|(_, value)| value).collect();
+    let paths = match already_bools(paths.iter().map(|(_, value)| value.as_str())) {
+        Some(paths) => paths,
+        None => bool_values(at, USE_HTTP_PATH_KEY)?,
+    };
+    Ok((helpers, paths))
+}
+
+/// Add warden's `true` after `old`, the values of [`USE_HTTP_PATH_KEY`] in `at`: git
 /// goes by the last one, and [`undo`] leaves the others. `again` is whether warden was set
 /// up here before, when a `true` in the last place is already its own.
-fn add_use_http_path(scope: Scope, old: &[String], again: bool) -> Result<()> {
+fn add_use_http_path(at: At<'_>, old: &[String], again: bool) -> Result<()> {
     if again && old.last().is_some_and(|last| last == "true") {
-        println!("{USE_HTTP_PATH_KEY}: already set");
+        say!(at, "{USE_HTTP_PATH_KEY}: already set");
         return Ok(());
     }
-    add_value(scope, USE_HTTP_PATH_KEY, "true")?;
+    add_value(at, USE_HTTP_PATH_KEY, "true")?;
     match old.last() {
-        Some(last) => println!(
+        Some(last) => say!(
+            at,
             "{USE_HTTP_PATH_KEY} = true (it was {last} there, which is kept before it and which \
              --undo puts back in force)"
         ),
-        None => println!("{USE_HTTP_PATH_KEY} = true"),
+        None => say!(at, "{USE_HTTP_PATH_KEY} = true"),
     }
     Ok(())
 }
 
-/// Make [`HELPER_KEY`] in `scope`, now `old`, exactly `before`, then an empty value, then
+/// Make [`HELPER_KEY`] in `at`, now `old`, exactly `before`, then an empty value, then
 /// `helper`, saying what changed. The empty value makes git ignore those of `before`.
-fn set_helper(scope: Scope, old: &[String], before: Vec<String>, helper: &str) -> Result<()> {
+fn set_helper(at: At<'_>, old: &[String], before: Vec<String>, helper: &str) -> Result<()> {
     let mut wanted = before;
     wanted.extend([String::new(), helper.to_owned()]);
     if old == wanted {
-        println!("{HELPER_KEY}: already set");
+        say!(at, "{HELPER_KEY}: already set");
         return Ok(());
     }
-    replace_values(scope, HELPER_KEY, old, &wanted)?;
-    println!("{HELPER_KEY} = \"\" (git consults no helper configured before it for GitHub)");
-    println!("{HELPER_KEY} = {helper}");
+    replace_values(at, HELPER_KEY, old, &wanted)?;
+    say!(
+        at,
+        "{HELPER_KEY} = \"\" (git consults no helper configured before it for GitHub)"
+    );
+    say!(at, "{HELPER_KEY} = {helper}");
     Ok(())
 }
 
-/// Refuse to call a setup done that git does not follow, now that `scope` is written. An
+/// Refuse to call a setup done that git does not follow, now that `at` is written. An
 /// entry that git reads after warden's still has its say, and may serve other hosts, so
 /// setup does not touch it: it moves its own settings after it where it can.
-pub(super) fn ensure_in_force(scope: Scope) -> Result<()> {
+pub(super) fn ensure_in_force(at: At<'_>) -> Result<()> {
     let check = || {
-        in_the_way(scope)
+        in_the_way(at)
             .map_err(|reason| anyhow!("the settings were written, but not checked: {reason}"))
     };
     let mut left = check()?;
-    if left.iter().any(|entry| is_in(entry, scope)) {
-        write_again_at_the_end(scope)?;
+    if left.iter().any(|entry| is_in(entry, at.scope)) {
+        write_again_at_the_end(at)?;
         left = check()?;
-        if !left.iter().any(|entry| is_in(entry, scope)) {
-            println!(
+        if !left.iter().any(|entry| is_in(entry, at.scope)) {
+            say!(
+                at,
                 "{HELPER_KEY} and {USE_HTTP_PATH_KEY}: moved to the end of the file, as git goes \
                  by what it reads last"
             );
@@ -96,47 +115,45 @@ pub(super) fn ensure_in_force(scope: Scope) -> Result<()> {
         left.is_empty(),
         "the settings above were written, but git does not take its GitHub credential from this \
          warden alone. {}",
-        leftover_action(&left, scope)
+        leftover_action(&left, at.scope)
     );
     Ok(())
 }
 
-/// Remove both settings from `scope` and add them again with the same values. Git drops a
+/// Remove both settings from `at` and add them again with the same values. Git drops a
 /// section left empty and adds a new one at the end of the file, but keeps one that holds
 /// another setting or a comment where it is. The helper is never there without
 /// `useHttpPath`, as [`undo`] relies on.
-fn write_again_at_the_end(scope: Scope) -> Result<()> {
-    let helpers = values(scope, HELPER_KEY)?;
-    let paths = bool_values(scope, USE_HTTP_PATH_KEY)?;
+fn write_again_at_the_end(at: At<'_>) -> Result<()> {
+    let (helpers, paths) = read(at)?;
     for (key, values) in [(HELPER_KEY, &helpers), (USE_HTTP_PATH_KEY, &paths)] {
-        replace_values(scope, key, values, &[])?;
+        replace_values(at, key, values, &[])?;
     }
     for (key, values) in [(USE_HTTP_PATH_KEY, &paths), (HELPER_KEY, &helpers)] {
         for value in values {
-            add_value(scope, key, value)?;
+            add_value(at, key, value)?;
         }
     }
     Ok(())
 }
 
-/// Remove from `scope` what setup wrote there, by this or another version of warden. Without
+/// Remove from `at` what setup wrote there, by this or another version of warden. Without
 /// a helper of warden's there, nothing changes.
 ///
 /// # Errors
-/// Outside a repository when `scope` is one's, or if git cannot read the settings, nothing
+/// Outside a repository when `at` is one's, or if git cannot read the settings, nothing
 /// is changed. If git refuses a change, the message says so; what was removed before stays
 /// removed, and its old value was printed.
-pub(crate) fn undo(scope: Scope) -> Result<()> {
-    ensure_exists(scope)?;
-    ensure_readable(scope)?;
-    let old = values(scope, HELPER_KEY).context("nothing was changed")?;
-    let old_paths = bool_values(scope, USE_HTTP_PATH_KEY).context("nothing was changed")?;
+pub(crate) fn undo(at: At<'_>) -> Result<()> {
+    ensure_exists(at)?;
+    ensure_readable(at)?;
+    let (old, old_paths) = read(at).context("nothing was changed")?;
     let kept = without_warden(&old);
     let is_set_up = kept != old;
     if is_set_up {
-        remove(scope, &old, &kept, &old_paths)?;
+        remove(at, &old, &kept, &old_paths)?;
     }
-    let elsewhere = wardens_helpers(scope).map_err(|reason| {
+    let elsewhere = wardens_helpers(at).map_err(|reason| {
         let done = if is_set_up {
             "undone"
         } else {
@@ -146,25 +163,27 @@ pub(crate) fn undo(scope: Scope) -> Result<()> {
     })?;
     if !elsewhere.is_empty() {
         let elsewhere: Vec<&Entry> = elsewhere.iter().collect();
-        println!("{}", left_elsewhere(scope, &places(&elsewhere)));
+        say!(at, "{}", left_elsewhere(at.scope, &places(&elsewhere)));
     } else if !is_set_up {
-        println!(
+        say!(
+            at,
             "{} has no warden credential helper: nothing to undo",
-            scope.name()
+            at.scope.name()
         );
     }
     if !is_set_up {
-        say_unsure(&old, &old_paths);
+        say_unsure(at, &old, &old_paths);
     }
     Ok(())
 }
 
-/// Leave of the helpers `old` in `scope` only `kept`, and of the values of `useHttpPath`,
+/// Leave of the helpers `old` in `at` only `kept`, and of the values of `useHttpPath`,
 /// `old_paths`, all but warden's.
-fn remove(scope: Scope, old: &[String], kept: &[String], old_paths: &[String]) -> Result<()> {
+fn remove(at: At<'_>, old: &[String], kept: &[String], old_paths: &[String]) -> Result<()> {
     // The helper goes first: without it nothing is taken for warden's any more.
-    replace_values(scope, HELPER_KEY, old, kept)?;
-    println!(
+    replace_values(at, HELPER_KEY, old, kept)?;
+    say!(
+        at,
         "{HELPER_KEY}: warden's was removed. Git uses the credentials that the rest of its \
          configuration names again."
     );
@@ -172,10 +191,10 @@ fn remove(scope: Scope, old: &[String], kept: &[String], old_paths: &[String]) -
     let mut paths = old_paths.to_vec();
     if let Some(ours) = old_paths.iter().rposition(|value| value == "true") {
         paths.remove(ours);
-        replace_values(scope, USE_HTTP_PATH_KEY, old_paths, &paths)?;
+        replace_values(at, USE_HTTP_PATH_KEY, old_paths, &paths)?;
         match paths.last() {
-            Some(own) => println!("{USE_HTTP_PATH_KEY} = {own}, as without warden"),
-            None => println!("{USE_HTTP_PATH_KEY}: removed"),
+            Some(own) => say!(at, "{USE_HTTP_PATH_KEY} = {own}, as without warden"),
+            None => say!(at, "{USE_HTTP_PATH_KEY}: removed"),
         }
     }
     // An older version replaced both. Someone's own `true` is no different from warden's.
@@ -183,8 +202,9 @@ fn remove(scope: Scope, old: &[String], kept: &[String], old_paths: &[String]) -
         .into_iter()
         .filter_map(|(key, left)| left.is_empty().then_some(key))
         .collect();
-    if scope == Scope::Global && !gone.is_empty() {
-        println!(
+    if at.scope == Scope::Global && !gone.is_empty() {
+        say!(
+            at,
             "If warden 0.27 or older was set up here first, what it found there was not recorded: \
              set your own {} again if you had one.",
             gone.join(" and ")
@@ -194,7 +214,7 @@ fn remove(scope: Scope, old: &[String], kept: &[String], old_paths: &[String]) -
 }
 
 /// Say which of `helpers` and `paths`, left where warden's helper is not, may be warden's.
-fn say_unsure(helpers: &[String], paths: &[String]) {
+fn say_unsure(at: At<'_>, helpers: &[String], paths: &[String]) {
     let mut unsure = Vec::new();
     if helpers.last().is_some_and(String::is_empty) {
         unsure.push(format!("an empty {HELPER_KEY}"));
@@ -203,7 +223,8 @@ fn say_unsure(helpers: &[String], paths: &[String]) {
         unsure.push(format!("{USE_HTTP_PATH_KEY} = true"));
     }
     if !unsure.is_empty() {
-        println!(
+        say!(
+            at,
             "Left there, as it may be your own: {}. A setup or an undo that was interrupted can \
              leave warden's the same way",
             unsure.join(", ")

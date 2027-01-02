@@ -82,14 +82,18 @@ async fn a_call_that_changed_since_it_was_shown_is_not_approved() {
         NoApp,
     }
     use Change::{AnotherApp, GivenAgain, NoApp, Withdrawn};
+    let broker = TestBroker::new().await;
+    let (launcher, launch) = with_calls(&broker, "desk-app").await;
+    let launcher = launcher.kept();
+    let mut scenes = broker.into_scenes().await;
     for (what, change, why) in [
         ("withdrawn", Withdrawn, NOT_ENROLLED),
         ("given again", GivenAgain, NOT_ENROLLED),
         ("another App", AnotherApp, OTHER_APP),
         ("no App", NoApp, OTHER_APP),
     ] {
-        let broker = TestBroker::new().await;
-        let (launcher, launch) = with_calls(&broker, "desk-app").await;
+        let broker = scenes.next().await;
+        let launcher = launcher.on(&broker);
         let signed = signed(&broker, &launch).await;
         let other = json!([may_ask(PROJECT, "example/other", "issues:write")]);
         match change {
@@ -119,6 +123,9 @@ async fn a_call_that_changed_since_it_was_shown_is_not_approved() {
 /// What ends a launch or a call cancels the request with it, and the owner is told of that.
 #[tokio::test]
 async fn a_call_that_ended_since_it_was_shown_is_not_approved() {
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let mut scenes = broker.into_scenes().await;
     for (what, why) in [
         ("closed", "launch"),
         ("without the role", "launch"),
@@ -127,8 +134,7 @@ async fn a_call_that_ended_since_it_was_shown_is_not_approved() {
         ("withdrawn", "Cancelled by the launcher."),
         ("restarted", "restarted"),
     ] {
-        let mut broker = TestBroker::new().await;
-        let (_, launch) = with_calls(&broker, "desk-app").await;
+        let mut broker = scenes.next().await;
         let mut signed = signed(&broker, &launch).await;
         match what {
             "closed" => close(&broker, &launch).await,
@@ -175,6 +181,9 @@ async fn a_call_that_ended_since_it_was_shown_is_not_approved() {
 #[tokio::test]
 async fn what_changes_right_before_the_commit_is_found_in_it() {
     let policy = "proxy_launcher_policy";
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let mut scenes = broker.into_scenes().await;
     for (what, change, why) in [
         ("withdrawn", format!("DELETE FROM {policy}"), NOT_ENROLLED),
         (
@@ -211,8 +220,7 @@ async fn what_changes_right_before_the_commit_is_found_in_it() {
             LAUNCH_OVER,
         ),
     ] {
-        let broker = TestBroker::new().await;
-        let (_, launch) = with_calls(&broker, "desk-app").await;
+        let broker = scenes.next().await;
         broker.clock.advance(1);
         let signed = signed(&broker, &launch).await;
         let answer = overtaken(&broker, signed.finish(&broker), async |lock| {
@@ -318,6 +326,10 @@ async fn status_of(broker: &TestBroker, request: &RequestId) -> String {
 #[tokio::test]
 async fn another_request_right_before_the_commit_is_not_approved() {
     let internal = "internal error";
+    let broker = TestBroker::new().await;
+    with_calls(&broker, "other-app").await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let mut scenes = broker.into_scenes().await;
     for (what, change, status, why) in [
         (
             "cancelled",
@@ -369,9 +381,7 @@ async fn another_request_right_before_the_commit_is_not_approved() {
             internal,
         ),
     ] {
-        let broker = TestBroker::new().await;
-        with_calls(&broker, "other-app").await;
-        let (_, launch) = with_calls(&broker, "desk-app").await;
+        let broker = scenes.next().await;
         let signed = signed(&broker, &launch).await;
         let answer = overtaken(&broker, signed.finish(&broker), async |lock| {
             let change = format!("UPDATE requests SET {change} WHERE id = $1");

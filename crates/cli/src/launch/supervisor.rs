@@ -23,7 +23,7 @@ use warden_broker_proto::{
     release::RepoName,
 };
 
-use crate::{config, needs::Launches, unix_now};
+use crate::{config, needs::Launches, pause::Pause, unix_now};
 
 use super::{
     Launch, To, aws,
@@ -41,7 +41,7 @@ mod nomad_node;
 mod tests;
 
 /// How long the calls of a tool that ended may take before the launcher says what it waits for.
-const QUIET: Duration = Duration::from_secs(2);
+const QUIET: Pause = Pause::new(Duration::from_secs(2));
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Options {
@@ -113,20 +113,19 @@ impl Profile {
                 && !path.canonicalize()?.starts_with(&value.checkout),
             "wrong launch checkout"
         );
-        let root = std::process::Command::new("/usr/bin/git")
-            .env_clear()
-            .current_dir(&value.checkout)
+        let git = || {
+            let mut git = std::process::Command::new("/usr/bin/git");
+            git.env_clear().current_dir(&value.checkout);
+            git
+        };
+        // Both at once, as neither needs the other.
+        let root = git()
             .args(["rev-parse", "--show-toplevel"])
-            .output()?;
-        ensure!(
-            root.status.success()
-                && root.stdout.strip_suffix(b"\n")
-                    == Some(value.checkout.as_os_str().as_encoded_bytes()),
-            "enrollment must match the Git root"
-        );
-        let output = std::process::Command::new("/usr/bin/git")
-            .env_clear()
-            .current_dir(&value.checkout)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+        let output = git()
             .args([
                 "config",
                 "--local",
@@ -135,7 +134,15 @@ impl Profile {
                 "--get-all",
                 "remote.origin.url",
             ])
-            .output()?;
+            .output();
+        let root = root.wait_with_output()?;
+        ensure!(
+            root.status.success()
+                && root.stdout.strip_suffix(b"\n")
+                    == Some(value.checkout.as_os_str().as_encoded_bytes()),
+            "enrollment must match the Git root"
+        );
+        let output = output?;
         let origin = output.stdout.strip_suffix(&[0]).context("missing origin")?;
         ensure!(
             output.status.success()
@@ -709,7 +716,7 @@ impl Session<'_> {
 /// Finish `rest`, and call `notice` once if that takes longer than [`QUIET`].
 async fn patiently<T>(rest: impl Future<Output = T>, notice: impl FnOnce()) -> T {
     tokio::pin!(rest);
-    if let Ok(done) = timeout(QUIET, &mut rest).await {
+    if let Ok(done) = timeout(QUIET.length(), &mut rest).await {
         return done;
     }
     notice();

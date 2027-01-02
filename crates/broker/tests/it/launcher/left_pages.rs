@@ -337,9 +337,13 @@ async fn a_pass_is_listed_and_ended_on_access() {
 #[tokio::test]
 async fn access_does_not_offer_a_pass_that_covers_nothing_any_more() {
     let (upstream, elsewhere) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for what in ["enrolment", "destination"] {
-        let broker = TestBroker::new().await;
-        let (app, launch) = reader(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         let (asked, _) = reading(&launch);
         let call = given(&broker, &launch, &asked).await;
         if what == "enrolment" {
@@ -382,12 +386,14 @@ async fn access_leaves_out_the_pass_of_a_launch_that_is_over() {
 #[tokio::test]
 async fn access_lists_a_pass_that_cannot_be_read() {
     let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (_app, launch) = reader(&broker, &upstream).await;
+    let mut scenes = broker.into_scenes().await;
     for damage in [
         "UPDATE requests SET body = 'planted' WHERE id = $1",
         "UPDATE proxy_operations SET envelope = '\\x00' WHERE request_id = $1",
     ] {
-        let broker = TestBroker::new().await;
-        let (_app, launch) = reader(&broker, &upstream).await;
+        let broker = scenes.next().await;
         let (asked, _) = reading(&launch);
         let call = given(&broker, &launch, &asked).await;
         sqlx::query(damage)
@@ -504,9 +510,11 @@ async fn a_withdrawn_request_leaves_no_pass() {
 #[tokio::test]
 async fn a_withdrawal_and_a_retry_at_once_use_or_end_the_pass() {
     let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (_app, launch) = reader(&broker, &upstream).await;
+    let mut scenes = broker.into_scenes().await;
     for retried_first in [true, false] {
-        let broker = TestBroker::new().await;
-        let (_app, launch) = reader(&broker, &upstream).await;
+        let broker = scenes.next().await;
         let (asked, _) = reading(&launch);
         let call = given(&broker, &launch, &asked).await;
         let retry = again(&launch, &asked);

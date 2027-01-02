@@ -16,7 +16,7 @@ use warden_broker_proto::operation::Digest;
 use warden_broker_proto::{AppRole, Id};
 
 use super::launches::{LEASE, OTHER_PROJECT, PROJECT, commits_in, refused};
-use super::{StatusCode, trust};
+use super::{StatusCode, trusted};
 
 mod create;
 
@@ -29,7 +29,7 @@ const PAYLOAD_LIMIT: usize = 2 * 1024 * 1024;
 
 /// A broker with the launcher `desk-app` for [`PROJECT`].
 async fn with_launch(broker: &TestBroker) -> (TestLauncher<'_>, TestLaunch) {
-    let launcher = TestLauncher::new(broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     (launcher, launch)
 }
@@ -199,7 +199,7 @@ async fn only_a_live_launch_has_a_call_described() {
     let broker = TestBroker::new().await;
     let (launcher, launch) = with_launch(&broker).await;
     let screen = TrustedAppKey::new(&broker, "screen-app");
-    trust(&broker, &screen, AppRole::ApprovalScreen).await;
+    trusted(&broker, &screen, AppRole::ApprovalScreen).await;
     let signer = broker
         .add_signing_agent("signing-agent", Algorithm::Ed25519)
         .await;

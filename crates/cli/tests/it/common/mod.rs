@@ -143,6 +143,40 @@ pub(crate) fn write_private(path: &Path, contents: &str) {
     f.write_all(contents.as_bytes()).unwrap();
 }
 
+/// Run `check` on each of `cases`, all at once: each has a broker and a machine of its own, and
+/// waits for processes most of the time.
+pub(crate) async fn all_at_once<C, F>(cases: impl IntoIterator<Item = C>, check: impl Fn(C) -> F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let checks: Vec<_> = cases.into_iter().map(check).map(tokio::spawn).collect();
+    for done in checks {
+        if let Err(failed) = done.await {
+            std::panic::resume_unwind(failed.into_panic());
+        }
+    }
+}
+
+/// A list of trusted servers under `root` with nobody in it.
+pub(crate) fn nobody_trusted(root: &Path) -> PathBuf {
+    let roots = root.join("roots.pem");
+    if !roots.exists() {
+        let names = vec!["nobody.invalid".to_owned()];
+        let nobody = rcgen::generate_simple_self_signed(names).unwrap();
+        fs::write(&roots, nobody.cert.pem()).unwrap();
+    }
+    roots
+}
+
+/// Have `cmd`, a `warden` of a test whose files are under `root`, trust no server of the machine
+/// that runs the test, whose list takes longer to read than all else the command does, and look
+/// again soon where it polls.
+pub(crate) fn hasten<'c>(cmd: &'c mut Command, root: &Path) -> &'c mut Command {
+    cmd.env("SSL_CERT_FILE", nobody_trusted(root))
+        .env_remove("SSL_CERT_DIR")
+        .env("WARDEN_TEST_PAUSE_MS", "20")
+}
+
 /// Everything the CLI writes lives under one short temporary root.
 pub(crate) struct Cli {
     pub root: TempDir,
@@ -192,6 +226,7 @@ impl Cli {
             .env_remove("WARDEN_GITHUB_PERMISSIONS")
             .current_dir(self.root.path())
             .stdin(Stdio::null());
+        hasten(&mut cmd, self.root.path());
         cmd
     }
 

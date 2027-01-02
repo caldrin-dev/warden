@@ -163,8 +163,8 @@ async fn a_launcher_reaches_no_other_rules() {
     let (broker, _upstream) = at_github(10).await;
     let rights = may(&["issues:write"]);
     let agents = a_rule_of_an_agent(&broker).await;
-    let earlier = TestLauncher::new(&broker, APP, &rights).await;
-    let other = TestLauncher::new(&broker, "other-app", &rights).await;
+    let earlier = TestLauncher::stored(&broker, APP, &rights).await;
+    let other = TestLauncher::stored(&broker, "other-app", &rights).await;
     let mut theirs = vec![agents.to_string()];
     for app in [&earlier, &other] {
         let launch = app.register(&Id::random()).await;
@@ -185,7 +185,7 @@ async fn a_launcher_reaches_no_other_rules() {
     remove_app(&broker.state().pool, &APP.parse().unwrap(), None, now)
         .await
         .unwrap();
-    let app = TestLauncher::new(&broker, APP, &rights).await;
+    let app = TestLauncher::stored(&broker, APP, &rights).await;
 
     let before = stored(&broker).await;
     assert_eq!(before.len(), 3);
@@ -203,7 +203,7 @@ async fn a_launcher_reaches_no_other_rules() {
 #[tokio::test]
 async fn nothing_here_gives_access() {
     let (broker, _upstream) = at_github(10).await;
-    let app = TestLauncher::new(&broker, APP, &may(&["issues:write"])).await;
+    let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;
     let launch = app.register(&Id::random()).await;
     let asked = launch.asking(&broker, &issue("mine")).await;
     always(&broker, &launch, &asked, "session").await;
@@ -259,7 +259,7 @@ async fn nothing_here_gives_access() {
 async fn a_rule_is_removed_while_the_audit_log_is_unusable() {
     for (change, state) in [("pause", "paused"), ("remove", "deleted")] {
         let (broker, _upstream) = at_github(10).await;
-        let app = TestLauncher::new(&broker, APP, &may(&["issues:write"])).await;
+        let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;
         let launch = app.register(&Id::random()).await;
         let asked = launch.asking(&broker, &issue("mine")).await;
         always(&broker, &launch, &asked, "session").await;
@@ -286,7 +286,7 @@ async fn a_rule_is_removed_while_the_audit_log_is_unusable() {
 #[tokio::test]
 async fn an_app_has_two_lists_and_two_stops_under_way() {
     let (broker, _upstream) = at_github(10).await;
-    let app = TestLauncher::new(&broker, APP, &may(&["issues:write"])).await;
+    let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;
     let me = (APP, &app.app);
     let list = async || {
         broker
@@ -329,7 +329,7 @@ async fn an_app_has_two_lists_and_two_stops_under_way() {
 #[tokio::test]
 async fn an_unusable_clock_refuses_the_app_and_leaves_the_rule_to_the_owner() {
     let (broker, _upstream) = at_github(10).await;
-    let app = TestLauncher::new(&broker, APP, &may(&["issues:write"])).await;
+    let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;
     let launch = app.register(&Id::random()).await;
     let asked = launch.asking(&broker, &issue("mine")).await;
     always(&broker, &launch, &asked, "session").await;

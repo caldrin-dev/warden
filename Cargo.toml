@@ -58,6 +58,13 @@ opt-level = 2
 [profile.test.package.p256]
 opt-level = 2
 
+# Every audit entry and launched call is hashed, and a body is encoded for its way.
+[profile.test.package.sha2]
+opt-level = 2
+
+[profile.test.package.base64]
+opt-level = 2
+
 # The table of character categories, which every free text is checked against. A test goes
 # through all of Unicode.
 [profile.test.package.unicode-properties]
@@ -184,6 +191,8 @@ wiremock = "0.6.5"
 # used by russh. Production signs GitHub App JWTs through aws-lc-rs.
 rsa = { version = "=0.10.0", default-features = false, features = ["std", "encoding"] }
 tempfile = "3.20.0"
+# The patterns of `git config --get-regexp` in the CLI tests' model of git.
+regex = { version = "1.13.1", default-features = false, features = ["std"] }
 http-body-util = { version = "0.1.5", features = ["channel"] }
 proptest = "1.12.0"
 # Reference encoder for the redaction tests.

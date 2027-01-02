@@ -29,6 +29,10 @@ async fn ended_by(broker: &TestBroker, launch: &TestLaunch, operation: &Id) -> [
 #[tokio::test]
 async fn a_check_that_refuses_a_spent_call_is_not_told_as_a_refused_login() {
     let right = [("issues", "write"), ("pull_requests", "read")];
+    let (broker, upstream) = at_github(10).await;
+    let rights = ["issues:write", "pull_requests:read"];
+    let (_, launch) = launcher(&broker, "desk-app", &rights).await;
+    let mut scenes = broker.into_scenes().await;
     for what in [
         "a node of another repository",
         "one permission less",
@@ -36,9 +40,8 @@ async fn a_check_that_refuses_a_spent_call_is_not_told_as_a_refused_login() {
         "another GitHub App",
         "an outage of the backend",
     ] {
-        let (broker, upstream) = at_github(10).await;
-        let rights = ["issues:write", "pull_requests:read"];
-        let (_, launch) = launcher(&broker, "desk-app", &rights).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let payload = comments();
         let operation = approved(&broker, &launch, &payload).await;
         match what {
@@ -90,13 +93,16 @@ async fn a_check_that_refuses_a_spent_call_is_not_told_as_a_refused_login() {
 
 #[tokio::test]
 async fn a_login_that_github_refuses_is_still_told_as_one() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, "desk-app", &["issues:read"]).await;
+    let mut scenes = broker.into_scenes().await;
     for (status, said) in [
         (403, "GitHub refused warden's own login (403)"),
         // No status of a refusal, as the answer is none that warden reads.
         (201, "warden could not log in to GitHub"),
     ] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = launcher(&broker, "desk-app", &["issues:read"]).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let operation = approved(&broker, &launch, &reading()).await;
         upstream.script_github_token(Scripted::with_body(status, "no credential"));
         let answer = use_call(&broker, &launch, &operation, &reading()).await;

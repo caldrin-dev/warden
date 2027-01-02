@@ -11,13 +11,13 @@ use super::{
     nothing_is_registered, plainly_refused, refused, renew, renewed_until, stored,
 };
 use crate::common::logs::Logs;
-use crate::launcher::{StatusCode, trust};
+use crate::launcher::{StatusCode, trusted};
 
 #[tokio::test]
 async fn a_launcher_registers_an_enrolled_project() {
     let logs = Logs::capture_all();
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let session = Id::random();
     let body = launcher.registration(&session);
     let answer = launcher.post(REGISTER, &body).await;
@@ -77,8 +77,8 @@ async fn a_launcher_registers_an_enrolled_project() {
 #[tokio::test]
 async fn a_launch_outside_the_enrolment_or_the_role_is_refused() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
-    let other = TestLauncher::new(&broker, "other-app", &commits_in(&[OTHER_PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let other = TestLauncher::stored(&broker, "other-app", &commits_in(&[OTHER_PROJECT])).await;
     let mut body = launcher.registration(&Id::random());
     for project in [OTHER_PROJECT, Id::random().as_str()] {
         body["project"] = json!(project);
@@ -91,7 +91,7 @@ async fn a_launch_outside_the_enrolment_or_the_role_is_refused() {
 
     let sent = body.to_string();
     let screen = TrustedAppKey::new(&broker, "screen-app");
-    trust(&broker, &screen, AppRole::ApprovalScreen).await;
+    trusted(&broker, &screen, AppRole::ApprovalScreen).await;
     let answer = broker
         .api_signed(&screen.key, "screen-app", "POST", REGISTER, sent.as_bytes())
         .await;
@@ -121,7 +121,7 @@ async fn a_launch_outside_the_enrolment_or_the_role_is_refused() {
 #[tokio::test]
 async fn an_enrolment_counts_as_it_is_now() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     let body = launcher.registration(&Id::random());
     launcher.enrol(&commits_in(&[OTHER_PROJECT])).await;
@@ -159,7 +159,7 @@ async fn an_enrolment_counts_as_it_is_now() {
 #[tokio::test]
 async fn a_malformed_registration_is_refused() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let whole = launcher.registration(&Id::random());
     for (field, value) in [
         ("protocol", json!(2)),
@@ -187,7 +187,7 @@ async fn a_malformed_registration_is_refused() {
 async fn a_generation_lives_once() {
     let broker = TestBroker::new().await;
     let entries = commits_in(&[PROJECT, OTHER_PROJECT]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
     let session = Id::random();
     let body = launcher.registration(&session);
     let launch = launcher.register_as(&body).await;
@@ -237,7 +237,7 @@ async fn a_generation_lives_once() {
 #[tokio::test]
 async fn a_generation_that_is_registered_twice_at_once_lives_once() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let body = launcher.registration(&Id::random());
     let (one, two) = tokio::join!(
         launcher.post(REGISTER, &body),
@@ -254,8 +254,8 @@ async fn a_generation_that_is_registered_twice_at_once_lives_once() {
 async fn a_generation_is_of_one_launcher() {
     let broker = TestBroker::new().await;
     let entries = commits_in(&[PROJECT]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
-    let other = TestLauncher::new(&broker, "other-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
+    let other = TestLauncher::stored(&broker, "other-app", &entries).await;
     let body = launcher.registration(&Id::random());
     let launch = launcher.register_as(&body).await;
     let same = other.register_as(&body).await;
@@ -267,8 +267,8 @@ async fn a_generation_is_of_one_launcher() {
 async fn an_app_has_256_live_launches() {
     let broker = TestBroker::new().await;
     let entries = commits_in(&[PROJECT]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
-    let other = TestLauncher::new(&broker, "other-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
+    let other = TestLauncher::stored(&broker, "other-app", &entries).await;
     let first = launcher.register(&Id::random()).await;
     sqlx::query(
         "INSERT INTO proxy_launches (launcher_app, provider, project_label, session_label,
@@ -303,7 +303,7 @@ async fn an_app_has_256_live_launches() {
 #[tokio::test]
 async fn a_body_does_not_choose_whose_launch_it_is() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let of_agent = json!({"protocol": 2, "session": Id::random(), "generation": Id::random(),
         "project": PROJECT, "repository": "example/service", "target": "cluster",
         "goal": "check status"});
