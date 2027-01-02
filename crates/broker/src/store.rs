@@ -20,6 +20,9 @@ pub mod standalone;
 #[cfg(test)]
 #[cfg(feature = "testkit")]
 mod tests;
+#[cfg(feature = "testkit")]
+#[expect(clippy::expect_used, reason = "test helpers: a panic fails the test")]
+pub(crate) mod warm;
 
 pub(crate) use deployment::STANDALONE_DATABASE;
 pub use deployment::{DEPLOYMENT, Deployment, WrongDatabase};
@@ -36,6 +39,16 @@ static SERVING_LOCK_MS: Limit = Limit::new(10_000);
 /// Longest a statement of the server runs, in milliseconds: as long as warden waits for a
 /// short read of the audit log. The slowest is a page of the history, which takes far less.
 static SERVING_STATEMENT_MS: Limit = Limit::new(30_000);
+
+/// Most connections of the server, or of a command that changes something.
+const SESSIONS: u32 = 8;
+
+#[cfg(feature = "testkit")]
+tokio::task_local! {
+    /// What a test has instead of [`SESSIONS`] in what it runs within this. Each connection plans
+    /// every statement for itself, which takes longer than what most tests do.
+    pub(crate) static FEWER_SESSIONS: u32;
+}
 
 /// Who uses the connections of a pool.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,11 +110,19 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
     let expected = deployment.clone();
     // SQLx returns a connection asynchronously. Even sequential reads can
     // otherwise start a second connection while the first is being returned.
-    let sessions = if used == For::Reading { 1 } else { 8 };
+    let sessions = if used == For::Reading { 1 } else { SESSIONS };
+    #[cfg(feature = "testkit")]
+    let sessions = FEWER_SESSIONS
+        .try_with(|fewer| sessions.min(*fewer))
+        .unwrap_or(sessions);
     let pool = PgPoolOptions::new().max_connections(sessions)
         .after_connect(move |conn,_|{
             let expected = expected.clone();
             Box::pin(async move {
+                #[cfg(feature = "testkit")]
+                if used != For::Reading {
+                    warm::take(conn, &expected).await?;
+                }
                 let path = format!("{},pg_catalog,pg_temp", expected.schema());
                 sqlx::query("SELECT pg_catalog.set_config('search_path',$1,false), pg_catalog.set_config('default_transaction_read_only',$2,false), pg_catalog.set_config('default_transaction_isolation','read committed',false)")
                     .bind(path).bind(if used == For::Reading {"on"} else {"off"}).execute(&mut *conn).await?;

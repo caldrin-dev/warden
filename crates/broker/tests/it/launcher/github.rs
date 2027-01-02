@@ -3,6 +3,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, header};
+use futures_util::future::join_all;
 use serde_json::{Value, json};
 use sqlx::Row as _;
 
@@ -11,7 +12,7 @@ use warden_broker::testkit::github_app::token_answer;
 use warden_broker::testkit::upstream::{Received, Scripted};
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{
-    CapturingNotifier, HttpsUpstream, TestBroker, TestLaunch, TestLauncher, TestResponse,
+    CapturingNotifier, HeldCall, HttpsUpstream, TestBroker, TestLaunch, TestLauncher, TestResponse,
     github_app_key, github_payload,
 };
 use warden_broker_proto::launch::LIVE_SECS;
@@ -124,6 +125,40 @@ pub(super) async fn approved_as(
     operation
 }
 
+/// As [`approved_as`], for calls that wait together. Returns their operations in the same order.
+pub(super) async fn approved_at_once(
+    broker: &TestBroker,
+    calls: &[(&TestLaunch, CreateCall)],
+) -> Vec<Id> {
+    let before = broker.capture.rung().len();
+    let asked = calls.iter().map(async |(launch, asked)| {
+        let answer = launch
+            .post(broker, "/v1/launch/create", &json!(asked))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        match serde_json::from_value(answer.json()) {
+            Ok(Decided::Waiting { operation, .. }) => operation,
+            _ => panic!("it does not wait: {}", answer.body),
+        }
+    });
+    let asked = join_all(asked).await;
+    let rings = broker.capture.wait_for_rings(before + calls.len());
+    within_hang("the phone of the owner", rings).await;
+    for bell in &broker.capture.rung()[before..] {
+        let link = CapturingNotifier::token(bell);
+        approve(broker, &link).await;
+    }
+    let told = calls
+        .iter()
+        .zip(asked)
+        .map(async |((launch, _), operation)| {
+            let status = told(broker, launch, &operation).await;
+            assert_eq!(status["status"], "approved", "{status}");
+            operation
+        });
+    join_all(told).await
+}
+
 /// The operation of the call that `payload` makes, which its app described truly and the owner
 /// approved.
 async fn approved(broker: &TestBroker, launch: &TestLaunch, payload: &Value) -> Id {
@@ -137,6 +172,16 @@ pub(super) async fn told(broker: &TestBroker, launch: &TestLaunch, operation: &I
     let answer = launch.post(broker, "/v1/launch/status", &named).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     answer.json()
+}
+
+/// The call `operation` of `launch`, which waits for the owner, for copies of it.
+pub(super) async fn waiting_call(
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    operation: &Id,
+) -> HeldCall {
+    let request = told(broker, launch, operation).await["request"].clone();
+    broker.held_call(&serde_json::from_value(request).unwrap())
 }
 
 /// Hand over exactly `bytes` as those of `operation`, by `launch`.
@@ -191,10 +236,13 @@ pub(super) fn calls(upstream: &HttpsUpstream) -> Vec<Received> {
     received
 }
 
-/// What the audit log says became of the one call, after its approval, and of which app.
-async fn became(broker: &TestBroker) -> Vec<(String, Value)> {
+/// What the audit log says became of the call of `operation`, after its approval, and of which app.
+async fn became(broker: &TestBroker, operation: &Id) -> Vec<(String, Value)> {
     let entries = broker.audit_events("proxy_operation").await;
-    let changes = entries.iter().map(|entry| {
+    let of_it = entries
+        .iter()
+        .filter(|entry| entry["operation"] == json!(operation));
+    let changes = of_it.map(|entry| {
         let outcome = entry["outcome"].as_str().unwrap().to_owned();
         (outcome, entry["principal"].clone())
     });
@@ -212,7 +260,7 @@ async fn kept(
     assert!(upstream.received().is_empty(), "{what}");
     let status = told(broker, launch, operation).await;
     assert_eq!(status["status"], "approved", "{what}");
-    assert_eq!(became(broker).await, [], "{what}");
+    assert_eq!(became(broker, operation).await, [], "{what}");
 }
 
 #[tokio::test]
@@ -271,7 +319,7 @@ async fn an_approved_call_is_sent_once() {
 
     let app = json!({"launcher": launcher.id().await});
     let expected = ["consumed", "completed"].map(|what| (what.to_owned(), app.clone()));
-    assert_eq!(became(&broker).await, expected);
+    assert_eq!(became(&broker, &operation).await, expected);
     let history = broker.get("/history").await.body;
     assert!(history.contains("Completed"), "{history}");
     let status: i64 = sqlx::query_scalar("SELECT http_status FROM proxy_operations")
@@ -365,7 +413,7 @@ async fn only_a_failure_before_the_call_is_never_sent() {
     let history = broker.get("/history").await.body;
     let said = "Not sent: GitHub refused warden's own login (422)";
     assert!(history.contains(said), "{history}");
-    let outcomes: Vec<_> = became(&broker).await;
+    let outcomes: Vec<_> = became(&broker, &operation).await;
     let outcomes: Vec<_> = outcomes.iter().map(|(what, _)| what.as_str()).collect();
     assert_eq!(outcomes, ["consumed", "never-sent"]);
     // Its approval was used all the same.
@@ -419,7 +467,7 @@ async fn a_call_waits_neither_for_its_approval_nor_past_it() {
         "expired"
     );
     assert!(upstream.received().is_empty());
-    assert_eq!(became(&broker).await, []);
+    assert_eq!(became(&broker, &operation).await, []);
 }
 
 #[tokio::test]

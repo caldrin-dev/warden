@@ -3,18 +3,21 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use serde_json::{Value, json};
+use tokio::sync::OnceCell;
 use warden_broker_proto::launch::LaunchRegistered;
-use warden_broker_proto::{AppRole, Id, Window};
+use warden_broker_proto::{AppName, AppRole, Id, Window};
 
 use super::{TestBroker, TestResponse, TrustedAppKey};
 use crate::launcher::configure;
 
 mod asks;
 mod call;
+mod copies;
 mod spend;
 
 pub use asks::{AskEvent, TestAsks, read_asks_again_soon};
 pub use call::{TestCall, github_payload};
+pub use copies::{Copied, CopiedApprover, CopiedCall, HeldCall, Places};
 pub use spend::HandedOver;
 
 /// The agent that asks to trust the apps.
@@ -42,6 +45,9 @@ pub struct TestLauncher<'a> {
     pub app: TrustedAppKey,
     /// The project of its first entry, for [`TestLauncher::registration`].
     pub project: String,
+    /// How the broker names its app, once [`TestLauncher::id`] read it. A key is never trusted
+    /// twice, so it stays.
+    id: OnceCell<Id>,
 }
 
 /// A launcher without its broker, for [`TestScenes`](super::TestScenes).
@@ -58,6 +64,7 @@ impl KeptLauncher {
             broker,
             app: self.app.clone(),
             project: self.project.clone(),
+            id: OnceCell::new(),
         }
     }
 }
@@ -112,9 +119,16 @@ impl<'a> TestLauncher<'a> {
             broker,
             app,
             project: project.to_owned(),
+            id: OnceCell::new(),
         };
         launcher.enrol(entries).await;
         launcher
+    }
+
+    /// The name of the app.
+    #[must_use]
+    pub fn name(&self) -> &AppName {
+        &self.app.app
     }
 
     /// It without its broker.

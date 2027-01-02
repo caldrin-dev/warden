@@ -23,9 +23,7 @@ async fn nothing_decided(broker: &TestBroker, what: &str) {
 #[tokio::test]
 async fn a_device_does_not_approve_a_call_that_changed_since_it_was_shown() {
     let broker = TestBroker::new().await;
-    let (screen, phone, launcher, launch) = with_phone(&broker).await;
-    let launcher = launcher.kept();
-    let mut scenes = broker.into_scenes().await;
+    let (screen, phone, launcher, _) = with_phone(&broker).await;
     for (what, why) in [
         ("withdrawn", NOT_ENROLLED),
         ("given again", NOT_ENROLLED),
@@ -33,8 +31,12 @@ async fn a_device_does_not_approve_a_call_that_changed_since_it_was_shown() {
         ("closed", "Its launch ended before you answered."),
         ("cancelled", "Cancelled by the launcher."),
     ] {
-        let broker = scenes.next().await;
-        let launcher = launcher.on(&broker);
+        // What changed for the last call is not why this one is refused.
+        let same = json!([may_ask(PROJECT, "example/service", "issues:write")]);
+        launcher.enrol(&same).await;
+        let github = warden_broker::testkit::github_app_key().0;
+        broker.backend.set_github_app(Some(github));
+        let launch = launcher.register(&Id::random()).await;
         let (operation, request, _) = rung(&broker, &launch).await;
         let display = display_line(&shown(&show(&broker, &screen, &request).await));
         let begun = begin(&broker, &screen, &phone, (&request, "none")).await;
@@ -43,7 +45,6 @@ async fn a_device_does_not_approve_a_call_that_changed_since_it_was_shown() {
             "withdrawn" => launcher.enrol(&other).await,
             "given again" => {
                 launcher.enrol(&other).await;
-                let same = json!([may_ask(PROJECT, "example/service", "issues:write")]);
                 launcher.enrol(&same).await;
             }
             "another App" => {

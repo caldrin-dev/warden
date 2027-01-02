@@ -4,6 +4,13 @@
 use super::{Fixture, TestResponse, Value, json, recorded::signed, request, within_hang};
 use crate::unconfirmed::{assert_unknown, confirm_no_commit, error};
 
+/// Confirm no commit from now on, once it is on record that the owner was told of the `asked`
+/// calls: that entry is made in the background, and would hang in the place of a later change.
+async fn confirm_none_after(f: &Fixture, asked: usize) {
+    f.broker.wait_for_audit_kind("notified", asked).await;
+    confirm_no_commit(&f.broker).await;
+}
+
 #[tokio::test]
 async fn a_launcher_is_told_that_its_change_may_have_been_made() {
     let f = Fixture::new().await;
@@ -12,7 +19,7 @@ async fn a_launcher_is_told_that_its_change_may_have_been_made() {
     f.approve(&url).await;
     let send = json!({"operation_b64":approved["operation_b64"],"request":request()});
     let (waiting, _, _) = f.propose().await;
-    confirm_no_commit(&f.broker).await;
+    confirm_none_after(&f, 2).await;
 
     let said = error(&unconfirmed(&f, f.post("create", &body)).await);
     assert_unknown(&said);
@@ -53,7 +60,7 @@ async fn an_approval_that_was_not_confirmed_holds_its_call_no_longer_than_anothe
     let f = Fixture::new().await;
     let (reference, url, digest) = f.propose().await;
     let finish = signed(&f, &url, &digest).await;
-    confirm_no_commit(&f.broker).await;
+    confirm_none_after(&f, 1).await;
     let answer = f.broker.post_json(&format!("{url}/finish"), &finish).await;
     assert_unknown(&error(&answer));
     within_hang("the approval to be made", async {
@@ -102,7 +109,7 @@ async fn the_owner_is_told_that_a_change_to_an_operation_may_have_been_made() {
     for change in [Change::Revoke, Change::Approve, Change::Deny] {
         changes.push((change, prepared(&f, change).await));
     }
-    confirm_no_commit(&f.broker).await;
+    confirm_none_after(&f, changes.len()).await;
     // One after the other: the time that passes for one would pass for all.
     for (change, (path, body)) in changes {
         let answer = unconfirmed(&f, f.broker.post_json(&path, &body)).await;

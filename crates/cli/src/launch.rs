@@ -23,6 +23,7 @@ mod call;
 mod caller;
 mod lease;
 mod node;
+mod open_files;
 mod provider;
 mod supervisor;
 mod tls;
@@ -70,6 +71,9 @@ pub(super) fn early_entry() -> Option<ExitCode> {
 /// macOS can leave an inheritable socket open after resolving the broker.
 /// Replace only this child, preserving the PID tracked by the supervisor.
 /// The new image still checks every descriptor before starting the client.
+///
+/// It gets the limit on open files that the launcher was started with, which is the first
+/// argument. That is for this step alone: neither the new image nor the client is given it.
 fn bootstrap() -> Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -77,6 +81,10 @@ fn bootstrap() -> Result<()> {
     use nix::libc::{POSIX_SPAWN_CLOEXEC_DEFAULT, POSIX_SPAWN_SETEXEC};
     use nix::spawn::{PosixSpawnAttr, PosixSpawnFileActions, PosixSpawnFlags, posix_spawn};
 
+    let limit = std::env::args_os().nth(2);
+    let limit = limit.context("missing limit on open files")?;
+    let limit = limit.to_str().context("invalid limit on open files")?;
+    limit.parse::<open_files::SoftLimit>()?.apply()?;
     let mut attr = PosixSpawnAttr::init()?;
     attr.set_flags(PosixSpawnFlags::from_bits_retain(
         POSIX_SPAWN_SETEXEC | POSIX_SPAWN_CLOEXEC_DEFAULT,
@@ -90,7 +98,7 @@ fn bootstrap() -> Result<()> {
         CString::new(exe.as_os_str().as_bytes())?,
         CString::new(CHILD)?,
     ];
-    for arg in std::env::args_os().skip(2) {
+    for arg in std::env::args_os().skip(3) {
         args.push(CString::new(arg.as_bytes())?);
     }
     std::env::var_os("WARDEN_LAUNCH_INPUT").context("missing launch input")?;
@@ -242,6 +250,7 @@ impl Launch {
         let input = staged.as_ref().map_or(input, |(_, path)| path.as_path());
         let config = aws.map(|_| aws::config()).transpose()?;
         let region = aws.and_then(|session| session.region.as_ref());
+        let limit = open_files::lower()?;
         let child = Command::new(std::env::current_exe()?)
             .env_clear()
             .env("WARDEN_LAUNCH_INPUT", input)
@@ -249,6 +258,7 @@ impl Launch {
             .envs(region.map(|region| (aws::REGION_VAR, region)))
             .current_dir("/")
             .arg(BOOTSTRAP)
+            .arg(limit.to_string())
             .arg(local.port().to_string())
             .arg(tls.certificate())
             .arg(tailnet.unwrap_or_default())

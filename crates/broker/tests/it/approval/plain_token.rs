@@ -41,13 +41,34 @@ async fn rule_state(broker: &TestBroker) -> String {
 /// Give `AGENT` another bearer key, which is returned. No command does, so this holds what
 /// the database makes of it.
 async fn replace_token(broker: &TestBroker) -> String {
-    let key = format!("wdn_{}", "B".repeat(43));
+    replace_token_with(broker, "B").await
+}
+
+/// As [`replace_token`], with a key that is made of `letter`.
+async fn replace_token_with(broker: &TestBroker, letter: &str) -> String {
+    let key = format!("wdn_{}", letter.repeat(43));
+    // Nothing else is named here, as the database has to notice a change of the hash alone.
     sqlx::query("UPDATE agents SET key_hash = $1 WHERE name = $2")
         .bind(hex::encode(Sha256::digest(&key)))
         .bind(AGENT)
         .execute(&broker.state().pool)
         .await
         .unwrap();
+    key
+}
+
+/// Have `AGENT`, which may sign by now, use a new plain token again. Returns that.
+async fn back_to_a_token(broker: &TestBroker) -> String {
+    let key = format!("wdn_{}", "C".repeat(43));
+    sqlx::query(
+        "UPDATE agents SET key_hash = $1, auth_kind = 'bearer', public_key = NULL, \
+             key_fingerprint = NULL WHERE name = $2",
+    )
+    .bind(hex::encode(Sha256::digest(&key)))
+    .bind(AGENT)
+    .execute(&broker.state().pool)
+    .await
+    .unwrap();
     key
 }
 
@@ -115,27 +136,30 @@ async fn a_rule_stops_when_its_token_is_replaced_until_the_owner_reviews_it() {
 #[tokio::test]
 async fn a_key_that_changes_during_the_review_saves_nothing() {
     for to_signing_key in [false, true] {
-        let change = async |broker: &TestBroker| {
+        let change = async |broker: &TestBroker, letter: &str| {
             if to_signing_key {
                 change_agent_key(broker, AGENT).await;
             } else {
-                replace_token(broker).await;
+                replace_token_with(broker, letter).await;
             }
         };
 
         let (broker, key) = start().await;
         let (_, finish) = sign_approval_with_rule(&broker, &key, &request()).await;
-        change(&broker).await;
+        change(&broker, "B").await;
         let refused = broker.post_json("/automatic/finish", &finish).await;
         assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
         assert_eq!(grant_count(&broker).await, 0);
         let rules = broker.audit_events("automatic_rule_enabled").await;
         assert!(rules.is_empty(), "{rules:?}");
 
-        let (broker, key) = start().await;
+        // The same agent with a plain token again, and nothing that waits.
+        let link = finish["input"]["approval"]["token"].as_str().unwrap();
+        assert_eq!(broker.deny(link).await.status, StatusCode::OK);
+        let key = back_to_a_token(&broker).await;
         let (_, rule) = enable(&broker, &key, &request()).await;
         let (review, input) = review_edit(&broker, &rule, "10m").await;
-        change(&broker).await;
+        change(&broker, "D").await;
         let refused = begin(&broker, &input, &review).await;
         assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
         assert_eq!(rule_state(&broker).await, "needs_review");

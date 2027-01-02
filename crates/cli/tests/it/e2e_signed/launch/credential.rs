@@ -21,7 +21,7 @@ use super::{
 };
 
 /// Have `broker` register the next launch once the gate opens.
-fn registers(broker: &HttpsUpstream, end: i64) -> Gate {
+pub(super) fn registers(broker: &HttpsUpstream, end: i64) -> Gate {
     let gate = Gate::new();
     let registered = json!({"origin":"https://cluster.invalid","end_before":end,
         "credential":CREDENTIAL.as_str()});

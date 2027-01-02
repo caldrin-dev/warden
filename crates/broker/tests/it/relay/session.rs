@@ -11,7 +11,7 @@ use warden_broker::testkit::wait::{self, HANG};
 use super::password_target;
 use super::{
     OpenSsh, TARGET, approved_agent, await_events, collect, key_target, login, reply,
-    reply_keeping_stderr, sshd_connections, text,
+    reply_keeping_stderr, run_here, sshd_connections, text,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -271,14 +271,12 @@ async fn session_audited_start_before_bytes_and_end() {
     // A shell session is audited without a command, and a long command is
     // cut to 200 characters.
     let long = format!("true {}", "x".repeat(300));
-    let long = [long.as_str()];
     let (shell, cut) = tokio::join!(
         ssh.run_as(TARGET, &["-tt"], &[], b"exit 0\n"),
-        ssh.run(&long),
+        run_here(&s, &agent.key, &long),
     );
-    for out in [shell, cut] {
-        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    }
+    assert_eq!(shell.status.code(), Some(0), "{}", text(&shell.stderr));
+    assert_eq!(cut.exit_status, Some(0), "{cut:?}");
     let mut started = await_events(&s.broker, "relay_session_started", 3).await;
     // Either may have started first.
     started[1..].sort_by_key(|event| !event["command"].is_null());
@@ -293,10 +291,10 @@ async fn session_audited_start_before_bytes_and_end() {
 
     let holder = warden_broker::testkit::hold_write_lock(&s.broker.state().pool).await;
     let soon = warden_broker::testkit::give_up_on_the_lock_soon();
-    let out = ssh.run(&["echo", "unrecorded"]).await;
+    let out = run_here(&s, &agent.key, "echo unrecorded").await;
     holder.rollback().await.unwrap();
     drop(soon);
-    assert_ne!(out.status.code(), Some(0));
+    assert_ne!(out.exit_status, Some(0));
     assert_eq!(out.stdout, [] as [u8; 0]);
     assert!(
         text(&out.stderr).contains("warden relay: the session could not be recorded"),

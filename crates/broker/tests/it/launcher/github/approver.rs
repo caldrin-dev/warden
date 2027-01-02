@@ -2,6 +2,7 @@
 //! removed: whoever stole it may have approved it.
 
 use warden_broker::approval::passkeys;
+use warden_broker::testkit::TrustedAppKey;
 use warden_broker::testkit::upstream::Gate;
 use warden_broker_proto::launch::call::Call;
 
@@ -60,12 +61,25 @@ pub(in crate::launcher) async fn approved_call_on(
     }
 
     let screen = screen(broker, AGENT).await;
-    let phone = Phone::enrol(broker, &screen).await;
+    let (operation, _, phone) = approved_by_phone(broker, &screen, launch, asked).await;
+    (operation, Approver::Device(phone))
+}
+
+/// The operation of `asked`, which the owner approved on a new phone, by what it shows by `screen`,
+/// signs and is told. With the call as it waited, for copies of it, and the device that the phone is.
+pub(in crate::launcher) async fn approved_by_phone(
+    broker: &TestBroker,
+    screen: &TrustedAppKey,
+    launch: &TestLaunch,
+    asked: &CreateCall,
+) -> (Id, HeldCall, Id) {
+    let phone = Phone::enrol(broker, screen).await;
     let (operation, _) = wait_for_owner(broker, launch, asked).await;
     let status = told(broker, launch, &operation).await;
     let request: Id = serde_json::from_value(status["request"].clone()).unwrap();
-    let begun = begin(broker, &screen, &phone, (&request, "none")).await;
-    let answer = decide(broker, &screen, &phone, &begun).await;
+    let held = broker.held_call(&request);
+    let begun = begin(broker, screen, &phone, (&request, "none")).await;
+    let answer = decide(broker, screen, &phone, &begun).await;
     let once = match asked.call {
         Call::Ssh { .. } => "Approved for one command.",
         Call::Commit { .. } => "Approved for one signature.",
@@ -77,7 +91,7 @@ pub(in crate::launcher) async fn approved_call_on(
     };
     assert_eq!(receipt(&phone, &begun, &answer).1, once);
     assert_eq!(told(broker, launch, &operation).await["status"], "approved");
-    (operation, Approver::Device(phone.id.clone()))
+    (operation, held, phone.id)
 }
 
 /// The phase of the one call.
@@ -116,7 +130,7 @@ async fn an_approval_ends_with_the_trust_in_who_gave_it() {
         refused(&answer, StatusCode::CONFLICT, "ended");
         assert!(upstream.received().is_empty(), "{kind}");
         assert_eq!(phase(&broker).await, "revoked", "{kind}");
-        let became = became(&broker).await;
+        let became = became(&broker, &operation).await;
         assert_eq!(became.len(), 1, "{kind}: {became:?}");
         assert_eq!(became[0].0, "revoked", "{kind}");
     }
