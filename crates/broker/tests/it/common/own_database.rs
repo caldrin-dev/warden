@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::process::{Command, Output, Stdio};
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{ConnectOptions as _, Connection as _, PgConnection, PgPool};
 use warden_broker::store::standalone::RoleName;
 use warden_broker::test_wait::within_hang;
 use warden_broker_proto::Id;
@@ -30,24 +30,40 @@ impl OwnDatabase {
         } else {
             format!("TEMPLATE template0 {clauses}")
         };
+        Self::created(&clauses).await
+    }
+
+    /// One with all that is in `self`, which nobody may use any more, but for the rights on the
+    /// database itself.
+    pub(crate) async fn copy(&self) -> Self {
+        self.pool.close().await;
+        // Otherwise the server looks again only after a tenth of a second.
+        let gone = format!(
+            "SELECT NOT EXISTS (SELECT FROM pg_stat_activity WHERE datname = '{}')",
+            self.name
+        );
+        let shared = PgPool::connect_with(PgConnectOptions::new()).await.unwrap();
+        until(&shared, &gone).await;
+        shared.close().await;
+        Self::created(&format!("TEMPLATE {}", self.name)).await
+    }
+
+    async fn created(clauses: &str) -> Self {
         let name = format!("own_{}", Id::random());
         let options = PgConnectOptions::new().ssl_mode(PgSslMode::Disable);
-        let connect = async |options| {
-            PgPoolOptions::new()
-                .max_connections(1)
-                .connect_with(options)
-                .await
-                .unwrap()
-        };
-        let shared = connect(options.clone()).await;
+        let mut shared = options.connect().await.unwrap();
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE DATABASE {name} {clauses}"
         )))
-        .execute(&shared)
+        .execute(&mut shared)
         .await
         .unwrap();
-        shared.close().await;
-        let pool = connect(options.database(&name)).await;
+        shared.close().await.unwrap();
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.database(&name))
+            .await
+            .unwrap();
         Self { name, pool }
     }
 
@@ -81,21 +97,22 @@ impl OwnDatabase {
             .unwrap();
     }
 
+    /// Every row of `tables`, each with the name of its table, in an order of their own.
+    pub(crate) async fn rows(&self, tables: &[&str]) -> Vec<(String, serde_json::Value)> {
+        let each: Vec<_> = tables
+            .iter()
+            .map(|table| format!("SELECT '{table}' AS source, to_jsonb(t) AS row FROM {table} t"))
+            .collect();
+        let sql = format!("{} ORDER BY source, row", each.join(" UNION ALL "));
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+    }
+
     /// Wait until the query `condition` says that it holds.
     pub(crate) async fn until(&self, condition: &str) {
-        within_hang(condition, async {
-            loop {
-                let holds: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(condition.to_owned()))
-                    .fetch_one(&self.pool)
-                    .await
-                    .unwrap();
-                if holds {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await;
+        until(&self.pool, condition).await;
     }
 
     /// Wait until another session waits for a lock that the one on `holder` has. Any other wait
@@ -135,6 +152,22 @@ impl OwnDatabase {
     }
 }
 
+async fn until(pool: &PgPool, condition: &str) {
+    within_hang(condition, async {
+        loop {
+            let holds: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(condition.to_owned()))
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            if holds {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+}
+
 /// Run `warden-server` with `args` on the shared database, but for what `other` says, with
 /// `settings` alone. Its umask lets no one else read what it makes.
 pub(crate) fn run_server(
@@ -154,4 +187,15 @@ pub(crate) fn run_server(
         .stdin(Stdio::null())
         .output()
         .unwrap()
+}
+
+/// The results of `runs`, which all happen at the same time, in their order. For programs that do
+/// not depend on each other.
+pub(crate) fn at_once<T: Send>(
+    runs: impl IntoIterator<Item = impl FnOnce() -> T + Send>,
+) -> Vec<T> {
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = runs.into_iter().map(|run| scope.spawn(run)).collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    })
 }

@@ -20,6 +20,7 @@ mod launcher;
 mod notify;
 mod passes;
 mod relay_key;
+mod rsa;
 mod soft_device;
 pub mod sshd;
 pub mod tailscale;
@@ -38,8 +39,8 @@ pub use broker::{BaseUrls, LiveHold, TestBroker, TestResponse, request_signature
 pub use clock::ManualClock;
 pub use closed_port::ClosedPort;
 pub use database::{
-    create_database, grant, grant_documented, hold_all, log_in_as, new_database,
-    role_without_grants, service_role, with_database,
+    create_database, create_migrated_database, grant, grant_documented, hold_all, log_in_as,
+    new_database, ready_database, role_without_grants, service_role, with_database,
 };
 pub use hung::HungCommits;
 pub use identity::OwnerWithoutDevices;
@@ -50,6 +51,10 @@ pub use launcher::{
 
 /// What tells a server built with this feature to call [`settle_sooner`].
 const SETTLE_SOONER: &str = "TESTKIT_SETTLE_SOONER";
+
+/// What tells such a server to wait a tenth of a second for the write lock, and no longer. For
+/// a test that holds the lock.
+pub const SHORT_LOCK_WAIT: &str = "TESTKIT_SHORT_LOCK_WAIT";
 
 /// Connection settings for children that run against the isolated test cluster. A server
 /// among them does not wait for an earlier broker to end.
@@ -65,20 +70,28 @@ pub fn postgres_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)
 }
 
 /// In a server that a test started with [`postgres_env`]: do not wait for an earlier broker to
-/// end, and in the standalone mode try the steps of the start again soon, until the result is
-/// dropped. No release has this.
+/// end, and in the standalone mode try the steps of the start again soon and look often for what
+/// a command waits for, until the result is dropped. No release has this.
 #[must_use = "the server waits as before once this is dropped"]
-pub fn settle_sooner() -> Option<[Lowered; 2]> {
+pub fn settle_sooner() -> Option<Vec<Lowered>> {
     std::env::var_os(SETTLE_SOONER).map(|_| {
-        [
+        let [look, run] = crate::store::fixture::look_often();
+        let mut lowered = vec![
             crate::lease::SETTLE_MS.lower(0),
             crate::standalone::start::RETRY_MS.lower(50),
-        ]
+            look,
+            run,
+        ];
+        if std::env::var_os(SHORT_LOCK_WAIT).is_some() {
+            lowered.push(crate::requests::LOCK_TIMEOUT_MS.lower(100));
+        }
+        lowered
     })
 }
 pub use github_app::github_app_key;
 pub use notify::{CapturingNotifier, FailingNotifier, LongErrorNotifier};
 pub use relay_key::{receipt_file, relay_key_file};
+pub use rsa::another_rsa_key;
 pub use soft_device::{SoftDevice, bytes_in};
 pub use upstream::{HttpsUpstream, Received};
 

@@ -5,9 +5,9 @@ use sqlx::{PgPool, postgres::PgDatabaseError};
 use warden_broker_proto::Id;
 
 use super::{
-    APP_LAUNCHES, BrokerLease, GIVING, LAUNCH_CALL_USES, LAUNCH_CALLS, LAUNCHER_RULES, LEFT_CALLS,
-    NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN, UNDO_DEVICES, undo_app_launches,
-    undo_launch_call_uses, undo_launch_calls, undo_launcher_rules, undo_left_calls, with_database,
+    APP_LAUNCHES, BrokerLease, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN,
+    UNDO_DEVICES, undo_app_launches, undo_launch_call_uses, undo_launch_calls, undo_launcher_rules,
+    undo_left_calls,
 };
 use crate::native::nomad::exchange::launch::Fixture;
 
@@ -22,19 +22,14 @@ const UNDO_APP_LAUNCHES: &str = concat!(
 #[test]
 fn without_0019_a_change_that_gives_access_names_it_and_the_others_work() {
     let server = Server::new(&[UNDO_APP_LAUNCHES]);
-    for args in GIVING {
-        server.names(args, "0019_app_launches.sql");
-    }
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(&["app", "list"]);
-    server.succeeds(&["approver-device", "list"]);
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
-    server.change(APP_LAUNCHES);
-    server.change(LAUNCH_CALLS);
-    server.change(LAUNCH_CALL_USES);
-    server.change(LAUNCHER_RULES);
-    server.change(LEFT_CALLS);
+    server.all_name(&GIVING, "0019_app_launches.sql");
+    server.all_succeed(&[
+        &["audit", "verify"],
+        &["app", "list"],
+        &["approver-device", "list"],
+    ]);
+    server.all_succeed(&[REMOVE_PASSKEY, &["agent", "revoke", "bot"]]);
+    server.upgrade(APP_LAUNCHES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -109,11 +104,9 @@ async fn revoked_without_0019(f: &Fixture) -> Vec<(String, Option<String>)> {
 #[test]
 fn the_database_refuses_0019_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::refuses_wrong_versions(APP_LAUNCHES, "lacks migration 0018");
-
     let server = Server::new(&[UNDO_APP_LAUNCHES]);
     // An earlier broker would serve on beside it until it loses its connections.
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses(APP_LAUNCHES, "a broker");
         drop(running);
@@ -125,6 +118,8 @@ fn the_database_refuses_0019_where_it_does_not_belong() {
     let added = "SELECT count(*) FROM pg_attribute WHERE attname = 'launcher_app'
                  AND attrelid = 'proxy_launches'::regclass AND NOT attisdropped";
     assert_eq!(server.count(added), 0);
+
+    server.refuses_wrong_versions(APP_LAUNCHES, "lacks migration 0018");
 }
 
 /// A database made by 0001 to 0018 and one made with 0019 have the same.
@@ -132,11 +127,7 @@ fn the_database_refuses_0019_where_it_does_not_belong() {
 fn applying_0019_leaves_what_a_new_database_has() {
     let (new, earlier) = Server::downgraded(&[UNDO_APP_LAUNCHES]);
     assert_ne!(earlier.schema(), new);
-    earlier.change(APP_LAUNCHES);
-    earlier.change(LAUNCH_CALLS);
-    earlier.change(LAUNCH_CALL_USES);
-    earlier.change(LAUNCHER_RULES);
-    earlier.change(LEFT_CALLS);
+    earlier.upgrade(APP_LAUNCHES);
     assert_eq!(earlier.schema(), new);
     for line in [
         "proxy_launches_launcher_app_fkey FOREIGN KEY",
@@ -219,7 +210,7 @@ fn a_launch_is_of_an_agent_or_of_an_app() {
                 VALUES ('old', 'desk-app', 'key', 'SHA256:one', 1, 2),
                        ('new', 'desk-app', 'key', 'SHA256:two', 1, NULL)";
     let server = Server::new(&[UNDO_APP_LAUNCHES, apps, APP_LAUNCHES]);
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         // `has` says which of an agent's six columns and of the app's five are set.
         let stored = async |app: Option<&str>, generation: &str, has: [bool; 11]| {
             let text = |at: usize, value: &'static str| has[at].then_some(value);

@@ -300,52 +300,54 @@ async fn starting_over_refuses_a_socket_directory_that_others_can_write() {
 
 #[tokio::test]
 async fn a_database_that_is_not_this_modes_is_refused() {
-    for case in [
-        "hosted",
-        "somebody's",
-        "no deployment",
-        "no schema",
-        "no catalog",
-        "no keys",
-    ] {
-        let database = OwnDatabase::new().await;
-        let role = database.service_role().await;
-        match case {
-            "hosted" => {
-                let made = database.run(&[], &["init-database"]);
-                assert!(made.status.success(), "{made:?}");
-            }
-            "somebody's" => {
-                database
-                    .change("CREATE TABLE public.theirs (x INTEGER)")
-                    .await;
-            }
-            _ => {
-                let (code, said) = run_prepare(&database, &role.to_string());
-                assert_eq!(code, Some(0), "{said}");
-                let damage = match case {
-                    "no deployment" => {
-                        "UPDATE warden_standalone.deployments SET started_over_at = 1".to_owned()
-                    }
-                    "no catalog" => "DROP SCHEMA warden_catalog CASCADE".to_owned(),
-                    "no keys" => "DROP TABLE warden_standalone.service_keys".to_owned(),
-                    _ => {
-                        let schema = found(&database, &role).await.schema().to_owned();
-                        format!("DROP SCHEMA {schema} CASCADE")
-                    }
-                };
-                sqlx::raw_sql(sqlx::AssertSqlSafe(damage))
-                    .execute(&database.pool)
-                    .await
-                    .unwrap();
-            }
-        }
+    let refused = async |case: &str, database: &OwnDatabase, role: &RoleName| {
         let before = snapshot(&database.pool).await;
-        let (code, said) = run_prepare(&database, &role.to_string());
+        let (code, said) = run_prepare(database, &role.to_string());
         assert_eq!(code, Some(1), "{case}: {said}");
         assert_eq!(snapshot(&database.pool).await, before, "{case}");
         fixture::connect_with(database.options(None));
         assert!(matches!(look().await.unwrap(), Found::Refused(_)), "{case}");
+    };
+    let hosted = OwnDatabase::new().await;
+    let role = hosted.service_role().await;
+    let made = hosted.run(&[], &["init-database"]);
+    assert!(made.status.success(), "{made:?}");
+    refused("hosted", &hosted, &role).await;
+
+    let database = OwnDatabase::new().await;
+    database
+        .change("CREATE TABLE public.theirs (x INTEGER)")
+        .await;
+    refused("somebody's", &database, &role).await;
+    database.change("DROP TABLE public.theirs").await;
+
+    let (code, said) = run_prepare(&database, &role.to_string());
+    assert_eq!(code, Some(0), "{said}");
+    let deployment = found(&database, &role).await;
+    for (case, damage) in [
+        (
+            "no deployment",
+            "UPDATE warden_standalone.deployments SET started_over_at = 1".to_owned(),
+        ),
+        (
+            "no schema",
+            format!("DROP SCHEMA {} CASCADE", deployment.schema()),
+        ),
+        (
+            "no catalog",
+            "DROP SCHEMA warden_catalog CASCADE".to_owned(),
+        ),
+        (
+            "no keys",
+            "DROP TABLE warden_standalone.service_keys".to_owned(),
+        ),
+    ] {
+        let damaged = database.copy().await;
+        fixture::connect_with(damaged.options(None));
+        let whole = look().await.unwrap();
+        assert_eq!(whole, Found::Current(deployment.clone()), "{case}");
+        damaged.change(damage).await;
+        refused(case, &damaged, &role).await;
     }
 }
 

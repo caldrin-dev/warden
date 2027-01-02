@@ -194,7 +194,7 @@ impl Files {
         let dir = tempfile::tempdir().expect("temp dir");
         let db_path = dir.path().join("warden.db");
         Self {
-            pool: super::database::fresh_broker(&db_path).await,
+            pool: super::database::ready_database(&db_path).await,
 
             db_path,
             dir: Some(dir),

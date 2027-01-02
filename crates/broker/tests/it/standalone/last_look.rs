@@ -13,8 +13,8 @@ use super::update::{NEXT, prepared};
 use super::{ROOT, snapshot};
 use crate::common::own_database::OwnDatabase;
 
-/// Wait until the command has set the grants, which do not let `role` change `table`, and has
-/// looked more than once at what is still open.
+/// Wait until the command has set the grants, which do not let `role` change `table`, and pauses
+/// after it looked at what is still open: a look ends with the prepared transactions.
 pub(super) async fn command_waits_for_transactions(
     database: &OwnDatabase,
     role: &RoleName,
@@ -24,7 +24,7 @@ pub(super) async fn command_waits_for_transactions(
         "SELECT NOT has_table_privilege('{role}', '{table}', 'UPDATE') AND EXISTS ( \
              SELECT FROM pg_stat_activity WHERE datname = current_database() \
                  AND usename <> '{role}' AND pid <> pg_backend_pid() \
-                 AND state_change > xact_start + interval '200 ms')"
+                 AND state = 'idle in transaction' AND query LIKE '%pg_prepared_xacts%')"
     );
     database.until(&condition).await;
 }
@@ -171,7 +171,7 @@ async fn a_transaction_that_began_during_the_wait_is_waited_for_too() {
             .unwrap();
         // The command still looks well after the first one ended, or it is gone.
         let condition = format!(
-            "SELECT coalesce(bool_or(state_change > '{ended}'::timestamptz + interval '200 ms'), \
+            "SELECT coalesce(bool_or(state_change > '{ended}'::timestamptz + interval '20 ms'), \
                  true) FROM pg_stat_activity \
              WHERE datname = current_database() AND usename = '{owner}' AND pid <> {process}"
         );

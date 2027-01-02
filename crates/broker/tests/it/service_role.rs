@@ -176,9 +176,7 @@ async fn run(operator: &PgPool, sql: String) {
 /// Bring a new database back to 0.38.0, with a service role that has the grants of then, and apply
 /// the migrations and then `grants` as the upgrade does. Returns the role.
 async fn upgrade(operator: &PgPool, grants: &[String]) -> String {
-    for undo in UNDO_0_39 {
-        run(operator, undo.to_owned()).await;
-    }
+    run(operator, UNDO_0_39.join(";\n")).await;
     let role = role_without_grants(operator).await;
     grant(operator, &role, GRANTS_OF_0_38).await;
     let migrations = MIGRATIONS.map(|(file, sql)| match file {

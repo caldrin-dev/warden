@@ -8,7 +8,7 @@ use warden_broker_proto::doctor::{Check, Status};
 use super::{AuditTable, checks, probe, read};
 use crate::audit::{AuditEvent, AuditLog};
 use crate::store;
-use crate::testkit::{grant_documented, service_role};
+use crate::testkit::{grant_documented, ready_database, service_role};
 
 impl AuditTable {
     /// What a role with the documented grants finds.
@@ -39,7 +39,7 @@ struct Installation {
 impl Installation {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let admin = store::open(&dir.path().join("warden.db")).await.unwrap();
+        let admin = ready_database(&dir.path().join("warden.db")).await;
         let role = service_role(&admin).await;
         let schema = sqlx::query_scalar("SELECT current_schema()::text")
             .fetch_one(&admin)

@@ -1,6 +1,6 @@
 //! A database without 0027, which has the index on the slot of every request.
 
-use super::{BrokerLease, GIVING, KEY_INDEX, NOT_FIRST, REMOVE_PASSKEY, Server, with_database};
+use super::{BrokerLease, GIVING, KEY_INDEX, NOT_FIRST, REMOVE_PASSKEY, Server};
 
 const UNDO_KEY_INDEX: &str = concat!(
     undo_agent_credentials!(),
@@ -14,14 +14,13 @@ const UNDO_KEY_INDEX: &str = concat!(
 #[test]
 fn without_0027_a_change_that_gives_access_names_it_and_the_others_work() {
     let server = Server::new(&[UNDO_KEY_INDEX]);
-    for args in GIVING {
-        server.names(args, "0027_dedupe_key_index.sql");
-    }
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(&["app", "list"]);
-    server.succeeds(&["approver-device", "list"]);
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
+    server.all_name(&GIVING, "0027_dedupe_key_index.sql");
+    server.all_succeed(&[
+        &["audit", "verify"],
+        &["app", "list"],
+        &["approver-device", "list"],
+    ]);
+    server.all_succeed(&[REMOVE_PASSKEY, &["agent", "revoke", "bot"]]);
     server.change(KEY_INDEX);
     server.succeeds(&["agent", "add", "other"]);
 }
@@ -29,11 +28,9 @@ fn without_0027_a_change_that_gives_access_names_it_and_the_others_work() {
 #[test]
 fn the_database_refuses_0027_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::refuses_wrong_versions(KEY_INDEX, "lacks migration 0026");
-
     let server = Server::new(&[UNDO_KEY_INDEX]);
     // An earlier broker would serve on beside it until it loses its connections.
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses(KEY_INDEX, "a broker");
         drop(running);
@@ -46,6 +43,8 @@ fn the_database_refuses_0027_where_it_does_not_belong() {
                  WHERE relnamespace = current_schema()::regnamespace
                      AND relname = 'requests_dedupe_key'";
     assert_eq!(server.count(added), 0);
+
+    server.refuses_wrong_versions(KEY_INDEX, "lacks migration 0026");
 }
 
 /// A database that 0027 is applied to and one made with it have the same.

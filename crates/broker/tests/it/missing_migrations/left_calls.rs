@@ -5,10 +5,7 @@ use sqlx::postgres::PgDatabaseError;
 use warden_broker::testkit::{TestBroker, TestLauncher};
 use warden_broker_proto::Id;
 
-use super::{
-    BrokerLease, GIVING, LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server, undo_left_calls,
-    with_database,
-};
+use super::{BrokerLease, GIVING, LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server, undo_left_calls};
 
 const UNDO_LEFT_CALLS: &str = concat!(
     undo_left_calls!(),
@@ -21,14 +18,13 @@ const UNDO_LEFT_CALLS: &str = concat!(
 #[test]
 fn without_0025_a_change_that_gives_access_names_it_and_the_others_work() {
     let server = Server::new(&[UNDO_LEFT_CALLS]);
-    for args in GIVING {
-        server.names(args, "0025_left_calls.sql");
-    }
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(&["app", "list"]);
-    server.succeeds(&["approver-device", "list"]);
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
+    server.all_name(&GIVING, "0025_left_calls.sql");
+    server.all_succeed(&[
+        &["audit", "verify"],
+        &["app", "list"],
+        &["approver-device", "list"],
+    ]);
+    server.all_succeed(&[REMOVE_PASSKEY, &["agent", "revoke", "bot"]]);
     server.change(LEFT_CALLS);
     server.succeeds(&["agent", "add", "other"]);
 }
@@ -36,11 +32,9 @@ fn without_0025_a_change_that_gives_access_names_it_and_the_others_work() {
 #[test]
 fn the_database_refuses_0025_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::refuses_wrong_versions(LEFT_CALLS, "lacks migration 0023");
-
     let server = Server::new(&[UNDO_LEFT_CALLS]);
     // An earlier broker would serve on beside it until it loses its connections.
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses(LEFT_CALLS, "a broker");
         drop(running);
@@ -56,6 +50,8 @@ fn the_database_refuses_0025_where_it_does_not_belong() {
                  WHERE c.relnamespace = current_schema()::regnamespace
                      AND (c.relname = 'launch_passes' OR a.attname IS NOT NULL)";
     assert_eq!(server.count(added), 0);
+
+    server.refuses_wrong_versions(LEFT_CALLS, "lacks migration 0023");
 }
 
 /// A database that 0025 is applied to and one made with it have the same.
@@ -120,7 +116,7 @@ fn a_pass_names_one_approver_and_one_use() {
          SELECT 'request-' || i, 'bot', 'print', 'slot-' || i, '{}', 'hash-' || i, 'approved', 1, 2
          FROM generate_series(1, 4) i",
     ]);
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let passkey = Some("passkey");
         for (request, kind, passkey, (used_by, revoked_at), refused_by) in [
             (1, "a", passkey, (Some("request-4"), None), None),

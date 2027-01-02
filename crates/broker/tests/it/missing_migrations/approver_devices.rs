@@ -1,9 +1,8 @@
 //! A database without 0016, which has the table of the approver devices.
 
 use super::{
-    APP_LAUNCHES, BY_DEVICE, BrokerLease, DEVICES, ENROLMENT, GIVING, LAUNCH_CALL_USES,
-    LAUNCH_CALLS, LAUNCHER_RULES, LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_APPROVERS,
-    UNDO_CHILDREN, UNDO_DEVICES, with_database,
+    BrokerLease, DEVICES, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_APPROVERS, UNDO_CHILDREN,
+    UNDO_DEVICES,
 };
 
 /// The commands that read the table of 0016.
@@ -19,25 +18,14 @@ const APPROVER_DEVICES: [&[&str]; 2] = [
 #[test]
 fn without_0016_a_change_that_gives_access_names_it_and_the_others_work() {
     let server = Server::new(&[UNDO_DEVICES]);
-    for args in GIVING {
-        server.names(args, "0016_approver_devices.sql");
-    }
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(&["app", "list"]);
+    server.all_name(&GIVING, "0016_approver_devices.sql");
+    server.all_succeed(&[&["audit", "verify"], &["app", "list"]]);
     // There is no approver device to list or remove, and no table that says so.
     for args in APPROVER_DEVICES {
         server.names(args, "0016_approver_devices.sql");
     }
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
-    server.change(DEVICES);
-    server.change(BY_DEVICE);
-    server.change(ENROLMENT);
-    server.change(APP_LAUNCHES);
-    server.change(LAUNCH_CALLS);
-    server.change(LAUNCH_CALL_USES);
-    server.change(LAUNCHER_RULES);
-    server.change(LEFT_CALLS);
+    server.all_succeed(&[REMOVE_PASSKEY, &["agent", "revoke", "bot"]]);
+    server.upgrade(DEVICES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -63,7 +51,7 @@ fn the_database_refuses_0016_where_it_does_not_belong() {
     server.refuses(DEVICES, "already applied");
     server.change(UNDO_DEVICES);
     // An earlier broker would serve on beside it until it loses its connections.
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses(DEVICES, "a broker");
         drop(running);
@@ -88,14 +76,7 @@ fn the_database_refuses_0016_where_it_does_not_belong() {
 fn applying_0016_leaves_what_a_new_database_has() {
     let (new, earlier) = Server::downgraded(&[UNDO_DEVICES]);
     assert_ne!(earlier.schema(), new);
-    earlier.change(DEVICES);
-    earlier.change(BY_DEVICE);
-    earlier.change(ENROLMENT);
-    earlier.change(APP_LAUNCHES);
-    earlier.change(LAUNCH_CALLS);
-    earlier.change(LAUNCH_CALL_USES);
-    earlier.change(LAUNCHER_RULES);
-    earlier.change(LEFT_CALLS);
+    earlier.upgrade(DEVICES);
     assert_eq!(earlier.schema(), new);
     for start in [
         "approver_devices_public_key_key UNIQUE",
