@@ -1,5 +1,6 @@
 //! The owner's way through the pages: untick, review what is left, approve that.
 
+use crate::common::quiet;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
@@ -55,7 +56,7 @@ impl Asked {
 
 #[tokio::test]
 async fn what_is_left_ticked_is_what_the_next_page_shows_and_approves() {
-    let mut asked = Asked::new().await;
+    let mut asked = quiet(Asked::new()).await;
     let whole = asked.whole_page().await;
     let link = format!(r#"href="/approve/{}/choose""#, asked.token);
     assert!(whole.contains(&link), "{whole}");

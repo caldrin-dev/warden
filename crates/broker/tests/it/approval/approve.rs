@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -444,11 +445,11 @@ async fn denying_an_expired_request_says_it_expired() {
 
 #[tokio::test]
 async fn assertion_from_unenrolled_key_rejected() {
-    let (broker, created, token) = pending().await;
+    let (broker, created, token) = quiet(pending()).await;
     broker.enroll_soft_passkey().await;
 
     // A real passkey enrolled elsewhere (same origin, other broker).
-    let elsewhere = TestBroker::new().await;
+    let elsewhere = quiet(TestBroker::new()).await;
     let mut stranger = elsewhere.enroll_soft_passkey().await;
     let stranger_cred: Passkey =
         serde_json::from_str(&stored_credentials(&elsewhere).await[0]).unwrap();

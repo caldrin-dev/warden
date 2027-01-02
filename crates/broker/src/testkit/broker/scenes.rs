@@ -134,7 +134,7 @@ impl TestScenes {
         let before = self.live.lock().expect("pool lock poisoned").clone();
         store::warm::keep(&before, &store::fixture::deployment(&self.db_path));
         before.close().await;
-        let pool = store::open(&self.db_path).await.expect("open database");
+        let pool = super::open_again(&before, &self.db_path).await;
         sqlx::raw_sql(PUT_BACK)
             .execute(&pool)
             .await

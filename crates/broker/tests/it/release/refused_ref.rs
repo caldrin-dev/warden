@@ -1,6 +1,7 @@
 //! A tag that cannot be put in place: refused before the owner is asked and before the
 //! step is used when the broker can tell, and otherwise with what to do next.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -59,7 +60,7 @@ async fn a_tag_git_cannot_hold_is_refused_before_the_owner_is_asked() {
 /// The other tag appeared after the approval: the step is still there once it is gone.
 #[tokio::test]
 async fn a_tag_git_can_no_longer_hold_does_not_use_the_step() {
-    let h = harness(Shape::Everything).await;
+    let h = quiet(harness(Shape::Everything)).await;
     for (name, (tag, held)) in ["cli", "server"].into_iter().zip(CLASHES) {
         // Each name clashes only with itself.
         let (tag, held) = (&*tag.replace("cli", name), held.replace("cli", name));
@@ -85,7 +86,7 @@ async fn a_tag_git_can_no_longer_hold_does_not_use_the_step() {
 /// write. The message leads to the end of the release without another approval.
 #[tokio::test]
 async fn a_ref_github_refuses_is_recovered_with_the_signed_tag() {
-    let h = harness(Shape::Everything).await;
+    let h = quiet(harness(Shape::Everything)).await;
     let github = h.upstream.github_release();
     for (earlier, (status, version)) in [(403, "1.2.3"), (404, "1.2.4"), (422, "1.2.5")]
         .into_iter()
@@ -159,7 +160,7 @@ async fn a_ref_github_refuses_is_recovered_with_the_signed_tag() {
 #[tokio::test]
 async fn a_ref_github_may_have_made_is_not_called_refused() {
     let answer = |status| Scripted::with_body(status, "{}".to_owned());
-    let h = harness(Shape::Everything).await;
+    let h = quiet(harness(Shape::Everything)).await;
     let github = h.upstream.github_release();
     let cases = [
         ("500", answer(500)),
@@ -277,7 +278,7 @@ async fn an_answer_too_large_to_read_is_not_worth_another_try() {
 #[tokio::test]
 async fn a_tag_too_long_for_the_names_of_the_manifest_is_refused() {
     let fits = 255 - "warden--SHA256SUMS.sig".len();
-    let h = harness(Shape::Everything).await;
+    let h = quiet(harness(Shape::Everything)).await;
     let agent = "build-agent".parse().unwrap();
     let requests = &h.broker.state().requests;
     let request = |length: usize| {
@@ -291,7 +292,7 @@ async fn a_tag_too_long_for_the_names_of_the_manifest_is_refused() {
     }
     assert!(requests.create(&agent, request(fits)).await.is_ok());
 
-    let h = harness(Shape::TagOnly).await;
+    let h = quiet(harness(Shape::TagOnly)).await;
     let requests = &h.broker.state().requests;
     assert!(requests.create(&agent, request(245)).await.is_ok());
 }
