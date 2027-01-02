@@ -97,10 +97,11 @@ async fn concurrency_limits_enforced() {
 
     // 5 overall (configured): b gets one, then none.
     held.push(hold_session(&s, &b.key).await);
-    let ssh_b = OpenSsh::new(&s.broker, s.relay, &b.key);
-    too_many(
-        &ssh_b.run(&["true"]).await,
-        "warden relay: too many relay sessions",
+    let out = run_here(&s, &b.key, "true").await;
+    assert_eq!(out.exit_status, Some(255), "{out:?}");
+    assert!(
+        text(&out.stderr).contains("warden relay: too many relay sessions"),
+        "{out:?}"
     );
     let refused = await_events(&s.broker, "relay_session_refused", 2).await;
     for (event, agent, reason) in [
@@ -120,8 +121,8 @@ async fn concurrency_limits_enforced() {
         .unwrap();
     let deadline = Instant::now() + HANG;
     loop {
-        let out = ssh_b.run(&["echo", "ok"]).await;
-        if out.status.success() {
+        let out = run_here(&s, &b.key, "echo ok").await;
+        if out.exit_status == Some(0) {
             assert_eq!(text(&out.stdout), "ok\n");
             break;
         }
@@ -349,14 +350,8 @@ async fn concurrent_sessions_at_the_daily_limit_pass_exactly_the_limit() {
     )
     .await;
     let agent = approved_agent(&s.broker, "bot").await;
-    let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
-    let outs = tokio::join!(
-        ssh.run(&["echo", "ok"]),
-        ssh.run(&["echo", "ok"]),
-        ssh.run(&["echo", "ok"]),
-        ssh.run(&["echo", "ok"]),
-        ssh.run(&["echo", "ok"]),
-    );
+    let session = || run_here(&s, &agent.key, "echo ok");
+    let outs = tokio::join!(session(), session(), session(), session(), session());
     let outs = [outs.0, outs.1, outs.2, outs.3, outs.4];
     let ok = outs.iter().filter(|o| text(&o.stdout) == "ok\n").count();
     assert_eq!(ok, 3);

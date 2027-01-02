@@ -35,7 +35,6 @@ use zeroize::Zeroizing;
 
 mod credentials;
 mod flow;
-mod lab;
 mod limits;
 mod serve;
 mod session;
@@ -104,15 +103,15 @@ fn without_refusal_pause() -> RelayLimits {
 /// making none, instead of every 250 ms.
 const WATCH_EVERY: Duration = Duration::from_millis(5);
 
-/// An eighth of what the relay holds of a session by default, in the same proportions, so
-/// that a session runs against full windows and queues with an eighth of the data.
-fn small_buffers() -> Buffers {
+/// A `part`th of what the relay holds of a session by default, in the same proportions, so
+/// that a session runs against full windows and queues with that much less data.
+fn small_buffers(part: u16) -> Buffers {
     let usual = Buffers::default();
     Buffers {
-        agent_window: usual.agent_window / 8,
-        upstream: usual.upstream / 8,
-        target_window: usual.target_window / 8,
-        downstream: usual.downstream / 8,
+        agent_window: usual.agent_window / u32::from(part),
+        upstream: usual.upstream / usize::from(part),
+        target_window: usual.target_window / u32::from(part),
+        downstream: usual.downstream / usize::from(part),
     }
 }
 
