@@ -99,7 +99,7 @@ fi
 # just made, so it expects that of joins over a few rows, and can compile for over a second.
 start_cluster() {
     "$bindir/pg_ctl" -D "$1" -l "$root/log" \
-        -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 -c jit=off ${3:-}" \
+        -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 -c jit=off ${LAB_PG:-} ${3:-}" \
         -w start >/dev/null
 }
 start_cluster "$data" "$root"
@@ -170,6 +170,7 @@ prepare_snapshot() {
     fi
     "${db[@]}" -c "SET client_min_messages = warning; DROP SCHEMA $clone, $seed CASCADE"
 }
+[[ -z ${LAB_SQL:-} ]] || "$bindir/psql" -Xq -c "CREATE EXTENSION pg_stat_statements SCHEMA pg_catalog"
 unset TESTKIT_SCHEMA_SNAPSHOT
 if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run && -x "$bindir/pg_dump" ]]; then
     prepare_snapshot

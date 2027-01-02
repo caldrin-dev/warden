@@ -26,6 +26,7 @@ use crate::approver_decisions::{
 use crate::approver_display::{challenge, display_line, line, show, shown, text};
 
 mod changed;
+mod lab;
 mod overlap;
 mod removed;
 mod undone;
