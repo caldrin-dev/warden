@@ -94,7 +94,7 @@ fi
 # Start the cluster in $1 with its socket in $2.
 start_cluster() {
     "$bindir/pg_ctl" -D "$1" -l "$root/log" \
-        -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 ${3:-}" \
+        -o "-k $2 -h '' -c max_connections=200 -c jit=off -c max_prepared_transactions=10 ${3:-}" \
         -w start >/dev/null
 }
 start_cluster "$data" "$root"
