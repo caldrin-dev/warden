@@ -1,0 +1,22 @@
+name: lab-wvll31
+on:
+  push:
+    branches: ["lab/wvll31"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-wvll31
+  cancel-in-progress: true
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [a, b]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: sudo apt-get install -qq linux-tools-common "linux-tools-$(uname -r)" >/dev/null 2>&1 || true
+      - run: bash lab/run.sh
