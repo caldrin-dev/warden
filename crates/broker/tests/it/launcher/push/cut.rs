@@ -74,40 +74,46 @@ enum At {
 }
 
 #[tokio::test]
-async fn a_push_cut_in_the_middle_is_uncertain() {
+async fn a_push_cut_before_git_answers_is_uncertain() {
+    Box::pin(each_is_uncertain(At::Unanswered)).await;
+}
+
+#[tokio::test]
+async fn a_push_cut_while_git_answers_never_looks_complete() {
+    Box::pin(each_is_uncertain(At::Answering)).await;
+}
+
+/// That a push that each of [`CUTS`] ended while git was `at` it is uncertain, and nothing sends it
+/// again.
+async fn each_is_uncertain(at: At) {
     let (broker, upstream) = at_github(100).await;
     upstream.answer_in_any_order();
     let _sooner = look_at_calls_every(50);
     let (launcher, launch) = pusher(&broker, APP).await;
-    let each = [At::Unanswered, At::Answering].map(|at| CUTS.map(|cut| (cut, at)));
-    let each = each.as_flattened();
-    let wanted: Vec<_> = each
-        .iter()
-        .map(|(cut, _)| (State::Approved, cut.cause()))
-        .collect();
+    let wanted = CUTS.map(|cut| (State::Approved, cut.cause()));
     let asked = pushing(&launch, &pack());
     let (cells, _) = placed(&broker, (&launcher, &launch), &asked, &wanted).await;
-    let cells: Vec<_> = each.iter().copied().zip(cells).collect();
-    let waves = in_waves(cells, SENT_AT_ONCE, |((cut, _), _)| {
+    let cells: Vec<_> = CUTS.into_iter().zip(cells).collect();
+    let waves = in_waves(cells, SENT_AT_ONCE, |(cut, _)| {
         let by_clock = matches!(cut, Cut::Ended(Cause::LaunchLapsed) | Cut::TimeOver);
         by_clock || *cut == Cut::AppGone
     });
     let mut failed = Failed::default();
     for wave in &waves {
-        are_cut(&broker, &upstream, wave, &mut failed).await;
+        are_cut(&broker, &upstream, (at, wave), &mut failed).await;
     }
     let cells: Vec<_> = waves.iter().flatten().collect();
-    let checks = cells.iter().map(|((cut, at), cell)| {
+    let checks = cells.iter().map(|(cut, cell)| {
         let of = is_left_sent(Kind::Push, &broker, cell.asked.named(), cut.leaves_as());
         (format!("{cut:?}, {at:?}"), of)
     });
     failed.look_at(checks.collect()).await;
     let operations = cells
         .iter()
-        .map(|((cut, at), cell)| (format!("{cut:?}, {at:?}"), &cell.asked.operation));
+        .map(|(cut, cell)| (format!("{cut:?}, {at:?}"), &cell.asked.operation));
     let audited = none_is_completed(&broker, operations);
     failed.look_at_one("the audit log", audited).await;
-    assert_eq!(packs(&upstream), each.len());
+    assert_eq!(packs(&upstream), CUTS.len());
     failed.report();
 }
 
@@ -127,8 +133,8 @@ fn of_known_length(asked: &Asked) -> Request<Body> {
     request
 }
 
-/// A push, what ends it, and how far git is with it then.
-type Sending<'a> = ((Cut, At), Cell<'a>);
+/// A push, and what ends it.
+type Sending<'a> = (Cut, Cell<'a>);
 
 /// Pushes that git has, each with what ends it.
 #[derive(Default)]
@@ -142,7 +148,7 @@ struct Sent<'a> {
 }
 
 impl<'a> Sent<'a> {
-    /// Send those of `cells` that are to be unanswered, all at once. Git answers them once `gate` opens.
+    /// Send those of `cells`, all at once. Git answers them once `gate` opens.
     async fn leave_unanswered(
         &mut self,
         broker: &'a TestBroker,
@@ -150,20 +156,15 @@ impl<'a> Sent<'a> {
         cells: &[&'a Sending<'a>],
         gate: &Gate,
     ) {
-        let of = cells
-            .iter()
-            .copied()
-            .filter(|((_, at), _)| *at == At::Unanswered);
-        let of: Vec<&'a Sending<'a>> = of.collect();
-        if of.is_empty() {
+        if cells.is_empty() {
             return;
         }
-        let count = packs(upstream) + of.len();
-        for _ in &of {
+        let count = packs(upstream) + cells.len();
+        for _ in cells {
             let answer = Scripted::with_body(200, "0000").held_by(gate);
             takes(broker, upstream, answer);
         }
-        let using = of.into_iter().map(|((cut, _), cell)| {
+        let using = cells.iter().copied().map(|(cut, cell)| {
             let using = async move {
                 loop {
                     let answer = broker.api_send(of_known_length(&cell.asked)).await;
@@ -188,15 +189,14 @@ impl<'a> Sent<'a> {
         self.unanswered.extend(using);
     }
 
-    /// Send those of `cells` that git is to begin to answer, all at once.
+    /// Send those of `cells`, all at once, and have git begin to answer them.
     async fn have_answered(
         &mut self,
         broker: &TestBroker,
         upstream: &HttpsUpstream,
         cells: &[&Sending<'_>],
     ) {
-        let of = cells.iter().filter(|((_, at), _)| *at == At::Answering);
-        let beginning = of.map(|((cut, _), cell)| {
+        let beginning = cells.iter().map(|(cut, cell)| {
             // Whatever git still sends, only the broker closes the connection.
             let held = Held::endless();
             takes(broker, upstream, held.answer(START, "b"));
@@ -234,36 +234,37 @@ impl<'a> Sent<'a> {
     }
 }
 
-/// Cut the pushes of `wave` once git has them. Adds to `failed` each that its app left and that still
-/// has its place.
+/// Cut the pushes of `wave` once git is `at` them. Adds to `failed` each that its app left and that
+/// still has its place.
 async fn are_cut(
     broker: &TestBroker,
     upstream: &HttpsUpstream,
-    wave: &[Sending<'_>],
+    (at, wave): (At, &[Sending<'_>]),
     failed: &mut Failed,
 ) {
     // The end of their time would cut the others too, so that comes once the others are cut.
-    let (timed, others): (Vec<_>, Vec<_>) =
-        wave.iter().partition(|((cut, _), _)| *cut == Cut::TimeOver);
+    let (timed, others): (Vec<_>, Vec<_>) = wave.iter().partition(|(cut, _)| *cut == Cut::TimeOver);
     let gate = Gate::new();
     let mut sent = [Sent::default(), Sent::default()];
     for (sent, cells) in sent.iter_mut().zip([&others, &timed]) {
-        sent.leave_unanswered(broker, upstream, cells, &gate).await;
-        sent.have_answered(broker, upstream, cells).await;
+        match at {
+            At::Unanswered => sent.leave_unanswered(broker, upstream, cells, &gate).await,
+            At::Answering => sent.have_answered(broker, upstream, cells).await,
+        }
     }
-    let ended = wave.iter().filter_map(|((cut, _), cell)| match cut {
+    let ended = wave.iter().filter_map(|(cut, cell)| match cut {
         Cut::Ended(cause) => Some((*cause, cell)),
         _ => None,
     });
     happen_to(broker, &ended.collect::<Vec<_>>()).await;
-    for ((cut, _), cell) in wave {
+    for (cut, cell) in wave {
         if *cut == Cut::PrefixWithdrawn {
             cell.launcher.enrol(&may_push(&["other/"])).await;
         }
     }
     let [others, by_time] = sent;
     others.end().await;
-    for ((cut, at), cell) in wave.iter().filter(|((cut, _), _)| *cut == Cut::AppGone) {
+    for (cut, cell) in wave.iter().filter(|(cut, _)| *cut == Cut::AppGone) {
         // Nobody else sees when the broker is done with it: it has its place until then. The end of
         // its time would give that back too.
         let is_free = every_place_is_free(broker, upstream, &cell.asked.launch);
