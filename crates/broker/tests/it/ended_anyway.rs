@@ -15,7 +15,7 @@ use warden_broker_proto::{
     AgentName, GrantAccess, GrantView, Id, RequestStatus, SshGrant, UnixUser, Window,
 };
 
-use crate::common::hung::{HungLog, SHORT_STATEMENT, USUAL_STATEMENT};
+use crate::common::hung::HungLog;
 
 /// What keeps the log from taking an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,10 +214,7 @@ async fn end_fault(broker: &TestBroker, fault: Fault, now: i64, hung: Option<Hun
         Fault::Refused => repair_audit_log(&broker.state().pool).await,
         Fault::Insert => sql(broker, "DROP TRIGGER refuse_it ON audit_entries").await,
         Fault::Clock => broker.clock.set(now),
-        Fault::Hang => {
-            hung.unwrap().let_go().await;
-            broker.state().audit.set_statement_wait(USUAL_STATEMENT);
-        }
+        Fault::Hang => hung.unwrap().let_go().await,
     }
 }
 
@@ -234,17 +231,10 @@ async fn waiting(requests: &Requests) -> usize {
     usize::try_from(count).unwrap()
 }
 
-/// Wait until the `count` appends that hang in the cases before have all ended: no writer is
-/// left that could wait for the write lock in the place of the next ending.
-async fn until_over(hung: &HungLog, pool: &sqlx::PgPool, count: i64) {
-    hung.until_hung(count).await;
-    let last = hold_write_lock(pool).await;
-    last.rollback().await.unwrap();
-    assert_eq!(hung.count().await, count, "appends that hung");
-}
-
 /// Deny the first request of `case`, and end its second while the append of that denial hangs
-/// with the write lock held. The append ends only once the ending is seen waiting for the lock.
+/// with the write lock held. The append ends only once the ending is seen waiting for the lock,
+/// and each append after it once it hangs. When all have, no writer is left that could wait for
+/// the lock in the place of the next ending.
 async fn ends_behind_a_hung_append(
     broker: &TestBroker,
     case: &Case,
@@ -253,18 +243,24 @@ async fn ends_behind_a_hung_append(
     let state = broker.state();
     let pool = &state.pool;
     let before = hung.count().await;
-    state.audit.set_statement_wait(USUAL_STATEMENT);
     let ending = async {
         hung.until_hung(before + 1).await;
-        // For the appends after this one.
-        state.audit.set_statement_wait(SHORT_STATEMENT);
         hung.end_one_before(case.end(broker, Fault::Hang)).await
     };
-    let ended = tokio::join!(state.requests.deny(&case.first.1), ending);
-    // And it leaves the lock to the next, with the log as it was.
+    let all = before + case.ending.hangs();
+    let later_appends = async {
+        for count in before + 2..=all {
+            hung.until_hung(count).await;
+            hung.end_one().await;
+        }
+    };
+    let denial = state.requests.deny(&case.first.1);
+    let (denied, ended, ()) = tokio::join!(denial, ending, later_appends);
+    // And the last leaves the lock to the next, with the log as it was.
     let other = hold_write_lock(pool).await;
     other.rollback().await.unwrap();
-    ended
+    assert_eq!(hung.count().await, all, "appends that hung");
+    (denied, ended)
 }
 
 /// The kinds of the entries in the log after number `before`, then of those that wait. One
@@ -334,13 +330,9 @@ async fn all_end(fault: Fault, endings: &[Ending]) {
     let now = broker.clock.now();
 
     let hung = begin_fault(&broker, fault).await;
-    let (mut entries, mut hangs) = (0, 0);
+    let mut entries = 0;
     for case in &cases {
-        if let Some(hung) = &hung {
-            until_over(hung, pool, hangs).await;
-        }
         entries = Box::pin(ends(&broker, case, (fault, hung.as_ref()), entries)).await;
-        hangs += case.ending.hangs();
     }
 
     end_fault(&broker, fault, now, hung).await;
@@ -453,8 +445,9 @@ async fn access_ends_with_an_unusable_clock() {
     Box::pin(all_end(Fault::Clock, &EVERY[..5])).await;
 }
 
-/// Two appends hang one after the other for as long as the database lets them, each with the
-/// write lock held: that of the ending, and that of one before it.
+/// Two appends hang one after the other, each with the write lock held: that of one before the
+/// ending, and that of the ending. The database ends each, which is the test's doing here, as
+/// waiting for its limit takes longer. The limit is checked.
 #[tokio::test]
 async fn access_ends_while_appends_hang() {
     Box::pin(all_end(Fault::Hang, &EVERY)).await;
