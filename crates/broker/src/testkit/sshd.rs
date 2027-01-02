@@ -108,7 +108,8 @@ impl HostKeyType {
     }
 }
 
-/// A port where each connection gets an `sshd` of its own (`sshd -i`), all killed on drop.
+/// A port where each connection gets an `sshd` of its own (`sshd -i`), killed on drop. A
+/// process that it started for the login ends with its connection.
 ///
 /// `sshd` starts a new process for each connection also where it listens itself. Here it does
 /// not have to be waited for, no port has to be found for it, and its small writes go out at
@@ -120,6 +121,19 @@ struct PerConnection {
     accepting: Option<JoinHandle<()>>,
 }
 
+/// Killed and waited for on drop, also when the thread that has them panics.
+struct Running(Vec<Child>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        for child in &mut self.0 {
+            // One that has ended by itself is as good as killed.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 impl PerConnection {
     /// With the configuration at `config`, logging to `log`.
     fn start(config: PathBuf, log: PathBuf) -> Self {
@@ -128,21 +142,20 @@ impl PerConnection {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let accepting = std::thread::spawn(move || {
-            let mut running = Vec::new();
+            let mut running = Running(Vec::new());
             for socket in listener.incoming() {
                 if stopped.load(Ordering::Acquire) {
                     break;
                 }
-                let socket = socket.expect("accept a connection for sshd");
-                running.retain_mut(|child: &mut Child| {
+                let socket = match socket {
+                    // The client left before its turn.
+                    Err(e) if e.kind() == ErrorKind::ConnectionAborted => continue,
+                    socket => socket.expect("accept a connection for sshd"),
+                };
+                running.0.retain_mut(|child: &mut Child| {
                     child.try_wait().expect("the status of an sshd").is_none()
                 });
-                running.push(serve(socket, &config, &log));
-            }
-            for mut child in running {
-                // One that has ended by itself is as good as killed.
-                let _ = child.kill();
-                let _ = child.wait();
+                running.0.push(serve(socket, &config, &log));
             }
         });
         Self {

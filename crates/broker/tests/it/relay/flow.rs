@@ -73,9 +73,9 @@ async fn large_transfers_both_ways() {
         let mut payload = random.clone();
         payload.rotate_left(i * SIZE / 8);
         transfers.push(tokio::spawn(async move {
-            let out = ssh
-                .run_as(TARGET, &["-c", CIPHER], &["cat"], &payload)
-                .await;
+            // The first leaves the cipher to the client.
+            let cipher: &[&str] = if i == 0 { &[] } else { &["-c", CIPHER] };
+            let out = ssh.run_as(TARGET, cipher, &["cat"], &payload).await;
             assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
             assert_eq!(out.stdout.len(), payload.len());
             // Not `assert_eq`, which would print both.

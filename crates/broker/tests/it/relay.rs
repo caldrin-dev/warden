@@ -25,9 +25,9 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpStream;
 use warden_broker::policy::{Listing, RelayCredential, SshMode, SshTarget};
 use warden_broker::relay::{Buffers, RelayLimits};
-use warden_broker::testkit::TestBroker;
 use warden_broker::testkit::sshd::{Sshd, SshdLogin, current_user};
 use warden_broker::testkit::wait::{self, HANG};
+use warden_broker::testkit::{CapturingNotifier, TestBroker};
 use warden_broker_proto::{
     Access, AgentName, CreateRequest, Goal, Id, TargetName, UnixUser, Window,
 };
@@ -230,22 +230,14 @@ async fn approved_agent_for(broker: &TestBroker, name: &str, target: &str) -> Ag
         },
         window: Window::M15,
     };
-    let (_, token) = broker.create_request(name, request).await;
+    let requests = &broker.state().requests;
+    let agent = AgentName::try_from(name.to_owned()).unwrap();
+    requests.create(&agent, request).await.unwrap();
+    // Its own doorbell, as agents can be made at once.
+    let token = CapturingNotifier::token(&broker.capture.next_of(name).await);
     let approved = broker.approve(&token, Window::M15).await;
     assert!(approved.status.is_success(), "{}", approved.body);
-    // Agents made at once can each have taken the doorbell of the other, and approved its
-    // request. This one's grant is then there once the other is done too.
-    let name = AgentName::try_from(name.to_owned()).unwrap();
-    let grants = wait::within_hang("the grant of the agent", async {
-        loop {
-            let grants = broker.state().requests.grants_for(&name).await.unwrap();
-            if !grants.is_empty() {
-                return grants;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
+    let grants = requests.grants_for(&agent).await.unwrap();
     assert_eq!(grants.len(), 1);
     Agent {
         key,
