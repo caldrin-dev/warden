@@ -6,12 +6,14 @@ use base64::engine::general_purpose::STANDARD;
 
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::github_app::token_answer;
+use warden_broker::testkit::look_at_calls_sooner;
 use warden_broker_proto::launch::LIVE_SECS;
 
-use super::super::endings::{APP, Cause, each_holds, happen};
-use super::super::github::approver::approved_call_on;
+use super::super::endings::board::{
+    Asked, Cell, SENT_AT_ONCE, happen_to, in_waves, none_is_completed, placed,
+};
+use super::super::endings::{APP, Cause, State, each_holds, happen};
 use super::super::github::{hand_over, minted};
-use super::super::launches::LEASE;
 use super::*;
 
 /// What cuts a stream in its middle.
@@ -46,6 +48,15 @@ const CUTS: [Cut; 15] = [
     Cut::EncodedCredential,
 ];
 
+impl Cut {
+    const fn cause(self) -> Option<Cause> {
+        match self {
+            Self::Ended(cause) => Some(cause),
+            _ => None,
+        }
+    }
+}
+
 /// What another use gets after `cut`.
 const fn after(cut: Cut) -> (StatusCode, &'static str) {
     match cut {
@@ -63,23 +74,80 @@ const fn after(cut: Cut) -> (StatusCode, &'static str) {
 
 #[tokio::test]
 async fn a_cut_fetch_never_looks_complete() {
-    let cells = CUTS.map(|cut| (format!("{cut:?}"), Box::pin(is_cut(cut))));
-    each_holds(cells.into()).await;
+    let (broker, upstream) = at_github(100).await;
+    let _sooner = look_at_calls_sooner();
+    let (launcher, launch) = fetcher(&broker, APP).await;
+    let wanted = CUTS.map(|cut| (State::Approved, cut.cause()));
+    let asked = fetching(&launch, ADVERTISE);
+    let (cells, _) = placed(&broker, (&launcher, &launch), &asked, &wanted).await;
+    let cells: Vec<_> = CUTS.into_iter().zip(cells).collect();
+    let waves = in_waves(cells, SENT_AT_ONCE, |(cut, _)| {
+        let by_clock = matches!(cut, Cut::Ended(Cause::LaunchLapsed) | Cut::TimeOver);
+        by_clock || *cut == Cut::AppGone
+    });
+    for wave in &waves {
+        are_cut(&broker, &upstream, wave).await;
+    }
+    let cells: Vec<_> = waves.iter().flatten().collect();
+    let checks = cells.iter().map(|(cut, cell)| {
+        let is_over = is_uncertain(*cut, &broker, &cell.asked);
+        (format!("{cut:?}"), is_over)
+    });
+    each_holds(checks.collect()).await;
+    assert_eq!(calls(&upstream).len(), CUTS.len());
+    for (_, cell) in cells.iter().filter(|(cut, _)| *cut == Cut::AppGone) {
+        // Nobody else sees when the broker is done with it: it has its place until then.
+        limits::every_place_is_free(&broker, &upstream, &cell.asked.launch).await;
+        let consumed = ("consumed".to_owned(), None);
+        assert_eq!(ledger(&broker, &cell.asked.operation).await, consumed);
+    }
+    let operations = cells.iter().map(|(_, cell)| &cell.asked.operation);
+    none_is_completed(&broker, operations).await;
 }
 
-async fn is_cut(cut: Cut) {
-    let (broker, upstream) = at_github(10).await;
-    let (launcher, launch) = fetcher(&broker, APP).await;
-    let kind = match cut {
-        Cut::Ended(Cause::DeviceRemoved | Cause::DeviceRemovedByCommand) => "a device",
-        _ => "a passkey",
-    };
-    if cut == Cut::Ended(Cause::LaunchLapsed) {
-        // So that the approval outlives the lease.
-        broker.clock.advance(LEASE - 1);
+/// Cut the fetches of `wave`, each once the start of it reached its app.
+async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[(Cut, Cell<'_>)]) {
+    let mut streams = Vec::new();
+    for (cut, cell) in wave {
+        let (held, body) = streaming(*cut, broker, upstream, &cell.asked).await;
+        streams.push((*cut, held, body));
     }
-    let asked = fetching(&launch, ADVERTISE);
-    let (operation, approver) = approved_call_on(kind, &broker, &launch, &asked).await;
+    let ended = wave.iter().filter_map(|(cut, cell)| match cut {
+        Cut::Ended(cause) => Some((*cause, cell)),
+        _ => None,
+    });
+    happen_to(broker, &ended.collect::<Vec<_>>()).await;
+    // The end of their time would cut the others too, so those wait for it until the others are cut.
+    let (timed, others): (Vec<_>, Vec<_>) = streams
+        .into_iter()
+        .partition(|(cut, _, _)| *cut == Cut::TimeOver);
+    for (streams, is_timed) in [(others, false), (timed, true)] {
+        if is_timed && !streams.is_empty() {
+            broker.clock.advance(LIVE_SECS);
+        }
+        for (cut, held, mut body) in streams {
+            match cut {
+                Cut::AppGone => body = Body::empty(),
+                Cut::UpstreamGone | Cut::Credential | Cut::EncodedCredential => held.gate.open(),
+                Cut::Ended(_) | Cut::TimeOver => {}
+            }
+            let what = format!("the end of the connection to git: {cut:?}");
+            within_hang(&what, held.done.opened()).await;
+            if cut != Cut::AppGone {
+                let what = format!("the end of the stream: {cut:?}");
+                within_hang(&what, ends_in_error(body)).await;
+            }
+        }
+    }
+}
+
+/// Begin the fetch `asked`, which `cut` is to end.
+async fn streaming(
+    cut: Cut,
+    broker: &TestBroker,
+    upstream: &HttpsUpstream,
+    asked: &Asked,
+) -> (Held, Body) {
     // Whatever git still sends, only the broker closes the connection.
     let held = Held::endless();
     // What follows a credential fills the part in which the broker looks for one.
@@ -96,45 +164,29 @@ async fn is_cut(cut: Cut) {
     if cut == Cut::UpstreamGone {
         answer = answer.cut();
     }
-    answers(&broker, &upstream, answer);
-    let mut body = started(fetch(&broker, &launch, &operation, ADVERTISE).await).await;
+    answers(broker, upstream, answer);
+    let (launch, operation) = asked.named();
+    let body = started(fetch(broker, launch, operation, ADVERTISE).await).await;
+    (held, body)
+}
 
-    let named = (&launch, &operation);
-    match cut {
-        Cut::Ended(cause) => {
-            happen(cause, &launcher, &broker, named, Some(approver)).await;
-        }
-        Cut::TimeOver => broker.clock.advance(LIVE_SECS),
-        Cut::AppGone => body = Body::empty(),
-        Cut::UpstreamGone | Cut::Credential | Cut::EncodedCredential => held.gate.open(),
-    }
-    within_hang("the end of the connection to git", held.done.opened()).await;
-    if cut != Cut::AppGone {
-        within_hang("the end of the stream", ends_in_error(body)).await;
-    }
-
+/// That nobody is told that the fetch `asked`, which `cut` ended, was completed, and nothing sends it
+/// again.
+async fn is_uncertain(cut: Cut, broker: &TestBroker, asked: &Asked) {
+    let (launch, operation) = asked.named();
     let consumed = ("consumed".to_owned(), None);
-    assert_eq!(ledger(&broker, &operation).await, consumed);
+    assert_eq!(ledger(broker, operation).await, consumed);
     let has_status = !matches!(
         cut,
         Cut::Ended(Cause::AppRemoved | Cause::AppRemovedByCommand | Cause::RoleRemoved)
     );
     if has_status {
-        let status = told(&broker, &launch, &operation).await;
+        let status = told(broker, launch, operation).await;
         assert_eq!(status["status"], "uncertain");
     }
-    let again = hand_over(&broker, &launch, operation.as_str(), ADVERTISE.to_vec()).await;
+    let again = hand_over(broker, launch, operation.as_str(), ADVERTISE.to_vec()).await;
     let (status, code) = after(cut);
     refused(&again, status, code);
-    assert_eq!(calls(&upstream).len(), 1);
-    if cut == Cut::AppGone {
-        // Nobody else sees when the broker is done with it: it has its place until then.
-        limits::every_place_is_free(&broker, &upstream, &launch).await;
-        assert_eq!(ledger(&broker, &operation).await, consumed);
-    }
-    let entries = broker.audit_events("proxy_operation").await;
-    let has = |what: &str| entries.iter().any(|entry| entry["outcome"] == what);
-    assert!(has("consumed") && !has("completed"), "{entries:?}");
 }
 
 /// That `body` ends in an error, and gives nothing of git's rest before that.

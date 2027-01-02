@@ -129,6 +129,12 @@ pub fn let_fewer_entries_wait(most: u64) -> Lowered {
     crate::audit::MAX_WAITING.lower(most)
 }
 
+/// Have the broker look every 20 ms, instead of 200, whether a call that it is sending may go on,
+/// until the result is dropped.
+pub fn look_at_calls_sooner() -> Lowered {
+    crate::operation::LOOK_AGAIN_MS.lower(20)
+}
+
 /// Hold the write lock of the database, as another writer does, until the result is
 /// dropped: an append waits for it, and gives up after 5 s.
 ///

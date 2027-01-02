@@ -1,15 +1,18 @@
 //! A call that ends while the service has it. Whether it was carried out is not known then, so nobody
 //! is told that it was or that it was not, and nothing sends it again.
 
+use futures_util::future::join_all;
 use warden_broker::proxy::ProxyLimits;
+use warden_broker::testkit::look_at_calls_sooner;
 use warden_broker::testkit::upstream::Gate;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker_proto::launch::LIVE_SECS;
 
-use super::super::endings::{Cause, Kind, each_holds, happen, is_left_sent};
-use super::super::github::approver::approved_call_on;
+use super::super::endings::board::{
+    Cell, SENT_AT_ONCE, happen_to, in_waves, none_is_completed, placed,
+};
+use super::super::endings::{Cause, Kind, State, each_holds, is_left_sent};
 use super::super::github::held::until_called;
-use super::super::launches::LEASE;
 use super::*;
 
 /// What ends the call.
@@ -38,6 +41,13 @@ const CUTS: [Cut; 12] = [
 ];
 
 impl Cut {
+    const fn cause(self) -> Option<Cause> {
+        match self {
+            Self::Ended(cause) => Some(cause),
+            Self::PrefixWithdrawn | Self::TimeOver => None,
+        }
+    }
+
     /// The cause that leaves of a call that is being sent what this leaves.
     const fn leaves_as(self) -> Cause {
         match self {
@@ -50,53 +60,76 @@ impl Cut {
 
 #[tokio::test]
 async fn a_service_call_cut_in_the_middle_is_uncertain() {
-    let cells = CUTS.map(|cut| (format!("{cut:?}"), Box::pin(is_cut(cut))));
-    each_holds(cells.into()).await;
-}
-
-async fn is_cut(cut: Cut) {
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
+    let _sooner = look_at_calls_sooner();
     serves(&broker, &upstream);
     let (launcher, launch) = reader(&broker).await;
-    let approver = match cut {
-        Cut::Ended(Cause::DeviceRemoved | Cause::DeviceRemovedByCommand) => "a device",
-        _ => "a passkey",
-    };
-    if cut == Cut::Ended(Cause::LaunchLapsed) {
-        // So that the approval outlives the lease.
-        broker.clock.advance(LEASE - 1);
+    let wanted = CUTS.map(|cut| (State::Approved, cut.cause()));
+    let (asked, _) = reading(&launch);
+    let (cells, _) = placed(&broker, (&launcher, &launch), &asked, &wanted).await;
+    let cells: Vec<_> = CUTS.into_iter().zip(cells).collect();
+    let waves = in_waves(cells, SENT_AT_ONCE, |(cut, _)| {
+        matches!(cut, Cut::Ended(Cause::LaunchLapsed) | Cut::TimeOver)
+    });
+    for wave in &waves {
+        are_cut(&broker, &upstream, wave).await;
     }
-    let (asked, bytes) = reading(&launch);
-    let (operation, approver) = approved_call_on(approver, &broker, &launch, &asked).await;
-    let named = (&launch, &operation);
-    let gate = Gate::new();
-    upstream.script_route(STATUS, Scripted::with_body(200, "up").held_by(&gate));
-    let change = async {
-        until_called(&upstream).await;
-        match cut {
-            Cut::Ended(cause) => {
-                happen(cause, &launcher, &broker, named, Some(approver)).await;
-            }
-            Cut::PrefixWithdrawn => launcher.enrol(&may_call(&[("GET", "/v1/other")])).await,
-            Cut::TimeOver => broker.clock.advance(LIVE_SECS),
-        }
-    };
-    // The answer comes once the broker is done with the call.
-    let using = hand_over(&broker, &launch, operation.as_str(), bytes);
-    let (answer, ()) = tokio::join!(using, change);
-    refused(&answer, StatusCode::BAD_GATEWAY, "uncertain");
-    gate.open();
-    is_left_sent(Kind::Service, &broker, named, cut.leaves_as()).await;
-    assert_eq!(upstream.received().len(), 1);
-    is_not_completed(&broker).await;
+    let cells: Vec<_> = waves.iter().flatten().collect();
+    let checks = cells.iter().map(|(cut, cell)| {
+        let named = cell.asked.named();
+        let of = is_left_sent(Kind::Service, &broker, named, cut.leaves_as());
+        (format!("{cut:?}"), of)
+    });
+    each_holds(checks.collect()).await;
+    assert_eq!(upstream.received().len(), CUTS.len());
+    let operations = cells.iter().map(|(_, cell)| &cell.asked.operation);
+    none_is_completed(&broker, operations).await;
 }
 
-/// That the audit log has the use of a call, and that none was completed.
-async fn is_not_completed(broker: &TestBroker) {
-    let entries = broker.audit_events("proxy_operation").await;
-    let has = |what: &str| entries.iter().any(|entry| entry["outcome"] == what);
-    assert!(has("consumed") && !has("completed"), "{entries:?}");
+/// Cut the calls of `wave` once the service has them.
+async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[(Cut, Cell<'_>)]) {
+    let (gate, before) = (Gate::new(), upstream.received().len());
+    for _ in wave {
+        upstream.script_route(STATUS, Scripted::with_body(200, "up").held_by(&gate));
+    }
+    // The answer comes once the broker is done with the call.
+    let answers = |is_timed: bool| {
+        let of = wave
+            .iter()
+            .filter(move |(cut, _)| (*cut == Cut::TimeOver) == is_timed);
+        join_all(of.map(async |(cut, cell)| {
+            let (launch, operation) = cell.asked.named();
+            let bytes = reading(launch).1;
+            let answer = hand_over(broker, launch, operation.as_str(), bytes).await;
+            assert_eq!(answer.status, StatusCode::BAD_GATEWAY, "{cut:?}");
+            refused(&answer, StatusCode::BAD_GATEWAY, "uncertain");
+        }))
+    };
+    let change = async {
+        let sent = upstream.wait_for_requests(before + wave.len(), |_| true);
+        within_hang("the calls", sent).await;
+        let ended = wave.iter().filter_map(|(cut, cell)| match cut {
+            Cut::Ended(cause) => Some((*cause, cell)),
+            _ => None,
+        });
+        happen_to(broker, &ended.collect::<Vec<_>>()).await;
+        for (cut, cell) in wave {
+            if *cut == Cut::PrefixWithdrawn {
+                let other = may_call(&[("GET", "/v1/other")]);
+                cell.launcher.enrol(&other).await;
+            }
+        }
+    };
+    // The end of their time would cut the others too, so that comes once the others are cut.
+    let others = async {
+        tokio::join!(answers(false), change);
+        if wave.iter().any(|(cut, _)| *cut == Cut::TimeOver) {
+            broker.clock.advance(LIVE_SECS);
+        }
+    };
+    tokio::join!(answers(true), others);
+    gate.open();
 }
 
 /// Nobody waits for the answer any more, so the broker leaves the service, and the next call of the
@@ -125,7 +158,7 @@ async fn a_service_call_whose_app_goes_away_is_uncertain_and_leaves_its_place() 
     within_hang("the end of the connection", upstream.wait_for_abandoned(1)).await;
     let named = (&launch, &operation);
     is_left_sent(Kind::Service, &broker, named, Cause::PasskeyRemoved).await;
-    is_not_completed(&broker).await;
+    none_is_completed(&broker, [&operation]).await;
 
     let (next, bytes) = approved_reading(&broker, &launch).await;
     let answer = hand_over(&broker, &launch, next.as_str(), bytes).await;

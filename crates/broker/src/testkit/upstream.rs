@@ -419,11 +419,16 @@ impl HttpsUpstream {
     /// Wait until a matching request has arrived, even if it arrived before
     /// the wait began. The caller bounds the wait.
     pub async fn wait_for_request(&self, matches: impl Fn(&Received) -> bool) {
+        self.wait_for_requests(1, matches).await;
+    }
+
+    /// As [`HttpsUpstream::wait_for_request`], for `count` matching requests.
+    pub async fn wait_for_requests(&self, count: usize, matches: impl Fn(&Received) -> bool) {
         // The sender lives as long as this call.
         let _ = self
             .received
             .subscribe()
-            .wait_for(|log| log.iter().any(&matches))
+            .wait_for(|log| log.iter().filter(|call| matches(call)).count() >= count)
             .await;
     }
 

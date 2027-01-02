@@ -118,22 +118,50 @@ impl Expectations {
     }
 }
 
-pub(super) async fn is_in_history(scene: &Scene, (words, revoked_by): Said) {
-    let history = scene.broker.get("/history?agent=launch-app").await.body;
-    assert_eq!(history.matches(words).count(), 1, "{history}");
-    let revoked: Vec<_> = history.matches("<span>Revoked ").collect();
-    assert_eq!(
-        revoked.len(),
-        usize::from(revoked_by.is_some()),
-        "{history}"
-    );
-    if let Some(by) = revoked_by {
-        assert!(history.contains(&format!("· {by}</span>")), "{history}");
-        // It does not go on until the end of its time.
-        assert!(!history.contains("<span>Expires "), "{history}");
-        let filtered = scene.broker.get("/history?outcome=revoked").await.body;
-        assert!(filtered.contains(words), "{filtered}");
+/// History, for the calls of many apps.
+pub(super) struct Pages {
+    calls: String,
+    /// What the filter for revoked requests leaves.
+    revoked: String,
+}
+
+impl Pages {
+    pub(super) async fn of(broker: &TestBroker) -> Self {
+        Self {
+            calls: broker.get("/history?repository=example/service").await.body,
+            revoked: broker.get("/history?outcome=revoked").await.body,
+        }
     }
+
+    /// The only entry for a call of `app`.
+    pub(super) fn entry(&self, app: &str) -> &str {
+        let mut entries = entries(&self.calls, app);
+        let entry = entries.next().unwrap_or_else(|| panic!("nothing of {app}"));
+        assert!(entries.next().is_none(), "more than one entry of {app}");
+        entry
+    }
+
+    /// That it says of the only call of `app` how it ended, in `words`, and who revoked it.
+    pub(super) fn have(&self, app: &str, (words, revoked_by): Said) {
+        let entry = self.entry(app);
+        assert_eq!(entry.matches(words).count(), 1, "{entry}");
+        let revoked = entry.matches("<span>Revoked ").count();
+        assert_eq!(revoked, usize::from(revoked_by.is_some()), "{entry}");
+        if let Some(by) = revoked_by {
+            assert!(entry.contains(&format!("· {by}</span>")), "{entry}");
+            // It does not go on until the end of its time.
+            assert!(!entry.contains("<span>Expires "), "{entry}");
+            let is_filtered = entries(&self.revoked, app).any(|entry| entry.contains(words));
+            assert!(is_filtered, "{app} is not in {}", self.revoked);
+        }
+    }
+}
+
+/// The entries of `page` that name `app`.
+fn entries<'a>(page: &'a str, app: &str) -> impl Iterator<Item = &'a str> {
+    let named = format!("<bdi>{app}</bdi>");
+    let entries = page.split("<tr>").skip(1);
+    entries.filter(move |entry| entry.contains(&named))
 }
 
 /// The lease ends by the clock alone, and the sweep comes later. What the app is told by then is in
@@ -143,7 +171,7 @@ async fn history_names_the_end_of_a_launch_that_nothing_recorded_yet() {
     let (broker, _) = at_github(10).await;
     let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
     broker.clock.advance(LEASE - 1);
-    let (operation, _) = asked_until(State::Approved, Cause::LaunchLapsed, &broker, &launch).await;
+    let operation = asked_until(State::Approved, &broker, &launch).await;
     broker.clock.advance(1);
     let status = told(&broker, &launch, &operation).await;
     assert_eq!(status["ended"]["by"].as_str(), LAPSED);
@@ -157,7 +185,7 @@ async fn history_names_the_end_of_a_launch_that_nothing_recorded_yet() {
 async fn access_lists_an_approved_call_and_ends_it() {
     let (broker, upstream) = at_github(10).await;
     let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
-    let (operation, _) = asked_until(State::Approved, Cause::Revoked, &broker, &launch).await;
+    let operation = asked_until(State::Approved, &broker, &launch).await;
     let status = told(&broker, &launch, &operation).await;
     let request = status["request"].as_str().unwrap();
     let access = broker.get("/grants").await.body;

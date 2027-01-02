@@ -4,17 +4,21 @@
 use std::any::Any;
 use std::panic::AssertUnwindSafe;
 
-use futures_util::FutureExt as _;
+use futures_util::future::join_all;
+use futures_util::{FutureExt as _, StreamExt as _, stream};
 use serde_json::json;
 use sqlx::Row as _;
+use warden_broker::load::LOOKUPS_PER_APP;
 use warden_broker::requests::{Clock as _, remove_app};
-use warden_broker::testkit::{HttpsUpstream, TestBroker, TestLaunch, TestLauncher};
+use warden_broker::testkit::upstream::Gate;
+use warden_broker::testkit::wait::within_hang;
+use warden_broker::testkit::{HttpsUpstream, TestBroker, TestLaunch, TestLauncher, TestResponse};
 use warden_broker_proto::Id;
 use warden_broker_proto::launch::call::CreateCall;
 
 use super::git::{ADVERTISE, fetcher, fetching};
-use super::github::approver::{Approver, approved_call_on};
-use super::github::held::{holds_the_call, owner_revokes, until_called};
+use super::github::approver::Approver;
+use super::github::held::{holds_by, owner_revokes, until_called};
 use super::push::{listing, pack, pusher, pushing};
 use super::services::{may_call, reading, serves};
 use super::signing::{a_commit, signer};
@@ -22,16 +26,21 @@ use super::ssh::{a_command, command_asker};
 use super::{StatusCode, overtaken};
 
 use super::github::{
-    approve, at_github, calls, hand_over, issue, launcher, may, told, use_call, wait_for_owner,
+    approve, at_github, calls, hand_over, is_call, issue, launcher, may, told, use_call,
+    wait_for_owner,
 };
 use super::launches::{LEASE, REGISTER, refused};
 
 mod approver;
+pub(super) mod board;
 mod clock;
+mod every_way;
 mod nonce;
 mod told;
 
 use approver::end_approver;
+use board::{happen_at_once, happen_to, placed};
+use every_way::ends_every_way;
 
 /// An app that is not the one of an approver device.
 pub(super) const APP: &str = "launch-app";
@@ -64,7 +73,7 @@ pub(super) enum Cause {
 
 /// Where the call is then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum State {
+pub(super) enum State {
     Waiting,
     Approved,
     /// GitHub has the call, and did not answer yet.
@@ -256,34 +265,19 @@ fn said(panic: &(dyn Any + Send)) -> &str {
     text.unwrap_or("no message")
 }
 
+/// How many of its cells [`each_holds`] looks at side by side: fewer than the calls that the broker
+/// takes at once.
+const SIDE_BY_SIDE: usize = 4;
+
 /// That each of `cells`, which has a name, holds. One that fails hides no other.
 pub(super) async fn each_holds<F: Future<Output = ()>>(cells: Vec<(String, F)>) {
-    let mut failed = Vec::new();
-    for (name, cell) in cells {
-        if let Err(panic) = AssertUnwindSafe(cell).catch_unwind().await {
-            failed.push(format!("{name}: {}", said(&*panic)));
-        }
-    }
+    let cells = cells.into_iter().map(|(name, cell)| async move {
+        let panic = AssertUnwindSafe(cell).catch_unwind().await.err()?;
+        Some(format!("{name}: {}", said(&*panic)))
+    });
+    let cells = stream::iter(cells).buffered(SIDE_BY_SIDE);
+    let failed: Vec<_> = cells.filter_map(std::future::ready).collect().await;
     assert!(failed.is_empty(), "{}", failed.join("\n"));
-}
-
-/// The cells of the matrix for calls of `kind`. Each has a broker of its own, and one that fails
-/// hides no other.
-async fn ends_every_way(kind: Kind) {
-    let mut cells = Vec::new();
-    let mut history = told::Expectations::for_kind(kind);
-    for (cause, states) in MATRIX {
-        for (state, left) in states {
-            if kind != Kind::Issue && *state == State::Sent {
-                continue;
-            }
-            let name = format!("{kind:?}, {cause:?}, {state:?}");
-            let words = history.take(kind, cause, *state);
-            cells.push((name, Box::pin(ends(kind, cause, *state, *left, words))));
-        }
-    }
-    history.check_consumed();
-    each_holds(cells).await;
 }
 
 /// A test for each kind of call, so that they run side by side. A kind without one does not compile.
@@ -310,59 +304,6 @@ a_test_for_each_kind! {
     Service: everything_that_ends_a_call_ends_a_service_call,
     Ssh: everything_that_ends_a_call_ends_an_ssh_command,
     Commit: everything_that_ends_a_call_ends_a_signing,
-}
-
-/// Have `cause` happen to a call in `state`, and check that `left` is left of it.
-async fn ends(kind: Kind, cause: Cause, state: State, left: Left, words: Option<told::Said>) {
-    let scene = Box::pin(brought(kind, cause, state)).await;
-    let retry = after_ending(&scene, kind, state, left);
-    if let Some(words) = words {
-        // Read History before any retry, and report both failures independently.
-        each_holds(vec![
-            (
-                "History".into(),
-                told::is_in_history(&scene, words).boxed_local(),
-            ),
-            ("Retry and capacity".into(), retry.boxed_local()),
-        ])
-        .await;
-    } else {
-        retry.await;
-    }
-}
-
-async fn after_ending(scene: &Scene, kind: Kind, state: State, left: Left) {
-    let Scene {
-        broker,
-        upstream,
-        launch,
-        operation,
-        next,
-    } = scene;
-    is_left(kind, broker, (launch, operation), left).await;
-    // Nothing more, and before a use not even a credential was asked for.
-    if state == State::Sent {
-        assert_eq!(calls(upstream).len(), 1);
-    } else {
-        assert!(upstream.received().is_empty());
-    }
-    // One that still waits keeps its room, as the owner can be asked about it.
-    assert_eq!(broker.holds_calls(), left.stored.0 == "pending");
-    match next {
-        Next::TheSame => has_every_place(broker, launch).await,
-        Next::Another(launch) => has_every_place(broker, launch).await,
-        Next::Nobody => {}
-    }
-    assert_eq!(calls(upstream).len(), usize::from(state == State::Sent));
-}
-
-/// A broker on which something happened to the only call.
-struct Scene {
-    broker: TestBroker,
-    upstream: HttpsUpstream,
-    launch: TestLaunch,
-    operation: Id,
-    next: Next,
 }
 
 /// Which call it happens to.
@@ -413,97 +354,30 @@ async fn service_reader<'a>(
     (launcher, launch)
 }
 
-/// A broker on which `cause` happened to a call of `kind` in `state`.
-async fn brought(kind: Kind, cause: Cause, state: State) -> Scene {
-    let (mut broker, upstream) = at_github(10).await;
-    let (launcher, launch) = match kind {
-        Kind::Issue => launcher(&broker, APP, &["issues:write"]).await,
-        Kind::Fetch => fetcher(&broker, APP).await,
-        Kind::PushRefs | Kind::Push => pusher(&broker, APP).await,
-        Kind::Service => service_reader(&broker, &upstream).await,
-        Kind::Ssh => command_asker(&broker).await,
-        Kind::Commit => signer(&broker).await,
-    };
-    if cause == Cause::LaunchLapsed {
-        // So that the approval outlives the lease.
-        broker.clock.advance(LEASE - 1);
-    }
-    let payload = issue("a new one");
-    let asked = asking(kind, &broker, &launch).await;
-    let (operation, approver) = call_until(state, cause, &broker, &launch, &asked).await;
-    let gate = (state == State::Sent).then(|| holds_the_call(&broker, &upstream));
-    let named = (&launch, &operation);
-    let next = if cause == Cause::BrokerRestarted {
-        if state == State::Sent {
-            tokio::select! {
-                answer = use_call(&broker, &launch, &operation, &payload) => {
-                    panic!("answered: {}", answer.body)
-                }
-                () = until_called(&upstream) => {}
-            }
-        }
-        broker = broker.restart().await;
-        Next::TheSame
-    } else if let Some(gate) = &gate {
-        let change = async {
-            until_called(&upstream).await;
-            let next = happen(cause, &launcher, &broker, named, approver).await;
-            gate.open();
-            next
-        };
-        let using = use_call(&broker, &launch, &operation, &payload);
-        let (answer, next) = tokio::join!(using, change);
-        refused(&answer, StatusCode::BAD_GATEWAY, "uncertain");
-        next
-    } else {
-        happen(cause, &launcher, &broker, named, approver).await
-    };
-    if let Some(gate) = gate {
-        gate.open();
-    }
-    Scene {
-        broker,
-        upstream,
-        launch,
-        operation,
-        next,
+/// A launcher that may ask for calls of `kind`, and one launch of it.
+async fn asker<'a>(
+    kind: Kind,
+    broker: &'a TestBroker,
+    upstream: &HttpsUpstream,
+) -> (TestLauncher<'a>, TestLaunch) {
+    match kind {
+        Kind::Issue => launcher(broker, APP, &["issues:write"]).await,
+        Kind::Fetch => fetcher(broker, APP).await,
+        Kind::PushRefs | Kind::Push => pusher(broker, APP).await,
+        Kind::Service => service_reader(broker, upstream).await,
+        Kind::Ssh => command_asker(broker).await,
+        Kind::Commit => signer(broker).await,
     }
 }
 
-/// A call of `launch` that is in `state` but for being sent, and what approved it if `cause` removes
-/// that.
-async fn asked_until(
-    state: State,
-    cause: Cause,
-    broker: &TestBroker,
-    launch: &TestLaunch,
-) -> (Id, Option<Approver>) {
+/// A call of `launch` that is in `state` but for being sent.
+async fn asked_until(state: State, broker: &TestBroker, launch: &TestLaunch) -> Id {
     let asked = asking(Kind::Issue, broker, launch).await;
-    call_until(state, cause, broker, launch, &asked).await
-}
-
-/// As [`asked_until`], for the call `asked`.
-async fn call_until(
-    state: State,
-    cause: Cause,
-    broker: &TestBroker,
-    launch: &TestLaunch,
-    asked: &CreateCall,
-) -> (Id, Option<Approver>) {
-    let kind = match cause {
-        Cause::DeviceRemoved | Cause::DeviceRemovedByCommand => Some("a device"),
-        Cause::PasskeyRemoved => Some("a passkey"),
-        _ => None,
-    };
-    if let Some(kind) = kind {
-        let (operation, approver) = approved_call_on(kind, broker, launch, asked).await;
-        return (operation, Some(approver));
-    }
-    let (operation, link) = wait_for_owner(broker, launch, asked).await;
+    let (operation, link) = wait_for_owner(broker, launch, &asked).await;
     if state != State::Waiting {
         approve(broker, &link).await;
     }
-    (operation, None)
+    operation
 }
 
 /// Have `cause` happen to the call that is named by its launch and its operation. Returns who can
@@ -513,7 +387,7 @@ pub(super) async fn happen(
     launcher: &TestLauncher<'_>,
     broker: &TestBroker,
     (launch, operation): (&TestLaunch, &Id),
-    approver: Option<Approver>,
+    approver: Option<&Approver>,
 ) -> Next {
     match cause {
         Cause::Cancelled => {
@@ -528,11 +402,9 @@ pub(super) async fn happen(
             assert_eq!(closed.status, StatusCode::NO_CONTENT, "{}", closed.body);
             Next::Another(launcher.register(&Id::random()).await)
         }
-        Cause::LaunchLapsed => {
-            broker.clock.advance(1);
-            broker.state().requests.sweep_expired().await.unwrap();
-            assert_eq!(sweep(broker).await, 1);
-            Next::Another(launcher.register(&Id::random()).await)
+        Cause::LaunchLapsed | Cause::AppRemovedByCommand | Cause::RoleOver => {
+            let mut next = happen_at_once(cause, broker, &[launcher]).await;
+            next.pop().unwrap()
         }
         Cause::AppRemoved | Cause::RoleRemoved => {
             let app = launcher.id().await;
@@ -545,24 +417,6 @@ pub(super) async fn happen(
             let removed = broker.post_json(&path, &json!({})).await;
             assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
             registers_nothing(launcher, status).await
-        }
-        Cause::AppRemovedByCommand => {
-            let (name, now) = (APP.parse().unwrap(), broker.clock.now());
-            let removed = remove_app(&broker.state().pool, &name, None, now).await;
-            assert!(removed.is_ok());
-            // The command ended the launch, so the sweep only forgets the call.
-            assert_eq!(sweep(broker).await, 0);
-            registers_nothing(launcher, StatusCode::UNAUTHORIZED).await
-        }
-        Cause::RoleOver => {
-            sqlx::query("UPDATE trusted_app_roles SET ends_at = $1 WHERE role = 'launcher'")
-                .bind(broker.clock.now() + 1)
-                .execute(broker.operator())
-                .await
-                .unwrap();
-            broker.clock.advance(1);
-            assert_eq!(sweep(broker).await, 1);
-            registers_nothing(launcher, StatusCode::FORBIDDEN).await
         }
         Cause::Denied => {
             let status = told(broker, launch, operation).await;
@@ -598,26 +452,34 @@ async fn a_waiting_call_that_cannot_be_read_ends_with_its_app() {
         Cause::AppRemovedByCommand,
         Cause::RoleRemoved,
     ];
-    let cells = causes.map(|cause| (format!("{cause:?}"), Box::pin(ends_unread(cause))));
-    each_holds(cells.into()).await;
-}
-
-async fn ends_unread(cause: Cause) {
     let (broker, _) = at_github(10).await;
     let (launcher, launch) = launcher(&broker, APP, &["issues:write"]).await;
-    let (operation, _) = asked_until(State::Waiting, cause, &broker, &launch).await;
+    let asked = asking(Kind::Issue, &broker, &launch).await;
+    let wanted = causes.map(|cause| (State::Waiting, Some(cause)));
+    let (cells, _) = placed(&broker, (&launcher, &launch), &asked, &wanted).await;
+    let cells: Vec<_> = causes.into_iter().zip(&cells).collect();
     sqlx::query("UPDATE requests SET body = 'planted' WHERE launcher_app IS NOT NULL")
         .execute(broker.operator())
         .await
         .unwrap();
-    happen(cause, &launcher, &broker, (&launch, &operation), None).await;
-    let ended = ("cancelled".to_owned(), CLOSED.map(str::to_owned));
-    assert_eq!(stored(&broker, &operation).await, ended);
-    assert!(!broker.holds_calls());
+    happen_to(&broker, &cells).await;
     broker.state().requests.flush_waiting_entries().await;
-    let entries = broker.audit_events("request_ended").await;
-    assert_eq!(entries.len(), 1, "{entries:?}");
-    assert_eq!(entries[0]["by"], "launch closed");
+    let (broker, entries) = (&broker, &broker.audit_events("request_ended").await);
+    let checks = cells.iter().map(|(cause, cell)| {
+        let is_ended = async move {
+            let ended = ("cancelled".to_owned(), CLOSED.map(str::to_owned));
+            assert_eq!(stored(broker, &cell.asked.operation).await, ended);
+            assert!(!broker.apps_with_held_calls().contains(&cell.asked.app_id));
+            let request = json!(cell.asked.request);
+            let of = entries.iter().filter(|entry| entry["id"] == request);
+            let of: Vec<_> = of.collect();
+            assert_eq!(of.len(), 1, "{entries:?}");
+            assert_eq!(of[0]["by"], "launch closed");
+        };
+        (format!("{cause:?}"), is_ended)
+    });
+    each_holds(checks.collect()).await;
+    assert_eq!(entries.len(), causes.len(), "{entries:?}");
 }
 
 /// Two calls can wait by one nonce, and the ledger takes one. The approval of that one ends the other,
@@ -774,16 +636,14 @@ async fn stored(broker: &TestBroker, operation: &Id) -> (String, Option<String>)
 async fn has_every_place(broker: &TestBroker, launch: &TestLaunch) {
     // The payload and launch stay the same. Describe them once and give each
     // independent capacity check its own nonce.
-    let mut asked = launch.asking(broker, &issue("another one")).await;
-    let mut ask = async || {
-        let answer = launch
-            .post(broker, "/v1/launch/create", &json!(asked))
-            .await;
-        asked.nonce = Id::random();
-        answer
+    let asked = json!(launch.asking(broker, &issue("another one")).await);
+    let ask = async || {
+        let mut asked = asked.clone();
+        asked["nonce"] = json!(Id::random());
+        launch.post(broker, "/v1/launch/create", &asked).await
     };
-    for _ in 0..WAITING {
-        let answer = ask().await;
+    let allowed = stream::iter((0..WAITING).map(|_| ask())).buffered(LOOKUPS_PER_APP);
+    for answer in allowed.collect::<Vec<_>>().await {
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
         assert_eq!(answer.json()["status"], "waiting", "{}", answer.body);
     }
