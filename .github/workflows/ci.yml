@@ -282,9 +282,10 @@ jobs:
           echo "WARDEN_TEST_BIND_MOUNT_SOURCE=$mounted/source.toml" >> "$GITHUB_ENV"
           echo "WARDEN_TEST_BIND_MOUNTED_FILE=$mounted/mounted.toml" >> "$GITHUB_ENV"
       - name: Run the tests
-        # Overlap database and network waits on the four-core hosted runner.
+        # One test and its database server for each core of the hosted runner. More at
+        # once take as long in all, and each of them longer.
         env:
-          NEXTEST_TEST_THREADS: "10"
+          NEXTEST_TEST_THREADS: "4"
           WARDEN_TEST_PART: "slice:${{ matrix.part }}"
           WARDEN_TEST_ARCHIVE: ${{ runner.temp }}/tests/tests.tar.zst
         run: scripts/gate.sh nextest
