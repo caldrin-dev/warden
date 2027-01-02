@@ -8,7 +8,7 @@ on:
   pull_request:
   push:
     branches: [main]
-  # The whole suite, which the other runs leave a part of out.
+  # The whole suite. Every other run has only the tests that need macOS.
   schedule:
     - cron: "41 4 * * *"
   # Runs what the daily run does, on any branch, so that a change to it can be tried.
@@ -55,9 +55,8 @@ jobs:
       !cancelled() && needs.changes.outputs.scope != 'docs'
     name: server tests (macos-arm64)
     runs-on: macos-15
-    # The whole suite takes the hosted runner over half an hour, so the daily run and one
-    # started by hand have all of it, and every other run a part. The budgets are listed in
-    # docs/ci-budgets.md.
+    # The whole suite takes the hosted runner over half an hour, so only the daily run and
+    # one started by hand have all of it. The budgets are listed in docs/ci-budgets.md.
     timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 55 || 18 }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -105,23 +104,22 @@ jobs:
             grep -HnE '(LANG|LC_[A-Z_]+)=' "$file" || continue
             sed -i '' -E '/^[[:space:]]*(export[[:space:]]+)?(LANG|LC_[A-Z_]+)=/d' "$file"
           done
-      # `slow` names the longest modules, which only the daily run and one started by hand
-      # have. Nearly all of their tests work through the broker's HTTP interface and
-      # PostgreSQL alone. `host` names those that depend on the machine as well, which every
-      # run has: they start a real sshd, ssh-keygen or warden-server, or read a policy file
-      # again. Only missing_migrations, which starts warden-server too, is left out whole: it
-      # takes longer than all of `host`. What a new module tests runs until it is named here.
+      # A pattern that matches no test any more would leave its tests out unseen.
+      - name: Check the selection of the tests that need macOS
+        run: |
+          cargo nextest list -p warden-broker --all-features --locked --message-format json \
+            > "$RUNNER_TEMP/tests.json"
+          python3 -I scripts/macos_tests.py --package warden-broker --check "$RUNNER_TEMP/tests.json"
+      # CI runs every test on Linux. So the daily run and one started by hand have the whole
+      # suite here too, and every other run has the tests that need macOS, which
+      # scripts/macos-tests.json lists with the reason for each (docs/building.md).
       - name: Run the broker's tests
         env:
           # One for each core, as in ci.yml.
           NEXTEST_TEST_THREADS: "3"
           FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         run: |
-          slow='approval|github_token|launcher|missing_migrations|native|permission_set_page'
-          slow+='|proxy|release|requests|tailscale|trusted_apps'
-          host='github_token::automatic::(earlier_reach|file|plain_token)|launcher::launches::removed'
-          host+='|launcher::rules::found|launcher::ssh|native::ssh|release::manifest'
-          filter="not (binary(it) & test(/^($slow)::/)) | (binary(it) & test(/^($host)::/))"
+          filter=$(python3 -I scripts/macos_tests.py --package warden-broker)
           [[ $FULL == true ]] && filter='all()'
           bash scripts/postgres-test.sh cargo nextest run -p warden-broker --all-features --locked \
             -E "$filter"
