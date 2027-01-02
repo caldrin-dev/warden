@@ -201,6 +201,8 @@ async fn watch(mut session: impl Session, mut held_at: Instant) {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::future::join_all;
+
     use super::*;
     use crate::testkit::wait::within_hang;
     use crate::testkit::{hold_all, new_database};
@@ -229,19 +231,24 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_earlier_broker_has_ended_before_the_next_goes_on() {
         // Whatever ping is under way when the lock is freed, however late its answer is.
-        for delay in (0..3000).step_by(100).map(millis) {
-            for ends_after in (0..9000).step_by(100).map(millis) {
-                let start = Instant::now();
-                let ended = start + ends_after;
-                watch(Fake { ended, delay }, start).await;
-                let outlived = Instant::now().saturating_duration_since(ended);
-                assert!(
-                    outlived <= PING_EVERY + PING_LIMIT,
-                    "{outlived:?} without the lock: answers take {delay:?}, freed after \
-                     {ends_after:?}"
-                );
-            }
-        }
+        let scenes = (0..3000).step_by(100).map(millis).flat_map(|delay| {
+            (0..9000)
+                .step_by(100)
+                .map(move |ends_after| (delay, millis(ends_after)))
+        });
+        // All at once, as each step of the clock has a cost, most of all on macOS.
+        let start = Instant::now();
+        let watched = scenes.map(async |(delay, ends_after)| {
+            let ended = start + ends_after;
+            watch(Fake { ended, delay }, start).await;
+            let outlived = Instant::now().saturating_duration_since(ended);
+            assert!(
+                outlived <= PING_EVERY + PING_LIMIT,
+                "{outlived:?} without the lock: answers take {delay:?}, freed after \
+                 {ends_after:?}"
+            );
+        });
+        assert_eq!(join_all(watched).await.len(), 2700);
     }
 
     #[tokio::test(start_paused = true)]

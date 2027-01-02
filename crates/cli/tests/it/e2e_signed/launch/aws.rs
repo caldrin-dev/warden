@@ -13,7 +13,10 @@ use hyper::{
     Request, Response,
     body::{Bytes, Incoming},
 };
+use rustix::process::{Pid, Signal, kill_process};
 use serde_json::json;
+use tokio::io::{AsyncBufReadExt as _, BufReader};
+use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use warden_broker::policy::PolicyError;
 use warden_broker::testkit::{
@@ -62,7 +65,7 @@ async fn enrolled(service: &str) -> (Agent, FakeAws) {
 }
 
 async fn started() -> Arc<TestBroker> {
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     broker.clock.follow_system();
     Arc::new(broker)
 }
@@ -502,23 +505,78 @@ async fn an_upload_arrives_without_its_frames() {
     agent.end().await;
 }
 
+/// What the stand-in for an AWS CLI that gives up is started with.
+const GIVES_UP: &str = "gives-up-fixture";
+
+/// The stand-in: makes a call, says so, and once it is told to leaves without an answer, as if that
+/// was fine.
+async fn give_up() {
+    use tokio::io::AsyncWriteExt as _;
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut leave = signal(SignalKind::user_defined1()).unwrap();
+    let proxy = std::env::var("HTTPS_PROXY").unwrap();
+    let proxy = TcpStream::connect(proxy.strip_prefix("http://").unwrap());
+    let mut tunnel = BufReader::new(proxy.await.unwrap());
+    let host = EC2.strip_prefix("https://").unwrap().trim_end_matches('/');
+    let connect = format!("CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n");
+    tunnel.write_all(connect.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    while !answer.ends_with("\r\n\r\n") {
+        assert_ne!(tunnel.read_line(&mut answer).await.unwrap(), 0, "{answer}");
+    }
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let mut connection = stream::encrypted(tunnel.into_inner(), host, "AWS_CA_BUNDLE").await;
+    let headers: Vec<_> = signed("ec2")
+        .into_iter()
+        .filter(|arg| arg != "-H")
+        .collect();
+    let call = format!(
+        "POST / HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\n{}\r\n\r\n{DESCRIBE}",
+        DESCRIBE.len(),
+        headers.join("\r\n")
+    );
+    connection.write_all(call.as_bytes()).await.unwrap();
+    connection.flush().await.unwrap();
+    println!("\nasked by {}", std::process::id());
+    leave.recv().await;
+}
+
 /// The AWS CLI itself ends with 0 for some of these.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_timeout_fails_the_launch_even_when_the_tool_exits_zero() {
+    if std::env::args().any(|arg| arg == GIVES_UP) {
+        return give_up().await;
+    }
     let (agent, fake) = enrolled("ec2").await;
-    // Nobody decides. What curl does next ends well, and so does curl.
-    let args = [
-        "--max-time",
-        "0.5",
-        "-d",
-        DESCRIBE,
-        EC2,
-        "--next",
-        "file:///dev/null",
-    ];
-    let (_, said) = ended(launch(&agent, &args), 1).await;
+    let profile = agent.cli.config_path().with_file_name("launch.toml");
+    let text = fs::read_to_string(&profile).unwrap();
+    let (others, _) = text.split_once("aws = ").unwrap();
+    let this = std::env::current_exe().unwrap().canonicalize().unwrap();
+    let itself = concat!(
+        "e2e_signed::launch::aws::",
+        "a_caller_timeout_fails_the_launch_even_when_the_tool_exits_zero"
+    );
+    let args = ["--exact", "--nocapture", itself, "--", GIVES_UP];
+    let tool = format!("aws = {{ path = '{}', args = {args:?} }}\n", this.display());
+    fs::write(&profile, format!("{others}{tool}")).unwrap();
+
+    let mut launched = launch(&agent, &[]);
+    let mut said = BufReader::new(launched.stdout.take().unwrap()).lines();
+    let tool = within_hang("the call of the tool", async {
+        loop {
+            let line = said.next_line().await.unwrap().expect("the tool ended");
+            if let Some(pid) = line.strip_prefix("asked by ") {
+                return Pid::from_raw(pid.parse().unwrap()).unwrap();
+            }
+        }
+    })
+    .await;
+    // The call is under way, and nobody decides.
+    agent.rung().await;
+    kill_process(tool, Signal::USR1).unwrap();
+    let (_, said) = ended(launched, 1).await;
     assert!(!said.contains("tool failed"), "{said}");
-    // The call was under way: a curl that gives up before says something else.
     let unanswered = "tool ended without an answer to one of its calls";
     assert!(said.contains(unanswered), "{said}");
     assert_eq!(fake.calls().len(), 0);

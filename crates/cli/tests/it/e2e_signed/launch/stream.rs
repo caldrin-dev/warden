@@ -489,33 +489,42 @@ async fn exec_recreates_the_handshake_and_binds_the_input_choice() {
 /// Connect a tool to its launcher, with a small buffer for what it receives if `is_narrow`.
 /// Returns the address too, which its requests name.
 pub(super) async fn connect(is_narrow: bool) -> (TlsStream<TcpStream>, String) {
+    let origin = std::env::var("NOMAD_ADDR").unwrap();
+    let addr = origin.strip_prefix("https://").unwrap();
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    if is_narrow {
+        rustix::net::sockopt::set_socket_recv_buffer_size(&tcp, 4096).unwrap();
+    }
+    let tls = encrypted(tcp, "127.0.0.1", "NOMAD_CACERT").await;
+    (tls, addr.to_owned())
+}
+
+/// Have `connection` encrypted, as a tool that calls `host` and trusts what the variable `trusted`
+/// names.
+pub(super) async fn encrypted(
+    connection: TcpStream,
+    host: &str,
+    trusted: &str,
+) -> TlsStream<TcpStream> {
     use tokio_rustls::{
         TlsConnector,
         rustls::{
             ClientConfig, RootCertStore,
-            pki_types::{CertificateDer, pem::PemObject},
+            pki_types::{CertificateDer, ServerName, pem::PemObject},
         },
     };
-    let origin = std::env::var("NOMAD_ADDR").unwrap();
-    let addr = origin.strip_prefix("https://").unwrap();
     let mut roots = RootCertStore::empty();
     roots
-        .add(CertificateDer::from_pem_file(std::env::var("NOMAD_CACERT").unwrap()).unwrap())
+        .add(CertificateDer::from_pem_file(std::env::var(trusted).unwrap()).unwrap())
         .unwrap();
     let config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
-    let tcp = TcpStream::connect(addr).await.unwrap();
-    if is_narrow {
-        rustix::net::sockopt::set_socket_recv_buffer_size(&tcp, 4096).unwrap();
-    }
-    let tls = TlsConnector::from(Arc::new(config))
-        .connect("127.0.0.1".try_into().unwrap(), tcp)
-        .await
-        .unwrap();
-    (tls, addr.to_owned())
+    let host = ServerName::try_from(host.to_owned()).unwrap();
+    let connector = TlsConnector::from(Arc::new(config));
+    connector.connect(host, connection).await.unwrap()
 }
 
 async fn client(mode: &str) {

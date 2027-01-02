@@ -22,7 +22,7 @@ async fn setup() -> (Agent, HttpsUpstream) {
 }
 
 async fn started() -> Arc<TestBroker> {
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     broker.clock.follow_system();
     Arc::new(broker)
 }
