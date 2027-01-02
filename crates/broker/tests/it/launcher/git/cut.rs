@@ -7,7 +7,7 @@ use futures_util::future::join_all;
 
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::github_app::token_answer;
-use warden_broker::testkit::look_at_calls_every;
+use warden_broker::testkit::looking_again;
 use warden_broker_proto::launch::LIVE_SECS;
 
 use super::super::endings::board::{
@@ -75,16 +75,14 @@ const fn after(cut: Cut) -> (StatusCode, &'static str) {
 
 #[tokio::test]
 async fn a_cut_fetch_never_looks_complete() {
-    let (broker, upstream) = at_github(100).await;
-    let _sooner = look_at_calls_every(50);
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(100)).await;
     let (launcher, launch) = fetcher(&broker, APP).await;
     let wanted = CUTS.map(|cut| (State::Approved, cut.cause()));
     let asked = fetching(&launch, ADVERTISE);
     let (cells, _) = placed(&broker, (&launcher, &launch), &asked, &wanted).await;
     let cells: Vec<_> = CUTS.into_iter().zip(cells).collect();
     let waves = in_waves(cells, SENT_AT_ONCE, |(cut, _)| {
-        let by_clock = matches!(cut, Cut::Ended(Cause::LaunchLapsed) | Cut::TimeOver);
-        by_clock || *cut == Cut::AppGone
+        matches!(cut, Cut::Ended(Cause::LaunchLapsed) | Cut::TimeOver)
     });
     for wave in &waves {
         are_cut(&broker, &upstream, wave).await;
@@ -96,23 +94,28 @@ async fn a_cut_fetch_never_looks_complete() {
     });
     let mut failed = Failed::default();
     failed.look_at(checks.collect()).await;
-    let sent = calls(&upstream).len();
-    for (_, cell) in cells.iter().filter(|(cut, _)| *cut == Cut::AppGone) {
-        // Nobody else sees when the broker is done with it: it has its place until then.
-        let leaves = async {
-            limits::every_place_is_free(&broker, &upstream, &cell.asked.launch).await;
-            let consumed = ("consumed".to_owned(), None);
-            assert_eq!(ledger(&broker, &cell.asked.operation).await, consumed);
-        };
-        failed.look_at_one("AppGone, every place", leaves).await;
-    }
     let operations = cells
         .iter()
         .map(|(cut, cell)| (format!("{cut:?}"), &cell.asked.operation));
     let audited = none_is_completed(&broker, operations);
     failed.look_at_one("the audit log", audited).await;
-    assert_eq!(sent, CUTS.len());
+    assert_eq!(calls(&upstream).len(), CUTS.len());
     failed.report();
+}
+
+/// Nobody else sees when the broker is done with it: it has its place until then.
+#[tokio::test]
+async fn a_fetch_whose_app_leaves_gives_its_place_back_and_stays_used() {
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(100)).await;
+    let (_, launch) = fetcher(&broker, APP).await;
+    let operation = approved(&broker, &launch, ADVERTISE).await;
+    let held = git_answers(Cut::AppGone, &broker, &upstream);
+    drop(started(fetch(&broker, &launch, &operation, ADVERTISE).await).await);
+    within_hang("the end of the connection to git", held.done.opened()).await;
+    limits::every_place_is_free(&broker, &upstream, &launch).await;
+    let consumed = ("consumed".to_owned(), None);
+    assert_eq!(ledger(&broker, &operation).await, consumed);
+    none_is_completed(&broker, [("the fetch".to_owned(), &operation)]).await;
 }
 
 /// Cut the fetches of `wave`, each once the start of it reached its app.
@@ -166,7 +169,7 @@ async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[(Cut, Ce
         // The broker closes them while nobody reads what it gives out.
         // Any of those that began together can have any of their connections.
         let closed = join_all(connections.iter().map(|held| held.done.opened()));
-        within_hang("the end of each connection to git", closed).await;
+        within_hang("the end of each connection to git", looking_again(closed)).await;
         for (cut, body) in bodies {
             let what = format!("the end of the stream: {cut:?}");
             within_hang(&what, ends_in_error(body)).await;
@@ -238,7 +241,7 @@ pub(in crate::launcher) async fn ends_in_error(mut body: Body) {
 /// What the broker had taken from git, and the app not yet, is not given out either.
 #[tokio::test]
 async fn what_waits_for_a_slow_reader_is_withheld_once_the_fetch_is_over() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (launcher, launch) = fetcher(&broker, APP).await;
     let operation = approved(&broker, &launch, ADVERTISE).await;
     let held = Held::new();
@@ -253,7 +256,7 @@ async fn what_waits_for_a_slow_reader_is_withheld_once_the_fetch_is_over() {
 /// Nor once the credential of the fetch is over, although nothing has cut the stream yet.
 #[tokio::test]
 async fn nothing_is_given_out_once_the_credential_is_over() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = fetcher(&broker, APP).await;
     let operation = approved(&broker, &launch, ADVERTISE).await;
     let held = Held::endless();
@@ -273,7 +276,7 @@ async fn nothing_is_given_out_once_the_credential_is_over() {
 /// restart closes the database pool: this says nothing of a connection whose process dies.
 #[tokio::test]
 async fn after_a_restart_a_fetch_that_was_under_way_counts_as_used() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = fetcher(&broker, APP).await;
     let operation = approved(&broker, &launch, ADVERTISE).await;
     let held = Held::endless();
@@ -294,7 +297,7 @@ async fn after_a_restart_a_fetch_that_was_under_way_counts_as_used() {
 /// The broker goes on by itself, so the ledger has the use although nobody waited for it.
 #[tokio::test]
 async fn an_app_that_leaves_before_the_answer_begins_has_used_its_approval() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = fetcher(&broker, APP).await;
     let operation = approved(&broker, &launch, ADVERTISE).await;
     let gate = Gate::new();

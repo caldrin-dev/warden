@@ -176,6 +176,8 @@
         "launcher::push::a_push_that_git_does_not_answer_as_git_may_have_been_done",
         "launcher::push::cut::a_push_cut_before_git_answers_is_uncertain",
         "launcher::push::cut::a_push_cut_while_git_answers_never_looks_complete",
+        "launcher::push::cut::a_push_whose_app_leaves_before_git_answers_gives_its_place_back",
+        "launcher::push::cut::a_push_whose_app_leaves_while_git_answers_gives_its_place_back",
         "launcher::reduce::a_launcher_pauses_and_removes_a_rule_and_its_calls_end",
         "launcher::rules::a_rule_that_is_stopped_ends_what_it_approved",
         "launcher::rules::endings::all_that_cuts_a_fetch_cuts_one_that_a_rule_approved",

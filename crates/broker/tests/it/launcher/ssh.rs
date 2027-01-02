@@ -170,6 +170,11 @@ impl Between {
     /// Pass on what `broker` and the host say, until one of them closes the connection.
     async fn pass(&self, mut broker: TcpStream) -> Passing {
         let mut host = TcpStream::connect(("127.0.0.1", self.host)).await.unwrap();
+        // Each side sends small packets and waits for the other. Held back until the one before is
+        // acknowledged, each can take 40 ms, which neither the broker nor the host makes it take.
+        for side in [&broker, &host] {
+            side.set_nodelay(true).unwrap();
+        }
         Passing(tokio::spawn(async move {
             // However it ends, it is over.
             let _ = tokio::io::copy_bidirectional(&mut broker, &mut host).await;

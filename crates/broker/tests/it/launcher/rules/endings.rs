@@ -3,7 +3,7 @@
 //! `rules`.
 
 use futures_util::future::join_all;
-use warden_broker::testkit::look_at_calls_every;
+use warden_broker::testkit::looking_again;
 
 use super::super::endings::board::{Asked, Cell, SENT_AT_ONCE, apps, happen_to, in_waves};
 use super::super::endings::{APP as LAUNCHER, Cause, Failed, Kind, is_left_approved, is_left_sent};
@@ -65,7 +65,7 @@ fn without_restart<'c, 'a>(cells: &'c [(Cause, Cell<'a>)]) -> Vec<(Cause, &'c Ce
 
 #[tokio::test]
 async fn all_that_ends_a_call_ends_one_that_a_rule_approved() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (launcher, launch) = fetcher(&broker, LAUNCHER).await;
     let causes: Vec<_> = CAUSES.into_iter().chain([Cause::Cancelled]).collect();
     let cells = fetches_by_rule(&broker, (&launcher, &launch), &causes).await;
@@ -90,8 +90,7 @@ async fn all_that_ends_a_call_ends_one_that_a_rule_approved() {
 
 #[tokio::test]
 async fn all_that_cuts_a_fetch_cuts_one_that_a_rule_approved() {
-    let (broker, upstream) = at_github(100).await;
-    let _sooner = look_at_calls_every(50);
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(100)).await;
     let (launcher, launch) = fetcher(&broker, LAUNCHER).await;
     let cells = fetches_by_rule(&broker, (&launcher, &launch), &CAUSES).await;
     let waves = in_waves(cells, SENT_AT_ONCE, |(cause, _)| {
@@ -123,7 +122,7 @@ async fn all_that_cuts_a_fetch_cuts_one_that_a_rule_approved() {
         let bodies = join_all(ended.iter().map(|&(_, cell)| fetched(cell))).await;
         happen_to(&broker, &ended).await;
         let closed = join_all(held.iter().map(|held| held.done.opened()));
-        within_hang("the end of each connection to git", closed).await;
+        within_hang("the end of each connection to git", looking_again(closed)).await;
         for ((cause, _), body) in ended.iter().zip(bodies) {
             let what = format!("the end of the stream: {cause:?}");
             within_hang(&what, ends_in_error(body)).await;

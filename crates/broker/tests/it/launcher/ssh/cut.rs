@@ -7,7 +7,8 @@ use futures_util::future::{LocalBoxFuture, join_all};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt as _, StreamExt as _};
 use warden_broker::load::COMMANDS;
-use warden_broker::testkit::{TestResponse, look_at_calls_every};
+use warden_broker::testkit::upstream::Gate;
+use warden_broker::testkit::{TestResponse, looking_again};
 use warden_broker_proto::launch::LIVE_SECS;
 
 use super::super::endings::board::{Cell, happen_to, in_waves, none_is_completed, placed};
@@ -57,12 +58,12 @@ impl Cut {
 
 #[tokio::test]
 async fn a_closed_launch_cuts_a_running_command() {
-    each_is_uncertain(&[Cut::Ended(Cause::LaunchClosed)]).await;
+    Box::pin(each_is_uncertain(&[Cut::Ended(Cause::LaunchClosed)])).await;
 }
 
 #[tokio::test]
 async fn a_command_cut_in_the_middle_is_uncertain() {
-    each_is_uncertain(&CUTS).await;
+    Box::pin(each_is_uncertain(&CUTS)).await;
 }
 
 /// A host on which every command says that it started in a line of its own.
@@ -87,8 +88,7 @@ impl Counting {
 
 /// That a command that each of `cuts` ended is uncertain, and nothing runs it again.
 async fn each_is_uncertain(cuts: &[Cut]) {
-    let broker = TestBroker::new().await;
-    let _sooner = look_at_calls_every(20);
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let host = Host::start();
     let between = Between::before(&host).await;
     host.logs_in(&broker, host.at(between.port()));
@@ -178,7 +178,12 @@ async fn are_cut(broker: &TestBroker, on: &Counting, wave: &[(Cut, Cell<'_>)]) {
     // one is whose is not known, but how many are to be closed is.
     let mut closing: FuturesUnordered<_> = passing.into_iter().map(closed).collect();
     let others = async {
-        tokio::join!(are_uncertain(others), happen_to(broker, &ended));
+        let are_over = Gate::new();
+        let change = async {
+            happen_to(broker, &ended).await;
+            looking_again(are_over.opened()).await;
+        };
+        tokio::join!(are_uncertain(others).map(|()| are_over.open()), change);
         while closing.len() > still_open {
             closing.next().await;
         }
@@ -193,7 +198,7 @@ async fn are_cut(broker: &TestBroker, on: &Counting, wave: &[(Cut, Cell<'_>)]) {
         () = others => {}
     }
     broker.clock.advance(LIVE_SECS);
-    timed.await;
+    looking_again(timed).await;
     while closing.next().await.is_some() {}
 }
 

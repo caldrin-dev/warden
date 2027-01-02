@@ -444,6 +444,32 @@ impl TestBroker {
         .await
     }
 
+    /// Like [`TestBroker::with_github`], at the API that `api_of` names of what `upstream` gives,
+    /// which is started while the database is made.
+    ///
+    /// # Panics
+    /// If any part of the setup fails.
+    pub async fn beside_github<T>(
+        upstream: impl Future<Output = T>,
+        api_of: impl FnOnce(&T) -> GithubApi,
+        per_hour: u32,
+    ) -> (Self, T) {
+        let (files, upstream) = tokio::join!(Files::fresh(), upstream);
+        let limits = Limits {
+            github_api: api_of(&upstream),
+            github_token_per_hour: per_hour,
+            ..Limits::default()
+        };
+        let broker = Self::build(
+            files,
+            Arc::new(ManualClock::new(TEST_START)),
+            PolicySources::fake(),
+            limits,
+            Some(format!("{RELAY_PUBLIC_HOST}:{RELAY_PUBLIC_PORT}")),
+        );
+        (broker.await, upstream)
+    }
+
     /// Like [`TestBroker::new`], with `WARDEN_COMMIT_SIGNING_MAX_PER_DAY` at this.
     ///
     /// # Panics

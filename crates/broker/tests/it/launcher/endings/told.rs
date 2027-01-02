@@ -84,11 +84,12 @@ const HISTORY: [(Cause, &[(State, Said)]); 13] = [
 pub(super) struct Expectations(Vec<((Cause, State), Said)>);
 
 impl Expectations {
-    pub(super) fn for_kind(kind: Kind) -> Self {
+    /// Those of a call of `kind` that is in one of `of`.
+    pub(super) fn for_kind(kind: Kind, of: &[State]) -> Self {
         let mut pending = Self::default();
         if kind == Kind::Issue {
             for (cause, states) in HISTORY {
-                for &(state, words) in states {
+                for &(state, words) in states.iter().filter(|(state, _)| of.contains(state)) {
                     pending.0.push(((cause, state), words));
                 }
             }
@@ -127,9 +128,12 @@ pub(super) struct Pages {
 
 impl Pages {
     pub(super) async fn of(broker: &TestBroker) -> Self {
-        let mut pages = Self::of_calls(broker).await;
-        pages.revoked = broker.get("/history?outcome=revoked").await.body;
-        pages
+        let revoked = broker.get("/history?outcome=revoked");
+        let (pages, revoked) = tokio::join!(Self::of_calls(broker), revoked);
+        Self {
+            revoked: revoked.body,
+            ..pages
+        }
     }
 
     /// For [`Pages::entry`] alone.
@@ -176,7 +180,7 @@ fn entries<'a>(page: &'a str, app: &str) -> impl Iterator<Item = &'a str> {
 /// History too.
 #[tokio::test]
 async fn history_names_the_end_of_a_launch_that_nothing_recorded_yet() {
-    let (broker, _) = at_github(10).await;
+    let (broker, _) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
     broker.clock.advance(LEASE - 1);
     let operation = asked_until(State::Approved, &broker, &launch).await;
@@ -191,7 +195,7 @@ async fn history_names_the_end_of_a_launch_that_nothing_recorded_yet() {
 /// The owner finds an approved call on Access, by what the app said of it, and takes it back there.
 #[tokio::test]
 async fn access_lists_an_approved_call_and_ends_it() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
     let operation = asked_until(State::Approved, &broker, &launch).await;
     let status = told(&broker, &launch, &operation).await;

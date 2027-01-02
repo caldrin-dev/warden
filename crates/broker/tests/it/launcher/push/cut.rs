@@ -4,7 +4,7 @@
 use axum::http::Request;
 use futures_util::FutureExt as _;
 use futures_util::future::{LocalBoxFuture, join_all, select_all};
-use warden_broker::testkit::look_at_calls_every;
+use warden_broker::testkit::looking_again;
 use warden_broker::testkit::upstream::{Gate, Received};
 use warden_broker::testkit::wait::within_hang;
 use warden_broker_proto::launch::LIVE_SECS;
@@ -86,27 +86,25 @@ async fn a_push_cut_while_git_answers_never_looks_complete() {
 /// That a push that each of [`CUTS`] ended while git was `at` it is uncertain, and nothing sends it
 /// again.
 async fn each_is_uncertain(at: At) {
-    let (broker, upstream) = at_github(100).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(100)).await;
     upstream.answer_in_any_order();
-    let _sooner = look_at_calls_every(50);
     let (launcher, launch) = pusher(&broker, APP).await;
     let wanted = CUTS.map(|cut| (State::Approved, cut.cause()));
     let asked = pushing(&launch, &pack());
     let (cells, _) = placed(&broker, (&launcher, &launch), &asked, &wanted).await;
     let cells: Vec<_> = CUTS.into_iter().zip(cells).collect();
     let waves = in_waves(cells, SENT_AT_ONCE, |(cut, _)| {
-        let by_clock = matches!(cut, Cut::Ended(Cause::LaunchLapsed) | Cut::TimeOver);
-        by_clock || *cut == Cut::AppGone
+        matches!(cut, Cut::Ended(Cause::LaunchLapsed) | Cut::TimeOver)
     });
-    let mut failed = Failed::default();
     for wave in &waves {
-        are_cut(&broker, &upstream, (at, wave), &mut failed).await;
+        are_cut(&broker, &upstream, (at, wave)).await;
     }
     let cells: Vec<_> = waves.iter().flatten().collect();
     let checks = cells.iter().map(|(cut, cell)| {
         let of = is_left_sent(Kind::Push, &broker, cell.asked.named(), cut.leaves_as());
         (format!("{cut:?}, {at:?}"), of)
     });
+    let mut failed = Failed::default();
     failed.look_at(checks.collect()).await;
     let operations = cells
         .iter()
@@ -115,6 +113,40 @@ async fn each_is_uncertain(at: At) {
     failed.look_at_one("the audit log", audited).await;
     assert_eq!(packs(&upstream), CUTS.len());
     failed.report();
+}
+
+#[tokio::test]
+async fn a_push_whose_app_leaves_before_git_answers_gives_its_place_back() {
+    Box::pin(gives_its_place_back(At::Unanswered)).await;
+}
+
+#[tokio::test]
+async fn a_push_whose_app_leaves_while_git_answers_gives_its_place_back() {
+    Box::pin(gives_its_place_back(At::Answering)).await;
+}
+
+/// That a push whose app leaves while git is `at` it gives its place back, which the end of its time
+/// would do too, and stays uncertain. Nobody else sees when the broker is done with it: it has its
+/// place until then.
+async fn gives_its_place_back(at: At) {
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(100)).await;
+    let (launcher, launch) = pusher(&broker, APP).await;
+    let asked = pushing(&launch, &pack());
+    let wanted = [(State::Approved, Cut::AppGone.cause())];
+    let (cells, _) = placed(&broker, (&launcher, &launch), &asked, &wanted).await;
+    let cells: Vec<_> = cells.into_iter().map(|cell| (Cut::AppGone, cell)).collect();
+    let [cell] = &cells[..] else {
+        panic!("{} pushes", cells.len())
+    };
+    let gate = Gate::new();
+    let mut sent = Sent::default();
+    sent.begin(at, (&broker, &upstream), &[cell], &gate).await;
+    sent.end().await;
+    let asked = &cell.1.asked;
+    every_place_is_free(&broker, &upstream, &asked.launch).await;
+    gate.open();
+    is_left_sent(Kind::Push, &broker, asked.named(), Cut::AppGone.leaves_as()).await;
+    none_is_completed(&broker, [("the push".to_owned(), &asked.operation)]).await;
 }
 
 /// Return once git has what was sent to `path`.
@@ -148,6 +180,21 @@ struct Sent<'a> {
 }
 
 impl<'a> Sent<'a> {
+    /// Send those of `cells`, all at once, until git is `at` them. Those that it does not answer yet it
+    /// answers once `gate` opens.
+    async fn begin(
+        &mut self,
+        at: At,
+        (broker, upstream): (&'a TestBroker, &HttpsUpstream),
+        cells: &[&'a Sending<'a>],
+        gate: &Gate,
+    ) {
+        match at {
+            At::Unanswered => self.leave_unanswered(broker, upstream, cells, gate).await,
+            At::Answering => self.have_answered(broker, upstream, cells).await,
+        }
+    }
+
     /// Send those of `cells`, all at once. Git answers them once `gate` opens.
     async fn leave_unanswered(
         &mut self,
@@ -234,23 +281,14 @@ impl<'a> Sent<'a> {
     }
 }
 
-/// Cut the pushes of `wave` once git is `at` them. Adds to `failed` each that its app left and that
-/// still has its place.
-async fn are_cut(
-    broker: &TestBroker,
-    upstream: &HttpsUpstream,
-    (at, wave): (At, &[Sending<'_>]),
-    failed: &mut Failed,
-) {
+/// Cut the pushes of `wave` once git is `at` them.
+async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, (at, wave): (At, &[Sending<'_>])) {
     // The end of their time would cut the others too, so that comes once the others are cut.
     let (timed, others): (Vec<_>, Vec<_>) = wave.iter().partition(|(cut, _)| *cut == Cut::TimeOver);
     let gate = Gate::new();
     let mut sent = [Sent::default(), Sent::default()];
     for (sent, cells) in sent.iter_mut().zip([&others, &timed]) {
-        match at {
-            At::Unanswered => sent.leave_unanswered(broker, upstream, cells, &gate).await,
-            At::Answering => sent.have_answered(broker, upstream, cells).await,
-        }
+        sent.begin(at, (broker, upstream), cells, &gate).await;
     }
     let ended = wave.iter().filter_map(|(cut, cell)| match cut {
         Cut::Ended(cause) => Some((*cause, cell)),
@@ -263,26 +301,18 @@ async fn are_cut(
         }
     }
     let [others, by_time] = sent;
-    others.end().await;
-    for (cut, cell) in wave.iter().filter(|(cut, _)| *cut == Cut::AppGone) {
-        // Nobody else sees when the broker is done with it: it has its place until then. The end of
-        // its time would give that back too.
-        let is_free = every_place_is_free(broker, upstream, &cell.asked.launch);
-        failed
-            .look_at_one(&format!("{cut:?}, {at:?}, every place"), is_free)
-            .await;
-    }
+    looking_again(others.end()).await;
     if !timed.is_empty() {
         broker.clock.advance(LIVE_SECS);
+        looking_again(by_time.end()).await;
     }
-    by_time.end().await;
     gate.open();
 }
 
 /// The list changes nothing, and is still given for one use alone.
 #[tokio::test]
 async fn a_list_for_a_push_that_is_revoked_while_git_holds_it_is_uncertain() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (launcher, launch) = pusher(&broker, APP).await;
     let operation = approved_as(&broker, &launch, &listing(&launch)).await;
     let named = (&launch, &operation);

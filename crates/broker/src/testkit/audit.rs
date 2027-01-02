@@ -143,6 +143,24 @@ pub fn look_at_calls_every(ms: u64) -> Lowered {
     crate::operation::LOOK_AGAIN_MS.lower(ms)
 }
 
+/// What `ended` gives. That waits until the broker finds that calls which it is sending may not go on,
+/// for which it looks every 200 ms: that time passes at once, and again every 50 ms, as a look that
+/// was under way before can have found nothing.
+///
+/// # Panics
+/// On a runtime with several threads, whose time cannot be moved.
+pub async fn looking_again<T>(ended: impl Future<Output = T>) -> T {
+    let mut ended = std::pin::pin!(ended);
+    loop {
+        let next_look = Duration::from_millis(crate::operation::LOOK_AGAIN_MS.get());
+        test_wait::pass(next_look).await;
+        tokio::select! {
+            given = &mut ended => return given,
+            () = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+    }
+}
+
 /// Let an agent make `most` token calls a minute that the device cache may answer or that name no
 /// permissions, instead of 600, until the result is dropped. Call this before the broker is made.
 pub fn allow_fewer_token_calls(most: u64) -> Lowered {

@@ -42,7 +42,7 @@ const LATER: [Later; 5] = [
 /// could have the call end otherwise after that.
 #[tokio::test]
 async fn nothing_that_comes_later_hides_that_the_approver_was_removed() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (launcher, launch) = launcher(&broker, APP, &["issues:write"]).await;
     let asked = asking(Kind::Issue, &broker, &launch).await;
     let removals = [
@@ -149,7 +149,7 @@ async fn still_say_so(
 /// What became of a call before that stays as it is.
 #[tokio::test]
 async fn the_removal_of_an_approver_changes_nothing_that_was_over() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (launcher, launch) = launcher(&broker, APP, &["issues:write"]).await;
     let asked = asking(Kind::Issue, &broker, &launch).await;
     let removals = [Cause::DeviceRemoved, Cause::PasskeyRemoved];

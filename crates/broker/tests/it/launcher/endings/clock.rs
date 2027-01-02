@@ -28,7 +28,7 @@ async fn is_sent(
 /// was asked for and approved is still there once the clock is right.
 #[tokio::test]
 async fn an_unusable_clock_ends_nothing_wrongly() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
     let payload = issue("a new one");
     let approved = asked_until(State::Approved, &broker, &launch).await;
@@ -66,7 +66,7 @@ async fn an_unusable_clock_ends_nothing_wrongly() {
 /// that did not.
 #[tokio::test]
 async fn a_restart_by_an_unusable_clock_leaves_an_approval_that_goes_on() {
-    let (mut broker, upstream) = at_github(10).await;
+    let (mut broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
     let approved = asked_until(State::Approved, &broker, &launch).await;
     let waiting = asked_until(State::Waiting, &broker, &launch).await;
@@ -85,7 +85,7 @@ async fn a_restart_by_an_unusable_clock_leaves_an_approval_that_goes_on() {
 /// ended by themselves before.
 #[tokio::test]
 async fn what_is_ended_by_an_unusable_clock_stays_ended() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (launcher, launch) = launcher(&broker, APP, &["issues:write"]).await;
     let asked = asking(Kind::Issue, &broker, &launch).await;
     // The first of each is looked at before a restart, and the second after it.
