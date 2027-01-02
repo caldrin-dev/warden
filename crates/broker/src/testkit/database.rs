@@ -16,21 +16,6 @@ pub async fn new_database(path: &Path) -> PgPool {
         .expect("initialize test database")
 }
 
-/// What ends the sessions of `pg_stat_activity` for which `condition` holds, and waits until they
-/// have. Where `pg_terminate_backend` waits itself, it first looks after a tenth of a second.
-#[must_use]
-pub fn end_sessions(condition: &str) -> String {
-    format!(
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE {condition}; \
-         DO $$ BEGIN \
-             WHILE EXISTS (SELECT FROM pg_stat_activity WHERE {condition}) LOOP \
-                 PERFORM pg_sleep(0.001); \
-                 PERFORM pg_stat_clear_snapshot(); \
-             END LOOP; \
-         END $$"
-    )
-}
-
 /// A database as [`new_database`] leaves it, for tests of what is done with one. In a run of
 /// `scripts/postgres-test.sh` it is a copy of the schema that the migration files made there,
 /// which takes a fraction of the time. A test of the migrations uses [`new_database`].

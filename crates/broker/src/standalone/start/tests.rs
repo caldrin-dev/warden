@@ -29,7 +29,6 @@ use crate::store::standalone::start_over::start_over;
 use crate::store::standalone::{RoleName, look};
 use crate::store::{Deployment, fixture};
 use crate::test_wait::{HANG, until, within_hang};
-use crate::testkit::end_sessions;
 
 #[test]
 fn what_keeps_the_keys_away_is_told_apart_without_names() {
@@ -328,7 +327,7 @@ async fn a_migration_just_before_the_lease_is_seen() {
     .unwrap();
     // The pool then has to open another connection for the lease, which finds no table.
     let without_the_pools =
-        end_sessions("datname = current_database() AND pid <> pg_backend_pid()");
+        fixture::end_sessions("datname = current_database() AND pid <> pg_backend_pid()");
     for (now, reason) in [
         (version + 1, Reason::DatabaseNewer),
         (version - 1, Reason::DatabaseOlder),

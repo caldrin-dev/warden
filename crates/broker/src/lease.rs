@@ -184,7 +184,7 @@ async fn watch(mut session: impl Session, mut held_at: Instant) {
 mod tests {
     use super::*;
     use crate::testkit::wait::within_hang;
-    use crate::testkit::{end_sessions, hold_all, new_database};
+    use crate::testkit::{hold_all, new_database};
 
     /// A session that the database ends at `ended`, without the broker being told. An
     /// answer takes `delay` to arrive.
@@ -259,10 +259,12 @@ mod tests {
 
     /// End the session `pid` and wait until it has.
     async fn terminate(pool: &PgPool, pid: i32) {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(end_sessions(&format!("pid = {pid}"))))
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(crate::store::fixture::end_sessions(
+            &format!("pid = {pid}"),
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
