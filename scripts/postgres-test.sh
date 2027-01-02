@@ -88,13 +88,13 @@ if [[ $workspace == true ]] && /usr/sbin/diskutil image create blank --help >/de
 fi
 "$bindir/initdb" -D "$data" -U "$PGUSER" --auth-host=reject --auth-local=trust \
     -E UTF8 --no-locale >/dev/null
-# Start the cluster in $1 on port $2, which only names its socket.
+# Start the cluster in $1 with its socket in $2.
 start_cluster() {
     "$bindir/pg_ctl" -D "$1" -l "$root/log" \
-        -o "-k $root -p $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 ${3:-}" \
+        -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 ${3:-}" \
         -w start >/dev/null
 }
-start_cluster "$data" "$PGPORT"
+start_cluster "$data" "$root"
 # The doctor fixture pins this metadata and serves a disposable key through wiremock.
 "$bindir/psql" -Xq -v ON_ERROR_STOP=1 -f crates/broker/postgres/0002_catalog.sql \
     -f crates/broker/postgres/0013_federation_kinds.sql \
@@ -184,7 +184,8 @@ start_cluster_per_slot() {
         cp -R "$data" "$data.$slot"
     done
     for ((slot = 0; slot < slots; slot++)); do
-        start_cluster "$data$( ((slot == 0)) || echo ".$slot")" "$((PGPORT + slot))" \
+        mkdir "$root/$slot"
+        start_cluster "$data$( ((slot == 0)) || echo ".$slot")" "$root/$slot" \
             "-c min_wal_size=32MB -c max_wal_size=${wal}MB" &
         starting+=($!)
     done
