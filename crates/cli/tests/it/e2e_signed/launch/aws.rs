@@ -506,7 +506,7 @@ async fn a_caller_timeout_fails_the_launch_even_when_the_tool_exits_zero() {
     // Nobody decides. What curl does next ends well, and so does curl.
     let args = [
         "--max-time",
-        "0.5",
+        "0.3",
         "-d",
         DESCRIBE,
         EC2,
