@@ -180,11 +180,8 @@ async fn a_rule_for_all_sessions_is_for_a_project_that_is_enrolled_later() {
     );
     let app = TestLauncher::stored(&broker, APP, &before).await;
     let launch = app.register(&Id::random()).await;
-    let app = app.kept();
-    let mut scenes = broker.into_scenes().await;
     for (reach, covers) in [("project", false), ("all_sessions", true)] {
-        let broker = scenes.next().await;
-        let app = app.on(&broker);
+        app.enrol(&before).await;
         for asked in [
             writing_to(&broker, &launch, REPOSITORY).await,
             fetching_from(&launch, REPOSITORY),
@@ -213,6 +210,7 @@ async fn a_rule_for_all_sessions_is_for_a_project_that_is_enrolled_later() {
         }
         let signed = passes(&broker, &elsewhere, &a_commit(&elsewhere).0).await;
         assert_eq!(signed, covers, "{reach}");
+        remove_all(&broker).await;
     }
 }
 

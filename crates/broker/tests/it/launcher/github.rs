@@ -226,10 +226,13 @@ pub(super) fn calls(upstream: &HttpsUpstream) -> Vec<Received> {
     received
 }
 
-/// What the audit log says became of the one call, after its approval, and of which app.
-async fn became(broker: &TestBroker) -> Vec<(String, Value)> {
+/// What the audit log says became of the call of `operation`, after its approval, and of which app.
+async fn became(broker: &TestBroker, operation: &Id) -> Vec<(String, Value)> {
     let entries = broker.audit_events("proxy_operation").await;
-    let changes = entries.iter().map(|entry| {
+    let of_it = entries
+        .iter()
+        .filter(|entry| entry["operation"] == json!(operation));
+    let changes = of_it.map(|entry| {
         let outcome = entry["outcome"].as_str().unwrap().to_owned();
         (outcome, entry["principal"].clone())
     });
@@ -247,7 +250,7 @@ async fn kept(
     assert!(upstream.received().is_empty(), "{what}");
     let status = told(broker, launch, operation).await;
     assert_eq!(status["status"], "approved", "{what}");
-    assert_eq!(became(broker).await, [], "{what}");
+    assert_eq!(became(broker, operation).await, [], "{what}");
 }
 
 #[tokio::test]
@@ -306,7 +309,7 @@ async fn an_approved_call_is_sent_once() {
 
     let app = json!({"launcher": launcher.id().await});
     let expected = ["consumed", "completed"].map(|what| (what.to_owned(), app.clone()));
-    assert_eq!(became(&broker).await, expected);
+    assert_eq!(became(&broker, &operation).await, expected);
     let history = broker.get("/history").await.body;
     assert!(history.contains("Completed"), "{history}");
     let status: i64 = sqlx::query_scalar("SELECT http_status FROM proxy_operations")
@@ -400,7 +403,7 @@ async fn only_a_failure_before_the_call_is_never_sent() {
     let history = broker.get("/history").await.body;
     let said = "Not sent: GitHub refused warden's own login (422)";
     assert!(history.contains(said), "{history}");
-    let outcomes: Vec<_> = became(&broker).await;
+    let outcomes: Vec<_> = became(&broker, &operation).await;
     let outcomes: Vec<_> = outcomes.iter().map(|(what, _)| what.as_str()).collect();
     assert_eq!(outcomes, ["consumed", "never-sent"]);
     // Its approval was used all the same.
@@ -454,7 +457,7 @@ async fn a_call_waits_neither_for_its_approval_nor_past_it() {
         "expired"
     );
     assert!(upstream.received().is_empty());
-    assert_eq!(became(&broker).await, []);
+    assert_eq!(became(&broker, &operation).await, []);
 }
 
 #[tokio::test]

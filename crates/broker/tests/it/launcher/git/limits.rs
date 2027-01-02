@@ -76,6 +76,7 @@ pub(in crate::launcher) async fn every_place_is_free(
 
 #[tokio::test]
 async fn a_fetch_holds_its_place_until_it_ends_and_gives_it_back_once() {
+    let _sooner = warden_broker::testkit::look_at_calls_sooner();
     let (broker, upstream) = at_github(100).await;
     let (_, launch) = fetcher(&broker, "desk-app").await;
     let mut streams = streaming(&broker, &upstream, &[&launch; AT_ONCE]).await;
