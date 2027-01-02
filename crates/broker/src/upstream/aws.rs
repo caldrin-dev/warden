@@ -141,14 +141,15 @@ pub(crate) fn only<T: AsRef<str>>(
     resource: &str,
 ) -> Result<PolicyDocument, Failure> {
     let actions: Vec<&str> = actions.iter().map(AsRef::as_ref).collect();
+    if resource == "*" {
+        return PolicyDocument::only(&actions).map_err(|_| Failure::Invalid);
+    }
     // Explicit denies also constrain permissions from resource policies.
-    let mut statements = vec![
+    let statements = [
         json!({"Effect":"Allow","Action":actions,"Resource":resource}),
         json!({"Effect":"Deny","NotAction":actions,"Resource":"*"}),
+        json!({"Effect":"Deny","Action":"*","NotResource":resource}),
     ];
-    if resource != "*" {
-        statements.push(json!({"Effect":"Deny","Action":"*","NotResource":resource}));
-    }
     PolicyDocument::parse(&json!({"Version":"2012-10-17","Statement":statements}).to_string())
         .map_err(|_| Failure::Invalid)
 }
