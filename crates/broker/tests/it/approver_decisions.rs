@@ -89,7 +89,7 @@ impl Begun {
         changed
     }
 
-    fn value(&self, name: &str) -> &str {
+    pub(crate) fn value(&self, name: &str) -> &str {
         let found = self.lines.iter().find(|(line, _)| *line == name);
         &found.unwrap().1
     }
