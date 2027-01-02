@@ -55,6 +55,8 @@ debug = "line-tables-only"
 # broker and the CLI themselves take too long to build optimized.
 # The arithmetic is at level 2, with russh and aes: the relay's tests carry megabytes over
 # SSH. aws-lc-sys compiles its C code at that level too.
+# url too: the parser takes each character of an address by itself, in functions that are
+# inlined only at this level.
 [profile.test.package.aes]
 opt-level = 2
 
@@ -77,6 +79,9 @@ opt-level = 2
 opt-level = 2
 
 [profile.test.package.sha2]
+opt-level = 2
+
+[profile.test.package.url]
 opt-level = 2
 
 # The rest is at level 1.
@@ -168,9 +173,6 @@ opt-level = 1
 opt-level = 1
 
 [profile.test.package.unicode-properties]
-opt-level = 1
-
-[profile.test.package.url]
 opt-level = 1
 
 [profile.test.package.zerotrie]
