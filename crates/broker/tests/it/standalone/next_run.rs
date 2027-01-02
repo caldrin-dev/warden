@@ -89,7 +89,9 @@ async fn the_run_after_a_right_of_a_third_role_was_taken_back_refuses_a_changed_
         fixture::prepare_with_next(&role, None, NEXT)
             .await
             .unwrap_err(),
-        start_over(deployment.id(), &role, None).await.unwrap_err(),
+        start_over(deployment.id(), &role, None, None)
+            .await
+            .unwrap_err(),
     ] {
         let said = format!("{error:#}");
         assert!(said.contains("nothing was changed"), "{said}");
@@ -117,7 +119,9 @@ async fn a_run_that_ends_before_it_reads_the_choice_says_so() {
     database.change(format!("ALTER ROLE {role} CREATEDB")).await;
     for error in [
         prepare(&role, None).await.unwrap_err(),
-        start_over(deployment.id(), &role, None).await.unwrap_err(),
+        start_over(deployment.id(), &role, None, None)
+            .await
+            .unwrap_err(),
     ] {
         let said = format!("{error:#}");
         assert!(said.contains("it may create databases"), "{said}");

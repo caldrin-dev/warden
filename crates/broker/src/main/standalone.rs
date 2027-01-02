@@ -38,6 +38,10 @@ pub(crate) enum StandaloneCommand {
         /// The ID of the deployment to delete, as this command shows it without this option.
         #[arg(long, value_name = "ID", value_parser = parse_id)]
         confirm: Option<Id>,
+        /// The ID of a deployment whose database is lost, as the service's log gives it. The
+        /// service then deletes the keys of that one too, at its next start.
+        #[arg(long, value_name = "ID", value_parser = parse_id)]
+        also_forget: Option<Id>,
         /// When the root helper signed for this, in Unix seconds. Only a database that was
         /// prepared with the key of a helper needs this, and the helper gives it.
         #[arg(long, value_name = "UNIX TIME", requires = "signature")]
@@ -72,6 +76,7 @@ pub(crate) async fn run(command: StandaloneCommand) -> Result<()> {
         StandaloneCommand::StartOver {
             service_role,
             confirm: Some(id),
+            also_forget,
             signed_at,
             signature,
         } => {
@@ -79,18 +84,24 @@ pub(crate) async fn run(command: StandaloneCommand) -> Result<()> {
                 signed_at,
                 signature,
             });
-            begin_again(&id, &service_role, word.as_ref()).await
+            begin_again(&id, &service_role, word.as_ref(), also_forget.as_ref()).await
         }
         StandaloneCommand::StartOver {
             service_role,
             confirm: None,
+            also_forget,
             ..
-        } => say_what_is_forgotten(&service_role).await,
+        } => say_what_is_forgotten(&service_role, also_forget.as_ref()).await,
     }
 }
 
-async fn begin_again(confirmed: &Id, role: &RoleName, word: Option<&Word>) -> Result<()> {
-    let (deployment, forgotten) = start_over(confirmed, role, word).await?;
+async fn begin_again(
+    confirmed: &Id,
+    role: &RoleName,
+    word: Option<&Word>,
+    also_forget: Option<&Id>,
+) -> Result<()> {
+    let (deployment, forgotten) = start_over(confirmed, role, word, also_forget).await?;
     eprintln!(
         "start the service now: the old keys stay on the disk until it runs, and only then is \
          this done."
@@ -99,24 +110,37 @@ async fn begin_again(confirmed: &Id, role: &RoleName, word: Option<&Word>) -> Re
         "certificates and tokens that were already handed out work until they end. If warden had \
          a 1Password token, revoke the 1Password token on 1Password's website."
     );
+    let other = also_forget.map_or_else(String::new, |lost| {
+        format!(". The lost deployment {lost} is forgotten too")
+    });
     output::result(format_args!(
         "started over: {forgotten} of deployment {confirmed} are forgotten, and the new \
-         deployment is {}, which has the audit log",
+         deployment is {}, which has the audit log{other}",
         deployment.id()
     ))
     .context("warden was started over, but the result could not be written")
 }
 
-async fn say_what_is_forgotten(role: &RoleName) -> Result<()> {
-    let (deployment, forgotten, administrator) = what_is_forgotten().await?;
+async fn say_what_is_forgotten(role: &RoleName, also_forget: Option<&Id>) -> Result<()> {
+    let (deployment, forgotten, administrator) = what_is_forgotten(also_forget).await?;
     let id = deployment.id();
+    let (also, other) = also_forget.map_or_else(Default::default, |lost| {
+        (
+            format!(" --also-forget {lost}"),
+            format!(
+                " With `--also-forget` the service also deletes the keys of the deployment \
+                 {lost}, at its next start: its phones then need the new ones, also if its \
+                 database turns up again."
+            ),
+        )
+    });
     let how = match administrator {
         Administrator::Root => format!(
             "The database stores `--administrator root`. If it was prepared with the key of a \
              helper, another role changed that since: do not go on with it, and restore the \
              database from a backup. Otherwise, to do it, stop the service and run \
-             `warden-server standalone start-over --service-role {role} --confirm {id}`, which is \
-             refused if another administrator is stored by then"
+             `warden-server standalone start-over --service-role {role} --confirm {id}{also}`, \
+             which is refused if another administrator is stored by then"
         ),
         Administrator::Helper(_) => "It needs the word of the Mac's administrator: do it in the \
              Warden app, where the system asks for a password or Touch ID"
@@ -125,7 +149,7 @@ async fn say_what_is_forgotten(role: &RoleName) -> Result<()> {
     bail!(
         "nothing was changed. To start over deletes deployment {id}, with {forgotten}, and keeps \
          only its audit log. What else in the database depends on what is deleted, such as a \
-         view of yours over warden's requests, goes too. That cannot be undone. {how}"
+         view of yours over warden's requests, goes too.{other} That cannot be undone. {how}"
     )
 }
 
