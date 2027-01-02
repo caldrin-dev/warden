@@ -188,7 +188,7 @@ fn wait_exit(child: &mut Child, limit: Duration) -> Option<std::process::ExitSta
         if Instant::now() >= deadline {
             return None;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

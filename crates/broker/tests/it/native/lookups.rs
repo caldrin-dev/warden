@@ -29,7 +29,8 @@ async fn one_operation_asks_github_only_for_its_token() {
     let issue = json!({"repository":REPO,"method":"POST","path":"/graphql",
         "body_b64":STANDARD.encode(issue.to_string())});
     let node = r#"{"data":{"node":{"id":"R_target","nameWithOwner":"example/service"}}}"#;
-    for (operation, permission, data, token, answers) in [
+    let (s, _connect) = Setup::with_connect(&[]).await;
+    let rows = [
         (
             "fetch",
             json!({"kind":"fetch"}),
@@ -81,8 +82,10 @@ async fn one_operation_asks_github_only_for_its_token() {
                 ("/graphql", Scripted::with_body(200, r#"{"data":{}}"#)),
             ],
         ),
-    ] {
-        let (s, _connect) = Setup::with_connect(&[permission]).await;
+    ];
+    for (n, (operation, permission, data, token, answers)) in (1..).zip(rows) {
+        s.allow(&[permission]).await;
+        let earlier = calls(&s).len();
         s.answer(token);
         let action = match operation {
             "fetch" | "push" => json!({"kind":operation}),
@@ -91,8 +94,9 @@ async fn one_operation_asks_github_only_for_its_token() {
                 s.classify(&wire).await.json()["action"].clone()
             }
         };
-        let grant = approve(&s.b, &s.key, &intent(&s.b, 1, action, &data)).await;
-        assert!(calls(&s).is_empty(), "{operation}: {:?}", calls(&s));
+        let grant = approve(&s.b, &s.key, &intent(&s.b, n, action, &data)).await;
+        let asked = &calls(&s)[earlier..];
+        assert!(asked.is_empty(), "{operation}: {asked:?}");
         // Queued last: the fixture's routes answer in this order only.
         let work: Vec<&str> = answers.iter().map(|(path, _)| *path).collect();
         for (path, answer) in answers {
@@ -100,7 +104,7 @@ async fn one_operation_asks_github_only_for_its_token() {
         }
         let used = use_once(&s.b, &s.key, &grant, &data).await;
         assert_eq!(used.status, 200, "{operation}: {}", used.body);
-        let calls = calls(&s);
+        let calls = &calls(&s)[earlier..];
         assert!(calls[0].ends_with("/access_tokens"), "{operation}");
         assert_eq!(calls[1..], work, "{operation}");
     }

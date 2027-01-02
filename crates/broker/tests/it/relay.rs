@@ -22,8 +22,9 @@ use serde_json::Value;
 use ssh_key::{Algorithm, LineEnding, PrivateKey, PublicKey};
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt as _;
+use tokio::net::TcpStream;
 use warden_broker::policy::{Listing, RelayCredential, SshMode, SshTarget};
-use warden_broker::relay::RelayLimits;
+use warden_broker::relay::{Buffers, RelayLimits};
 use warden_broker::testkit::TestBroker;
 use warden_broker::testkit::sshd::{Sshd, SshdLogin, current_user};
 use warden_broker::testkit::wait::{self, HANG};
@@ -98,6 +99,53 @@ fn without_refusal_pause() -> RelayLimits {
     }
 }
 
+/// How often the sessions of these tests are checked for progress where they end for
+/// making none, instead of every 250 ms.
+const WATCH_EVERY: Duration = Duration::from_millis(5);
+
+/// An eighth of what the relay holds of a session by default, in the same proportions, so
+/// that a session runs against full windows and queues with an eighth of the data.
+fn small_buffers() -> Buffers {
+    let usual = Buffers::default();
+    Buffers {
+        agent_window: usual.agent_window / 8,
+        upstream: usual.upstream / 8,
+        target_window: usual.target_window / 8,
+        downstream: usual.downstream / 8,
+    }
+}
+
+/// The default limits for a test that passes time ([`pass_until`]) with the database at
+/// hand: without the periodic check of the grants, whose query would be cut off by the
+/// passing, and count as failed.
+fn without_grant_checks() -> RelayLimits {
+    RelayLimits {
+        grant_check_every: Duration::from_hours(1),
+        ..RelayLimits::default()
+    }
+}
+
+/// Let `limit` pass for the timers of this runtime, which has one thread, until `done`
+/// holds, then wait for `done`.
+///
+/// What `limit` ends is measured by the caller with [`tokio::time::Instant`]. Time passes in
+/// steps, each half of what is left and the last a 32nd of `limit`. Between them real time
+/// goes on for a moment, so that what ends before `limit`, even shortly, is seen to: `done`
+/// then holds with less than `limit` on the caller's clock.
+async fn pass_until(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
+    let halves = [2, 4, 8, 16, 32].map(|part| limit / part);
+    for step in halves.into_iter().chain([limit / 32]) {
+        for _ in 0..5 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        wait::pass(step).await;
+    }
+    wait::until(what, done).await;
+}
+
 async fn key_target_with(limits: &RelayLimits) -> Setup {
     key_target_on(TestBroker::new().await, limits).await
 }
@@ -115,7 +163,7 @@ async fn key_target_daily(sessions: u32, limits: &RelayLimits) -> Setup {
 /// these tests (1 s in production). A held command never answers the
 /// relay's close, so every forced end waits this long before the
 /// connections are cut; no test here depends on the wait itself.
-const FORCED_CLOSE_WAIT: Duration = Duration::from_millis(100);
+const FORCED_CLOSE_WAIT: Duration = Duration::from_millis(50);
 
 async fn key_target_on(broker: TestBroker, limits: &RelayLimits) -> Setup {
     let limits = RelayLimits {
@@ -376,28 +424,58 @@ pub(crate) struct Connected {
 
 /// Connect to the relay, without logging in yet.
 async fn connect(broker: &TestBroker, relay: SocketAddr) -> Connected {
+    connect_over(broker, TcpStream::connect(relay).await.unwrap()).await
+}
+
+/// [`connect`] over `socket`, already connected to the relay.
+async fn connect_over(broker: &TestBroker, socket: TcpStream) -> Connected {
+    // As OpenSSH does. Small messages would wait for the answer to the one before.
+    socket.set_nodelay(true).unwrap();
     let host_key =
         PublicKey::from_openssh(&broker.state().requests.relay().unwrap().host_key).unwrap();
-    let handle = client::connect(
-        Arc::new(client::Config::default()),
-        relay,
+    // The post-quantum key exchange takes most of the time of a login in a test build. The
+    // OpenSSH client of these tests, and the relay as a client, do that one.
+    let usual = russh::Preferred::DEFAULT;
+    let kex = usual.kex.iter().copied();
+    let classical = kex.filter(|name| *name != russh::kex::MLKEM768X25519_SHA256);
+    let config = client::Config {
+        preferred: russh::Preferred {
+            kex: classical.collect(),
+            ..usual.clone()
+        },
+        ..client::Config::default()
+    };
+    let connecting = Box::pin(client::connect_stream(
+        Arc::new(config),
+        socket,
         Client { host_key },
-    )
-    .await
-    .unwrap();
-    Connected { handle }
+    ));
+    let handle = wait::within_hang("connecting to the relay", connecting).await;
+    Connected {
+        handle: handle.unwrap(),
+    }
 }
 
 /// Connect and log in to target `user` with `key`.
 async fn login(broker: &TestBroker, relay: SocketAddr, user: &str, key: &PrivateKey) -> Connected {
-    let mut c = connect(broker, relay).await;
-    let auth = c
-        .handle
-        .authenticate_publickey(user, russh_key(key))
-        .await
-        .unwrap();
-    assert!(matches!(auth, AuthResult::Success), "{auth:?}");
+    log_in(connect(broker, relay).await, user, key).await
+}
+
+/// Log in to target `user` with `key` over `c`.
+async fn log_in(mut c: Connected, user: &str, key: &PrivateKey) -> Connected {
+    let logging_in = Box::pin(c.handle.authenticate_publickey(user, russh_key(key)));
+    let auth = wait::within_hang("logging in to the relay", logging_in).await;
+    assert!(matches!(auth, Ok(AuthResult::Success)), "{auth:?}");
     c
+}
+
+/// Run `command` in a session of its own from this process, which starts no `ssh`. For what
+/// does not depend on the client.
+async fn run_here(s: &Setup, key: &PrivateKey, command: &str) -> Collected {
+    let c = login(&s.broker, s.relay, TARGET, key).await;
+    let mut channel = c.handle.channel_open_session().await.unwrap();
+    channel.exec(true, command).await.unwrap();
+    collect(&mut channel).await
 }
 
 /// What came back on a session channel until it closed.
@@ -455,7 +533,10 @@ pub(crate) async fn hold_session(
     key: &PrivateKey,
 ) -> (Connected, russh::Channel<client::Msg>) {
     let c = login(&s.broker, s.relay, TARGET, key).await;
-    let mut channel = c.handle.channel_open_session().await.unwrap();
+    let opening = c.handle.channel_open_session();
+    let mut channel = wait::within_hang("opening a session", opening)
+        .await
+        .unwrap();
     channel.exec(true, s.sshd.hold_command()).await.unwrap();
     assert!(reply(&mut channel).await);
     (c, channel)
@@ -499,6 +580,6 @@ async fn assert_each_start_ended(broker: &TestBroker) {
             Instant::now() < deadline,
             "started {started:?}, ended {ended:?}"
         );
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }

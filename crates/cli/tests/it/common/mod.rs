@@ -20,7 +20,7 @@ use warden_broker::testkit::github_app::{RSA2048_PKCS8, token_answer};
 use warden_broker::testkit::github_release::INSTALLATION_ID;
 use warden_broker::testkit::sshd::current_user;
 use warden_broker::testkit::upstream::HttpsUpstream;
-use warden_broker::testkit::{FakeBackend, TestBroker};
+use warden_broker::testkit::{FakeBackend, TestBroker, git};
 use warden_broker_proto::Window;
 use warden_broker_proto::release::RepoName;
 
@@ -69,6 +69,12 @@ pub(crate) async fn broker_and_cli() -> (TestBroker, Cli) {
     let urls = broker.spawn_behind_serve().await;
     let cli = Cli::new(&urls.api, "build-agent", key);
     (broker, cli)
+}
+
+/// The CLI of another agent of `broker`, on a machine of its own. It reaches the broker as `cli`
+/// does.
+pub(crate) async fn another_cli(broker: &TestBroker, cli: &Cli, agent: &str) -> Cli {
+    Cli::new(&cli.server, agent, broker.add_agent(agent).await)
 }
 
 /// Assert the exit code of `out`, and return what it printed.
@@ -143,8 +149,8 @@ pub(crate) fn write_private(path: &Path, contents: &str) {
     f.write_all(contents.as_bytes()).unwrap();
 }
 
-/// Run `check` on each of `cases`, all at once: each has a broker and a machine of its own, and
-/// waits for processes most of the time.
+/// Run `check` on each of `cases`, all at once: each is an agent on a machine of its own, and waits
+/// for processes most of the time.
 pub(crate) async fn all_at_once<C, F>(cases: impl IntoIterator<Item = C>, check: impl Fn(C) -> F)
 where
     F: Future<Output = ()> + Send + 'static,
@@ -161,18 +167,18 @@ where
 pub(crate) fn nobody_trusted(root: &Path) -> PathBuf {
     let roots = root.join("roots.pem");
     if !roots.exists() {
-        let names = vec!["nobody.invalid".to_owned()];
-        let nobody = rcgen::generate_simple_self_signed(names).unwrap();
-        fs::write(&roots, nobody.cert.pem()).unwrap();
+        let nobody = include_str!("../../../../broker/tests/fixtures/throwaway-test-only-ca.pem");
+        fs::write(&roots, nobody).unwrap();
     }
     roots
 }
 
 /// Have `cmd`, a `warden` of a test whose files are under `root`, trust no server of the machine
-/// that runs the test, whose list takes longer to read than all else the command does, and look
-/// again soon where it polls.
+/// that runs the test, whose list takes longer to read than all else the command does, find git
+/// at once, and look again soon where it polls.
 pub(crate) fn hasten<'c>(cmd: &'c mut Command, root: &Path) -> &'c mut Command {
-    cmd.env("SSL_CERT_FILE", nobody_trusted(root))
+    cmd.env("PATH", git::path())
+        .env("SSL_CERT_FILE", nobody_trusted(root))
         .env_remove("SSL_CERT_DIR")
         .env("WARDEN_TEST_PAUSE_MS", "20")
 }
@@ -180,6 +186,7 @@ pub(crate) fn hasten<'c>(cmd: &'c mut Command, root: &Path) -> &'c mut Command {
 /// Everything the CLI writes lives under one short temporary root.
 pub(crate) struct Cli {
     pub root: TempDir,
+    server: url::Url,
     key: String,
 }
 
@@ -201,7 +208,11 @@ impl Cli {
             &root.path().join("config/warden/config.toml"),
             &format!("server = \"{server}\"\nagent = \"{agent}\"\n"),
         );
-        Self { root, key }
+        Self {
+            root,
+            server: server.clone(),
+            key,
+        }
     }
 
     /// `warden` in the throwaway directory, which is also its `HOME`, with no

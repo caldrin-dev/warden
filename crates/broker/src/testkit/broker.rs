@@ -358,7 +358,8 @@ impl TestBroker {
     /// Like [`TestBroker::new`], with the relay already running on an
     /// ephemeral loopback port that is also its public address: relay
     /// grants name where it really listens, so a client following a grant
-    /// (like the `warden` CLI) reaches it. Returns the relay's address too.
+    /// (like the `warden` CLI) reaches it. Returns the relay's address too. A session that
+    /// it ends by force has a tenth of the usual second to close gracefully.
     ///
     /// # Panics
     /// If any part of the setup fails.
@@ -368,7 +369,11 @@ impl TestBroker {
             .expect("bind relay listener");
         let addr = listener.local_addr().expect("relay listener address");
         let broker = Self::fresh(Limits::default(), Some(addr.to_string())).await;
-        broker.serve_relay(listener, &RelayLimits::default());
+        let limits = RelayLimits {
+            forced_close_wait: std::time::Duration::from_millis(100),
+            ..RelayLimits::default()
+        };
+        broker.serve_relay(listener, &limits);
         (broker, addr)
     }
 

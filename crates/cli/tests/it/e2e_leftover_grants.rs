@@ -225,8 +225,6 @@ fn warden(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_warden"));
     command
         .env_clear()
-        // For ssh-agent.
-        .env("PATH", std::env::var_os("PATH").unwrap())
         .env("HOME", root)
         .env("TMPDIR", root)
         .env("XDG_CONFIG_HOME", root.join("config"))

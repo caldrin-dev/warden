@@ -92,11 +92,24 @@ impl Cli {
 struct Setup {
     broker: TestBroker,
     upstream: HttpsUpstream,
+    /// Where the CLI reaches the broker.
+    api: url::Url,
     cli: Cli,
 }
 
+impl Setup {
+    /// From now on the CLI is that of a new agent called `name`, on a machine of its own.
+    async fn change_agent(&mut self, name: &str) {
+        let key = self.broker.add_agent(name).await;
+        self.cli = Cli::new(&self.api, name, key);
+    }
+}
+
 async fn setup() -> Setup {
-    let broker = TestBroker::new().await;
+    setup_on(TestBroker::new().await).await
+}
+
+async fn setup_on(broker: TestBroker) -> Setup {
     let upstream = HttpsUpstream::start().await;
     broker
         .backend
@@ -107,6 +120,7 @@ async fn setup() -> Setup {
     Setup {
         broker,
         upstream,
+        api: urls.api,
         cli,
     }
 }

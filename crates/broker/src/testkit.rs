@@ -11,6 +11,7 @@ mod broker;
 mod clock;
 mod closed_port;
 mod database;
+pub mod git;
 pub mod github_app;
 pub mod github_release;
 mod hung;
