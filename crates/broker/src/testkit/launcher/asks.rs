@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use warden_broker_proto::Id;
 
 use super::{TestBroker, TestLauncher, TestResponse, TrustedAppKey};
+use crate::limit::Lowered;
 use crate::test_wait::within_hang;
 
 /// Where the stream is.
@@ -29,6 +30,12 @@ impl AskEvent {
     pub fn is(&self, name: &str, request: &Id) -> bool {
         self.name == name && self.data["request"] == request.as_str()
     }
+}
+
+/// Have every stream read the asks again a millisecond after its last read instead of a second, when
+/// a message says that something changed, until the result is dropped.
+pub fn read_asks_again_soon() -> Lowered {
+    crate::api::asks::READ_AGAIN_AFTER_MS.lower(1)
 }
 
 /// A stream that is read only while a test asks for its next event. It keeps no hold of the broker.

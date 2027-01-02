@@ -50,14 +50,18 @@ fn a_fix(launch: &TestLaunch) -> CreateCall {
 /// with the call has both, and would approve what was stopped.
 #[tokio::test]
 async fn a_call_with_a_right_more_brings_no_stopped_right_back() {
+    let (broker, _github) = at_github(10).await;
+    let rights = ["issues:write", "pull_requests:read"];
+    let (app, launch) = launcher(&broker, APP, &rights).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
+    let first = launch.asking(&broker, &issue("First")).await;
+    always(&broker, &launch, &first, "session").await;
+    let rule = the_rule(&broker).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for state in ["paused", "needs_review"] {
-        let (broker, _github) = at_github(10).await;
-        let rights = ["issues:write", "pull_requests:read"];
-        let (app, launch) = launcher(&broker, APP, &rights).await;
-        let phone = Phone::enrol(&broker, &app.app).await;
-        let first = launch.asking(&broker, &issue("First")).await;
-        always(&broker, &launch, &first, "session").await;
-        let rule = the_rule(&broker).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         stopped(&broker, &rule, state).await;
 
         let both = launch.asking(&broker, &comment()).await;
@@ -109,6 +113,12 @@ async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
         (PROJECT, OTHER),
         (OTHER_PROJECT, REPOSITORY),
     ];
+    let broker = TestBroker::new().await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
+    let launch = app.register(&Id::random()).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for (reach, state, offered) in [
         (
             "session",
@@ -129,10 +139,8 @@ async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
         ("all_sessions", "paused", ["once"; 3]),
         ("all_sessions", "needs_review", ["once"; 3]),
     ] {
-        let broker = TestBroker::new().await;
-        let app = TestLauncher::new(&broker, APP, &signs_in(&places)).await;
-        let phone = Phone::enrol(&broker, &app.app).await;
-        let launch = app.register(&Id::random()).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         always(&broker, &launch, &a_commit(&launch).0, reach).await;
         let rule = the_rule(&broker).await;
         stopped(&broker, &rule, state).await;
@@ -159,14 +167,16 @@ async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
 #[tokio::test]
 async fn a_stopped_rule_for_other_calls_is_in_no_way() {
     let upstream = HttpsUpstream::start().await;
+    let (broker, _github) = at_github(10).await;
+    serves(&broker, &upstream);
+    let mut scenes = broker.into_scenes().await;
     for other in ["app", "user", "path", "right"] {
-        let (broker, _github) = at_github(10).await;
-        serves(&broker, &upstream);
+        let broker = scenes.next().await;
         // The launch and its call that the stopped rule is for, and the call of `launch` after that.
         let (app, stops, launch, asked) = match other {
             "app" => {
                 let rights = ["issues:write"];
-                let theirs = TestLauncher::new(&broker, "their-app", &may(&rights)).await;
+                let theirs = TestLauncher::stored(&broker, "their-app", &may(&rights)).await;
                 let first = theirs.register(&Id::random()).await;
                 let stops = first.asking(&broker, &issue("First")).await;
                 let (app, launch) = launcher(&broker, APP, &rights).await;
@@ -184,7 +194,7 @@ async fn a_stopped_rule_for_other_calls_is_in_no_way() {
             }
             "path" => {
                 let entries = may_call(&[("GET", "/v1/status")]);
-                let app = TestLauncher::new(&broker, APP, &entries).await;
+                let app = TestLauncher::stored(&broker, APP, &entries).await;
                 let first = app.register(&Id::random()).await;
                 let launch = app.register(&first.session).await;
                 let (stops, _) = reading(&first);
@@ -217,12 +227,14 @@ async fn a_stopped_rule_for_other_calls_is_in_no_way() {
 /// stored. It would cover none of these calls.
 #[tokio::test]
 async fn a_rule_stopped_during_the_decision_is_not_brought_back_by_another_call() {
+    let (broker, _github) = at_github(10).await;
+    let mut scenes = broker.into_scenes().await;
     for (kind, scope) in [
         ("right", "session"),
         ("prefix", "session"),
         ("session", "repository"),
     ] {
-        let (broker, _github) = at_github(10).await;
+        let broker = scenes.next().await;
         // The rule is for the first call, and the second one is approved after that.
         let (app, first, launch, asked) = match kind {
             "right" => {
@@ -239,7 +251,7 @@ async fn a_rule_stopped_during_the_decision_is_not_brought_back_by_another_call(
             }
             _ => {
                 let places = signs_in(&[(PROJECT, REPOSITORY)]);
-                let app = TestLauncher::new(&broker, APP, &places).await;
+                let app = TestLauncher::stored(&broker, APP, &places).await;
                 let other = app.register(&Id::random()).await;
                 let launch = app.register(&Id::random()).await;
                 let (first, asked) = (a_commit(&other).0, a_commit(&launch).0);

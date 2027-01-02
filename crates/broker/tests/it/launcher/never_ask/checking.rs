@@ -4,15 +4,15 @@ use std::slice;
 
 use warden_broker::requests::{Clock as _, remove_app};
 use warden_broker_proto::AppRole;
-use warden_broker_proto::launch::call::{CallAction, CheckedCall, RefusedCall};
+use warden_broker_proto::launch::call::{Call, CallAction, CheckedCall, RefusedCall};
 
-use super::super::git::{ADVERTISE, fetcher, fetching};
-use super::super::github::{REPOSITORY, at_github, issue, launcher};
+use super::super::git::{ADVERTISE, fetching, may_fetch};
+use super::super::github::{REPOSITORY, at_github, issue, launcher, may};
 use super::super::launches::{OTHER_PROJECT, PROJECT};
-use super::super::push::{listing, pack, pusher, pushing};
+use super::super::push::{listing, may_push, pack, pushing};
 use super::super::rules::signs_in;
 use super::super::signing::a_commit;
-use super::super::ssh::{a_command, command_asker};
+use super::super::ssh::{a_command, has_targets, may_run};
 use super::*;
 use crate::common::logs::Logs;
 
@@ -125,35 +125,32 @@ async fn a_check_says_what_create_would_and_asks_nobody() {
 
 #[tokio::test]
 async fn every_kind_of_call_is_checked_as_it_is_asked_for() {
-    let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let (broker, _upstream) = at_github(10).await;
+    has_targets(&broker);
+    let commits = signs_in(&[(PROJECT, REPOSITORY)]);
+    let app = TestLauncher::stored(&broker, APP, &commits).await;
     let launch = app.register(&Id::random()).await;
-    let asked = a_commit(&launch).0;
-    covered_once_saved(&broker, (&app, &launch), &asked).await;
-
-    let broker = TestBroker::new().await;
-    let (app, launch) = command_asker(&broker).await;
-    let asked = a_command(&launch).0;
-    covered_once_saved(&broker, (&app, &launch), &asked).await;
-
-    let (broker, _upstream) = at_github(10).await;
-    let (app, launch) = launcher(&broker, APP, &["issues:write"]).await;
-    let asked = launch.asking(&broker, &issue("First")).await;
-    covered_once_saved(&broker, (&app, &launch), &asked).await;
-
-    let (broker, _upstream) = at_github(10).await;
-    let (app, launch) = fetcher(&broker, APP).await;
-    let asked = fetching(&launch, ADVERTISE);
-    covered_once_saved(&broker, (&app, &launch), &asked).await;
-
-    let (broker, _upstream) = at_github(10).await;
-    let (app, launch) = pusher(&broker, APP).await;
-    let asked = pushing(&launch, &pack());
-    covered_once_saved(&broker, (&app, &launch), &asked).await;
-    // The list of branches before it is by the same rule.
-    let rule = covered_by(&the_rule(&broker).await);
-    let told = told_truly(&broker, (&app, &launch), &listing(&launch)).await;
-    assert_eq!(told, rule);
+    let issues = launch.asking(&broker, &issue("First")).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
+    for (entries, asked) in [
+        (commits, a_commit(&launch).0),
+        (json!([may_run("deploy")]), a_command(&launch).0),
+        (may(&["issues:write"]), issues),
+        (may_fetch(), fetching(&launch, ADVERTISE)),
+        (may_push(&["topic/"]), pushing(&launch, &pack())),
+    ] {
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
+        app.enrol(&entries).await;
+        covered_once_saved(&broker, (&app, &launch), &asked).await;
+        if matches!(asked.call, Call::Push { .. }) {
+            // The list of branches before it is by the same rule.
+            let rule = covered_by(&the_rule(&broker).await);
+            let told = told_truly(&broker, (&app, &launch), &listing(&launch)).await;
+            assert_eq!(told, rule);
+        }
+    }
 }
 
 async fn covered_once_saved(
@@ -172,12 +169,16 @@ async fn covered_once_saved(
 #[tokio::test]
 async fn a_rule_that_does_not_hold_any_more_covers_nothing_and_is_left_as_it_is() {
     let (upstream, elsewhere) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let (asked, _) = reading(&launch);
+    always(&broker, &launch, &asked, "session").await;
+    let rule = the_rule(&broker).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for change in ["paused", "used up", "another destination", "given again"] {
-        let broker = TestBroker::new().await;
-        let (app, launch) = reader(&broker, &upstream).await;
-        let (asked, _) = reading(&launch);
-        always(&broker, &launch, &asked, "session").await;
-        let rule = the_rule(&broker).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         match change {
             "paused" => stop(&broker, &rule, "pause").await,
             "used up" => {
@@ -202,9 +203,13 @@ async fn a_rule_that_does_not_hold_any_more_covers_nothing_and_is_left_as_it_is(
 #[tokio::test]
 async fn a_rule_for_one_session_is_told_only_to_that_session() {
     let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for (reach, everywhere) in [("session", false), ("repository", true)] {
-        let broker = TestBroker::new().await;
-        let (app, launch) = reader(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         let (asked, _) = reading(&launch);
         always(&broker, &launch, &asked, reach).await;
         let rule = covered_by(&the_rule(&broker).await);
@@ -231,7 +236,7 @@ async fn a_launcher_learns_nothing_of_another_one() {
     let (app, launch) = reader(&broker, &upstream).await;
     let mut elsewhere = may_call(&[("GET", "/v1/status")]);
     elsewhere[0]["project"] = json!(OTHER_PROJECT);
-    let other = TestLauncher::new(&broker, "other-app", &elsewhere).await;
+    let other = TestLauncher::stored(&broker, "other-app", &elsewhere).await;
     let (asked, _) = reading(&launch);
     always(&broker, &launch, &asked, "all_sessions").await;
 

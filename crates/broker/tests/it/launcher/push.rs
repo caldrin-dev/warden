@@ -59,7 +59,7 @@ pub(super) async fn pusher<'a>(
     broker: &'a TestBroker,
     name: &str,
 ) -> (TestLauncher<'a>, TestLaunch) {
-    let launcher = TestLauncher::new(broker, name, &may_push(&["topic/"])).await;
+    let launcher = TestLauncher::stored(broker, name, &may_push(&["topic/"])).await;
     let launch = launcher.register(&Id::random()).await;
     (launcher, launch)
 }
@@ -272,9 +272,12 @@ async fn a_push_creates_a_branch_only_if_there_is_none() {
         &[(ZERO, NEW, &format!("refs/heads/{BRANCH}"))],
         CAPABILITIES,
     );
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = pusher(&broker, "desk-app").await;
+    let mut scenes = broker.into_scenes().await;
     for exists in [false, true] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = pusher(&broker, "desk-app").await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let asked = with(&pushing(&launch, &bytes), "old", json!(ZERO));
         let operation = approved_as(&broker, &launch, &asked).await;
         if exists {
@@ -362,7 +365,7 @@ async fn a_push_goes_to_the_described_branch_only() {
 #[tokio::test]
 async fn a_push_outside_the_prefixes_or_to_a_protected_branch_is_refused() {
     let (broker, upstream) = at_github(20).await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &may_push(&["topic/"])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &may_push(&["topic/"])).await;
     let launch = launcher.register(&Id::random()).await;
     let bytes = pack();
     let asked = pushing(&launch, &bytes);
@@ -428,14 +431,17 @@ async fn a_push_outside_the_prefixes_or_to_a_protected_branch_is_refused() {
     let free = json!({"name": BRANCH, "protected": false, "commit": {"sha": OLD}});
     let protected = json!({"name": BRANCH, "protected": true, "commit": {"sha": OLD}});
     let moved = json!({"name": BRANCH, "protected": false, "commit": {"sha": "c".repeat(40)}});
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = pusher(&broker, "desk-app").await;
+    let mut scenes = broker.into_scenes().await;
     for (what, default, rules, branch) in [
         ("the default branch", BRANCH, "[]", &free),
         ("a rule", "main", r#"[{"type":"deletion"}]"#, &free),
         ("a protected branch", "main", "[]", &protected),
         ("a moved old commit", "main", "[]", &moved),
     ] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = pusher(&broker, "desk-app").await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let operation = approved_as(&broker, &launch, &pushing(&launch, &bytes)).await;
         mints(&broker, &upstream, &[("contents", "write")]);
         says(&upstream, default, rules, branch);
@@ -558,9 +564,12 @@ async fn revoking_a_push_does_not_say_that_the_branch_is_as_it_was() {
 #[tokio::test]
 async fn a_push_that_git_does_not_answer_as_git_may_have_been_done() {
     let bytes = pack();
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = pusher(&broker, "desk-app").await;
+    let mut scenes = broker.into_scenes().await;
     for answer in [Scripted::with_body(403, "no"), Scripted::unanswered()] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = pusher(&broker, "desk-app").await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let operation = approved_as(&broker, &launch, &pushing(&launch, &bytes)).await;
         takes(&broker, &upstream, answer);
         let answer = use_push(&broker, &launch, &operation, &bytes).await;

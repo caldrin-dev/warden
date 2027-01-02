@@ -416,6 +416,22 @@ impl HttpsUpstream {
         self.received.borrow().clone()
     }
 
+    /// Have received nothing, and have no answer queued, as at its start. For the next scene of a
+    /// test, once the calls of the last one are over.
+    ///
+    /// # Panics
+    /// If a lock is poisoned.
+    pub fn forget(&self) {
+        self.received.send_replace(Vec::new());
+        self.token_calls.send_replace(0);
+        self.abandoned.send_replace(0);
+        self.released.send_replace(false);
+        self.routes.lock().expect("routes lock poisoned").clear();
+        for queued in [&self.scripts, &self.installations] {
+            queued.lock().expect("scripts lock poisoned").clear();
+        }
+    }
+
     /// Wait until a matching request has arrived, even if it arrived before
     /// the wait began. The caller bounds the wait.
     pub async fn wait_for_request(&self, matches: impl Fn(&Received) -> bool) {

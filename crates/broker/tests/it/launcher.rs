@@ -38,7 +38,7 @@ async fn with_launcher() -> (TestBroker, TrustedAppKey) {
     let broker = TestBroker::new().await;
     broker.add_agent(AGENT).await;
     let app = TrustedAppKey::new(&broker, "desk-app");
-    trust(&broker, &app, AppRole::Launcher).await;
+    trusted(&broker, &app, AppRole::Launcher).await;
     (broker, app)
 }
 
@@ -134,4 +134,9 @@ async fn trust(broker: &TestBroker, app: &TrustedAppKey, role: AppRole) {
         .await;
     let approved = broker.approve(&token, Window::H1).await;
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+}
+
+/// As [`trust`] for an app that has no such role, without asking the owner for it.
+async fn trusted(broker: &TestBroker, app: &TrustedAppKey, role: AppRole) {
+    app.store_trust(broker, AGENT, (&[role], Window::H1)).await;
 }

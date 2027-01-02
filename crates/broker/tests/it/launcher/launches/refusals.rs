@@ -9,18 +9,19 @@ use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{TestBroker, TestLaunch, TestLauncher, TrustedAppKey};
 use warden_broker_proto::{AppRole, Id};
 
+use super::limits::copy;
 use super::{
     CLOSE, OTHER_PROJECT, PROJECT, REGISTER, RENEW, close, closed, commits_in,
     nothing_is_registered, plainly_refused, refused, renew, stored, until_waiting,
 };
 use crate::common::logs::Logs;
-use crate::launcher::{StatusCode, lock_when_idle, trust};
+use crate::launcher::{StatusCode, lock_when_idle, trusted};
 
 /// It was enrolled when the call came, and is not when the call has the write lock.
 #[tokio::test]
 async fn an_enrolment_withdrawn_while_a_renewal_waits_counts() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     broker.clock.advance(300);
     let mut lock = lock_when_idle(&broker).await;
@@ -46,7 +47,7 @@ async fn an_enrolment_withdrawn_while_a_renewal_waits_counts() {
 #[tokio::test]
 async fn a_launch_is_over_with_its_app() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     let (pool, now) = (&broker.state().pool, broker.clock.now());
     remove_app(pool, &"desk-app".parse().unwrap(), None, now)
@@ -67,7 +68,7 @@ async fn a_launch_is_over_with_its_app() {
 #[tokio::test]
 async fn a_registration_that_was_not_confirmed_is_not_made_twice() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let body = launcher.registration(&Id::random());
     crate::unconfirmed::confirm_no_commit(&broker).await;
     let answer = launcher.post(REGISTER, &body).await;
@@ -90,8 +91,8 @@ async fn a_registration_that_was_not_confirmed_is_not_made_twice() {
 async fn a_damaged_enrolment_stops_one_app_in_one_project() {
     let broker = TestBroker::new().await;
     let entries = commits_in(&[PROJECT, OTHER_PROJECT]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
-    let other = TestLauncher::new(&broker, "other-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
+    let other = TestLauncher::stored(&broker, "other-app", &commits_in(&[PROJECT])).await;
     let damaged = sqlx::query(
         r#"UPDATE proxy_launcher_policy SET permission = '{"kind":"commit","more":1}'
            WHERE project = $1
@@ -113,7 +114,7 @@ async fn a_damaged_enrolment_stops_one_app_in_one_project() {
 #[tokio::test]
 async fn a_body_that_is_not_json_is_refused_with_a_code() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     for path in [REGISTER, CLOSE] {
         let answer = broker
@@ -140,9 +141,9 @@ async fn a_body_that_is_not_json_is_refused_with_a_code() {
 #[tokio::test]
 async fn a_call_without_a_body_is_of_whoever_signed_it() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let screen = TrustedAppKey::new(&broker, "screen-app");
-    trust(&broker, &screen, AppRole::ApprovalScreen).await;
+    trusted(&broker, &screen, AppRole::ApprovalScreen).await;
     let agent = broker
         .add_signing_agent("signing-agent", Algorithm::Ed25519)
         .await;
@@ -188,7 +189,7 @@ async fn a_call_without_a_body_is_of_whoever_signed_it() {
 #[tokio::test]
 async fn a_call_by_an_agent_and_an_app_at_once_is_refused() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let bearer = broker.add_agent("other-agent").await;
     let registration = launcher.registration(&Id::random());
     let generation = json!({"generation": registration["generation"]});
@@ -219,7 +220,7 @@ async fn a_call_by_an_agent_and_an_app_at_once_is_refused() {
 async fn a_refusal_logs_no_credential() {
     let logs = Logs::capture_all();
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let body = launcher.registration(&Id::random());
     let launch = launcher.register_as(&body).await;
     let answer = launcher.post(REGISTER, &body).await;
@@ -236,12 +237,11 @@ async fn a_refusal_logs_no_credential() {
     ] {
         refused(&answer, StatusCode::UNAUTHORIZED, "unauthorized");
     }
+    // As many as are live at once, without the one that is closed now.
+    copy(&broker, 256, true).await;
     assert_eq!(close(&broker, &launch).await.status, StatusCode::NO_CONTENT);
     let answer = renew(&broker, &launch).await;
     refused(&answer, StatusCode::GONE, "launch_over");
-    for _ in 0..256 {
-        launcher.register(&Id::random()).await;
-    }
     let next = launcher.registration(&Id::random());
     let answer = launcher.post(REGISTER, &next).await;
     refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
