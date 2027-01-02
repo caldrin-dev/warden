@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::aws::catalog::{self, Action, Operation};
+use warden_broker_proto::json;
 
 /// `service:Operation`, group and reason on each line, sorted. The service is the endpoint
 /// prefix, and the group is `permissions`, `secret`, `code` or `deletes`. The last is for one whose
@@ -45,12 +46,38 @@ pub enum Group {
     Read,
 }
 
+impl Group {
+    /// As it is stored.
+    pub(super) const fn json(self) -> &'static str {
+        match self {
+            Self::Unsigned => r#""unsigned""#,
+            Self::WholeRole => r#""whole_role""#,
+            Self::Permissions => r#""permissions""#,
+            Self::Secret => r#""secret""#,
+            Self::Code => r#""code""#,
+            Self::Change { deletes: false } => r#"{"change":{"deletes":false}}"#,
+            Self::Change { deletes: true } => r#"{"change":{"deletes":true}}"#,
+            Self::Read => r#""read""#,
+        }
+    }
+}
+
 /// One group that an operation is in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(test, derive(Serialize))]
 pub struct Warning {
     pub group: Group,
     /// What the curated list says of the operation, or that AWS marks its answer.
     pub reason: Option<&'static str>,
+}
+
+impl Warning {
+    /// As an approval is bound to it.
+    pub(super) fn to_json(self) -> serde_json::Result<String> {
+        let Self { group, reason } = self;
+        let (group, reason) = (group.json(), json::optional(reason)?);
+        Ok(format!(r#"{{"group":{group},"reason":{reason}}}"#))
+    }
 }
 
 impl From<Group> for Warning {
