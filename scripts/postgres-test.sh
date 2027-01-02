@@ -191,10 +191,11 @@ fi
 # On macOS servers wait for each other to make files, some 200 for a schema: six at once take
 # 150 ms each, and now and then half a second. In memory they take 90 ms, 160 ms at most. Only a
 # run of the CLI's tests is small enough for that, and only a virtual machine is asked, as a
-# worker is one: it takes root, which nobody is to give a test on a machine of their own.
+# worker is one: it takes root, which nobody is to give a test on a machine of their own. A
+# password given earlier does not count, as it can run out before the filesystems are unmounted.
 fits_in_memory() {
     [[ $OSTYPE == darwin* && " $* " == *" -p warden-broker-cli "* && " $* " != *" --workspace "* ]] &&
-        [[ $(sysctl -n kern.hv_vmm_present 2>/dev/null) == 1 ]] && sudo -n true 2>/dev/null
+        [[ $(sysctl -n kern.hv_vmm_present 2>/dev/null) == 1 ]] && sudo -k -n true 2>/dev/null
 }
 # Mount a filesystem in memory at $1, of which all $2 together may fill a quarter of it. PostgreSQL
 # syncs as it does on a disk.
