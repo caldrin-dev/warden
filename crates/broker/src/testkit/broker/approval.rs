@@ -230,17 +230,6 @@ impl TestBroker {
         self.finish_approval(token, &ceremony, &credential).await
     }
 
-    /// Enroll this broker's own passkey, unless it is enrolled.
-    ///
-    /// # Panics
-    /// If enrollment fails.
-    pub async fn enroll_default(&self) {
-        let mut slot = self.default_passkey.lock().await;
-        if slot.is_none() {
-            *slot = Some(self.enroll_soft_passkey().await);
-        }
-    }
-
     /// Approve with this broker's own passkey, enrolling it on first use.
     ///
     /// # Panics
@@ -250,6 +239,17 @@ impl TestBroker {
         let mut slot = self.default_passkey.lock().await;
         let auth = slot.as_mut().expect("default passkey enrolled");
         self.approve_with(auth, token, window).await
+    }
+
+    /// Enroll this broker's own passkey, unless it is.
+    ///
+    /// # Panics
+    /// If enrollment fails.
+    pub async fn enroll_default(&self) {
+        let mut slot = self.default_passkey.lock().await;
+        if slot.is_none() {
+            *slot = Some(self.enroll_soft_passkey().await);
+        }
     }
 
     /// [`TestBroker::sign`] with this broker's own passkey.

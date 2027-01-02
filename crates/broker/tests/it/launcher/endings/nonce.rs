@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use warden_broker::testkit::{TestResponse, break_audit_log};
+use sqlx::AssertSqlSafe;
+use warden_broker::testkit::break_audit_log;
 use warden_broker_proto::Window;
 use warden_broker_proto::launch::call::CreateCall;
 
@@ -176,7 +177,7 @@ async fn the_sweep_forgets_the_calls_of_a_damaged_launch_whose_app_is_gone() {
     let (broker, _) = at_github(10).await;
     let (launcher, launch) = launcher(&broker, APP, &["issues:write"]).await;
     let cause = Cause::AppRemovedByCommand;
-    let (operation, _) = asked_until(State::Waiting, cause, &broker, &launch).await;
+    let operation = asked_until(State::Waiting, &broker, &launch).await;
     sqlx::query("UPDATE proxy_launches SET generation = 'damaged'")
         .execute(broker.operator())
         .await
@@ -190,17 +191,22 @@ async fn the_sweep_forgets_the_calls_of_a_damaged_launch_whose_app_is_gone() {
 /// The audit log has an entry for a request that was cancelled, also if it cannot name it.
 #[tokio::test]
 async fn a_request_with_a_damaged_id_is_not_cancelled_without_a_trace() {
-    for by_nonce in [true, false] {
-        let pair = pair().await;
-        let broker = &pair.broker;
+    let pair = pair().await;
+    let broker = &pair.broker;
+    for (at, by_nonce) in [true, false].into_iter().enumerate() {
+        if !by_nonce {
+            // Another call of the app, which the end of the first left it room for.
+            let asked = pair.other.asking(broker, &issue("a new one")).await;
+            wait_for_owner(broker, &pair.other, &asked).await;
+        }
         let mut conn = broker.state().pool.acquire().await.unwrap();
         // As damage does, which keeps to no foreign key.
-        let damaged = sqlx::raw_sql(
+        let damaged = sqlx::raw_sql(AssertSqlSafe(format!(
             "SET session_replication_role = replica;
-                     UPDATE requests SET id = 'planted' WHERE launcher_app =
+                     UPDATE requests SET id = 'planted-{at}' WHERE status = 'pending' AND launcher_app =
                          (SELECT id FROM trusted_apps WHERE name = 'other-app');
                      SET session_replication_role = origin",
-        );
+        )));
         damaged.execute(&mut *conn).await.unwrap();
         drop(conn);
         if by_nonce {
@@ -211,14 +217,20 @@ async fn a_request_with_a_damaged_id_is_not_cancelled_without_a_trace() {
             assert!(removed.is_ok());
             broker.state().requests.flush_waiting_entries().await;
         }
-        let status: String = sqlx::query_scalar("SELECT status FROM requests WHERE id = 'planted'")
+        let status: String = sqlx::query_scalar("SELECT status FROM requests WHERE id = $1")
+            .bind(format!("planted-{at}"))
             .fetch_one(&broker.state().pool)
             .await
             .unwrap();
         assert_eq!(status, "cancelled");
         let entries = broker.audit_events("error").await;
-        assert_eq!(entries.len(), 1, "by the nonce: {by_nonce}: {entries:?}");
+        let count = at + 1;
+        assert_eq!(
+            entries.len(),
+            count,
+            "by the nonce: {by_nonce}: {entries:?}"
+        );
         let message = "a request for a call was cancelled, but its id is damaged";
-        assert_eq!(entries[0]["message"], message);
+        assert_eq!(entries[at]["message"], message);
     }
 }

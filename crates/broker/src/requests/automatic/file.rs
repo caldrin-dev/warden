@@ -4,7 +4,7 @@ use super::{
     RequestError, Requests, Rule, RuleInput, RuleScope, RuleTarget, StoredEntries, Window, begin,
     commit_ending, detached, end_access, end_rule_grants, refused,
 };
-use crate::audit::Log;
+use crate::audit::{GithubRuleReduced, Log};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use tokio::io::AsyncReadExt as _;
@@ -367,11 +367,11 @@ impl Requests {
         if changed.rows_affected() != 1 {
             return Ok(None);
         }
-        let mut events = vec![AuditEvent::GithubRuleReduced {
+        let mut events = vec![AuditEvent::GithubRuleReduced(GithubRuleReduced {
             rule_id: rule.id.clone(),
             revision: rule.revision,
             permissions: raw,
-        }];
+        })];
         let affected = end_rule_grants(&mut tx, &rule.id, now, &mut events).await?;
         let entries = commit_ending(&log, tx, events, now).await?;
         self.end_rule_activity(affected);

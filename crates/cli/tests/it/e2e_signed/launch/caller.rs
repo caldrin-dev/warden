@@ -213,14 +213,14 @@ impl Fixture {
         let text = std::fs::read_to_string(&launches).unwrap();
         let text = text.replace("'cluster'", &format!("'{target}'"));
         std::fs::write(launches, text).unwrap();
-        let mut launcher = launcher(&cli, &checkout, mode);
-        let mut said = BufReader::new(launcher.stdout.take().unwrap()).lines();
+        let mut child = launcher(&cli, &checkout, mode);
+        let mut said = BufReader::new(child.stdout.take().unwrap()).lines();
         let pid = heard(&mut said, "asked by ").await;
         let tool = Pid::from_raw(pid.parse().unwrap()).unwrap();
         let fixture = Self {
             front,
             upstream,
-            launcher,
+            launcher: child,
             said,
             tool,
             _cli: cli,
