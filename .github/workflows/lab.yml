@@ -1,0 +1,160 @@
+name: lab-wvll12
+on: pull_request
+permissions:
+  contents: read
+concurrency:
+  group: lab-wvll12-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+jobs:
+  build:
+    name: build ${{ matrix.v }}${{ matrix.mangle }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [main, deps1, deps2, pr793, ws1]
+        mangle: [""]
+        include:
+          - { v: main, mangle: "-v0" }
+          - { v: deps1, mangle: "-v0" }
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUSTFLAGS: ${{ matrix.mangle && '-C symbol-mangling-version=v0' || '' }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &toolchain
+        run: |
+          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
+          grep -m1 'model name' /proc/cpuinfo
+      - &nextest
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-nextest@0.9.151
+          fallback: none
+      - run: python3 -I lab/variant.py "$V"
+        env: { V: "${{ matrix.v }}" }
+      - name: Build cold, then doctests, then the workspace alone as with a warm cache
+        env: { V: "${{ matrix.v }}", MANGLE: "${{ matrix.mangle }}" }
+        run: |
+          mkdir "$RUNNER_TEMP/out"
+          TIMEFORMAT="LAB $V cold wall %R user %U sys %S"
+          time cargo nextest archive --workspace --all-features --locked --zstd-level 1 --archive-file "$RUNNER_TEMP/tests.tar.zst" --timings
+          [ -z "$MANGLE" ] || exit 0
+          cp target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/out/cold.html"
+          TIMEFORMAT="LAB $V doctest wall %R user %U sys %S"
+          time scripts/gate.sh doctest
+          cargo clean -p warden-broker -p warden-broker-cli -p warden-broker-proto -p warden-agent-hook -p warden-demo
+          TIMEFORMAT="LAB $V warm wall %R user %U sys %S"
+          time cargo nextest archive --workspace --all-features --locked --zstd-level 1 --archive-file "$RUNNER_TEMP/again.tar.zst" --timings
+          cp target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/out/warm.html"
+          ls -l "$RUNNER_TEMP/tests.tar.zst"; ls -lS target/debug/deps | head -20; du -sh target
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ matrix.v }}${{ matrix.mangle }}
+          path: ${{ runner.temp }}/tests.tar.zst
+          compression-level: 0
+          retention-days: 2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.mangle == ''
+        with:
+          name: timings-${{ matrix.v }}
+          path: ${{ runner.temp }}/out
+          retention-days: 2
+  compare:
+    name: compare ${{ matrix.order }}
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ["main deps1 deps2 pr793 ws1", "ws1 pr793 deps2 deps1 main"]
+    steps:
+      - *checkout
+      - *toolchain
+      - *nextest
+      - &download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tests-*
+          path: ${{ runner.temp }}/tests
+      - &machine
+        name: Prepare the machine as ci.yml does
+        run: |
+          scripts/apt-install.sh openssh-server openssh-client time
+          sudo systemctl disable --now ssh.socket ssh.service
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          echo "$USER:$password" | sudo chpasswd
+          echo "WARDEN_TEST_LOGIN_PASSWORD=$password" >> "$GITHUB_ENV"
+          mounted="$(mktemp -d)"
+          printf 'policy\n' > "$mounted/source.toml"
+          chmod 600 "$mounted/source.toml"
+          touch "$mounted/mounted.toml"
+          sudo mount --bind "$mounted/source.toml" "$mounted/mounted.toml"
+          echo "WARDEN_TEST_BIND_MOUNT_SOURCE=$mounted/source.toml" >> "$GITHUB_ENV"
+          echo "WARDEN_TEST_BIND_MOUNTED_FILE=$mounted/mounted.toml" >> "$GITHUB_ENV"
+      - name: Run each variant on this one machine
+        env:
+          ORDER: ${{ matrix.order }}
+          NEXTEST_TEST_THREADS: "4"
+          WARDEN_TEST_PART: "slice:3/3"
+        run: |
+          for v in $ORDER; do
+            f=$RUNNER_TEMP/tests/tests-$v/tests.tar.zst
+            [ -f "$f" ] && lab/run.sh "$f" "$v"
+          done
+          cat "$RUNNER_TEMP/out/summary"
+          grep -m1 'model name' /proc/cpuinfo | tee "$RUNNER_TEMP/out/cpu"
+          echo "name=compare-$(echo "$ORDER" | cut -c1-4)" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ env.name }}
+          path: ${{ runner.temp }}/out
+          retention-days: 2
+  profile:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *toolchain
+      - *nextest
+      - *download
+      - *machine
+      - name: Sample the processor
+        env:
+          NEXTEST_TEST_THREADS: "4"
+          WARDEN_TEST_PART: "slice:3/3"
+        run: |
+          scripts/apt-install.sh linux-tools-azure linux-tools-common || sudo apt-get install -y linux-tools-azure
+          perf=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-azure-*-tools-*/perf 2>/dev/null | tail -1)
+          "$perf" --version
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          mkdir -p "$RUNNER_TEMP/out"
+          for v in main-v0 deps1-v0; do
+            f=$RUNNER_TEMP/tests/tests-$v/tests.tar.zst
+            [ -f "$f" ] || continue
+            sudo "$perf" record -a -e cpu-clock -F 249 -o "$RUNNER_TEMP/perf-$v" -- sleep 1200 & sleep 1
+            lab/run.sh "$f" "$v"
+            sudo pkill -TERM -x perf; wait || true
+            sudo "$perf" report -i "$RUNNER_TEMP/perf-$v" --no-demangle --sort comm,dso,sym --stdio -n -t '|' > "$RUNNER_TEMP/out/$v.perf" 2> "$RUNNER_TEMP/out/$v.perf.err" || true
+            wc "$RUNNER_TEMP/out/$v.perf"; tail -3 "$RUNNER_TEMP/out/$v.perf.err"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: profile
+          path: ${{ runner.temp }}/out
+          retention-days: 2
