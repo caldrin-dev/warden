@@ -64,9 +64,10 @@ pub async fn start_over_by(
     confirmed: &Id,
     role: &RoleName,
     word: Option<&Word>,
+    also_forget: Option<&Id>,
     clock: &impl Clock,
 ) -> Result<(Deployment, Forgotten)> {
-    start_over_with(confirmed, role, word, clock).await
+    start_over_with(confirmed, role, word, also_forget, clock).await
 }
 
 #[cfg(feature = "testkit")]
