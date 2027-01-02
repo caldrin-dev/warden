@@ -149,8 +149,8 @@ pub(crate) fn write_private(path: &Path, contents: &str) {
     f.write_all(contents.as_bytes()).unwrap();
 }
 
-/// Run `check` on each of `cases`, all at once: each has a broker and a machine of its own, and
-/// waits for processes most of the time.
+/// Run `check` on each of `cases`, all at once: each is an agent on a machine of its own, and waits
+/// for processes most of the time.
 pub(crate) async fn all_at_once<C, F>(cases: impl IntoIterator<Item = C>, check: impl Fn(C) -> F)
 where
     F: Future<Output = ()> + Send + 'static,
@@ -167,9 +167,8 @@ where
 pub(crate) fn nobody_trusted(root: &Path) -> PathBuf {
     let roots = root.join("roots.pem");
     if !roots.exists() {
-        let names = vec!["nobody.invalid".to_owned()];
-        let nobody = rcgen::generate_simple_self_signed(names).unwrap();
-        fs::write(&roots, nobody.cert.pem()).unwrap();
+        let nobody = include_str!("../../../../broker/tests/fixtures/throwaway-test-only-ca.pem");
+        fs::write(&roots, nobody).unwrap();
     }
     roots
 }

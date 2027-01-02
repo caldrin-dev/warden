@@ -6,6 +6,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::thread;
 
 use tempfile::TempDir;
 
@@ -107,36 +108,38 @@ fn set_global(machine: &Machine, program: &Path) {
 async fn doctor_reports_a_versioned_or_missing_path_and_setup_corrects_it() {
     let s = setup().await;
     let prefix = installed();
-    let doctor = || text(&run(&s.machine, &prefix.link, &prefix.link, &["doctor"]).stdout);
+    let link = &prefix.link;
+    let doctor = |machine: &Machine| text(&run(machine, link, link, &["doctor"]).stdout);
     let gone = prefix.versioned.to_str().unwrap().replace("9.9.9", "9.9.8");
 
-    for (program, says) in [
-        (prefix.versioned.as_path(), "versioned"),
-        (Path::new(&gone), "no longer exists"),
-    ] {
-        set_global(&s.machine, program);
-        let said = doctor();
+    let check = |machine: &Machine, program: &Path, says: &str| {
+        set_global(machine, program);
+        let said = doctor(machine);
         assert!(said.contains(says), "{said}");
         assert!(said.contains(program.to_str().unwrap()), "{said}");
         assert!(said.contains("Run `warden setup github`."), "{said}");
 
-        let setup_args = ["setup", "github"];
-        let out = run(&s.machine, &prefix.link, &prefix.link, &setup_args);
+        let out = run(machine, link, link, &["setup", "github"]);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-        assert_eq!(recorded(&s.machine), [String::new(), value(&prefix.link)]);
-        let said = doctor();
+        assert_eq!(recorded(machine), [String::new(), value(link)]);
+        let said = doctor(machine);
         assert!(
             said.contains("Git takes GitHub tokens from warden"),
             "{said}"
         );
-    }
+    };
+    let other = Machine::new(&s.api, s.machine.key.clone());
+    thread::scope(|threads| {
+        threads.spawn(|| check(&other, &prefix.versioned, "versioned"));
+        threads.spawn(|| check(&s.machine, Path::new(&gone), "no longer exists"));
+    });
 
     // The gh wrapper names warden on its own.
     let wrapper = s.machine.home().join(".local/bin/gh");
     let script = fs::read_to_string(&wrapper).unwrap();
     let stale = script.replace(prefix.link.to_str().unwrap(), &gone);
     fs::write(&wrapper, stale).unwrap();
-    let said = doctor();
+    let said = doctor(&s.machine);
     assert!(said.contains("no longer exists"), "{said}");
     assert!(said.contains(wrapper.to_str().unwrap()), "{said}");
 }

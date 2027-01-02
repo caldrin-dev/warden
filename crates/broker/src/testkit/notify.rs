@@ -1,5 +1,7 @@
 //! Notifiers for tests: one that records every doorbell, and two that always fail.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
@@ -16,6 +18,8 @@ pub struct CapturingNotifier {
     rung: watch::Sender<Vec<Doorbell>>,
     tx: mpsc::UnboundedSender<Doorbell>,
     rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<Doorbell>>,
+    /// How many doorbells of each agent [`Self::next_of`] returned.
+    returned: Mutex<HashMap<String, usize>>,
 }
 
 impl CapturingNotifier {
@@ -30,6 +34,7 @@ impl CapturingNotifier {
             rung: watch::Sender::new(Vec::new()),
             tx,
             rx: tokio::sync::Mutex::new(rx),
+            returned: Mutex::default(),
         }
     }
 
@@ -75,6 +80,30 @@ impl CapturingNotifier {
             .await
             .expect("no doorbell arrived")
             .expect("capture channel closed")
+    }
+
+    /// Wait for the next doorbell that `agent` rang and that this did not return yet, whatever
+    /// other agents ring and [`Self::next`] returns. For a broker that several agents use at once.
+    ///
+    /// # Panics
+    /// If none arrives within [`HANG`].
+    pub async fn next_of(&self, agent: &str) -> Doorbell {
+        let title = format!("warden: {agent} wants ");
+        let is_theirs = |bell: &&Doorbell| bell.title.starts_with(&title);
+        let returned = {
+            let mut returned = self.returned.lock().expect("doorbell lock poisoned");
+            let count = returned.entry(agent.to_owned()).or_default();
+            *count += 1;
+            *count - 1
+        };
+        let mut rung = self.rung.subscribe();
+        let arrived = rung.wait_for(|log| log.iter().filter(is_theirs).count() > returned);
+        let log = tokio::time::timeout(HANG, arrived)
+            .await
+            .expect("no doorbell of the agent arrived")
+            .expect("the sender lives as long as `self`");
+        let next = log.iter().filter(is_theirs).nth(returned);
+        next.expect("it was waited for").clone()
     }
 
     /// The approval token at the end of a doorbell's link.

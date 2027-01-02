@@ -108,9 +108,19 @@ impl Machine {
         self.root.path().join("state/warden/github-token.json")
     }
 
+    /// `~/.local/bin`, where setup puts its wrapper, and the directory of the fake `gh`.
+    fn own_dirs(&self) -> [PathBuf; 2] {
+        [self.home().join(".local/bin"), self.root.path().join("bin")]
+    }
+
     /// `~/.local/bin` first, then the fake `gh`, then git and the system.
     fn path_var(&self) -> String {
-        let mut dirs = vec![self.home().join(".local/bin"), self.root.path().join("bin")];
+        Self::path_of(self.own_dirs())
+    }
+
+    /// A `PATH` of `dirs`, then git and the system.
+    fn path_of(dirs: [PathBuf; 2]) -> String {
+        let mut dirs = Vec::from(dirs);
         dirs.extend(git::directory());
         dirs.extend(["/usr/bin", "/bin"].map(PathBuf::from));
         let path = std::env::join_paths(dirs).unwrap();
@@ -194,6 +204,8 @@ fn upstream_calls(upstream: &HttpsUpstream) -> Vec<warden_broker::testkit::upstr
 struct Setup {
     broker: TestBroker,
     upstream: HttpsUpstream,
+    /// Where a machine reaches the broker.
+    api: url::Url,
     machine: Machine,
 }
 
@@ -234,6 +246,7 @@ async fn setup_for(device: bool) -> Setup {
     Setup {
         broker,
         upstream,
+        api: urls.api,
         machine,
     }
 }
