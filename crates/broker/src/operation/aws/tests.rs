@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use http::uri::PathAndQuery;
 use http::{HeaderName, HeaderValue, Method};
@@ -35,14 +35,22 @@ pub(crate) fn target_with(whole_role: &str) -> AwsTarget {
     target_in("eu-west-1", whole_role)
 }
 
-/// The target `build` in `regions`, with `whole_role` if it is not empty.
-pub(crate) fn target_in(regions: &str, whole_role: &str) -> AwsTarget {
+/// What signs the logins of every target here and what sends them. Most calls are read against a
+/// target of their own, and checking an RSA key takes milliseconds. Nothing is sent, so the
+/// client trusts nobody, and does not read the CAs of the system.
+static LOGIN: LazyLock<(Arc<Issuer>, reqwest::Client)> = LazyLock::new(|| {
     let issuer = Issuer::parse("issuer", |label| {
         Ok(Zeroizing::new(match label {
             "issuer" => "https://issuer.example.org".to_owned(),
             _ => String::from_utf8(RSA2048_PKCS8.to_vec()).unwrap(),
         }))
     });
+    let client = reqwest::Client::builder().tls_certs_only([]).build();
+    (Arc::new(issuer.unwrap()), client.unwrap())
+});
+
+/// The target `build` in `regions`, with `whole_role` if it is not empty.
+pub(crate) fn target_in(regions: &str, whole_role: &str) -> AwsTarget {
     let make = AwsTarget::parse(&"build".parse().unwrap(), "item", |label| {
         let value = match label {
             "role_arn" => "arn:aws:iam::123456789012:role/warden-build",
@@ -53,7 +61,8 @@ pub(crate) fn target_in(regions: &str, whole_role: &str) -> AwsTarget {
         };
         Ok(Some(Zeroizing::new(value.to_owned())))
     });
-    make.unwrap()(Arc::new(issuer.unwrap()), reqwest::Client::new())
+    let (issuer, client) = &*LOGIN;
+    make.unwrap()(Arc::clone(issuer), client.clone())
 }
 
 fn target() -> AwsTarget {

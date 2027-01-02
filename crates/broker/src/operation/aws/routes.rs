@@ -196,8 +196,11 @@ fn best(
 
 /// How `template` matches each of `parts`, or `None` if it does not.
 fn matched(template: &'static str, parts: &[Vec<u8>], counted: Parts) -> Option<Vec<Part>> {
+    let template = template.strip_prefix('/')?;
+    if !can_match(template, parts, counted) {
+        return None;
+    }
     let template: Vec<_> = template
-        .strip_prefix('/')?
         .split('/')
         .filter(|part| counted == Parts::All || !part.is_empty())
         .collect();
@@ -222,6 +225,26 @@ fn matched(template: &'static str, parts: &[Vec<u8>], counted: Parts) -> Option<
     // No template of the catalog has a second greedy label. One would match a single part.
     found.extend(exact(after, end)?);
     Some(found)
+}
+
+/// Whether the parts of `template` before its greedy label, or all of them without one, can be
+/// the first of `parts`. Most templates of a service fail here, for every call, so this keeps
+/// nothing of them.
+fn can_match(template: &str, parts: &[Vec<u8>], counted: Parts) -> bool {
+    let counts = |part: &&str| counted == Parts::All || !part.is_empty();
+    let mut parts = parts.iter();
+    for text in template.split('/').filter(counts) {
+        if text.ends_with("+}") {
+            return true;
+        }
+        let Some(part) = parts.next() else {
+            return false;
+        };
+        if !text.starts_with('{') && text.as_bytes() != part.as_slice() {
+            return false;
+        }
+    }
+    true
 }
 
 /// How each of `template` matches the one of `parts` in its place.

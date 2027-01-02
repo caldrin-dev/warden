@@ -8,14 +8,29 @@ use warden_broker::audit::AuditEvent;
 use warden_broker::audit_throttle::{Allowance, AuditThrottles, Summary};
 use warden_broker::requests::RequestLimits;
 use warden_broker::requests::revocation::unwritten_entries;
-use warden_broker::testkit::wait::within_hang;
+use warden_broker::testkit::wait::{pass, within_hang};
 use warden_broker::testkit::{
     TestBroker, break_audit_log, give_up_on_the_lock_soon, hold_write_lock, let_fewer_entries_wait,
     repair_audit_log, wait_for_audit_kind,
 };
 use warden_broker_proto::{AgentName, Window};
 
+use crate::common::hung::until_lock_awaited;
 use crate::common::logs::Logs;
+
+/// How long an entry is under way before the server's log has it.
+const TOLD_AFTER: Duration = Duration::from_secs(1);
+
+/// What a stop does while another holds the write lock, until the 2 s are over for which it
+/// waits. They pass at once, in two steps: an entry is told after the first.
+async fn stop_with_the_lock_held<T>(pool: &PgPool, stop: impl Future<Output = T>) -> T {
+    let passing = async {
+        until_lock_awaited(pool).await;
+        pass(TOLD_AFTER).await;
+        pass(TOLD_AFTER).await;
+    };
+    within_hang("the stop", async { tokio::join!(stop, passing).0 }).await
+}
 
 fn refusal(n: usize) -> AuditEvent {
     AuditEvent::Error {
@@ -216,15 +231,19 @@ async fn an_entry_is_in_the_servers_log_while_the_database_hangs() {
     assert_eq!(logs.count("refusal 0."), 1);
     assert_eq!(logs.count("ERROR"), 0);
 
-    let held = hold_write_lock(&broker.state().pool).await;
+    let pool = &broker.state().pool;
+    let held = hold_write_lock(pool).await;
     let recording = tokio::spawn(async move { audit.append_late(refusal(1)).await });
+    until_lock_awaited(pool).await;
+    assert_eq!(logs.count("refusal 1."), 0);
+    pass(TOLD_AFTER).await;
     within_hang("the entry in the server's log", async {
         while logs.count("refusal 1.") == 0 {
             assert!(
                 !recording.is_finished(),
                 "it was logged only once it failed"
             );
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::task::yield_now().await;
         }
     })
     .await;
@@ -251,10 +270,12 @@ async fn every_limiter_has_its_counts_in_the_servers_log_when_a_stop_finds_a_han
             limiter.record(audit, &key, 1000, 1, refusal(0)).await;
         }
     }
-    let lock = hold_write_lock(&broker.state().pool).await;
+    let pool = &broker.state().pool;
+    let lock = hold_write_lock(pool).await;
     // As long as a stop waits for them.
     let stop = Duration::from_secs(2);
-    let flushed = tokio::time::timeout(stop, throttles.flush(audit, 1001, true)).await;
+    let flushing = tokio::time::timeout(stop, throttles.flush(audit, 1001, true));
+    let flushed = stop_with_the_lock_held(pool, flushing).await;
     assert!(flushed.is_err(), "the database hangs");
     for key in 1..=4 {
         assert_eq!(logs.count(&format!("refusal {key}.")), 1, "{key}");
@@ -275,11 +296,12 @@ async fn held_counts_are_in_the_servers_log_when_a_stop_finds_a_database_that_ha
         requests.create(&bot, request).await.map(drop).unwrap_err();
     }
     let before = logs.count("RequestLimited");
-    let held = hold_write_lock(&broker.state().pool).await;
+    let pool = &broker.state().pool;
+    let held = hold_write_lock(pool).await;
     let soon = give_up_on_the_lock_soon();
     assert!(!broker.state().audit.append_late(refusal(0)).await);
     drop(soon);
-    requests.flush_held_at_shutdown().await;
+    stop_with_the_lock_held(pool, requests.flush_held_at_shutdown()).await;
     assert_eq!(logs.count("RequestLimited"), before + 1);
     held.rollback().await.unwrap();
 }

@@ -14,7 +14,7 @@ use std::time::Duration;
 pub const HANG: Duration = Duration::from_secs(120);
 
 /// How often [`until`] checks its condition.
-const POLL: Duration = Duration::from_millis(20);
+const POLL: Duration = Duration::from_millis(5);
 
 /// Wait until `done` holds, checking it every few milliseconds.
 ///

@@ -12,7 +12,7 @@ use warden_broker::requests::revocation::unwritten_entries;
 use warden_broker::testkit::TestResponse;
 use warden_broker::testkit::github_release::signed_tag_object;
 use warden_broker::testkit::upstream::{Gate, Scripted};
-use warden_broker::testkit::wait::{HANG, within_hang};
+use warden_broker::testkit::wait::{HANG, pass, within_hang};
 use warden_broker_proto::release::STEP_USED;
 
 use super::{HEAD, Harness, REPO, Shape, TAG, approved, harness, harness_with, repo};
@@ -20,8 +20,12 @@ use super::{HEAD, Harness, REPO, Shape, TAG, approved, harness, harness_with, re
 pub(super) const UNCONFIRMED: &str = "release_publish_unconfirmed";
 
 pub(super) async fn step(h: &Harness, name: &str) -> TestResponse {
+    step_of(h, name, TAG).await
+}
+
+async fn step_of(h: &Harness, name: &str, tag: &str) -> TestResponse {
     let content = format!("{}  warden-1.2.3.tar.gz\n", "0".repeat(64));
-    let mut body = json!({"repository": REPO, "tag": TAG});
+    let mut body = json!({"repository": REPO, "tag": tag});
     if name == "manifest" {
         body["name"] = "warden-1.2.3-SHA256SUMS".into();
         body["content_b64"] = STANDARD.encode(content.as_bytes()).into();
@@ -29,6 +33,16 @@ pub(super) async fn step(h: &Harness, name: &str) -> TestResponse {
     h.broker
         .api_post_json(&h.agent_key, &format!("/v1/release/{name}"), &body)
         .await
+}
+
+/// The answer of `step`, whose entry `stall` holds. Once it does, the 2 s for which a step
+/// waits for the log pass at once.
+pub(super) async fn outlast<T>(stall: &AppendStall, step: impl Future<Output = T>) -> T {
+    let passing = async {
+        stall.until_holding(1).await;
+        pass(Duration::from_secs(2)).await;
+    };
+    within_hang("the answer", async { tokio::join!(step, passing).0 }).await
 }
 
 pub(super) fn error(response: &TestResponse) -> String {
@@ -84,13 +98,17 @@ pub(super) async fn notice(h: &Harness, title: &str) -> String {
 }
 
 async fn is_active(h: &Harness) -> bool {
+    is_active_for(h, TAG).await
+}
+
+async fn is_active_for(h: &Harness, tag: &str) -> bool {
     h.broker
         .state()
         .requests
         .active_release(
             &"build-agent".parse().unwrap(),
             &repo(REPO),
-            &TAG.to_owned().try_into().unwrap(),
+            &tag.to_owned().try_into().unwrap(),
         )
         .await
         .unwrap()
@@ -151,24 +169,30 @@ async fn a_release_published_under_another_tag_name_is_recorded_and_refused() {
 /// takes the normal path.
 #[tokio::test]
 async fn a_publish_whose_answer_is_lost_is_found_and_recorded() {
-    for answer in [
-        Scripted::with_body(200, "{").cut(),
-        Scripted::status(502),
-        Scripted::with_body(200, "not JSON"),
-        Scripted::with_body(200, vec![b' '; 1024 * 1024 + 1]),
+    // Share the broker, but give every answer its own tag, grant and draft.
+    let h = harness(Shape::PublishOnly).await;
+    let github = h.upstream.github_release();
+    for (before, answer) in [
+        (0, Scripted::with_body(200, "{").cut()),
+        (1, Scripted::status(502)),
+        (2, Scripted::with_body(200, "not JSON")),
+        (3, Scripted::with_body(200, vec![b' '; 1024 * 1024 + 1])),
     ] {
-        let h = harness(Shape::PublishOnly).await;
-        let draft = ready(&h).await;
-        let github = h.upstream.github_release();
+        let tag = format!("v1.2.{before}");
+        let draft = ready_tag(&h, &tag).await;
+        assert!(is_active_for(&h, &tag).await);
         github.answer_next_publish_with(&repo(REPO), answer);
         // The first read fails too.
         github.fail_release_reads(&repo(REPO), 1);
-        let response = step(&h, "publish").await;
+        let response = step_of(&h, "publish", &tag).await;
         assert_eq!(response.status, StatusCode::OK, "{}", response.body);
         assert!(!github.release(&repo(REPO), draft).unwrap().draft);
-        assert_eq!(recorded(&h, "release_published").await, 1);
+        let published = h.broker.audit_events("release_published").await;
+        assert_eq!(published.len(), before + 1);
+        assert_eq!(published[before]["tag"], tag.as_str());
         assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
-        assert!(!is_active(&h).await, "the last step ended the grant");
+        let is_active = is_active_for(&h, &tag).await;
+        assert!(!is_active, "the last step ended the grant");
     }
 }
 
@@ -344,24 +368,31 @@ async fn a_publish_that_was_never_sent_is_not_reported_as_maybe_public() {
     assert_eq!(failed[0]["reason"], said.as_str());
 }
 
+/// Longest the publishes that GitHub holds here may take. It passes at once, and is shorter
+/// than what else ends a call to GitHub.
+const PUBLISH_LIMIT: Duration = Duration::from_secs(5);
+
+/// The answer to a publish that GitHub holds past [`PUBLISH_LIMIT`], which passes once GitHub
+/// has the call.
+async fn publish_held_past_its_limit(h: &Harness) -> TestResponse {
+    let passing = async {
+        while writes(h) == 0 {
+            tokio::task::yield_now().await;
+        }
+        pass(PUBLISH_LIMIT).await;
+    };
+    within_hang("the publish", async {
+        tokio::join!(step(h, "publish"), passing).0
+    })
+    .await
+}
+
 /// GitHub holds the publish for longer than the step may take: the call still ends, as
 /// one whose outcome is unknown.
 #[tokio::test]
 async fn a_publish_out_of_time_may_have_been_published() {
-    // A machine that stalls can take all of the step's time before the publish is sent,
-    // and then nothing was shown.
-    let mut after_claim = Duration::from_millis(500);
-    while !held_past(after_claim).await {
-        after_claim *= 2;
-        assert!(after_claim < Duration::from_secs(60), "never sent");
-    }
-}
-
-/// Check a publish that GitHub holds until its step is out of time, `after_claim` after
-/// the claim. False, with nothing checked, if it was not sent by then.
-async fn held_past(after_claim: Duration) -> bool {
     let h = harness_with(Shape::PublishOnly, |api| {
-        api.with_step_limits(limits(Duration::from_secs(60), after_claim))
+        api.with_step_limits(limits(Duration::from_secs(60), PUBLISH_LIMIT))
     })
     .await;
     let _draft = ready(&h).await;
@@ -369,11 +400,8 @@ async fn held_past(after_claim: Duration) -> bool {
     h.upstream
         .github_release()
         .answer_next_publish_with(&repo(REPO), Scripted::status(200).held_by(&gate));
-    let response = within_hang("the publish", step(&h, "publish")).await;
+    let response = publish_held_past_its_limit(&h).await;
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
-    if writes(&h) == 0 {
-        return false;
-    }
     assert!(
         error(&response).contains("may have been published"),
         "{}",
@@ -381,7 +409,6 @@ async fn held_past(after_claim: Duration) -> bool {
     );
     assert_eq!(recorded(&h, UNCONFIRMED).await, 1);
     gate.open();
-    true
 }
 
 /// The audit log takes no entry about the outcome: the owner is told and the agent
@@ -399,7 +426,7 @@ async fn a_stalled_log_holds_back_neither_the_notice_nor_the_answer() {
         .state()
         .audit
         .stall_appends(|event| matches!(event, AuditEvent::ReleasePublishUnconfirmed { .. }));
-    let response = within_hang("the answer", step(&h, "publish")).await;
+    let response = outlast(&stall, step(&h, "publish")).await;
     assert!(
         error(&response).contains("may have been published"),
         "{}",
@@ -431,20 +458,27 @@ async fn settled(h: &Harness, stall: AppendStall) {
 /// entry is safe in the database, and reaches the log once.
 #[tokio::test]
 async fn a_stalled_log_does_not_fail_a_step_that_was_done() {
-    for (shape, name, done) in [
-        (Shape::TagOnly, "tag", "release_tag_created"),
-        (Shape::TagAndManifest, "manifest", "release_manifest_signed"),
-        (Shape::PublishOnly, "publish", "release_published"),
+    // Share the broker, but give every step its own tag, grant and draft.
+    let h = harness(Shape::TagOnly).await;
+    for (shape, name, tag, done) in [
+        (Shape::TagOnly, "tag", "v1.2.4", "release_tag_created"),
+        (
+            Shape::TagAndManifest,
+            "manifest",
+            TAG,
+            "release_manifest_signed",
+        ),
+        (Shape::PublishOnly, "publish", "v1.2.5", "release_published"),
     ] {
-        let h = harness(shape).await;
+        h.reshape(shape);
         if name == "publish" {
-            let _draft = ready(&h).await;
+            let _draft = ready_tag(&h, tag).await;
         } else {
-            let _release = approved(&h).await;
+            let _release = super::approved_tag(&h, tag).await;
             let _draft = h
                 .upstream
                 .github_release()
-                .add_release(&repo(REPO), TAG, true);
+                .add_release(&repo(REPO), tag, true);
         }
         let stall = h.broker.state().audit.stall_appends(|event| {
             matches!(
@@ -454,7 +488,7 @@ async fn a_stalled_log_does_not_fail_a_step_that_was_done() {
                     | AuditEvent::ReleasePublished { .. }
             )
         });
-        let response = within_hang("the answer", step(&h, name)).await;
+        let response = outlast(&stall, step_of(&h, name, tag)).await;
         assert_eq!(response.status, StatusCode::OK, "{}", response.body);
         assert_eq!(recorded(&h, done).await, 0);
         settled(&h, stall).await;
@@ -476,7 +510,7 @@ async fn a_stalled_log_does_not_hold_back_the_comparison() {
         .state()
         .audit
         .stall_appends(|event| matches!(event, AuditEvent::ReleasePublished { .. }));
-    let response = within_hang("the answer", step(&h, "publish")).await;
+    let response = outlast(&stall, step(&h, "publish")).await;
     assert!(
         error(&response).contains("the release was published, but its files or tag changed"),
         "{}",
@@ -494,7 +528,7 @@ async fn a_publish_without_an_answer_leaves_time_to_read_the_release() {
     let long = Duration::from_secs(20);
     let h = harness_with(Shape::PublishOnly, |api| {
         api.with_step_limits(StepLimits {
-            publish: Duration::from_millis(500),
+            publish: PUBLISH_LIMIT,
             ..limits(long, long)
         })
     })
@@ -504,7 +538,7 @@ async fn a_publish_without_an_answer_leaves_time_to_read_the_release() {
     h.upstream
         .github_release()
         .refuse_next_publish_with(&repo(REPO), Scripted::status(502).held_by(&gate));
-    let response = within_hang("the publish", step(&h, "publish")).await;
+    let response = publish_held_past_its_limit(&h).await;
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
     assert!(
         error(&response).contains("still a draft"),

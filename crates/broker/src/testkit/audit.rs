@@ -123,6 +123,13 @@ pub fn give_up_on_the_lock_soon() -> Lowered {
     crate::requests::LOCK_TIMEOUT_MS.lower(100)
 }
 
+/// Have storing and reading what the owner was told of the log give up on a database that
+/// hangs after 50 ms instead of 2 s, until the result is dropped. The owner is told all the
+/// same.
+pub fn give_up_on_the_notices_soon() -> Lowered {
+    crate::audit::DATABASE_WAIT_MS.lower(50)
+}
+
 /// Have `most` entries about what already happened wait in the database instead of 1000, until
 /// the result is dropped.
 pub fn let_fewer_entries_wait(most: u64) -> Lowered {

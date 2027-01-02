@@ -13,7 +13,7 @@ use crate::test_wait::within_hang;
 
 /// Low enough for a test to wait for it, and what each statement of these tests that is
 /// not blocked stays under on a busy machine.
-const SOON_MS: u64 = 300;
+const SOON_MS: u64 = 100;
 
 /// A pool without limits, and the deployment to open others.
 async fn deployment() -> (tempfile::TempDir, Deployment, PgPool) {
@@ -71,10 +71,14 @@ async fn a_statement_that_waits_or_runs_too_long_is_an_error_and_its_connection_
         .await
         .unwrap();
     let deleting = sqlx::query("DELETE FROM native_requests").execute(&serving);
-    let waited = within_hang("a statement that waits for a lock", deleting).await;
-    assert_eq!(code(&waited.unwrap_err()), "55P03");
     let sleeping = sqlx::query("SELECT pg_sleep(600)").execute(&serving);
-    let ran = within_hang("a statement that runs for long", sleeping).await;
+    // At once, each on a connection of its own.
+    let (waited, ran) = within_hang(
+        "a statement that waits for a lock and one that runs for long",
+        async { tokio::join!(deleting, sleeping) },
+    )
+    .await;
+    assert_eq!(code(&waited.unwrap_err()), "55P03");
     assert_eq!(code(&ran.unwrap_err()), "57014");
     blocking.rollback().await.unwrap();
     sqlx::query("DELETE FROM native_requests")
@@ -102,16 +106,19 @@ async fn no_limit_ends_a_commit() {
         .await
         .unwrap();
     let serving = open_serving(&named).await.unwrap();
-    sqlx::query("INSERT INTO slow VALUES (1)")
-        .execute(&serving)
-        .await
-        .unwrap();
-    let mut tx = begin(&serving).await.unwrap();
-    sqlx::query("INSERT INTO slow VALUES (2)")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    let of_its_own = sqlx::query("INSERT INTO slow VALUES (1)").execute(&serving);
+    let of_a_change = async {
+        let mut tx = begin(&serving).await.unwrap();
+        sqlx::query("INSERT INTO slow VALUES (2)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await
+    };
+    // At once, each on a connection of its own.
+    let (of_its_own, of_a_change) = tokio::join!(of_its_own, of_a_change);
+    of_its_own.unwrap();
+    of_a_change.unwrap();
 }
 
 /// The check of the whole log has limits of its own.
@@ -128,7 +135,7 @@ async fn the_check_of_the_log_outlasts_the_limits() {
         .await
         .unwrap();
     let mut checking = std::pin::pin!(audit.check());
-    let longer = Duration::from_millis(3 * SOON_MS);
+    let longer = Duration::from_millis(2 * SOON_MS);
     let early = tokio::time::timeout(longer, &mut checking).await;
     assert!(early.is_err(), "{early:?}");
     blocking.rollback().await.unwrap();

@@ -115,7 +115,7 @@ async fn the_next_entry_written_has_the_queue_stored() {
     log.append(event(1)).await.unwrap();
     crate::test_wait::within_hang("the queue being stored", async {
         while log.queued_entries() > 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
     })
     .await;
@@ -127,23 +127,27 @@ async fn the_next_entry_written_has_the_queue_stored() {
 
 #[tokio::test]
 async fn entries_past_the_limit_are_counted_in_one_entry() {
+    const MOST: usize = 20;
+    assert_eq!(MAX_QUEUED.get(), 1000);
+    let _fewer = MAX_QUEUED.lower(MOST.try_into().unwrap());
     let (_dir, pool, log) = log().await;
     take_nothing(&pool).await;
     // All but the last few without asking the database, which would refuse each.
-    for n in 0..MAX_QUEUED - 3 {
+    for n in 0..MOST - 3 {
         log.late.push(log.late_entry(event(n), Keep::UpToLimit));
     }
-    for n in MAX_QUEUED - 3..MAX_QUEUED + 7 {
+    for n in MOST - 3..MOST + 7 {
         assert!(!log.append_late(event(n)).await);
     }
-    assert_eq!((log.queued_entries(), MAX_QUEUED), (1000, 1000));
+    // What is only counted is no entry.
+    assert_eq!(log.queued_entries(), MOST);
     take_entries(&pool).await;
     log.drain_late().await;
     assert_eq!(log.queued_entries(), 0);
     let written = messages(&pool).await;
-    assert_eq!(written.len(), 2 * MAX_QUEUED + 1);
-    assert_late(&written[2 * MAX_QUEUED - 2..], MAX_QUEUED - 1);
-    let summary = &written[2 * MAX_QUEUED];
+    assert_eq!(written.len(), 2 * MOST + 1);
+    assert_late(&written[2 * MOST - 2..], MOST - 1);
+    let summary = &written[2 * MOST];
     assert!(summary.starts_with("7 entries since 1000 "), "{summary}");
     verify(&pool).await.unwrap();
 }
@@ -209,9 +213,10 @@ async fn sql(pool: &PgPool, text: &'static str) {
 /// withheld for that long.
 #[tokio::test]
 async fn an_entry_that_comes_while_the_queue_is_being_stored_does_not_wait_for_all_of_it() {
+    const QUEUED: usize = 8;
     let (_dir, pool, log) = log().await;
     take_nothing(&pool).await;
-    for n in 0..20 {
+    for n in 0..QUEUED {
         assert!(!log.append_late(event(n)).await);
     }
     take_entries(&pool).await;
@@ -220,7 +225,7 @@ async fn an_entry_that_comes_while_the_queue_is_being_stored_does_not_wait_for_a
     sql(
         &pool,
         "CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN PERFORM pg_sleep(0.03); RETURN NEW; END $$;
+             BEGIN PERFORM pg_sleep(0.01); RETURN NEW; END $$;
          CREATE TRIGGER slow BEFORE INSERT ON audit_entries
              FOR EACH ROW EXECUTE FUNCTION slow()",
     )
@@ -230,15 +235,15 @@ async fn an_entry_that_comes_while_the_queue_is_being_stored_does_not_wait_for_a
         async move { log.drain_late().await }
     });
     crate::test_wait::within_hang("the first being stored", async {
-        while log.queued_entries() == 20 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+        while log.queued_entries() == QUEUED {
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
     })
     .await;
-    assert!(log.append_late(event(20)).await);
+    assert!(log.append_late(event(QUEUED)).await);
     assert!(log.queued_entries() > 0, "it waited for all of them");
     draining.await.unwrap();
-    assert_eq!(messages(&pool).await.len(), 41);
+    assert_eq!(messages(&pool).await.len(), 2 * QUEUED + 1);
     verify(&pool).await.unwrap();
 }
 

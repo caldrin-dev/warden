@@ -15,6 +15,9 @@ use crate::limit::Limit;
 /// How long after a ping that was answered was sent the next one is sent.
 const PING_EVERY: Duration = Duration::from_secs(1);
 
+/// [`PING_EVERY`] in milliseconds. A test that ends the session of a broker lowers it.
+pub(crate) static PING_EVERY_MS: Limit = Limit::new(PING_EVERY.as_secs() * 1000);
+
 /// How long that next ping may take, or less if the one before took more than [`PING_EVERY`].
 const PING_LIMIT: Duration = Duration::from_secs(3);
 
@@ -28,6 +31,25 @@ const _: () = assert!(
 
 /// [`SETTLE`] in milliseconds. A test that starts a server lowers it.
 pub(crate) static SETTLE_MS: Limit = Limit::new(SETTLE.as_secs() * 1000);
+
+/// How long a standby waits before it checks again what it found not ready, in milliseconds.
+pub(crate) static STANDBY_RETRY_MS: Limit = Limit::new(5_000);
+
+/// How long a standby waits before it reads its role again, in milliseconds.
+pub(crate) static STANDBY_ROLE_MS: Limit = Limit::new(250);
+
+/// How long a standby waits before it checks again what it found not ready.
+#[must_use]
+pub fn standby_retry() -> Duration {
+    Duration::from_millis(STANDBY_RETRY_MS.get())
+}
+
+/// How long a standby waits before it reads again whether it is to take over. Until it does,
+/// nobody serves.
+#[must_use]
+pub fn standby_role_wait() -> Duration {
+    Duration::from_millis(STANDBY_ROLE_MS.get())
+}
 
 /// Another broker holds the lock.
 #[derive(Debug, thiserror::Error)]
@@ -164,9 +186,10 @@ async fn settle(session: &mut impl Session) -> Result<Instant> {
 /// it unless a later ping is answered, which moves both on.
 async fn watch(mut session: impl Session, mut held_at: Instant) {
     loop {
-        tokio::time::sleep_until(held_at + PING_EVERY).await;
+        let due = held_at + Duration::from_millis(PING_EVERY_MS.get());
+        tokio::time::sleep_until(due).await;
         let asked = Instant::now();
-        let limit = held_at + PING_EVERY + PING_LIMIT;
+        let limit = due + PING_LIMIT;
         if !matches!(
             tokio::time::timeout_at(limit, session.answers()).await,
             Ok(true)
@@ -268,13 +291,15 @@ mod tests {
     async fn a_second_broker_is_refused_and_a_broken_session_is_not_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let pool = new_database(&dir.path().join("warden.db")).await;
-        let _sooner = SETTLE_MS.lower(300);
+        let settle_ms = 50;
+        let _sooner = SETTLE_MS.lower(settle_ms);
+        let _often = PING_EVERY_MS.lower(20);
         let (tell, told) = tokio::sync::oneshot::channel();
         let before = Instant::now();
         let lease = BrokerLease::claim(&pool, || tell.send(()).unwrap())
             .await
             .unwrap();
-        assert!(before.elapsed() >= millis(300), "it did not wait");
+        assert!(before.elapsed() >= millis(settle_ms), "it did not wait");
         let second = BrokerLease::claim(&pool, || ()).await.err().unwrap();
         assert!(
             second.to_string().contains("another broker owns"),
