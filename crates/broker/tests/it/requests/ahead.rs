@@ -550,7 +550,7 @@ async fn check_unnoticed(
     at: &Ready,
     wanted: &[(Asker, CreateRequest)],
     state: &str,
-) -> Vec<Answer> {
+) -> Vec<(&'static str, Answer)> {
     let backend = &at.broker.backend;
     let fail = |detail| {
         backend.set_api_outage(detail);
@@ -564,11 +564,12 @@ async fn check_unnoticed(
     fail(Some("the check must not read this"));
     let mut answers = Vec::new();
     for (asker, request) in wanted {
-        answers.push(asker.check(&request.access, QUARTER).await);
+        let kind = asker.kind;
+        answers.push((kind, asker.check(&request.access, QUARTER).await));
         asker.check(&request.access, DAY).await;
+        assert_eq!(traces(at).await, before, "{kind}: {state}");
     }
     fail(None);
-    assert_eq!(traces(at).await, before, "{state}");
     answers
 }
 
@@ -581,7 +582,7 @@ async fn check_changes_nothing() {
         let request = asker.request(Window::M15);
         (asker, request)
     });
-    let none = vec![Answer::NeedsApproval; KINDS.len()];
+    let none = KINDS.map(|kind| (kind, Answer::NeedsApproval));
     assert_eq!(check_unnoticed(&ready, &wanted, "nothing").await, none);
 
     let mut pending = Vec::new();
@@ -591,7 +592,7 @@ async fn check_changes_nothing() {
         asker.let_github_answer();
         let id = create(broker, &asker.key, request).await.id;
         drop(broker.capture.next().await);
-        pending.push(Answer::Pending { id });
+        pending.push((asker.kind, Answer::Pending { id }));
     }
     assert_eq!(check_unnoticed(&ready, &wanted, "pending").await, pending);
 
@@ -606,7 +607,7 @@ async fn check_changes_nothing() {
         Box::pin(enable(broker, &asker.key, request)).await;
     }
     let answers = check_unnoticed(&ready, &wanted, "grant and rule").await;
-    for (kind, answer) in KINDS.iter().zip(answers) {
+    for (kind, answer) in answers {
         assert!(matches!(answer, Answer::Allowed { .. }), "{kind}");
     }
 }
