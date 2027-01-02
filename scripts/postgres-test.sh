@@ -77,6 +77,9 @@ if [[ $OSTYPE == darwin* && ${1:-} == cargo && ${2:-} == nextest ]]; then
     if [[ -z ${NEXTEST_TEST_THREADS:-} ]] && (( $(sysctl -n hw.ncpu) > 10 )); then
         export NEXTEST_TEST_THREADS=10
     fi
+    # /usr/bin/git stands for the one of the developer tools. The system looks that up once
+    # after a start, which takes over half a second of whichever tests first run git.
+    /usr/bin/env -i /usr/bin/git --version >/dev/null
 fi
 if [[ $workspace == true ]] && /usr/sbin/diskutil image create blank --help >/dev/null 2>&1; then
     mkdir "$root/volume"

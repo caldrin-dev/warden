@@ -33,8 +33,8 @@ pub use crate::test_wait as wait;
 pub use approver::{TrustedAppKey, proof_by};
 pub use audit::{
     Lowered, allow_fewer_token_calls, audit_entries, audit_events, audit_text, break_audit_log,
-    give_up_on_the_lock_soon, hold_write_lock, let_fewer_entries_wait, look_at_calls_sooner,
-    repair_audit_log, wait_for_audit, wait_for_audit_kind,
+    give_up_on_the_lock_soon, give_up_on_the_notices_soon, hold_write_lock, let_fewer_entries_wait,
+    look_at_calls_sooner, repair_audit_log, wait_for_audit, wait_for_audit_kind,
 };
 pub use backend::{CaState, FakeBackend, ItemFault};
 pub use broker::{BaseUrls, LiveHold, TestBroker, TestResponse, TestScenes, request_signature};
@@ -74,15 +74,19 @@ pub fn postgres_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)
 }
 
 /// In a server that a test started with [`postgres_env`]: do not wait for an earlier broker to
-/// end, see soon that the lease is lost, and in the standalone mode try the steps of the start again soon and look often for what
-/// a command waits for, until the result is dropped. No release has this.
+/// end, find out soon that the lease is lost, try again soon what a start or a standby waits for,
+/// and look often for what a command waits for, until the result is dropped. No release has this.
 #[must_use = "the server waits as before once this is dropped"]
 pub fn settle_sooner() -> Option<Vec<Lowered>> {
+    use crate::lease::{PING_MS, SETTLE_MS, STANDBY_RETRY_MS, STANDBY_ROLE_MS};
+
     std::env::var_os(SETTLE_SOONER).map(|_| {
         let [look, run] = crate::store::fixture::look_often();
         let mut lowered = vec![
-            crate::lease::SETTLE_MS.lower(0),
-            crate::lease::PING_MS.lower(50),
+            SETTLE_MS.lower(0),
+            PING_MS.lower(50),
+            STANDBY_RETRY_MS.lower(20),
+            STANDBY_ROLE_MS.lower(5),
             crate::standalone::start::RETRY_MS.lower(50),
             look,
             run,

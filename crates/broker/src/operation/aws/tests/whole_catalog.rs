@@ -1,9 +1,13 @@
 //! Every operation of the generated file, in each way that a tool can call it.
 
+use std::iter::{Skip, StepBy};
+use std::{slice, thread};
+
 use warden_broker_proto::aws::catalog::{self, Service};
 
 use super::super::Whole;
 use super::{Call, FORM, JSON, actions, call, operation, target_in};
+use crate::policy::AwsTarget;
 
 pub(super) const CATALOG: &str = include_str!("../../../../../proto/src/aws/catalog.tsv");
 
@@ -59,10 +63,28 @@ pub(super) fn calls<'a>(service: &Service, name: &str, routes: &'a str) -> Vec<C
     calls
 }
 
+/// What `check` returns for each part of `all`, one part for each CPU and all at once. Checking a
+/// call takes much of a CPU in a test build, and the catalog has thousands.
+pub(super) fn in_parts<T: Sync, R: Send>(
+    all: &[T],
+    check: impl Fn(StepBy<Skip<slice::Iter<'_, T>>>) -> R + Sync,
+) -> Vec<R> {
+    let threads = thread::available_parallelism().map_or(1, usize::from);
+    let check = &check;
+    thread::scope(|scope| {
+        let parts = (0..threads).map(|first| {
+            let part = all.iter().skip(first).step_by(threads);
+            scope.spawn(move || check(part))
+        });
+        let parts: Vec<_> = parts.collect();
+        let joined = parts.into_iter().map(|part| part.join().unwrap());
+        joined.collect()
+    })
+}
+
 #[test]
 fn every_operation_of_the_catalog_is_found_as_itself() {
-    let target = target_in("eu-west-1", "");
-    let mut lines = Vec::new();
+    let mut operations = Vec::new();
     let mut service = None;
     for line in CATALOG.lines() {
         let fields: Vec<_> = line.split('\t').collect();
@@ -70,36 +92,47 @@ fn every_operation_of_the_catalog_is_found_as_itself() {
             service = catalog::service(fields[0]);
             continue;
         }
-        lines.push((service.unwrap(), fields[1], fields[2]));
+        let service: &Service = service.unwrap();
+        if service.prefix != "s3" {
+            operations.push((service, fields[1], fields[2]));
+        }
     }
+    let target = &target_in("eu-west-1", "");
+    let known: usize = in_parts(&operations, |part| {
+        part.map(|(service, name, routes)| known_calls(service, name, routes, target))
+            .sum::<usize>()
+    })
+    .into_iter()
+    .sum();
+    assert!(known > 19_000, "{known}");
+}
+
+/// Check each call of the operation `name` of `service`, which has these `routes`. Returns how many
+/// are found as it: the others are refused for a reason.
+fn known_calls(service: &Service, name: &str, routes: &str, target: &AwsTarget) -> usize {
+    let prefix = service.prefix;
     let mut known = 0;
-    for (service, name, routes) in lines {
-        if service.prefix == "s3" {
+    for call in calls(service, name, routes) {
+        let found = call.at_target(target);
+        if service.bearer {
+            assert!(found.err().unwrap().contains("bearer token"), "{prefix}");
             continue;
         }
-        for call in calls(service, name, routes) {
-            let found = call.at_target(&target);
-            let prefix = service.prefix;
-            if service.bearer {
-                assert!(found.err().unwrap().contains("bearer token"), "{prefix}");
-                continue;
-            }
-            // Tools call it at a host with the number of an account, and warden at none.
-            if prefix == "s3-control" {
-                let why = found.err().unwrap();
-                assert!(why.contains("not S3 Control"), "{why}");
-                continue;
-            }
-            let found = found.unwrap_or_else(|why| panic!("{prefix}:{name}: {why}"));
-            assert_eq!(
-                operation(&found),
-                format!("{prefix}:{name}"),
-                "{}",
-                call.uri
-            );
-            assert_ne!(actions(&found.narrowing), Err(Whole::Unknown), "{name}");
-            known += 1;
+        // Tools call it at a host with the number of an account, and warden at none.
+        if prefix == "s3-control" {
+            let why = found.err().unwrap();
+            assert!(why.contains("not S3 Control"), "{why}");
+            continue;
         }
+        let found = found.unwrap_or_else(|why| panic!("{prefix}:{name}: {why}"));
+        assert_eq!(
+            operation(&found),
+            format!("{prefix}:{name}"),
+            "{}",
+            call.uri
+        );
+        assert_ne!(actions(&found.narrowing), Err(Whole::Unknown), "{name}");
+        known += 1;
     }
-    assert!(known > 19_000, "{known}");
+    known
 }

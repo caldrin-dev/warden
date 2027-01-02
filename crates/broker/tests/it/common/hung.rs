@@ -2,11 +2,58 @@
 //! Unlike `AuditLog::stall_appends`, this goes through the real append: it holds the write
 //! lock, and only the limits that warden sets end it.
 
+use std::time::Duration;
+
 use sqlx::{PgPool, Postgres, Transaction};
 use warden_broker::testkit::wait::within_hang;
 
 /// How long a writer waits for the write lock, in milliseconds.
 const LOCK_WAIT_MS: i64 = 5_000;
+
+/// How long a statement on a log that hangs may take in these tests, by
+/// `AuditLog::set_statement_wait`: shorter than the real 2 s or 30 s, and ended by the database
+/// in the same way.
+pub(crate) const SHORT_STATEMENT: Duration = Duration::from_millis(100);
+
+/// Whether a writer waits for the write lock.
+const IS_LOCK_AWAITED: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks, \
+       (SELECT hashtextextended(current_schema(), 0) AS key) k \
+     WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1 \
+       AND ((classid::bigint << 32) | objid::bigint) = k.key)";
+
+/// End the statement of the writer that has the write lock, as its limit would.
+const CANCEL_HOLDER: &str = "SELECT pg_cancel_backend(pid) FROM pg_locks, \
+       (SELECT hashtextextended(current_schema(), 0) AS key) k \
+     WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+       AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+       AND ((classid::bigint << 32) | objid::bigint) = k.key";
+
+/// Whether a writer waits for the write lock now.
+pub(crate) async fn is_lock_awaited(pool: &PgPool) -> bool {
+    sqlx::query_scalar(IS_LOCK_AWAITED)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Wait until a writer waits for the write lock, which another holds.
+pub(crate) async fn until_lock_awaited(pool: &PgPool) {
+    within_hang("a writer waiting for the write lock", async {
+        while !is_lock_awaited(pool).await {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+/// Whether a writer has the write lock.
+pub(crate) async fn is_lock_held(pool: &PgPool) -> bool {
+    let is_free = "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema(), 0))";
+    !sqlx::query_scalar::<_, bool>(is_free)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
 
 /// Each insert into the log hangs until this is let go.
 pub(crate) struct HungLog {
@@ -59,16 +106,28 @@ impl HungLog {
     /// Wait until `count` appends have got as far as their insert, and hung there.
     pub(crate) async fn until_hung(&self, count: i64) {
         within_hang("an append reaching the database", async {
-            while sqlx::query_scalar::<_, i64>("SELECT last_value FROM hung_appends")
-                .fetch_one(&self.pool)
-                .await
-                .unwrap()
-                < count
-            {
+            while self.count().await < count {
                 tokio::task::yield_now().await;
             }
         })
         .await;
+    }
+
+    /// How many appends have hung so far.
+    pub(crate) async fn count(&self) -> i64 {
+        sqlx::query_scalar("SELECT last_value FROM hung_appends")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// End the append that hangs now, with the error that its limit would end it with.
+    pub(crate) async fn end_one(&self) {
+        let ended: Vec<bool> = sqlx::query_scalar(CANCEL_HOLDER)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap();
+        assert_eq!(ended, [true], "one append hangs with the write lock");
     }
 
     /// Let the appends through from now on. Each that hung had a limit so short that a

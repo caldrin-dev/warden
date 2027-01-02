@@ -19,6 +19,25 @@ use crate::standalone::administrator::{Administrator, Word};
 
 static CHOSEN: Mutex<Option<PgConnectOptions>> = Mutex::new(None);
 
+/// What ends the sessions of `pg_stat_activity` for which `condition` holds, and waits until they
+/// have. It fails when there is none to end. Where `pg_terminate_backend` waits itself, it first
+/// looks after a tenth of a second.
+#[must_use]
+pub fn end_sessions(condition: &str) -> String {
+    format!(
+        "DO $$ DECLARE ended integer[]; BEGIN \
+             SELECT array_agg(pid) INTO ended FROM ( \
+                 SELECT pid, pg_terminate_backend(pid) AS told FROM pg_stat_activity \
+                 WHERE {condition}) AS sessions WHERE told; \
+             IF ended IS NULL THEN RAISE EXCEPTION 'there is no session to end'; END IF; \
+             WHILE EXISTS (SELECT FROM pg_stat_activity WHERE pid = ANY (ended)) LOOP \
+                 PERFORM pg_sleep(0.001); \
+                 PERFORM pg_stat_clear_snapshot(); \
+             END LOOP; \
+         END $$"
+    )
+}
+
 /// From now on this process connects with `options`: another database, or another role. Its
 /// commands of the standalone mode look more often for what they wait for. nextest gives each
 /// test a process of its own.
