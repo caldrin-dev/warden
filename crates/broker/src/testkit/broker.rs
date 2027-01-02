@@ -607,6 +607,9 @@ impl TestBroker {
         }
         let ports = std::mem::take(&mut self.ports).down();
         let login = self.state.pool.connect_options();
+        if self.operator.is_none() {
+            store::warm::keep(&self.state.pool, &store::fixture::deployment(&self.db_path));
+        }
         self.state.pool.close().await;
         let passkey = self.default_passkey.clone();
         let operator = self.operator.take();
