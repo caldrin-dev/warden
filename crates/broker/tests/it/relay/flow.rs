@@ -6,18 +6,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use russh::ChannelMsg;
 use tokio::io::AsyncWriteExt as _;
-use tokio::net::TcpStream;
 use warden_broker::policy::RelayCredential;
 use warden_broker::relay::RelayLimits;
 use warden_broker::testkit::wait::{self, HANG};
 
 use super::{
     Agent, OpenSsh, Setup, TARGET, WATCH_EVERY, approved_agent, assert_each_start_ended,
-    audit_events, await_events, collect, connect_with_window, events_of, key_target,
-    key_target_with, log_in, login, nas, nas_pinned, openssh_private, pass_until, random_key,
-    reply, run_here, small_buffers, text, too_many, without_grant_checks,
+    audit_events, await_events, collect, events_of, key_target, key_target_with, login, nas,
+    nas_pinned, openssh_private, pass_until, random_key, reply, run_here, small_buffers, text,
+    too_many, without_grant_checks,
 };
 
 /// The default limits for a session that stops making progress: with small buffers, which
@@ -33,48 +31,9 @@ fn soon_held() -> RelayLimits {
     }
 }
 
-/// Send `payload` through `cat` with OpenSSH, and expect it back.
-async fn echo_with_openssh(s: &Setup, agent: &Agent, payload: &[u8]) {
-    let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
-    let out = ssh.run_as(TARGET, &[], &["cat"], payload).await;
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(out.stdout.len(), payload.len());
-    // Not `assert_eq`, which would print both.
-    assert!(out.stdout == payload, "other bytes came back");
-}
-
-/// The same from this process, with a window of 64 KiB instead of OpenSSH's 2 MiB.
-async fn echo_from_here(s: &Setup, agent: &Agent, payload: &[u8]) {
-    let socket = TcpStream::connect(s.relay).await.unwrap();
-    let c = connect_with_window(&s.broker, socket, 64 * 1024).await;
-    let c = log_in(c, TARGET, &agent.key).await;
-    let channel = c.handle.channel_open_session().await.unwrap();
-    channel.exec(true, "cat").await.unwrap();
-    let (mut output, input) = channel.split();
-    let send = async {
-        input.data(payload).await.unwrap();
-        input.eof().await.unwrap();
-    };
-    let receive = async {
-        let (mut stdout, mut status) = (Vec::with_capacity(payload.len()), None);
-        while let Some(msg) = output.wait().await {
-            match msg {
-                ChannelMsg::Data { data } => stdout.extend_from_slice(&data),
-                ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
-                _ => {}
-            }
-        }
-        (stdout, status)
-    };
-    let echoed = async { tokio::join!(send, receive).1 };
-    let (stdout, status) = wait::within_hang("the echo", echoed).await;
-    assert_eq!((stdout.len(), status), (payload.len(), Some(0)));
-    assert!(stdout == payload, "other bytes came back");
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn large_transfers_both_ways() {
-    const MIB: usize = 1024 * 1024;
+    const SIZE: usize = 5 * 1024 * 1024;
     // All eight log in at once, from one address.
     let s = key_target_with(&RelayLimits {
         max_unauthenticated_per_ip: 10,
@@ -87,46 +46,45 @@ async fn large_transfers_both_ways() {
         approved_agent(&s.broker, "other"),
     )
     .into();
-    // Eight sessions at once (four per grant), each sending incompressible bytes
-    // up through `cat` and reading them back: both directions of every session
-    // run against full windows and queues at the same time, which is when the two
-    // connections could stall each other. One that fits whole into the windows,
-    // queues and pipes on the way could not stall. The relay holds 0.44 MiB (its
-    // two windows and two queues) and OpenSSH 2 MiB at each end, so a session of
-    // OpenSSH's client sends 5 MiB. One is enough for each grant: the others have
-    // a client with a small window, and send 3.5 MiB. How large the queue of output
-    // must be by default is a unit test of the relay's loop.
-    let sizes = [5 * MIB, 7 * MIB / 2, 7 * MIB / 2, 7 * MIB / 2];
-    let mut random = vec![0_u8; 5 * MIB + 8];
+    // Eight sessions at once (four per grant), each sending 5 MiB of
+    // incompressible bytes up through `cat` and reading them back: both
+    // directions of every session run against full windows and queues at
+    // the same time, which is when the two connections could stall each
+    // other. One that fits whole into the windows, queues and buffers on the way
+    // could not stall. The windows hold 4 MiB in OpenSSH (those of its two ends)
+    // and the relay 0.44 MiB (its two windows and two queues). A relay made to
+    // deliver no output before the end of the input stalls every session at this
+    // size, and only some at 4.5 MiB. How large the queue of output must be by
+    // default is a unit test of the relay's loop.
+    let mut random = vec![0_u8; SIZE];
     getrandom::fill(&mut random).unwrap();
-    let session = async |i: usize| {
-        let agent = &agents[i % 2];
-        // From a place of its own, so that bytes of another session would be seen.
-        let payload = &random[i..i + sizes[i / 2]];
-        if i < 2 {
-            echo_with_openssh(&s, agent, payload).await;
-        } else {
-            echo_from_here(&s, agent, payload).await;
+    let mut transfers = Vec::new();
+    for i in 0..8 {
+        let ssh = OpenSsh::new(&s.broker, s.relay, &agents[i % 2].key);
+        // Its own, so that bytes of another session would be seen.
+        let mut payload = random.clone();
+        payload.rotate_left(i * SIZE / 8);
+        transfers.push(tokio::spawn(async move {
+            let out = ssh.run_as(TARGET, &[], &["cat"], &payload).await;
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+            assert_eq!(out.stdout.len(), payload.len());
+            // Not `assert_eq`, which would print both.
+            assert!(out.stdout == payload, "other bytes came back");
+        }));
+    }
+    for transfer in transfers {
+        if let Err(e) = transfer.await {
+            panic!(
+                "{e}: {:?}",
+                events_of(&s.broker, "relay_session_ended").await
+            );
         }
-    };
-    tokio::join!(
-        session(0),
-        session(1),
-        session(2),
-        session(3),
-        session(4),
-        session(5),
-        session(6),
-        session(7),
-    );
-    let mut moved = Vec::new();
+    }
     for ended in await_events(&s.broker, "relay_session_ended", 8).await {
         assert_eq!(ended["reason"], "exited");
-        assert_eq!(ended["bytes_to_target"], ended["bytes_from_target"]);
-        moved.push(usize::try_from(ended["bytes_to_target"].as_u64().unwrap()).unwrap());
+        assert_eq!(ended["bytes_to_target"], SIZE);
+        assert_eq!(ended["bytes_from_target"], SIZE);
     }
-    moved.sort_unstable_by(|a, b| b.cmp(a));
-    assert_eq!(moved, [0, 1, 2, 3, 4, 5, 6, 7].map(|i| sizes[i / 2]));
     assert_each_start_ended(&s.broker).await;
 }
 

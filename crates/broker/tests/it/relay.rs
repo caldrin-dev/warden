@@ -429,11 +429,6 @@ async fn connect(broker: &TestBroker, relay: SocketAddr) -> Connected {
 
 /// [`connect`] over `socket`, already connected to the relay.
 async fn connect_over(broker: &TestBroker, socket: TcpStream) -> Connected {
-    connect_with_window(broker, socket, client::Config::default().window_size).await
-}
-
-/// [`connect_over`], taking at most `window` bytes of output that is not read yet.
-async fn connect_with_window(broker: &TestBroker, socket: TcpStream, window: u32) -> Connected {
     // As OpenSSH does. Small messages would wait for the answer to the one before.
     socket.set_nodelay(true).unwrap();
     let host_key =
@@ -448,7 +443,6 @@ async fn connect_with_window(broker: &TestBroker, socket: TcpStream, window: u32
             kex: classical.collect(),
             ..usual.clone()
         },
-        window_size: window,
         ..client::Config::default()
     };
     let connecting = Box::pin(client::connect_stream(
