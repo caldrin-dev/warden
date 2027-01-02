@@ -3,7 +3,7 @@
 use futures_util::future::join_all;
 
 use super::{Fixture, StatusCode, request, state, stop};
-use super::{TEST_START, Value, always, asked, call, enable, history, json, proposal};
+use super::{TEST_START, Value, always, asked, call, enable, json, proposal};
 
 const NODE: &str = "01234567-89ab-cdef-0123-456789abcdef";
 const ALLOC: &str = "22222222-2222-4222-8222-222222222222";
@@ -131,9 +131,11 @@ async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
     let approved = &events[before..];
     assert_eq!(approved.len(), rows.len(), "{approved:?}");
     assert!(approved.iter().all(|event| event["outcome"] == "approved"));
+    // Of every agent, with room for all their calls.
+    let history = broker.get("/history").await.body;
     join_all(rows.iter().map(async |(f, says, _, rule, version)| {
         assert_eq!(access.matches(version).count(), 2, "{says}: {access}");
-        assert_eq!(history(f).await.matches(version).count(), 1, "{says}");
+        assert_eq!(history.matches(version).count(), 1, "{says}");
         let by_rule = approved.iter().filter(|e| e["rule_id"] == json!(rule));
         assert_eq!(by_rule.count(), 1, "{says}");
         stop(f, rule, "pause").await;

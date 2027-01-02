@@ -9,6 +9,12 @@ use warden_broker_proto::launch::{MAY_BE_SENT, WAS_SENT};
 use warden_broker_proto::operation::{Digest, Operation, Request, Scope};
 use zeroize::Zeroizing;
 
+use crate::limit::Limit;
+
+/// How long a call that is under way goes on before it is checked again. What ended meanwhile, such
+/// as its approval, stops it then.
+pub(crate) static RECHECK_MS: Limit = Limit::new(200);
+
 /// Available only within a supervised dispatch. An adapter uses this to
 /// check the target and credential policy before exchanging credentials.
 pub struct Guard<'a> {
@@ -337,7 +343,7 @@ impl Dispatch<'_> {
             .ok_or(Error::Refused)?;
         let watch = async {
             loop {
-                sleep(Duration::from_millis(200)).await;
+                sleep(Duration::from_millis(RECHECK_MS.get())).await;
                 if !matches!(
                     timeout(Duration::from_secs(1), self.check(live())).await,
                     Ok(Ok(()))

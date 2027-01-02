@@ -4,6 +4,7 @@ mod types;
 
 use base64::Engine as _;
 use futures_util::future::join_all;
+use warden_broker::testkit::recheck_calls_often;
 use warden_broker::testkit::upstream::Gate;
 use warden_broker::testkit::wait::until;
 
@@ -392,6 +393,7 @@ async fn a_call_of_a_rule_has_five_minutes_and_its_answer_is_kept() {
 
 #[tokio::test]
 async fn removing_a_rule_stops_its_running_call() {
+    let _often = recheck_calls_often();
     let f = Fixture::new().await;
     let body = proposal(&f, &request());
     let (rule, _, first) = always(&f, "create", &body).await;

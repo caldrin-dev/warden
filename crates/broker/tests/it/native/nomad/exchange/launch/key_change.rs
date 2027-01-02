@@ -8,7 +8,7 @@ use warden_broker::requests::{Clock as _, FAR_FUTURE};
 use warden_broker::test_keys::random_key;
 use warden_broker::testkit::upstream::Gate;
 use warden_broker::testkit::wait::until;
-use warden_broker::testkit::{break_audit_log, repair_audit_log};
+use warden_broker::testkit::{break_audit_log, recheck_calls_often, repair_audit_log};
 use warden_broker_proto::operation::Principal;
 
 use super::access::{assert_none_listed, history, revoke};
@@ -62,6 +62,7 @@ async fn phase(f: &Fixture, encoded: &Value) -> (String, Option<String>) {
 /// approved once is left as it is, like a grant that the owner approved once.
 #[tokio::test]
 async fn a_new_key_ends_the_calls_of_the_agents_rules() {
+    let _often = recheck_calls_often();
     let mut f = Fixture::new().await;
     let body = proposal(&f, &request());
     let (_, _, unsent) = always(&f, "create", &body).await;

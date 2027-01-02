@@ -456,6 +456,7 @@ async fn an_unusable_clock_lets_a_delegate_end_access_but_not_give_it() {
 
 #[tokio::test]
 async fn api_grant_is_pinned_redacted_and_stops_while_waiting() {
+    let _often = warden_broker::testkit::recheck_calls_often();
     let b = TestBroker::with_proxy_limits(warden_broker::proxy::ProxyLimits {
         max_calls: 1,
         ..Default::default()

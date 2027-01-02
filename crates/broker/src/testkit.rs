@@ -93,6 +93,13 @@ pub fn settle_sooner() -> Option<Vec<Lowered>> {
         lowered
     })
 }
+
+/// Have the broker look ten times as often whether a call that is under way may go on, for a test
+/// that ends one, until the result is dropped.
+#[must_use = "the broker looks as often as before once this is dropped"]
+pub fn recheck_calls_often() -> Lowered {
+    crate::operation::RECHECK_MS.lower(20)
+}
 pub use github_app::github_app_key;
 pub use notify::{CapturingNotifier, FailingNotifier, LongErrorNotifier};
 pub use relay_key::{receipt_file, relay_key_file};
