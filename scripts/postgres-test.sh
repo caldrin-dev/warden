@@ -99,8 +99,11 @@ fi
 # just made, so it expects that of joins over a few rows, and can compile for over a second.
 # By default it also plans a prepared statement anew for each of its first five uses, which takes
 # longer than running it over a few rows.
+# A session that makes a schema needs tens of megabytes, and gets them from the system page by
+# page. Where the C library is glibc, it asks for large pages and keeps what it has freed.
 start_cluster() {
-    "$bindir/pg_ctl" -D "$1" -l "$root/log" \
+    GLIBC_TUNABLES=glibc.malloc.hugetlb=1 MALLOC_TRIM_THRESHOLD_=268435456 MALLOC_TOP_PAD_=8388608 \
+        "$bindir/pg_ctl" -D "$1" -l "$root/log" \
         -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 -c jit=off \
             -c plan_cache_mode=force_generic_plan ${3:-}" \
         -w start >/dev/null
