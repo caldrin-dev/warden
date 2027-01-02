@@ -506,7 +506,7 @@ async fn a_caller_timeout_fails_the_launch_even_when_the_tool_exits_zero() {
     // Nobody decides. What curl does next ends well, and so does curl.
     let args = [
         "--max-time",
-        "0.3",
+        "0.5",
         "-d",
         DESCRIBE,
         EC2,
@@ -515,6 +515,9 @@ async fn a_caller_timeout_fails_the_launch_even_when_the_tool_exits_zero() {
     ];
     let (_, said) = ended(launch(&agent, &args), 1).await;
     assert!(!said.contains("tool failed"), "{said}");
+    // The call was under way: a curl that gives up before says something else.
+    let unanswered = "tool ended without an answer to one of its calls";
+    assert!(said.contains(unanswered), "{said}");
     assert_eq!(fake.calls().len(), 0);
     agent.end().await;
 }
