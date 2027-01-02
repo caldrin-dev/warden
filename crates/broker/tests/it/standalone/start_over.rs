@@ -5,15 +5,14 @@ use sqlx::{ConnectOptions as _, Connection as _};
 use warden_broker::audit::{self, AuditEvent, AuditLog};
 use warden_broker::lease::BrokerLease;
 use warden_broker::standalone::administrator::{Administrator, Word};
-use warden_broker::store::standalone::prepare::{Prepared, prepare};
 use warden_broker::store::standalone::start_over::{Forgotten, start_over, what_is_forgotten};
 use warden_broker::store::standalone::{Found, RoleName, look};
 use warden_broker::store::{self, Deployment, fixture};
 use warden_broker_proto::Id;
 
 use super::others::{log_in, prepared_by_a_plain_owner, run};
+use super::snapshot;
 use super::update::{prepared, version};
-use super::{ROOT, snapshot};
 use crate::common::own_database::OwnDatabase;
 
 #[cfg(test)]
@@ -187,6 +186,37 @@ pub(super) async fn starts_over(
     }
     conn.close().await.unwrap();
     new
+}
+
+/// That a start-over of `deployment` passes all that can refuse it, and begins to delete. It is
+/// stopped there. That one which stopped there goes on to its end the next time is for
+/// [`a_start_over_that_is_cut_short_leaves_the_role_out_and_a_rerun_recovers`].
+pub(super) async fn gets_to_the_deletion(
+    database: &OwnDatabase,
+    role: &RoleName,
+    deployment: &Deployment,
+    word: Option<&Word>,
+    also_forget: Option<&Id>,
+) {
+    when_dropped(database, "warden_catalog", "RAISE EXCEPTION 'cut short'").await;
+    let error = start_over(deployment.id(), role, word, also_forget)
+        .await
+        .unwrap_err();
+    let said = format!("{error:#}");
+    assert!(said.contains("cut short"), "{said}");
+    nothing_when_dropped(database).await;
+}
+
+/// Leave in `database` what a start-over leaves of the deployment before it: that it was given up.
+pub(super) async fn add_a_former_one(database: &OwnDatabase) -> Id {
+    let id = Id::random();
+    database
+        .change(format!(
+            "INSERT INTO warden_standalone.deployments (id, made_at, started_over_at) \
+             VALUES ('{id}', 1, 1)"
+        ))
+        .await;
+    id
 }
 
 /// Have `statement` run in the transaction that drops the schema `dropped`, once it is dropped.
@@ -474,28 +504,14 @@ async fn it_refuses_while_a_service_runs_or_when_the_log_is_broken() {
     log_in(&database, &role).await.close().await.unwrap();
 }
 
+/// At the first thing that it deletes, before it made anything. One that is cut short at the last is
+/// for [`super::administrator::a_failed_run_says_to_name_the_administrator_next_time`].
 #[tokio::test]
 async fn a_start_over_that_is_cut_short_leaves_the_role_out_and_a_rerun_recovers() {
     let _sooner = fixture::wait_for_no_service();
     let (database, role, deployment) = prepared().await;
     append(&deployment, 2).await;
     fill(&database, &deployment).await;
-    let before = snapshot(&database.pool).await;
-    when_dropped(
-        &database,
-        deployment.schema(),
-        "RAISE EXCEPTION 'cut short'",
-    )
-    .await;
-
-    let said = fails(&role, &deployment).await;
-    assert!(said.contains("cut short"), "{said}");
-    is_kept_out(&database, &role, &deployment, &said).await;
-    assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
-    assert_eq!(snapshot(&database.pool).await, before);
-
-    // At the first thing that it deletes, before it made anything.
-    nothing_when_dropped(&database).await;
     when_dropped(&database, "warden_catalog", "RAISE EXCEPTION 'cut short'").await;
     let said = fails(&role, &deployment).await;
     assert!(said.contains("cut short"), "{said}");

@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use warden_broker::approver::new_receipt_file;
 use warden_broker::audit::AuditLog;
-use warden_broker::standalone::administrator::Word;
 use warden_broker::standalone::keys::{Keys, KeysError, open};
 use warden_broker::store::standalone::prepare::prepare;
 use warden_broker::store::standalone::start_over::{start_over, what_is_forgotten};
@@ -25,7 +24,9 @@ use warden_broker_proto::Id;
 use super::administrator::{prepared_with_a_helper, refused};
 use super::others::with_a_policy_of_the_roles;
 use super::serve::Service;
-use super::start_over::{is_kept_out, nothing_when_dropped, when_dropped};
+use super::start_over::{
+    add_a_former_one, gets_to_the_deletion, is_kept_out, nothing_when_dropped, when_dropped,
+};
 use super::update::prepared;
 use super::{ROOT, snapshot};
 use crate::common::own_database::OwnDatabase;
@@ -439,21 +440,25 @@ async fn the_secrets_of_a_former_deployment_are_deleted() {
     let entries = events(&database, &second, kind).await;
     assert_eq!(entries, std::slice::from_ref(&removing));
 
-    // Once more, with the directory of the first there again. The entry of before is still there.
-    put_directory(&state, first.id().as_str());
-    let (third, _) = start_over(second.id(), &role, None, None).await.unwrap();
-    opened(&database, &role, &third, &state).await.unwrap();
+    // Once more, with the directory of the first there again beside that of another former one. The
+    // entry of before is still there.
+    let other = add_a_former_one(&database).await;
+    for former in [first.id(), &other] {
+        put_directory(&state, former.as_str());
+    }
+    let same = opened(&database, &role, &second, &state).await.unwrap();
+    assert_eq!(prints(&same), prints(&new));
     let names: Vec<_> = fs::read_dir(&state)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(names, [third.id().to_string()]);
-    let entries = events(&database, &third, kind).await;
+    assert_eq!(names, [second.id().to_string()]);
+    let entries = events(&database, &second, kind).await;
     assert_eq!(entries[0], removing);
     // One more for each of the two, in an order of their own.
-    let second = json!({"type": kind, "deployment": second.id()});
+    let other = json!({"type": kind, "deployment": other});
     assert_eq!(entries.len(), 3, "{entries:?}");
-    for one in [&removing, &second] {
+    for one in [&removing, &other] {
         assert!(entries[1..].contains(one), "{one} {entries:?}");
     }
 }
@@ -487,17 +492,15 @@ async fn a_directory_of_an_unknown_deployment_is_refused() {
 #[tokio::test]
 async fn a_lost_database_is_started_over() {
     let _sooner = fixture::wait_for_no_service();
-    let (lost, role, old) = prepared().await;
-    let state = lost.state_dir();
-    opened(&lost, &role, &old, &state).await.unwrap();
-    let old = old.id();
-    assert!(state.join(old.as_str()).exists());
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await;
+    let state = database.state_dir();
+    // All that is left of the deployment whose database is lost.
+    let old = &Id::random();
+    put_directory(&state, old.as_str());
 
-    let (database, role, deployment, helper) = {
-        let database = OwnDatabase::new().await;
-        let role = database.service_role().await;
-        let setting = ("WARDEN_STATE_DIR", state.to_str().unwrap());
-        let mut service = Service::start_with(&database, &role.to_string(), &[setting]).await;
+    let (deployment, helper) = {
+        let mut service = Service::start(&database, &role.to_string()).await;
         service.until("waiting", Some("database_lost")).await;
 
         fixture::connect_with(database.options(None));
@@ -509,41 +512,36 @@ async fn a_lost_database_is_started_over() {
         let line = service.logged("reason=\"keys_refused\"").await;
         assert!(line.contains(&format!("--also-forget {old}")), "{line}");
         assert!(line.contains("the administrator that you chose"), "{line}");
-        assert!(!line.contains(setting.1), "{line}");
+        assert!(!line.contains(state.to_str().unwrap()), "{line}");
         service.until("refused", Some("keys_refused")).await;
         service.stop().await;
-        (database, role, deployment, helper)
+        (deployment, helper)
     };
     assert!(state.join(old.as_str()).exists());
 
-    let role = role.to_string();
-    let run = |word: &Word| {
-        let signed_at = word.signed_at.to_string();
-        let command = [
+    let word = helper.word(&deployment, deployment.id());
+    let said = refused(&database, &role, &deployment, Some(&word), Some(old)).await;
+    assert!(said.contains("is not for this"), "{said}");
+    let word = helper.word(&deployment, old);
+    let output = database.run(
+        &[],
+        &[
             "standalone",
             "start-over",
             "--service-role",
-            &role,
+            &role.to_string(),
             "--confirm",
             deployment.id().as_str(),
             "--also-forget",
             old.as_str(),
             "--signed-at",
-            &signed_at,
+            &word.signed_at.to_string(),
             "--signature",
             &word.signature,
-        ];
-        let output = database.run(&[], &command);
-        let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
-        (output.status.code(), said)
-    };
-    let before = snapshot(&database.pool).await;
-    let (code, said) = run(&helper.word(&deployment, deployment.id()));
-    assert_eq!(code, Some(1), "{said}");
-    assert!(said.contains("is not for this"), "{said}");
-    assert_eq!(snapshot(&database.pool).await, before);
-    let (code, said) = run(&helper.word(&deployment, old));
-    assert_eq!(code, Some(0), "{said}");
+        ],
+    );
+    let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{said}");
     assert!(said.contains(old.as_str()), "{said}");
 
     let Found::Current(new) = look().await.unwrap() else {
@@ -551,9 +549,13 @@ async fn a_lost_database_is_started_over() {
     };
     let over = events(&database, &new, "started_over").await;
     assert_eq!(over[0]["also_forgotten"], old.as_str());
-    let setting = ("WARDEN_STATE_DIR", state.to_str().unwrap());
-    let service = Service::start_with(&database, &role, &[setting]).await;
-    service.until("running", None).await;
+    let mut expected = [deployment.id().to_string(), old.to_string()];
+    expected.sort();
+    let mut now = given_up(&database).await;
+    now.sort();
+    assert_eq!(now, expected);
+    // As the service does when it starts.
+    opened(&database, &role, &new, &state).await.unwrap();
     assert!(!state.join(old.as_str()).exists());
     assert!(state.join(new.id().as_str()).exists());
 }
@@ -626,15 +628,11 @@ async fn a_start_over_that_fails_forgets_no_other_deployment() {
     assert!(said.contains(&format!("--also-forget {lost}`")), "{said}");
     assert_eq!(given_up(&database).await, [] as [String; 0]);
 
+    // Nor does that one stand in the way of the next run. What a whole one forgets is for
+    // [`a_lost_database_is_started_over`].
     nothing_when_dropped(&database).await;
-    start_over(deployment.id(), &role, None, Some(&lost))
-        .await
-        .unwrap();
-    let mut expected = [deployment.id().to_string(), lost.to_string()];
-    expected.sort();
-    let mut now = given_up(&database).await;
-    now.sort();
-    assert_eq!(now, expected);
+    gets_to_the_deletion(&database, &role, &deployment, None, Some(&lost)).await;
+    assert_eq!(given_up(&database).await, [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -710,24 +708,20 @@ async fn lost_keys_leave_a_service_that_says_so() {
 /// can be no entry, and the service is refused all the same.
 #[tokio::test]
 async fn a_refusal_is_in_the_log_if_that_takes_entries() {
-    for (sql, entries) in [
-        ("GRANT DELETE ON {s}.audit_entries TO {r}", 1),
-        ("REVOKE INSERT ON {s}.audit_entries FROM {r}", 0),
+    let (database, role, deployment) = prepared().await;
+    let role = role.to_string();
+    let log = format!("{}.audit_entries", deployment.schema());
+    // The first adds an entry, and the second none.
+    for sql in [
+        format!("GRANT DELETE ON {log} TO {role}"),
+        format!("REVOKE DELETE, INSERT ON {log} FROM {role}"),
     ] {
-        let (database, role, deployment) = prepared().await;
-        let role = role.to_string();
-        let sql = sql
-            .replace("{s}", deployment.schema())
-            .replace("{r}", &role);
         database.change(sql).await;
         let service = Service::start(&database, &role).await;
         service.until("refused", Some("database_refused")).await;
         let kind = "start_refused";
         let refused = json!({"type": kind, "reason": "database_refused"});
-        assert_eq!(
-            events(&database, &deployment, kind).await,
-            vec![refused; entries]
-        );
+        assert_eq!(events(&database, &deployment, kind).await, [refused]);
         assert_eq!(contents(&database.state_dir()), BTreeMap::new());
     }
 }

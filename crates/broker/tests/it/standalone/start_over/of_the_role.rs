@@ -9,12 +9,18 @@ use super::super::others::{
 };
 use super::super::snapshot;
 use super::super::update::{plant, prepared, trap};
-use super::{append, fails, is_kept_out, nothing_when_dropped, refused, starts_over, when_dropped};
+use super::{
+    add_a_former_one, append, fails, gets_to_the_deletion, is_kept_out, nothing_when_dropped,
+    refused, when_dropped,
+};
 
 #[tokio::test]
 async fn start_over_never_runs_a_function_of_the_roles() {
-    for is_in_public in [false, true] {
-        let (database, role, deployment) = prepared().await;
+    let (database, role, deployment) = prepared().await;
+    let whole = snapshot(&database.pool).await;
+    for is_in_public in [true, false] {
+        // Nothing is left of the one before.
+        assert_eq!(snapshot(&database.pool).await, whole);
         let place = if is_in_public {
             "public"
         } else {
@@ -36,6 +42,11 @@ async fn start_over_never_runs_a_function_of_the_roles() {
         assert_eq!(snapshot(&database.pool).await, before);
         if is_in_public {
             looked.unwrap();
+            database
+                .change(format!(
+                    "DROP FUNCTION {name}(name, integer); REVOKE USAGE ON SCHEMA public FROM {role}"
+                ))
+                .await;
         } else {
             let said = format!("{:#}", looked.unwrap_err());
             assert!(said.contains(&format!("the function {name}(")), "{said}");
@@ -130,7 +141,7 @@ async fn a_session_or_a_prepared_transaction_of_the_roles_stops_start_over() {
     let mut conn = log_in(&database, &role).await;
     run(&mut conn, format!("ROLLBACK PREPARED '{role}'")).await;
     conn.close().await.unwrap();
-    starts_over(&database, &role, &deployment, None).await;
+    gets_to_the_deletion(&database, &role, &deployment, None, None).await;
 }
 
 /// The role can connect until its rights are gone. So the command looks again after that.
@@ -167,7 +178,7 @@ async fn code_that_comes_before_the_role_is_kept_out_stops_start_over() {
     database
         .change(format!("DROP FUNCTION {name}(name, integer)"))
         .await;
-    starts_over(&database, &role, &deployment, None).await;
+    gets_to_the_deletion(&database, &role, &deployment, None, None).await;
 }
 
 /// The first transaction has taken the rights, but until it is committed the role has them. It
@@ -215,10 +226,8 @@ async fn code_that_comes_during_the_first_transaction_is_never_run() {
 async fn no_start_over_succeeds_while_the_role_can_change_the_log() {
     let _sooner = fixture::wait_for_no_service();
     let (database, role, deployment) = prepared().await;
-    let view = format!(
-        "CREATE VIEW reports.log AS SELECT * FROM {}.audit_entries",
-        deployment.schema()
-    );
+    let schema = deployment.schema();
+    let view = format!("CREATE VIEW reports.log AS SELECT * FROM {schema}.audit_entries");
     database
         .change(format!(
             "CREATE SCHEMA reports; {view}; GRANT DELETE ON reports.log TO {role}"
@@ -227,20 +236,15 @@ async fn no_start_over_succeeds_while_the_role_can_change_the_log() {
     let said = refused(&database, &role, &deployment).await;
     assert!(said.contains("reports.log"), "{said}");
     database.change("DROP VIEW reports.log").await;
-    let deployment = starts_over(&database, &role, &deployment, None).await;
 
-    // A right that only the last look can see, on a deployment that a start-over made.
-    let schema = deployment.schema();
-    database
-        .change(format!(
-            "CREATE VIEW reports.log AS SELECT * FROM {schema}.audit_entries"
-        ))
-        .await;
+    // A right that only the last look can see, where one was started over before.
+    add_a_former_one(&database).await;
+    database.change(view).await;
     let gives = format!("GRANT UPDATE ON reports.log TO {role}");
     when_dropped(&database, schema, &gives).await;
     let said = fails(&role, &deployment).await;
     assert!(said.contains("reports.log"), "{said}");
     is_kept_out(&database, &role, &deployment, &said).await;
     nothing_when_dropped(&database).await;
-    starts_over(&database, &role, &deployment, None).await;
+    gets_to_the_deletion(&database, &role, &deployment, None, None).await;
 }

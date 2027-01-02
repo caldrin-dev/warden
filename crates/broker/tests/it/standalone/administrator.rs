@@ -19,7 +19,8 @@ use warden_broker_proto::approver::DeviceKey;
 use super::last_look::command_waits_for_transactions;
 use super::others::{closed, command_waits_for_a_lock, log_in, run, with_a_policy_of_the_roles};
 use super::start_over::{
-    fill, is_kept_out, lets_nobody_in, nothing_when_dropped, starts_over, when_dropped,
+    append, fill, gets_to_the_deletion, is_kept_out, lets_nobody_in, nothing_when_dropped,
+    starts_over, when_dropped,
 };
 use super::update::{FAILS, NEXT, version};
 use super::{ROOT, snapshot};
@@ -162,7 +163,8 @@ async fn the_helpers_word_starts_over_once() {
     assert!(!said.contains(&word.signature), "{said}");
 
     assert_eq!(stored(&database).await, helper.administrator().to_string());
-    starts_over(&database, &role, &new, Some(&helper.word(&new, new.id()))).await;
+    let word = helper.word(&new, new.id());
+    gets_to_the_deletion(&database, &role, &new, Some(&word), None).await;
 }
 
 /// As the helper runs it.
@@ -416,11 +418,13 @@ fn names_no_way_around(said: &str) {
 #[tokio::test]
 async fn a_choice_that_changes_before_the_role_is_kept_out_stops_start_over() {
     let _sooner = fixture::wait_for_no_service();
+    let (database, role, deployment, helper) = prepared_with_a_helper().await;
+    let key = helper.administrator();
+    let whole = snapshot(&database.pool).await;
+    // It is refused before anything is deleted, which would fail.
+    let schema = deployment.schema();
+    when_dropped(&database, schema, "RAISE EXCEPTION 'cut short'").await;
     for other in [StandIn::new(8).administrator(), Administrator::Root] {
-        let (database, role, deployment, helper) = prepared_with_a_helper().await;
-        // It is refused before anything is deleted, which would fail.
-        let schema = deployment.schema();
-        when_dropped(&database, schema, "RAISE EXCEPTION 'cut short'").await;
         let word = helper.word(&deployment, deployment.id());
         let command = start_over(deployment.id(), &role, Some(&word), None);
         let said = refused_as_the_role_stores(&database, &role, &deployment, &other, command).await;
@@ -430,6 +434,15 @@ async fn a_choice_that_changes_before_the_role_is_kept_out_stops_start_over() {
         // And the word passes for no other choice later.
         let said = refused(&database, &role, &deployment, Some(&word), None).await;
         assert!(!said.contains("run this again"), "{said}");
+
+        // All is as it was, for the next one.
+        database
+            .change(format!(
+                "UPDATE warden_standalone.layout SET administrator = '{key}'"
+            ))
+            .await;
+        assert_eq!(prepare(&role, None).await.unwrap(), Prepared::UpToDate);
+        assert_eq!(snapshot(&database.pool).await, whole);
     }
 }
 
@@ -535,7 +548,11 @@ async fn a_failed_run_says_to_name_the_administrator_next_time() {
         "{said}"
     );
 
+    // And a start-over that is cut short at the last thing that it deletes.
     assert_eq!(prepare(&role, None).await.unwrap(), Prepared::UpToDate);
+    append(&deployment, 2).await;
+    fill(&database, &deployment).await;
+    let before = snapshot(&database.pool).await;
     when_dropped(
         &database,
         deployment.schema(),
@@ -549,6 +566,10 @@ async fn a_failed_run_says_to_name_the_administrator_next_time() {
     let said = format!("{error:#}");
     let command = format!("prepare-database --service-role {role} {option}`");
     assert!(said.contains(&command), "{said}");
+    assert!(said.contains("cut short"), "{said}");
+    is_kept_out(&database, &role, &deployment, &said).await;
+    assert_eq!(prepare(&role, None).await.unwrap(), Prepared::UpToDate);
+    assert_eq!(snapshot(&database.pool).await, before);
 }
 
 /// No release made one. Its choice was never asked for, so nothing is assumed.
@@ -672,5 +693,5 @@ async fn a_good_word_does_not_pass_the_last_look() {
     closed(&database, &role, conn).await;
     nothing_when_dropped(&database).await;
     let word = helper.word(&deployment, deployment.id());
-    starts_over(&database, &role, &deployment, Some(&word)).await;
+    gets_to_the_deletion(&database, &role, &deployment, Some(&word), None).await;
 }
