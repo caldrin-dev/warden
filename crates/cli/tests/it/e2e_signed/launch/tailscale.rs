@@ -127,9 +127,9 @@ async fn a_token_is_answered_however_its_path_is_spelled() {
         }
         curl.extend(["-q", "-fsS", "--path-as-is", "-d", "client_secret=b", url]);
     }
-    let (answers, _) = ended(launch(&agent, &curl), 1).await;
+    let (answers, said) = ended(launch(&agent, &curl), 1).await;
     let given = answers.matches("tskey-api-warden-placeholder").count();
-    assert_eq!(given, SPELLINGS.len(), "{answers}");
+    assert_eq!(given, SPELLINGS.len(), "{answers}{said}");
     assert_eq!(agent.broker.capture.rung().len(), 0);
     assert_eq!(fake.calls().len(), before);
     agent.end().await;
