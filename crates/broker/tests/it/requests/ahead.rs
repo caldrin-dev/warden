@@ -630,16 +630,13 @@ async fn check_unnoticed(
     };
     let before = traces(at).await;
     fail(Some("the check must not read this"));
-    let mut answers = Vec::new();
-    for one in wanted {
-        let kind = one.0.kind;
-        let of_one = std::slice::from_ref(one);
-        let times = at.check_as((AGENT, &at.key), of_one, &[QUARTER, DAY]);
-        answers.push((kind, times.await.concat().remove(0)));
-        assert_eq!(traces(at).await, before, "{kind}: {state}");
-    }
+    // In one call. An entry that it left says which kind it is about.
+    let times = [QUARTER, DAY];
+    let mut answers = at.check_as((AGENT, &at.key), wanted, &times).await;
     fail(None);
-    answers
+    assert_eq!(traces(at).await, before, "{state}");
+    let kinds = wanted.iter().map(|(asker, _)| asker.kind);
+    kinds.zip(answers.swap_remove(0)).collect()
 }
 
 #[tokio::test]

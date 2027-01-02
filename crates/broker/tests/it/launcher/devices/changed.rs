@@ -39,7 +39,7 @@ async fn prefixes(broker: &TestBroker, rule: &str) -> Value {
 #[tokio::test]
 async fn the_rule_is_the_one_that_was_displayed() {
     let two = ["topic/", "fix/"];
-    let (broker, _github) = at_github(10).await;
+    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
     let app = TestLauncher::stored(&broker, APP, &may_push(&two)).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let mut launches = Vec::new();
@@ -89,7 +89,7 @@ async fn the_rule_is_the_one_that_was_displayed() {
 async fn nothing_is_saved_for_a_call_that_goes_elsewhere_or_is_not_enrolled_any_more() {
     let (upstream, other) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
     let entries = may_call(&[("GET", "/v1/status")]);
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     serves(&broker, &upstream);
     let app = TestLauncher::stored(&broker, APP, &entries).await;
     let phone = Phone::enrol(&broker, &app.app).await;
@@ -124,7 +124,7 @@ async fn nothing_is_saved_for_a_call_that_goes_elsewhere_or_is_not_enrolled_any_
 /// After all checks, while the approval waits to be stored.
 #[tokio::test]
 async fn what_changes_right_before_the_rule_is_stored_is_found() {
-    let (broker, _github) = at_github(10).await;
+    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
     let (app, launch) = pusher(&broker, APP).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let app = app.kept();

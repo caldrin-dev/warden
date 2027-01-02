@@ -326,7 +326,6 @@ impl RelayServer {
             inactivity_timeout: None,
             keepalive_interval: Some(Duration::from_secs(30)),
             keepalive_max: 3,
-            nodelay: true,
             window_size: limits.buffers.agent_window,
             ..server::Config::default()
         };

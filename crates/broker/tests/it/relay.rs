@@ -25,9 +25,9 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpStream;
 use warden_broker::policy::{Listing, RelayCredential, SshMode, SshTarget};
 use warden_broker::relay::{Buffers, RelayLimits};
-use warden_broker::testkit::TestBroker;
 use warden_broker::testkit::sshd::{Sshd, SshdLogin, current_user};
 use warden_broker::testkit::wait::{self, HANG};
+use warden_broker::testkit::{CapturingNotifier, TestBroker};
 use warden_broker_proto::{
     Access, AgentName, CreateRequest, Goal, Id, TargetName, UnixUser, Window,
 };
@@ -166,12 +166,21 @@ async fn key_target_daily(sessions: u32, limits: &RelayLimits) -> Setup {
 const FORCED_CLOSE_WAIT: Duration = Duration::from_millis(20);
 
 async fn key_target_on(broker: TestBroker, limits: &RelayLimits) -> Setup {
+    key_target_started(broker, limits, Sshd::start).await
+}
+
+/// Like [`key_target_on`], with the `sshd` that `start` starts for a login.
+async fn key_target_started(
+    broker: TestBroker,
+    limits: &RelayLimits,
+    start: impl FnOnce(&SshdLogin) -> Sshd,
+) -> Setup {
     let limits = RelayLimits {
         forced_close_wait: FORCED_CLOSE_WAIT,
         ..*limits
     };
     let onward = random_key();
-    let sshd = Sshd::start(&SshdLogin::Key(onward.public_key().clone()));
+    let sshd = start(&SshdLogin::Key(onward.public_key().clone()));
     broker
         .backend
         .set_relay_target(nas(&sshd), RelayCredential::Key(openssh_private(&onward)));
@@ -203,6 +212,11 @@ pub(crate) struct Agent {
 }
 
 pub(crate) async fn approved_agent(broker: &TestBroker, name: &str) -> Agent {
+    approved_agent_for(broker, name, TARGET).await
+}
+
+/// Like [`approved_agent`], with a grant for `target`.
+async fn approved_agent_for(broker: &TestBroker, name: &str, target: &str) -> Agent {
     broker.add_agent(name).await;
     let key = random_key();
     let request = CreateRequest {
@@ -210,21 +224,20 @@ pub(crate) async fn approved_agent(broker: &TestBroker, name: &str) -> Agent {
         link: None,
         goal: Goal::try_from("relay test".to_owned()).unwrap(),
         access: Access::Ssh {
-            target: TargetName::try_from(TARGET.to_owned()).unwrap(),
+            target: TargetName::try_from(target.to_owned()).unwrap(),
             user: UnixUser::try_from(current_user()).unwrap(),
             public_key: key.public_key().to_openssh().unwrap(),
         },
         window: Window::M15,
     };
-    let (_, token) = broker.create_request(name, request).await;
+    let requests = &broker.state().requests;
+    let agent = AgentName::try_from(name.to_owned()).unwrap();
+    requests.create(&agent, request).await.unwrap();
+    // Its own doorbell, as agents can be made at once.
+    let token = CapturingNotifier::token(&broker.capture.next_of(name).await);
     let approved = broker.approve(&token, Window::M15).await;
     assert!(approved.status.is_success(), "{}", approved.body);
-    let grants = broker
-        .state()
-        .requests
-        .grants_for(&AgentName::try_from(name.to_owned()).unwrap())
-        .await
-        .unwrap();
+    let grants = requests.grants_for(&agent).await.unwrap();
     assert_eq!(grants.len(), 1);
     Agent {
         key,
@@ -472,7 +485,12 @@ async fn log_in(mut c: Connected, user: &str, key: &PrivateKey) -> Connected {
 /// Run `command` in a session of its own from this process, which starts no `ssh`. For what
 /// does not depend on the client.
 async fn run_here(s: &Setup, key: &PrivateKey, command: &str) -> Collected {
-    let c = login(&s.broker, s.relay, TARGET, key).await;
+    run_here_on(s, TARGET, key, command).await
+}
+
+/// Like [`run_here`], on `target`.
+async fn run_here_on(s: &Setup, target: &str, key: &PrivateKey, command: &str) -> Collected {
+    let c = login(&s.broker, s.relay, target, key).await;
     let mut channel = c.handle.channel_open_session().await.unwrap();
     channel.exec(true, command).await.unwrap();
     collect(&mut channel).await
