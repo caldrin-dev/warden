@@ -16,6 +16,8 @@ use warden_broker::testkit::upstream::BINARY_BODY;
 use warden_broker::testkit::{CapturingNotifier, HttpsUpstream, TestBroker};
 use warden_broker_proto::Window;
 
+use crate::common::hasten;
+
 mod closed_output;
 
 mod collect;
@@ -52,7 +54,8 @@ impl Cli {
 
     fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_warden"));
-        cmd.env("XDG_CONFIG_HOME", self.root.path().join("config"))
+        hasten(&mut cmd, self.root.path())
+            .env("XDG_CONFIG_HOME", self.root.path().join("config"))
             .env("XDG_STATE_HOME", self.root.path().join("state"))
             .env("TMPDIR", self.root.path().join("tmp"))
             .env("WARDEN_AGENT_KEY", &self.key)

@@ -25,7 +25,7 @@ pub(crate) use warden_agent_hook::context::helper_program;
 use warden_broker_proto::output::{eprintln, println};
 
 use crate::agent;
-use crate::git_settings::Scope;
+use crate::git_settings::{At, Scope};
 
 pub(crate) mod local;
 pub(crate) mod settings;
@@ -253,7 +253,7 @@ fn printable(path: &Path, what: &str) -> Result<String> {
 pub(crate) fn run() -> Result<()> {
     write()?;
     println!("To undo this: warden setup github --undo");
-    settings::ensure_in_force(Scope::Global)
+    settings::ensure_in_force(At::here(Scope::Global))
 }
 
 /// Take out of git's global configuration and `~/.local/bin` what [`run`] wrote, by this
@@ -264,7 +264,7 @@ pub(crate) fn run() -> Result<()> {
 /// says so; what was undone before stays undone, and running this again does the rest.
 pub(crate) fn undo() -> Result<()> {
     let home = dirs::home_dir().context("cannot determine the home directory")?;
-    settings::undo(Scope::Global)?;
+    settings::undo(At::here(Scope::Global))?;
     remove_wrapper(&wrapper_path(&home))
 }
 
@@ -328,7 +328,7 @@ fn write() -> Result<()> {
         .map(|(index, gh)| printable(&gh, "gh").map(|text| (index, text)))
         .transpose()?;
 
-    settings::write(Scope::Global, &exe)?;
+    settings::write(At::here(Scope::Global), &exe)?;
     if let Some(notice) = notice {
         println!("{notice}");
     }

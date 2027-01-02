@@ -121,7 +121,7 @@ Tailscale Serve's identity.
 
 `warden-demo` takes no options and reads no `WARDEN_*` variable, so it cannot be
 pointed at another address. `scripts/check-demo-not-shipped.sh` runs in CI and
-fails if `warden-server` or `warden` links the demo or the testkit, if the demo
+fails if `warden-server` or `warden` links the demo or a testkit, if the demo
 enables the testkit, if the broker mentions the demo or gains another identity
 source, if the Dockerfile builds or copies anything more, if the release workflow
 packages the demo, or if the crate

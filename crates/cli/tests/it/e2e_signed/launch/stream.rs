@@ -1,5 +1,6 @@
 //! Real macOS sandbox, curl, authenticated TLS and both WebSocket handshakes.
 use super::{CREDENTIAL, HANG, Scenario, SignedCli, approval, assert_caller, now, profile};
+use crate::common::all_at_once;
 use futures_util::{SinkExt as _, StreamExt as _};
 use http_body_util::{BodyExt as _, Full};
 use hyper::{
@@ -541,19 +542,23 @@ async fn client(mode: &str) {
     println!("got exit");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn cancellation_and_invalid_streams_never_complete_or_retry() {
-    for case in [
-        Case::Lost,
-        Case::TooLarge,
-        Case::WrongHead,
-        Case::Interrupted,
-        Case::Left,
-        Case::Excess,
-    ] {
-        let result = exercise(case).await;
-        assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("uncertain"));
-        assert!(result.stdout.len() <= 1_048_576);
-    }
+    all_at_once(
+        [
+            Case::Lost,
+            Case::TooLarge,
+            Case::WrongHead,
+            Case::Interrupted,
+            Case::Left,
+            Case::Excess,
+        ],
+        |case| async move {
+            let result = exercise(case).await;
+            assert!(!result.status.success());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("uncertain"));
+            assert!(result.stdout.len() <= 1_048_576);
+        },
+    )
+    .await;
 }
