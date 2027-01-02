@@ -164,11 +164,11 @@ impl OnePasswordConnect {
         commit: bool,
     ) -> Result<Removal> {
         let result: Result<Removal> = async {
+            let mut tx = pool.begin().await?;
             // The tables that are read here need them all.
-            if let Some(missing) = missing_migration(pool).await? {
+            if let Some(missing) = missing_migration(&mut *tx).await? {
                 return Err(Refused(missing.to_string()).into());
             }
-            let mut tx = pool.begin().await?;
             // Every writer takes this lock before it takes one of a table.
             lock_writes(&mut tx)
                 .await

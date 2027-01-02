@@ -2,8 +2,9 @@
 //! same id. A missing, replaced or partially imported database never gets initialized by a
 //! reader.
 use anyhow::{Context as _, Result, ensure};
+use sqlx::pool::PoolConnection;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::{ConnectOptions as _, PgPool};
+use sqlx::{ConnectOptions as _, PgExecutor, PgPool, Postgres};
 use std::path::Path;
 use warden_broker_proto::signing::Audience;
 
@@ -163,6 +164,12 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
     Ok(pool)
 }
 
+/// Give `conn` back to its pool, and wait until the pool has it. If it is only dropped, a task
+/// gives it back later, and whoever asks for a connection right away opens a second one.
+async fn give_back(mut conn: PoolConnection<Postgres>) {
+    conn.return_to_pool().await;
+}
+
 async fn existing(deployment: &Deployment, used: For) -> Result<PgPool> {
     let pool = connect(deployment, used, false).await?;
     // Both questions on one connection: see `connect` for what a second one would open.
@@ -180,10 +187,11 @@ async fn existing(deployment: &Deployment, used: For) -> Result<PgPool> {
     .bind(deployment.schema())
     .fetch_one(&mut *conn)
     .await?;
-    drop(conn);
     if ours {
+        give_back(conn).await;
         return Ok(pool);
     }
+    drop(conn);
     pool.close().await;
     Err(if exists {
         WrongDatabase::Another(deployment.clone())
@@ -491,13 +499,13 @@ impl MissingMigration {
     }
 }
 
-/// The first migration that the database `pool` lacks. This reads the catalog, so a missing grant
+/// The first migration that the database `db` lacks. This reads the catalog, so a missing grant
 /// is not taken for a missing table. From 0010 on it reads the version, which each changes last.
 /// Only 0013 leaves it: for that one it reads which kinds the policy catalog takes, if there is a
 /// catalog. It reads them from the row it found: `pg_get_constraintdef` looks the constraint up
 /// again, and has nothing to say of one that 0024 replaced since this statement began.
 pub(crate) async fn missing_migration(
-    pool: &PgPool,
+    db: impl PgExecutor<'_>,
 ) -> Result<Option<MissingMigration>, sqlx::Error> {
     let (has_entries, has_cutover, version, has_kinds): (bool, bool, Option<i64>, bool) =
         sqlx::query_as(
@@ -511,7 +519,7 @@ pub(crate) async fn missing_migration(
                      AND k.conname = 'entries_kind_check' \
                      AND strpos(pg_get_expr(k.conbin, k.conrelid), '''warden:issuer''') > 0))",
         )
-        .fetch_one(pool)
+        .fetch_one(db)
         .await?;
     Ok(if !has_entries {
         Some(MissingMigration::AuditEntries)
@@ -569,18 +577,20 @@ pub async fn open_standby(deployment: &Deployment) -> Result<PgPool> {
 }
 
 async fn migrated(pool: PgPool) -> Result<PgPool> {
-    if let Some(missing) = missing_migration(&pool).await? {
+    let mut conn = pool.acquire().await?;
+    if let Some(missing) = missing_migration(&mut *conn).await? {
         return Err(missing.into());
     }
-    check_request_limits(&pool).await?;
+    check_request_limits(&mut *conn).await?;
+    give_back(conn).await;
     Ok(pool)
 }
 
 /// Check the service role can read exactly one row. The table constrains the fields.
-pub(crate) async fn check_request_limits(pool: &PgPool) -> Result<()> {
+pub(crate) async fn check_request_limits(db: impl PgExecutor<'_>) -> Result<()> {
     let valid: bool =
         sqlx::query_scalar("SELECT count(*) = 1 AND bool_and(singleton) FROM request_limits")
-            .fetch_one(pool)
+            .fetch_one(db)
             .await
             .context("reading request_limits as the broker")?;
     ensure!(valid, "request_limits must contain exactly one row");
@@ -633,7 +643,10 @@ pub async fn open_audit_log(deployment: &Deployment, read_only: bool) -> Result<
         For::Command
     };
     let pool = existing(deployment, used).await?;
-    match missing_migration(&pool).await? {
+    let mut conn = pool.acquire().await?;
+    let missing = missing_migration(&mut *conn).await?;
+    give_back(conn).await;
+    match missing {
         Some(missing @ MissingMigration::AuditEntries) => Err(missing.into()),
         None
         | Some(
