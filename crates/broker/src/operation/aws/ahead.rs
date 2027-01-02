@@ -221,14 +221,20 @@ fn service(asked: &AskedCalls) -> Result<&'static Service, String> {
     let called: Vec<_> = named.iter().filter(is_called).copied().collect();
     let with_it = |of: &[&'static Service]| of.iter().filter(has_it).copied().collect();
     let with_like = |of: &[&'static Service]| of.iter().filter(has_like).copied().collect();
-    let choices: [Vec<_>; 4] = [
-        with_it(&called),
-        with_like(&called),
-        with_it(&named),
-        with_like(&named),
+    // Each looks through the operations of its services, so only until one finds something.
+    let choices: [&dyn Fn() -> Vec<&'static Service>; 4] = [
+        &|| with_it(&called),
+        &|| with_like(&called),
+        &|| with_it(&named),
+        &|| with_like(&named),
     ];
-    let meant = choices.iter().find(|one| !one.is_empty());
-    let meant = meant.unwrap_or(if called.is_empty() { &named } else { &called });
+    let found = choices
+        .iter()
+        .map(|find| find())
+        .find(|one| !one.is_empty());
+    let meant = found
+        .as_ref()
+        .unwrap_or(if called.is_empty() { &named } else { &called });
     if let [one] = meant.as_slice() {
         return Ok(one);
     }

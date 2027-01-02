@@ -239,7 +239,8 @@ async fn until_a_change_waits(f: &Fixture) {
 
 #[tokio::test]
 async fn a_lease_renewed_in_its_last_second_is_not_ended() {
-    let f = Fixture::new().await;
+    // The renewal that hangs, the sweep and what looks at them each need a session.
+    let f = Box::pin(Fixture::with_sessions(4, Some(2))).await;
     f.broker.clock.advance(899);
     let (waiting, _, _) = f.propose().await;
     let state = f.broker.state();
