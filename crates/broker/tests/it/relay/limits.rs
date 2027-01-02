@@ -11,9 +11,10 @@ use warden_broker::requests::Clock as _;
 use warden_broker::testkit::wait::{self, HANG};
 
 use super::{
-    OpenSsh, TARGET, approved_agent, assert_each_start_ended, await_events, collect, connect,
-    events_of, hold_session, key_target, key_target_daily, key_target_with, login, random_key,
-    reply, russh_key, text, too_many, without_refusal_pause,
+    OpenSsh, Setup, TARGET, WATCH_EVERY, approved_agent, assert_each_start_ended, await_events,
+    collect, connect, events_of, hold_session, key_target, key_target_daily, key_target_with,
+    login, pass_until, random_key, reply, run_here, russh_key, text, too_many,
+    without_grant_checks, without_refusal_pause,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -47,7 +48,11 @@ async fn snapshot_counts_bytes() {
 /// that move, by the broker's clock.
 #[tokio::test(flavor = "multi_thread")]
 async fn snapshot_tracks_last_activity() {
-    let s = key_target().await;
+    let s = key_target_with(&RelayLimits {
+        watch_every: WATCH_EVERY,
+        ..RelayLimits::default()
+    })
+    .await;
     let agent = approved_agent(&s.broker, "bot").await;
     let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
     let mut channel = c.handle.channel_open_session().await.unwrap();
@@ -81,10 +86,9 @@ async fn concurrency_limits_enforced() {
     let b = approved_agent(&s.broker, "b").await;
 
     // 4 sessions per grant.
-    let mut held = Vec::new();
-    for _ in 0..4 {
-        held.push(hold_session(&s, &a.key).await);
-    }
+    let hold = || hold_session(&s, &a.key);
+    let (first, second, third, fourth) = tokio::join!(hold(), hold(), hold(), hold());
+    let mut held = vec![first, second, third, fourth];
     let ssh_a = OpenSsh::new(&s.broker, s.relay, &a.key);
     too_many(
         &ssh_a.run(&["true"]).await,
@@ -122,23 +126,26 @@ async fn concurrency_limits_enforced() {
             break;
         }
         assert!(Instant::now() < deadline, "{}", text(&out.stderr));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
     drop(held);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn unauthenticated_connections_limited_and_timed_out() {
+    const LOGIN: Duration = Duration::from_secs(10);
     let s = key_target_with(&RelayLimits {
         max_unauthenticated_per_ip: 2,
-        auth_timeout: Duration::from_secs(2),
-        ..RelayLimits::default()
+        auth_timeout: LOGIN,
+        goodbye_wait: Duration::from_millis(50),
+        ..without_grant_checks()
     })
     .await;
     let agent = approved_agent(&s.broker, "bot").await;
 
     // Two stalled connections take this address's pre-login places: one
     // says nothing, the other stops after the version exchange.
+    let began = tokio::time::Instant::now();
     let mut silent = Vec::new();
     for version in [None, Some(b"SSH-2.0-stalled\r\n")] {
         let mut conn = TcpStream::connect(s.relay).await.unwrap();
@@ -160,17 +167,19 @@ async fn unauthenticated_connections_limited_and_timed_out() {
         .unwrap_or(0);
     assert_eq!(n, 0);
 
-    // The stalled ones are cut off after the login timeout (2 s) and the
-    // goodbye wait (5 s) ...
-    for conn in &mut silent {
-        let mut rest = Vec::new();
-        wait::within_hang(
-            "closed after the login timeout",
-            conn.read_to_end(&mut rest),
-        )
-        .await
-        .ok();
+    // The stalled ones are cut off after the login timeout and the goodbye
+    // wait, and not before ...
+    let mut closing = tokio::task::JoinSet::new();
+    for mut conn in silent {
+        closing.spawn(async move { conn.read_to_end(&mut Vec::new()).await.ok() });
     }
+    let mut closed = 0;
+    pass_until("closed after the login timeout", LOGIN, || {
+        closed += usize::from(closing.try_join_next().is_some());
+        assert!(closed == 0 || began.elapsed() >= LOGIN);
+        closed == 2
+    })
+    .await;
     // ... which frees their places.
     let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
     let mut channel = c.handle.channel_open_session().await.unwrap();
@@ -212,18 +221,33 @@ async fn logins_do_not_count_towards_the_pace() {
 
 /// A login after the wait for its turn has the whole login timeout, here shorter than
 /// the wait.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_login_that_waited_for_its_turn_is_not_timed_out() {
     let every = Duration::from_secs(4);
     let s = key_target_with(&RelayLimits {
         auth_timeout: Duration::from_secs(3),
+        grant_check_every: Duration::from_hours(1),
         ..paced(every)
     })
     .await;
     let agent = approved_agent(&s.broker, "bot").await;
-    let began = Instant::now();
+    let began = tokio::time::Instant::now();
     leave_without_login(s.relay).await;
-    login(&s.broker, s.relay, TARGET, &agent.key).await;
+    let mut logging_in = Box::pin(login(&s.broker, s.relay, TARGET, &agent.key));
+    // Time passes up to half a second before its turn, once it had the time to begin to
+    // wait and with the time to log in if it were let in.
+    let moment = Duration::from_millis(10);
+    let waiting = async {
+        tokio::time::sleep(moment).await;
+        wait::pass(every - Duration::from_millis(500)).await;
+        tokio::time::sleep(moment).await;
+    };
+    tokio::select! {
+        _ = &mut logging_in => panic!("had its turn after {:?}", began.elapsed()),
+        () = waiting => {}
+    }
+    wait::pass(Duration::from_millis(500)).await;
+    logging_in.await;
     assert!(began.elapsed() >= every);
 }
 
@@ -268,10 +292,20 @@ async fn a_relay_grant_stops_at_its_daily_session_limit_and_the_owner_hears_once
     let agent = approved_agent(&s.broker, "late").await;
     let other = approved_agent(&s.broker, "other").await;
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
-    for _ in 0..2 {
-        let out = ssh.run(&["echo", "ok"]).await;
-        assert_eq!(text(&out.stdout), "ok\n", "{}", text(&out.stderr));
-    }
+    let two_sessions = async || {
+        let (one, two) = tokio::join!(
+            run_here(&s, &agent.key, "echo ok"),
+            run_here(&s, &agent.key, "echo ok"),
+        );
+        for out in [one, two] {
+            assert_eq!(text(&out.stdout), "ok\n", "{}", text(&out.stderr));
+        }
+    };
+    let refused_here = async || {
+        let out = run_here(&s, &agent.key, "echo ok").await;
+        assert_eq!(out.exit_status, Some(255), "{out:?}");
+    };
+    two_sessions().await;
 
     let out = ssh.run(&["echo", "ok"]).await;
     assert_ne!(out.status.code(), Some(0));
@@ -287,7 +321,7 @@ async fn a_relay_grant_stops_at_its_daily_session_limit_and_the_owner_hears_once
         "{}",
         bell.message
     );
-    assert_ne!(ssh.run(&["echo", "ok"]).await.status.code(), Some(0));
+    refused_here().await;
     let reached = await_events(&s.broker, "relay_session_limit_reached", 1).await;
     assert_eq!(reached.len(), 1, "once a day");
     assert_eq!(reached[0]["grant_id"], agent.grant_id.as_str());
@@ -299,18 +333,13 @@ async fn a_relay_grant_stops_at_its_daily_session_limit_and_the_owner_hears_once
     assert_eq!(refused[0]["reason"], "daily_limit");
 
     // Per grant: another agent's sessions go on.
-    let theirs = OpenSsh::new(&s.broker, s.relay, &other.key)
-        .run(&["echo", "ok"])
-        .await;
+    let theirs = run_here(&s, &other.key, "echo ok").await;
     assert_eq!(text(&theirs.stdout), "ok\n", "{}", text(&theirs.stderr));
 
     // The next UTC day starts again, and can be told about again.
     s.broker.clock.advance(120);
-    for _ in 0..2 {
-        let out = ssh.run(&["echo", "ok"]).await;
-        assert_eq!(text(&out.stdout), "ok\n", "{}", text(&out.stderr));
-    }
-    assert_ne!(ssh.run(&["echo", "ok"]).await.status.code(), Some(0));
+    two_sessions().await;
+    refused_here().await;
     await_events(&s.broker, "relay_session_limit_reached", 2).await;
 }
 
@@ -344,13 +373,33 @@ async fn concurrent_sessions_at_the_daily_limit_pass_exactly_the_limit() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn refused_sessions_beyond_the_allowance_are_counted() {
-    let s = key_target_daily(1, &RelayLimits::default()).await;
+    // Seven at a time, which the other limits must not refuse.
+    let s = key_target_daily(
+        1,
+        &RelayLimits {
+            max_sessions_per_grant: 16,
+            max_unauthenticated_per_ip: 10,
+            ..RelayLimits::default()
+        },
+    )
+    .await;
     let agent = approved_agent(&s.broker, "bot").await;
-    let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
-    let out = ssh.run(&["echo", "ok"]).await;
+    let out = run_here(&s, &agent.key, "echo ok").await;
     assert_eq!(text(&out.stdout), "ok\n", "{}", text(&out.stderr));
-    for _ in 0..35 {
-        assert_ne!(ssh.run(&["echo", "ok"]).await.status.code(), Some(0));
+    let refused = async |s: &Setup| {
+        let out = run_here(s, &agent.key, "echo ok").await;
+        assert_eq!(out.exit_status, Some(255), "{out:?}");
+    };
+    for _ in 0..5 {
+        tokio::join!(
+            refused(&s),
+            refused(&s),
+            refused(&s),
+            refused(&s),
+            refused(&s),
+            refused(&s),
+            refused(&s),
+        );
     }
     assert_eq!(
         events_of(&s.broker, "relay_session_refused").await.len(),

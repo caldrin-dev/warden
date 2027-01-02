@@ -302,8 +302,14 @@ impl Drop for KillOnDrop {
 /// Start `warden request ssh <target> --user <current user> …` in the
 /// background.
 pub(crate) fn spawn_request(cli: &Cli, target: &str) -> Child {
+    request_command(cli, target).spawn().unwrap()
+}
+
+/// The command of [`spawn_request`], not started yet.
+pub(crate) fn request_command(cli: &Cli, target: &str) -> Command {
     let user = current_user();
-    cli.command()
+    let mut command = cli.command();
+    command
         .args([
             "request",
             "ssh",
@@ -316,9 +322,8 @@ pub(crate) fn spawn_request(cli: &Cli, target: &str) -> Child {
             "run the e2e test",
         ])
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
+        .stderr(Stdio::piped());
+    command
 }
 
 /// Approve the request behind `token` as the owner.

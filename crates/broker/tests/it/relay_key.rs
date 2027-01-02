@@ -144,22 +144,37 @@ fn an_existing_key_keeps_its_fingerprint_and_is_never_written() {
     let expected = fingerprint(&key);
     let content = fs::read_to_string(&key).unwrap();
     assert!(content.lines().count() > 2, "a key of several lines");
-    for mode in [0o600, 0o400, 0o440] {
-        fs::set_permissions(&key, Permissions::from_mode(mode)).unwrap();
-        let served = setup.with_key("serve", &key);
-        assert!(served.contains(REACHED_THE_PORT), "{mode:o}: {served}");
-        assert!(served.contains(&expected), "{mode:o}: {served}");
-        let doctor = setup.with_key("doctor", &key);
-        assert!(doctor.contains(&expected), "{mode:o}: {doctor}");
-        for shown in [served, doctor] {
-            assert!(!shown.contains("PRIVATE KEY"), "{shown}");
-            for line in content.lines() {
-                assert!(!shown.contains(line), "{shown}");
-            }
+    let keys = [0o600, 0o400, 0o440].map(|mode| {
+        let copy = setup.path(&format!("key-{mode:o}"));
+        fs::copy(&key, &copy).unwrap();
+        fs::set_permissions(&copy, Permissions::from_mode(mode)).unwrap();
+        (mode, copy)
+    });
+    let shows = |command: &str, mode: u32, key: &Path| {
+        let shown = setup.with_key(command, key);
+        assert!(shown.contains(&expected), "{mode:o}: {shown}");
+        assert!(!shown.contains("PRIVATE KEY"), "{shown}");
+        for line in content.lines() {
+            assert!(!shown.contains(line), "{shown}");
         }
-        assert_eq!(fs::read_to_string(&key).unwrap(), content);
-        let after = fs::metadata(&key).unwrap().permissions().mode() & 0o777;
-        assert_eq!(after, mode, "warden changed a file it only reads");
+        shown
+    };
+    std::thread::scope(|scope| {
+        // One server at a time has the database.
+        scope.spawn(|| {
+            for (mode, key) in &keys {
+                let served = shows("serve", *mode, key);
+                assert!(served.contains(REACHED_THE_PORT), "{mode:o}: {served}");
+            }
+        });
+        for (mode, key) in &keys {
+            scope.spawn(|| shows("doctor", *mode, key));
+        }
+    });
+    for (mode, key) in &keys {
+        assert_eq!(fs::read_to_string(key).unwrap(), content);
+        let after = fs::metadata(key).unwrap().permissions().mode() & 0o777;
+        assert_eq!(after, *mode, "warden changed a file it only reads");
     }
 }
 
@@ -181,20 +196,28 @@ fn a_relay_without_a_usable_key_file_stops_the_server_and_doctor_fails() {
             assert!(!said.contains(REACHED_THE_PORT), "{said}");
         }
     };
-    for command in ["serve", "doctor"] {
-        let none = setup.run(command, &[RELAY]);
-        stopped(command, &none, "config");
-        assert!(none.contains(FILE), "{command}: {none}");
-        for (path, reason) in [
-            (&missing, "No such file"),
-            (&shared, "group can write"),
-            (&link, "group can write"),
-        ] {
-            let refused = setup.with_key(command, path);
-            assert!(refused.contains(reason), "{command} {reason}: {refused}");
-            stopped(command, &refused, "relay.host-key");
+    let (setup, stopped) = (&setup, &stopped);
+    // At once: no server gets as far as the database, which one at a time has.
+    std::thread::scope(|scope| {
+        for command in ["serve", "doctor"] {
+            scope.spawn(move || {
+                let none = setup.run(command, &[RELAY]);
+                stopped(command, &none, "config");
+                assert!(none.contains(FILE), "{command}: {none}");
+            });
+            for (path, reason) in [
+                (&missing, "No such file"),
+                (&shared, "group can write"),
+                (&link, "group can write"),
+            ] {
+                scope.spawn(move || {
+                    let refused = setup.with_key(command, path);
+                    assert!(refused.contains(reason), "{command} {reason}: {refused}");
+                    stopped(command, &refused, "relay.host-key");
+                });
+            }
         }
-    }
+    });
     assert!(!missing.exists(), "warden made a key");
 }
 

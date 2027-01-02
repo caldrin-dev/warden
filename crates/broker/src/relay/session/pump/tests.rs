@@ -49,7 +49,7 @@ async fn agent_left_ends_once_input_is_held_without_delivery() {
     let up = Progress::default();
     up.waiting.store(true, Ordering::Release);
     up.queued.store(10, Ordering::Release);
-    let left = agent_left(super::AgentGone::new(rx), &up, Duration::from_secs(2));
+    let left = agent_left(super::AgentGone::new(rx), &up, limits(60));
     tokio::pin!(left);
     // Held up, but the agent is still there: nothing ends.
     tokio::select! {
@@ -85,6 +85,8 @@ fn limits(stall_secs: u64) -> Watch {
         idle: Duration::from_mins(15),
         left: Duration::from_secs(2),
         forced_close: Duration::from_secs(1),
+        close: Duration::from_secs(2),
+        every: Duration::from_millis(250),
     }
 }
 

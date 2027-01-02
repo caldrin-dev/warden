@@ -20,22 +20,29 @@ async fn relay_works_with_key_target() {
     let agent = approved_agent(&s.broker, "bot").await;
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
 
-    let out = ssh.run(&["echo", "ok"]).await;
+    // A command, one that reads stdin, an interactive shell on a pty and one that
+    // prints variables, at once.
+    let (out, fed, shell, environment) = tokio::join!(
+        ssh.run(&["echo", "ok"]),
+        ssh.run_as(TARGET, &[], &["cat; echo done >&2"], b"hello relay\n"),
+        ssh.run_as(TARGET, &["-tt"], &[], b"echo shell-$((40+2)); exit 3\n"),
+        ssh.run_as(
+            TARGET,
+            &["-o", "SetEnv=LANG=C LC_TIME=C EVIL=1"],
+            &["echo \"${LANG:-unset}/${LC_TIME:-unset}/${EVIL:-unset}\""],
+            b"",
+        ),
+    );
     assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "ok\n");
 
     // stdin reaches the target and its EOF ends `cat`; stderr comes back.
-    let out = ssh
-        .run_as(TARGET, &[], &["cat; echo done >&2"], b"hello relay\n")
-        .await;
+    let out = fed;
     assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "hello relay\n");
     assert!(text(&out.stderr).contains("done"), "{}", text(&out.stderr));
 
-    // An interactive shell on a pty.
-    let out = ssh
-        .run_as(TARGET, &["-tt"], &[], b"echo shell-$((40+2)); exit 3\n")
-        .await;
+    let out = shell;
     assert!(
         text(&out.stdout).contains("shell-42"),
         "{}",
@@ -44,14 +51,7 @@ async fn relay_works_with_key_target() {
     assert_eq!(out.status.code(), Some(3), "stderr: {}", text(&out.stderr));
 
     // Only LANG, LC_* and TERM are passed on.
-    let out = ssh
-        .run_as(
-            TARGET,
-            &["-o", "SetEnv=LANG=C LC_TIME=C EVIL=1"],
-            &["echo \"${LANG:-unset}/${LC_TIME:-unset}/${EVIL:-unset}\""],
-            b"",
-        )
-        .await;
+    let out = environment;
     assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "C/C/unset\n");
 }
@@ -96,7 +96,7 @@ async fn window_change_and_signals_are_forwarded() {
     channel
         .exec(
             true,
-            "while [ \"$(stty size)\" = '24 80' ]; do sleep 0.05; done; stty size",
+            "while [ \"$(stty size)\" = '24 80' ]; do sleep 0.01; done; stty size",
         )
         .await
         .unwrap();
@@ -233,7 +233,7 @@ async fn session_audited_start_before_bytes_and_end() {
     let dir = tempfile::tempdir().unwrap();
     let (running, go) = (dir.path().join("running"), dir.path().join("go"));
     let command = format!(
-        "cat >/dev/null; cd '{}'; touch running; until [ -e go ]; do sleep 0.05; done; echo done",
+        "cat >/dev/null; cd '{}'; touch running; until [ -e go ]; do sleep 0.01; done; echo done",
         dir.path().display()
     );
     let arguments = [command.as_str()];
@@ -284,9 +284,10 @@ async fn session_audited_start_before_bytes_and_end() {
     let before = sshd_connections(&s.sshd);
 
     let holder = warden_broker::testkit::hold_write_lock(&s.broker.state().pool).await;
-
+    let soon = warden_broker::testkit::give_up_on_the_lock_soon();
     let out = ssh.run(&["echo", "unrecorded"]).await;
     holder.rollback().await.unwrap();
+    drop(soon);
     assert_ne!(out.status.code(), Some(0));
     assert_eq!(out.stdout, [] as [u8; 0]);
     assert!(

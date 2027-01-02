@@ -37,9 +37,8 @@ async fn relay_refuses_unbound_key_and_inactive_grant() {
     let stranger = random_key();
     let other = OpenSsh::new(&s.broker, s.relay, &stranger);
     refused(&other.run(&["true"]).await);
-    for user in ["nosuch", "pi", "Not A Target"] {
-        refused(&ssh.run_as(user, &[], &["true"], b"").await);
-    }
+    let as_user = async |user| refused(&ssh.run_as(user, &[], &["true"], b"").await);
+    tokio::join!(as_user("nosuch"), as_user("pi"), as_user("Not A Target"));
 
     // The approved key works ...
     let out = ssh.run(&["echo", "ok"]).await;
@@ -195,20 +194,14 @@ async fn relay_verifies_rsa_host_key() {
 #[tokio::test(flavor = "multi_thread")]
 async fn unpinned_algorithm_still_mismatch() {
     // A different ECDSA key, from another host.
-    let other_ecdsa = Sshd::start_with(
-        &SshdLogin::Key(random_key().public_key().clone()),
-        &[HostKeyType::EcdsaP256],
-    )
-    .host_key()
-    .clone();
+    let dir = tempfile::tempdir().unwrap();
+    let other_ecdsa = HostKeyType::EcdsaP256.write_key(&dir.path().join("key"));
     // Pinned while the target has Ed25519 and (another) ECDSA key ...
-    let (s, ssh) = host_key_target(&[HostKeyType::Ed25519, HostKeyType::EcdsaP256], |_| {
-        vec![other_ecdsa.clone()]
-    })
-    .await;
+    let both = [HostKeyType::Ed25519, HostKeyType::EcdsaP256];
     // ... and while the target has only Ed25519 (no common algorithm).
-    let (t, ssh2) = host_key_target(&[HostKeyType::Ed25519], |_| vec![other_ecdsa.clone()]).await;
-    for (setup, client) in [(&s, &ssh), (&t, &ssh2)] {
+    let one = [HostKeyType::Ed25519];
+    let mismatch = async |host_keys: &[HostKeyType]| {
+        let (setup, client) = host_key_target(host_keys, |_| vec![other_ecdsa.clone()]).await;
         let out = client.run(&["true"]).await;
         assert_ne!(out.status.code(), Some(0));
         assert!(
@@ -222,7 +215,8 @@ async fn unpinned_algorithm_still_mismatch() {
         }
         let ended = await_events(&setup.broker, "relay_session_ended", 1).await;
         assert_eq!(ended[0]["reason"], "host key mismatch");
-    }
+    };
+    tokio::join!(mismatch(&both), mismatch(&one));
 }
 
 #[tokio::test(flavor = "multi_thread")]

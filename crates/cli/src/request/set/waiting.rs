@@ -12,7 +12,7 @@ use warden_broker_proto::{Id, StatusAnswer};
 use super::Asking;
 use crate::client::MAX_WAIT_SECS;
 use crate::request::wait::{GaveUp, wait_for_decision};
-use crate::request::{FIRST_RETRY_DELAY, terminal_exit_code};
+use crate::request::{first_retry_delay, terminal_exit_code};
 
 /// How often the requests that no wait is for are asked about.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
@@ -34,7 +34,7 @@ impl Asking<'_> {
     /// Wait for the decision on one request.
     pub(super) async fn decision<'w>(&self, wait: &'w Wait) -> Decided<'w> {
         let poll = || self.client.status(&wait.id, MAX_WAIT_SECS);
-        let decision = wait_for_decision(poll, wait.deadline, FIRST_RETRY_DELAY).await;
+        let decision = wait_for_decision(poll, wait.deadline, first_retry_delay()).await;
         (wait, decision)
     }
 

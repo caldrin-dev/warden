@@ -22,7 +22,7 @@ use warden_broker_proto::{TargetName, UnixUser};
 
 use common::{
     Cli, KillOnDrop, STATE_DIR, TMP_DIR, approve, approved_grant, approved_grant_in, now,
-    spawn_request, write_private,
+    request_command, spawn_request, write_private,
 };
 
 const SSHD: &str = "/usr/sbin/sshd";
@@ -346,7 +346,11 @@ async fn poll_survives_server_restart_mid_wait() {
         cli,
         urls,
     } = setup().await;
-    let mut child = KillOnDrop(Some(spawn_request(&cli, TARGET)));
+    // The pause before the first retry is a second in the CLI that ships.
+    let request = request_command(&cli, TARGET)
+        .env("TESTKIT_FIRST_RETRY_MS", "20")
+        .spawn();
+    let mut child = KillOnDrop(Some(request.unwrap()));
     let token = CapturingNotifier::token(&broker.capture.next().await);
 
     // The broker rings the owner from its own task, which can run before the

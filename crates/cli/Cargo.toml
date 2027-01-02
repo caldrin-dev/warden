@@ -11,6 +11,11 @@ repository.workspace = true
 name = "warden"
 path = "src/main.rs"
 
+[features]
+# Shortens, for the tests of the real binary, a pause that they would wait for. Adds no
+# dependency, and nothing that ships enables it.
+testkit = []
+
 [lints]
 workspace = true
 

@@ -1,10 +1,11 @@
 //! A session being set up: a stop, a revocation or a slow lookup on the
 //! way, and input sent before it starts.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use russh::Disconnect;
 use russh::client::AuthResult;
+use tokio::time::Instant;
 use warden_broker::policy::RelayCredential;
 use warden_broker::relay::RelayLimits;
 use warden_broker::requests::Clock as _;
@@ -13,7 +14,8 @@ use warden_broker::testkit::wait::{self, HANG};
 use super::{
     Agent, Collected, Connected, OpenSsh, Setup, TARGET, approved_agent, audit_events,
     await_events, collect, connect, events_of, key_target, key_target_with, lock_grants, login,
-    nas, openssh_private, reply_keeping_stderr, russh_key, sshd_connections, text,
+    nas, openssh_private, pass_until, reply_keeping_stderr, russh_key, sshd_connections, text,
+    without_grant_checks,
 };
 
 /// How long a slow secret backend takes to read a relay target: longer than
@@ -160,9 +162,10 @@ async fn revoke_during_slow_target_read_refuses() {
     assert_refused_once(&s, "revoked").await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn revoke_during_slow_grant_lookup_refuses() {
-    let s = key_target().await;
+    let limits = without_grant_checks();
+    let s = key_target_with(&limits).await;
     let agent = approved_agent(&s.broker, "bot").await;
     // Logged in, channel open: the next grant lookup is the session's.
     let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
@@ -182,6 +185,8 @@ async fn revoke_during_slow_grant_lookup_refuses() {
 
     channel.exec(true, "echo ok").await.unwrap();
     let asked = Instant::now();
+    await_lookup_held(&s).await;
+    wait::pass(limits.grant_query_timeout).await;
     let mut stderr = Vec::new();
     assert!(reply_keeping_stderr(&mut channel, &mut stderr).await);
     let out = collect(&mut channel).await;
@@ -204,9 +209,28 @@ async fn revoke_during_slow_grant_lookup_refuses() {
     assert_refused_once(&s, "grant lookup failed").await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+/// Wait until a query waits for the table that [`lock_grants`] locked. It is the lookup
+/// of the login or the session under way: no grants are checked besides
+/// ([`without_grant_checks`]).
+async fn await_lookup_held(s: &Setup) {
+    let held = "SELECT EXISTS (SELECT FROM pg_locks
+                WHERE NOT granted AND relation = 'grants'::regclass)";
+    wait::within_hang("the lookup held", async {
+        while !sqlx::query_scalar::<_, bool>(held)
+            .fetch_one(&s.broker.state().pool)
+            .await
+            .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn login_grant_lookup_is_bounded() {
-    let s = key_target().await;
+    let limits = without_grant_checks();
+    let s = key_target_with(&limits).await;
     let agent = approved_agent(&s.broker, "bot").await;
     let mut c = connect(&s.broker, s.relay).await;
 
@@ -215,12 +239,15 @@ async fn login_grant_lookup_is_bounded() {
     let held = lock_grants(&s.broker).await;
 
     let asked = Instant::now();
-    let auth = c
+    let logging_in = c
         .handle
-        .authenticate_publickey(TARGET, russh_key(&agent.key))
-        .await;
-    // Refused once the 1.5 s lookup bound (plus the 1 s rejection delay)
-    // is over.
+        .authenticate_publickey(TARGET, russh_key(&agent.key));
+    let (auth, ()) = tokio::join!(logging_in, async {
+        await_lookup_held(&s).await;
+        wait::pass(limits.grant_query_timeout).await;
+    });
+    // Refused once the 1.5 s lookup bound (and with it the 1 s before any
+    // rejection) is over.
     assert!(
         matches!(auth, Ok(AuthResult::Failure { .. })),
         "{auth:?} after {:?}",
@@ -255,17 +282,22 @@ async fn login_grant_lookup_is_bounded() {
     login(&s.broker, s.relay, TARGET, &agent.key).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn slow_target_read_is_refused_after_its_bound() {
     const READ_BOUND: Duration = Duration::from_secs(2);
     let s = key_target_with(&RelayLimits {
         target_read_timeout: READ_BOUND,
-        ..RelayLimits::default()
+        ..without_grant_checks()
     })
     .await;
     let agent = approved_agent(&s.broker, "bot").await;
     s.broker.backend.set_relay_read_delay(Some(SLOW_READ));
     let (_c, client, asked) = exec_in_background(&s, &agent).await;
+    wait::until("the target read began", || {
+        s.broker.backend.relay_reads_started() > 0
+    })
+    .await;
+    pass_until("the read given up", READ_BOUND, || client.is_finished()).await;
     // Refused rather than answered: the read itself takes `SLOW_READ`.
     let (replied, stderr, out) =
         wait::within_hang("refused once the target read took too long", client)
