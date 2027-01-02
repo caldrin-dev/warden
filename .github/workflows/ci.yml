@@ -202,7 +202,7 @@ jobs:
       # A prebuilt binary, checked against the hash in the action's manifest at this
       # commit, and nothing else: no fallback to building or another source.
       - &nextest
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: cargo-nextest@0.9.151
           fallback: none
