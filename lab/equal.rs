@@ -1,4 +1,5 @@
 //! Lab only: the matcher of main (`redact_old`) and the one of the branch say the same.
+#![allow(warnings, clippy::all)]
 use super::{redact, redact_old};
 
 const TOKENS: [&[u8]; 62] = [
