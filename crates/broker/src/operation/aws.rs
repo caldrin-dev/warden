@@ -10,7 +10,7 @@ use warden_broker_proto::aws::catalog::{self, Service};
 use warden_broker_proto::aws::{DOMAIN, RoleArn};
 use warden_broker_proto::aws_policy::PolicyDocument;
 use warden_broker_proto::operation::{Digest, Provider, Request, Transport};
-use warden_broker_proto::{TargetName, is_hidden_char, json};
+use warden_broker_proto::{TargetName, is_hidden_char};
 
 use super::address;
 use super::permission::{Action, Permission, Place};
@@ -141,8 +141,7 @@ pub struct Classification {
 }
 
 /// All that an approval of a call is bound to, besides its bytes.
-#[derive(Clone, Copy)]
-#[cfg_attr(test, derive(Debug, Serialize))]
+#[derive(Clone, Copy, Serialize)]
 struct Approved<'a> {
     provider: &'a Provider,
     /// The whole ARN: the provider has only the name.
@@ -159,45 +158,9 @@ struct Approved<'a> {
 }
 
 impl Approved<'_> {
-    /// The digest of these facts as JSON. Saved requests and rules hold it, so the text never
-    /// changes: it is what `serde_json` writes for this struct, as a test checks. A derived
-    /// serializer is generic code of this crate, which takes most of the time of [`classify`]
-    /// where this crate is not optimized.
-    ///
-    /// `None` if the permission is not one for a call to AWS.
     fn authority(&self) -> Option<Digest> {
-        let Self {
-            provider,
-            role,
-            signed_for,
-            permission,
-            whole,
-            actions,
-            effects,
-            danger,
-            version,
-        } = *self;
-        let Permission {
-            action: Action::Aws(call),
-            resource: None,
-        } = permission
-        else {
-            return None;
-        };
-        let warnings: Result<Vec<_>, _> = danger.iter().map(Warning::to_json).collect();
-        let text = format!(
-            r#"aws-v1/{{"provider":{},"role":{},"signed_for":{},"permission":{{"action":{{"aws":{}}}}},"whole":{},"actions":{},"effects":{},"danger":[{}],"version":{}}}"#,
-            provider.to_json().ok()?,
-            json::text(role).ok()?,
-            json::text(signed_for).ok()?,
-            call.to_json().ok()?,
-            serde_json::to_string(&whole).ok()?,
-            json::texts(actions).ok()?,
-            json::text(effects).ok()?,
-            warnings.ok()?.join(","),
-            json::optional(version).ok()?,
-        );
-        Some(Digest::of(text.as_bytes()))
+        let does = serde_json::to_string(self).ok()?;
+        Some(Digest::of(format!("aws-v1/{does}").as_bytes()))
     }
 }
 
