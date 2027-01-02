@@ -1,9 +1,6 @@
 //! How many commands run at once, what that leaves to other calls, and what happens to a command that
 //! writes more than warden reads.
 
-use std::fs::File;
-use std::process::Command;
-
 use futures_util::future::join_all;
 use warden_broker::relay::RelayLimits;
 use warden_broker::testkit::upstream::Gate;
@@ -84,30 +81,22 @@ struct Gated {
     command: String,
     dir: tempfile::TempDir,
     gate: PathBuf,
-    /// What reads the gate waits while this is open. So none outlives the test, however that ends.
-    closed: Option<File>,
 }
 
 impl Gated {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let gate = dir.path().join("gate");
-        let made = Command::new("mkfifo").arg(&gate).status().unwrap();
-        assert!(made.success());
-        // To open one for both does not wait for somebody else.
-        let closed = File::options().read(true).write(true).open(&gate).unwrap();
+        std::fs::write(&gate, "").unwrap();
         let started = dir.path().join("started.XXXXXX");
+        // All end with the directory of their test, so that no test leaves one behind. To wait for
+        // the end of a named pipe does not do: macOS wakes only some of those that read it.
         let command = format!(
-            "{{ mktemp {} && cat; }} < {}",
+            "mktemp {} && while [ -e {} ]; do sleep 0.02; done",
             quoted(&started),
             quoted(&gate)
         );
-        Self {
-            command,
-            dir,
-            gate,
-            closed: Some(closed),
-        }
+        Self { command, dir, gate }
     }
 
     /// Once `count` of them started.
@@ -118,10 +107,8 @@ impl Gated {
         assert_eq!(files(), count);
     }
 
-    fn end(&mut self) {
+    fn end(&self) {
         std::fs::remove_file(&self.gate).unwrap();
-        std::fs::write(&self.gate, "").unwrap();
-        self.closed = None;
     }
 }
 
@@ -193,7 +180,7 @@ async fn running_commands_leave_every_app_the_room_for_its_other_calls() {
     let (of_app, of_other) = ((&app, &one), (&other_app, &other));
     let of_third_app = (&third_app, &third);
     let by = [of_app, of_app, of_other, of_other, of_app, of_third_app];
-    let mut held = Gated::new();
+    let held = Gated::new();
     let (asked, bytes) = running(&one, &user, &held.command, "");
     let operations = approved_for_each(&broker, &by, &asked).await;
     let commands = operations.into_iter().map(|of| (of, bytes.clone()));
