@@ -103,15 +103,15 @@ fn without_refusal_pause() -> RelayLimits {
 /// making none, instead of every 250 ms.
 const WATCH_EVERY: Duration = Duration::from_millis(5);
 
-/// A `part`th of what the relay holds of a session by default, in the same proportions, so
+/// A 32nd of what the relay holds of a session by default, in the same proportions, so
 /// that a session runs against full windows and queues with that much less data.
-fn small_buffers(part: u16) -> Buffers {
+fn small_buffers() -> Buffers {
     let usual = Buffers::default();
     Buffers {
-        agent_window: usual.agent_window / u32::from(part),
-        upstream: usual.upstream / usize::from(part),
-        target_window: usual.target_window / u32::from(part),
-        downstream: usual.downstream / usize::from(part),
+        agent_window: usual.agent_window / 32,
+        upstream: usual.upstream / 32,
+        target_window: usual.target_window / 32,
+        downstream: usual.downstream / 32,
     }
 }
 
@@ -163,7 +163,7 @@ async fn key_target_daily(sessions: u32, limits: &RelayLimits) -> Setup {
 /// these tests (1 s in production). A held command never answers the
 /// relay's close, so every forced end waits this long before the
 /// connections are cut; no test here depends on the wait itself.
-const FORCED_CLOSE_WAIT: Duration = Duration::from_millis(50);
+const FORCED_CLOSE_WAIT: Duration = Duration::from_millis(20);
 
 async fn key_target_on(broker: TestBroker, limits: &RelayLimits) -> Setup {
     let limits = RelayLimits {

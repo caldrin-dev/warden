@@ -20,39 +20,42 @@ use super::{
 
 /// The default limits for a session that stops making progress: with small buffers, which
 /// are soon full, and frequent checks. A connection that is held up takes no close and no
-/// goodbye, so it is cut after that wait: a tenth of a second here instead of 2 s.
+/// goodbye, so it is cut after that wait: 30 ms here instead of 2 s.
 fn soon_held() -> RelayLimits {
     RelayLimits {
-        close_wait: Duration::from_millis(100),
-        goodbye_wait: Duration::from_millis(100),
+        close_wait: Duration::from_millis(30),
+        goodbye_wait: Duration::from_millis(30),
         watch_every: WATCH_EVERY,
-        buffers: small_buffers(8),
+        buffers: small_buffers(),
         ..RelayLimits::default()
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn large_transfers_both_ways() {
-    const SIZE: usize = 4 * 1024 * 1024 + 512 * 1024;
+    const SIZE: usize = 3 * 1024 * 1024;
     // All eight log in at once, from one address.
     let s = key_target_with(&RelayLimits {
         max_unauthenticated_per_ip: 10,
-        buffers: small_buffers(32),
+        buffers: small_buffers(),
         ..RelayLimits::default()
     })
     .await;
-    let agents = [
-        approved_agent(&s.broker, "bot").await,
-        approved_agent(&s.broker, "other").await,
-    ];
-    // Eight sessions at once (four per grant), each sending 4.5 MiB of
+    let agents: [Agent; 2] = tokio::join!(
+        approved_agent(&s.broker, "bot"),
+        approved_agent(&s.broker, "other"),
+    )
+    .into();
+    // Eight sessions at once (four per grant), each sending 3 MiB of
     // incompressible bytes up through `cat` and reading them back: both
     // directions of every session run against full windows and queues at
     // the same time, which is when the two connections could stall each
-    // other. One that fits whole into the windows and queues on the way could
-    // not stall. Those hold 4 MiB in OpenSSH (the windows of its two ends) and
-    // 0.44 MiB in the relay (its two windows and two queues). How large the queue
-    // of output must be by default is a unit test of the relay's loop.
+    // other. One that fits whole into the windows and queues between the agent
+    // and `cat` could not stall. Those hold 2 MiB in the target's OpenSSH and
+    // 0.44 MiB in the relay (its two windows and two queues). The 2 MiB window of
+    // the agent's OpenSSH holds nothing back, as its output is read all the time.
+    // How large the queue of output must be by default is a unit test of the
+    // relay's loop.
     let mut random = vec![0_u8; SIZE];
     getrandom::fill(&mut random).unwrap();
     let mut transfers = Vec::new();
@@ -250,7 +253,7 @@ async fn feed_until_held(
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_disconnect_ends_wedged_session() {
     let s = key_target_with(&RelayLimits {
-        agent_left_grace: Duration::from_millis(50),
+        agent_left_grace: Duration::from_millis(20),
         ..soon_held()
     })
     .await;
@@ -276,7 +279,7 @@ async fn agent_disconnect_with_stalled_target_ends_quickly() {
     // The default limits of the watchdog: a stall would take 60 s, and with
     // nothing coming back from the target a wedge is never seen.
     let s = key_target_with(&RelayLimits {
-        agent_left_grace: Duration::from_millis(50),
+        agent_left_grace: Duration::from_millis(20),
         ..soon_held()
     })
     .await;
@@ -312,7 +315,7 @@ async fn agent_disconnect_with_stalled_target_ends_quickly() {
 /// relay gave, not the agent leaving because the relay cut it.
 async fn held_session_ended_by_relay(end: impl AsyncFnOnce(&Setup, &Agent), reason: &str) {
     // Far below the default, for a short pause past it below.
-    const GRACE: Duration = Duration::from_millis(50);
+    const GRACE: Duration = Duration::from_millis(20);
     let s = key_target_with(&RelayLimits {
         agent_left_grace: GRACE,
         ..soon_held()
@@ -498,13 +501,15 @@ async fn every_started_session_has_exactly_one_end() {
         ..soon_held()
     })
     .await;
-    let agent = approved_agent(&s.broker, "bot").await;
+    let (agent, last) = tokio::join!(
+        approved_agent(&s.broker, "bot"),
+        approved_agent(&s.broker, "last"),
+    );
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
     // A command that exits, one killed by a signal, a session the agent
     // leaves mid-way, one that stalls, a refused onward login, a host key
     // mismatch, and one the relay stops in the middle of. That one has a grant
     // of its own, as the first four are all that one grant may have at once.
-    let last = approved_agent(&s.broker, "last").await;
     // Kept, as its files go with it, which `ssh` reads once it runs.
     let last = OpenSsh::new(&s.broker, s.relay, &last.key);
     let mut held = last
