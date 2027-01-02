@@ -168,6 +168,8 @@ prepare_snapshot() {
 unset TESTKIT_SCHEMA_SNAPSHOT
 if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run && -x "$bindir/pg_dump" ]]; then
     prepare_snapshot
+    "$bindir/psql" -Xq -d template1 -v ON_ERROR_STOP=1 -c "CREATE DATABASE lab_ready TEMPLATE postgres"
+    "$bindir/psql" -Xq -d lab_ready -v ON_ERROR_STOP=1 -c "SELECT testkit_snapshot.make_state('warden_00000000000000000000000000000000')" -c "CHECKPOINT"
     export TESTKIT_SCHEMA_SNAPSHOT=1
 fi
 
