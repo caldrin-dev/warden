@@ -61,7 +61,7 @@ impl Cut {
 #[tokio::test]
 async fn a_service_call_cut_in_the_middle_is_uncertain() {
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(4, TestBroker::new()).await;
     let _sooner = look_at_calls_every(50);
     serves(&broker, &upstream);
     let (launcher, launch) = reader(&broker).await;
