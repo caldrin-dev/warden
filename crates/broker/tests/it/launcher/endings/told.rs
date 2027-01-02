@@ -127,6 +127,7 @@ pub(super) struct Pages {
 
 impl Pages {
     pub(super) async fn of(broker: &TestBroker) -> Self {
+        let _t = warden_broker::testkit::timed("PAGES");
         let mut pages = Self::of_calls(broker).await;
         pages.revoked = broker.get("/history?outcome=revoked").await.body;
         pages

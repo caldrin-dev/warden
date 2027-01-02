@@ -54,6 +54,7 @@ pub(in crate::launcher) async fn placed<'a>(
     asked: &CreateCall,
     wanted: &[(State, Option<Cause>)],
 ) -> (Vec<Cell<'a>>, Id) {
+    let _t = warden_broker::testkit::timed("PLACED");
     let by_phone = if wanted.iter().any(|(_, cause)| is_device(*cause)) {
         // The ledger takes each nonce once.
         let mut another = asked.clone();
@@ -179,6 +180,7 @@ pub(in crate::launcher) async fn happen_to(
     broker: &TestBroker,
     cells: &[(Cause, &Cell<'_>)],
 ) -> Vec<Next> {
+    let _t = warden_broker::testkit::timed("HAPPEN_TO");
     let alone = cells.iter().enumerate();
     let alone = alone.filter(|(_, (cause, _))| !AT_ONCE.contains(cause));
     let alone = alone.map(|(at, (cause, cell))| async move {
@@ -232,6 +234,7 @@ pub(super) async fn happen_at_once(
     broker: &TestBroker,
     launchers: &[&TestLauncher<'_>],
 ) -> Vec<Next> {
+    let _t = warden_broker::testkit::timed("HAPPEN_AT_ONCE");
     let refused_as = match cause {
         Cause::AppRemovedByCommand => {
             for launcher in launchers {
@@ -302,6 +305,7 @@ pub(in crate::launcher) async fn none_is_completed<'a>(
     broker: &TestBroker,
     operations: impl IntoIterator<Item = (String, &'a Id)>,
 ) {
+    let _t = warden_broker::testkit::timed("AUDIT");
     let entries = broker.audit_events("proxy_operation").await;
     let looked_at = operations.into_iter().map(|(name, operation)| {
         let named = json!(operation);

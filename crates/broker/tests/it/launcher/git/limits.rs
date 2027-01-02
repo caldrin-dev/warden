@@ -80,6 +80,7 @@ pub(in crate::launcher) async fn every_place_is_free(
     upstream: &HttpsUpstream,
     launch: &TestLaunch,
 ) {
+    let _t = warden_broker::testkit::timed("PLACE_FREE");
     let asked = fetching(launch, ADVERTISE);
     let (operation, link) = wait_for_owner(broker, launch, &asked).await;
     let original = waiting_call(broker, launch, &operation).await;

@@ -75,6 +75,7 @@ const fn after(cut: Cut) -> (StatusCode, &'static str) {
 
 #[tokio::test]
 async fn a_cut_fetch_never_looks_complete() {
+    let _t = warden_broker::testkit::timed("ALL");
     let (broker, upstream) = at_github(100).await;
     let _sooner = look_at_calls_every(50);
     let (launcher, launch) = fetcher(&broker, APP).await;
@@ -117,6 +118,7 @@ async fn a_cut_fetch_never_looks_complete() {
 
 /// Cut the fetches of `wave`, each once the start of it reached its app.
 async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[(Cut, Cell<'_>)]) {
+    let _t = warden_broker::testkit::timed("ARE_CUT");
     // What git is to say differs for some, and the end of their time is told from that of the others, so
     // those begin one after the other.
     let (alike, others): (Vec<_>, Vec<_>) = wave
@@ -205,6 +207,7 @@ async fn streaming(broker: &TestBroker, asked: &Asked) -> Body {
 /// That nobody is told that the fetch `asked`, which `cut` ended, was completed, and nothing sends it
 /// again.
 async fn is_uncertain(cut: Cut, broker: &TestBroker, asked: &Asked) {
+    let _t = warden_broker::testkit::timed("is_uncertain");
     let (launch, operation) = asked.named();
     let consumed = ("consumed".to_owned(), None);
     assert_eq!(ledger(broker, operation).await, consumed);

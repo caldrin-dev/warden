@@ -21,6 +21,8 @@ const POLL: Duration = Duration::from_millis(2);
 /// # Panics
 /// If it still does not hold after [`HANG`], with `what` in the message.
 pub async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    #[cfg(feature = "testkit")]
+    let _t = crate::testkit::timed(format!("UNTIL {what}"));
     let waited = tokio::time::timeout(HANG, async {
         while !done() {
             tokio::time::sleep(POLL).await;
@@ -35,6 +37,8 @@ pub async fn until(what: &str, mut done: impl FnMut() -> bool) {
 /// # Panics
 /// If it has not finished after [`HANG`], with `what` in the message.
 pub async fn within_hang<T>(what: &str, future: impl Future<Output = T>) -> T {
+    #[cfg(feature = "testkit")]
+    let _t = crate::testkit::timed(format!("WITHIN {what}"));
     tokio::time::timeout(HANG, future)
         .await
         .unwrap_or_else(|_elapsed| panic!("did not finish within {HANG:?}: {what}"))

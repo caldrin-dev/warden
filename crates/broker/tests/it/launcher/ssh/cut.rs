@@ -87,6 +87,7 @@ impl Counting {
 
 /// That a command that each of `cuts` ended is uncertain, and nothing runs it again.
 async fn each_is_uncertain(cuts: &[Cut]) {
+    let _t = warden_broker::testkit::timed("ALL");
     let broker = TestBroker::new().await;
     let _sooner = look_at_calls_every(20);
     let host = Host::start();
@@ -136,6 +137,7 @@ async fn each_is_uncertain(cuts: &[Cut]) {
 
 /// Cut the commands of `wave` while they run.
 async fn are_cut(broker: &TestBroker, on: &Counting, wave: &[(Cut, Cell<'_>)]) {
+    let _t = warden_broker::testkit::timed("ARE_CUT");
     let before = on.started();
     let mut sent: Vec<_> = wave
         .iter()

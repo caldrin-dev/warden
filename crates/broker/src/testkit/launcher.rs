@@ -105,6 +105,7 @@ impl<'a> TestLauncher<'a> {
     /// # Panics
     /// If it cannot be stored or enrolled.
     pub async fn stored(broker: &'a TestBroker, name: &str, entries: &Value) -> Self {
+        let _t = crate::testkit::timed("L_STORED");
         asks_for_apps(broker).await;
         let app = TrustedAppKey::new(broker, name);
         app.store_trust(broker, ASKING, (&ROLES, Window::D1)).await;
@@ -145,6 +146,7 @@ impl<'a> TestLauncher<'a> {
     /// # Panics
     /// If that is refused.
     pub async fn enrol(&self, entries: &Value) {
+        let _t = crate::testkit::timed("enrol");
         let state = self.broker.state();
         let (input, clock) = (entries.to_string(), &*self.broker.clock);
         configure(

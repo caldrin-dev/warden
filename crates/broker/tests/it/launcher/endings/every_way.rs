@@ -47,6 +47,7 @@ fn rows(kind: Kind) -> Vec<Row> {
 
 /// A restart ends every call, so it comes last. Until then its cells are calls that nothing else ends.
 pub(super) async fn ends_every_way(kind: Kind) {
+    let _t = warden_broker::testkit::timed("ALL");
     let rows = rows(kind);
     let sent = rows.iter().filter(|row| row.is_sent()).count();
     let (broker, upstream) = at_github(100).await;
@@ -133,6 +134,7 @@ async fn end_all(
     upstream: &HttpsUpstream,
     batch: &[&(Row, Cell<'_>)],
 ) -> Vec<Next> {
+    let _t = warden_broker::testkit::timed("END_ALL");
     let sent: Vec<_> = batch.iter().filter(|(row, _)| row.is_sent()).collect();
     let (gate, before) = (Gate::new(), calls(upstream).len());
     for _ in &sent {
@@ -163,6 +165,7 @@ async fn are_left(
     cells: &[(&Row, &Asked, Next)],
     failed: &mut Failed,
 ) {
+    let _t = warden_broker::testkit::timed("ARE_LEFT");
     // Read History before any retry, and report both failures independently. It has no expectation for
     // most kinds.
     let pages = if cells.iter().any(|(row, _, _)| row.words.is_some()) {

@@ -104,7 +104,7 @@ start_cluster() {
     "$bindir/pg_ctl" -D "$1" -l "$root/log" \
         -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 -c jit=off \
             -c plan_cache_mode=force_generic_plan -c autovacuum=off \
-            -c max_parallel_maintenance_workers=0 ${3:-}" \
+            -c max_parallel_maintenance_workers=0 ${LAB_PG:-} ${3:-}" \
         -w start >/dev/null
 }
 start_cluster "$data" "$root"
@@ -232,4 +232,7 @@ if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run ]]; then
     [[ $base != /dev/shm ]] || mkdir "$root/tmp"
     [[ $OSTYPE != linux* ]] || trust_one_certificate
 fi
-"$@"
+[[ -z ${LAB_LOG:-} ]] || : >"$root/log"
+rc=0; "$@" || rc=$?
+[[ -z ${LAB_LOG:-} ]] || cp "$root/log" "$LAB_LOG"
+exit $rc

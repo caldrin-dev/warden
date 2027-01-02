@@ -603,6 +603,7 @@ async fn is_left(
     (launch, operation): (&TestLaunch, &Id),
     left: Left,
 ) {
+    let _t = warden_broker::testkit::timed("is_left");
     let bytes = match kind {
         Kind::Issue => issue("a new one").to_string().into_bytes(),
         Kind::Fetch | Kind::PushRefs => ADVERTISE.to_vec(),
@@ -672,6 +673,7 @@ async fn stored(broker: &TestBroker, operation: &Id) -> (String, Option<String>)
 /// That as many calls of `launch` can wait as if there never was another: what ended took no place
 /// with it, and gave back no more than its own.
 async fn has_every_place(broker: &TestBroker, launch: &TestLaunch) {
+    let _t = warden_broker::testkit::timed("EVERY_PLACE");
     // The payload and launch stay the same. Describe them once and give each
     // independent capacity check its own nonce. The calls between the first and the last that fit
     // are copies of the first.

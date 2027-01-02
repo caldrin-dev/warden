@@ -86,6 +86,7 @@ async fn a_push_cut_while_git_answers_never_looks_complete() {
 /// That a push that each of [`CUTS`] ended while git was `at` it is uncertain, and nothing sends it
 /// again.
 async fn each_is_uncertain(at: At) {
+    let _t = warden_broker::testkit::timed("ALL");
     let (broker, upstream) = at_github(100).await;
     upstream.answer_in_any_order();
     let _sooner = look_at_calls_every(50);
@@ -242,6 +243,7 @@ async fn are_cut(
     (at, wave): (At, &[Sending<'_>]),
     failed: &mut Failed,
 ) {
+    let _t = warden_broker::testkit::timed("ARE_CUT");
     // The end of their time would cut the others too, so that comes once the others are cut.
     let (timed, others): (Vec<_>, Vec<_>) = wave.iter().partition(|(cut, _)| *cut == Cut::TimeOver);
     let gate = Gate::new();

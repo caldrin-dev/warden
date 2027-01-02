@@ -201,6 +201,7 @@ struct Files {
 impl Files {
     /// Those of a new broker, in a directory of their own.
     async fn fresh() -> Self {
+        let _t = crate::testkit::timed("FRESH");
         let dir = tempfile::tempdir().expect("temp dir");
         let db_path = dir.path().join("warden.db");
         Self {
@@ -223,6 +224,7 @@ async fn open_again(before: &PgPool, path: &Path) -> PgPool {
 
 impl Drop for TestBroker {
     fn drop(&mut self) {
+        let _t = crate::testkit::timed("DROP");
         if let Ok(servers) = self.servers.get_mut() {
             for server in servers.drain(..) {
                 server.abort();
@@ -596,6 +598,7 @@ impl TestBroker {
     /// # Panics
     /// If any part of the setup fails.
     pub async fn restart(self) -> Self {
+        let _t = crate::testkit::timed("RESTART");
         let relay = self.relay.clone();
         self.restart_with(relay).await
     }
@@ -670,6 +673,7 @@ impl TestBroker {
         limits: Limits,
         relay: Option<String>,
     ) -> Self {
+        let _t = crate::testkit::timed("BUILD");
         let PolicySources {
             fake: backend,
             asked: policy_source,

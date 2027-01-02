@@ -229,6 +229,7 @@ impl TestBroker {
     /// # Panics
     /// If there is no such device.
     pub async fn copies_of_device(&self, id: &Id, count: usize) -> Vec<Id> {
+        let _t = crate::testkit::timed("c_device");
         let ids: Vec<Id> = (0..count).map(|_| Id::random()).collect();
         let changes = ids.iter().map(|id| {
             let halves = [Id::random(), Id::random()].map(|half| sha256_hex(half.as_str()));
@@ -246,6 +247,7 @@ impl TestBroker {
     /// # Panics
     /// If there is no such passkey.
     pub async fn copies_of_passkey(&self, id: &str, count: usize) -> Vec<String> {
+        let _t = crate::testkit::timed("c_passkey");
         let mut conn = self.operator().acquire().await.expect("a connection");
         let credential: String =
             sqlx::query_scalar("SELECT credential FROM passkeys WHERE id = $1")
@@ -313,6 +315,7 @@ impl TestBroker {
     }
 
     async fn copies_for(&self, of: &HeldCall, to: &[Owner<'_>]) -> Vec<Copied> {
+        let _t = crate::testkit::timed("c_calls");
         let (body, status, expires_at): (String, String, i64) =
             sqlx::query_as("SELECT body, status, expires_at FROM requests WHERE id = $1")
                 .bind(of.request.as_str())
@@ -407,6 +410,7 @@ impl TestBroker {
     /// # Panics
     /// If the database cannot be read, or a call is refused for another reason.
     pub async fn places_left(&self, app: &Id, generation: &Id) -> Places {
+        let _t = crate::testkit::timed("places_left");
         let (requests, now) = (&self.state().requests, self.clock.now());
         let waiting = requests.call_places_left(app, generation).await;
         let room = std::iter::from_fn(|| requests.reviews.reserve_app(app, now, 1));
@@ -433,6 +437,7 @@ impl TestLauncher<'_> {
     /// # Panics
     /// If a name is taken or is none.
     pub async fn copies(&self, names: &[String]) -> Vec<Self> {
+        let _t = crate::testkit::timed("c_apps");
         let of = self.id().await;
         let keys = names
             .iter()
@@ -527,6 +532,7 @@ impl TestLauncher<'_> {
     /// # Panics
     /// If this app has no rule, or several, or its rule is for more than `launch`.
     pub async fn copies_of_rule(&self, launch: &TestLaunch, to: &[(&Self, &TestLaunch)]) {
+        let _t = crate::testkit::timed("c_rule");
         let app = self.id().await;
         let mut tx = self.broker.operator().begin().await.expect("begin");
         let (rule, stored): (String, String) =

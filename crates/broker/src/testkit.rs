@@ -130,3 +130,18 @@ pub const RELAY_PUBLIC_PORT: u16 = 2222;
 
 /// A software passkey that claims user verification, as Face ID would.
 pub type SoftAuthenticator = SoftPasskey;
+
+/// PROBE
+pub struct Timed(std::time::Instant, String);
+/// PROBE
+pub fn timed(what: impl Into<String>) -> Timed {
+    Timed(std::time::Instant::now(), what.into())
+}
+impl Drop for Timed {
+    fn drop(&mut self) {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let start = START.get_or_init(|| self.0);
+        let at = self.0.saturating_duration_since(*start).as_micros();
+        eprintln!("@@T {at} {} {}", self.0.elapsed().as_micros(), self.1);
+    }
+}
