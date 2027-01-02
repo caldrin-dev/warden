@@ -7,7 +7,7 @@ use warden_broker::requests::{Clock as _, remove_app};
 use warden_broker::testkit::{TestBroker, TrustedAppKey, audit_entries};
 use warden_broker_proto::{AppName, AppRole, DelegateName, Id};
 
-use super::super::{AGENT, trust, with_launcher};
+use super::super::{AGENT, trusted, with_launcher};
 use super::{REPOSITORY, elsewhere, enrol, fetch, of_github, recorded, stored, with};
 
 /// A project as a delegate's ceiling writes it: a UUID with its hyphens.
@@ -88,7 +88,7 @@ async fn what_show_prints_configures_the_same_enrolment() {
         .unwrap();
     // Another launcher's list is not of this one.
     let other = TrustedAppKey::new(&broker, "other-app");
-    trust(&broker, &other, AppRole::Launcher).await;
+    trusted(&broker, &other, AppRole::Launcher).await;
     let commit = json!([elsewhere(&json!({"kind":"commit"}))]);
     enrol(&broker, "other-app", commit.to_string().as_bytes())
         .await
@@ -145,9 +145,9 @@ async fn the_documented_list_can_be_enrolled() {
 async fn an_enrolment_is_shown_for_every_app_that_is_still_trusted() {
     let (broker, _) = with_launcher().await;
     let screen = TrustedAppKey::new(&broker, "screen-app");
-    trust(&broker, &screen, AppRole::ApprovalScreen).await;
+    trusted(&broker, &screen, AppRole::ApprovalScreen).await;
     let removed = TrustedAppKey::new(&broker, "old-app");
-    trust(&broker, &removed, AppRole::Launcher).await;
+    trusted(&broker, &removed, AppRole::Launcher).await;
     let input = json!([fetch()]);
     for app in ["desk-app", "old-app"] {
         enrol(&broker, app, input.to_string().as_bytes())
@@ -167,7 +167,7 @@ async fn an_enrolment_is_shown_for_every_app_that_is_still_trusted() {
     }
     // A later app with the name has nothing of the first.
     let later = TrustedAppKey::new(&broker, "old-app");
-    trust(&broker, &later, AppRole::Launcher).await;
+    trusted(&broker, &later, AppRole::Launcher).await;
     assert_eq!(shown(&broker, "old-app").await.unwrap(), json!([]));
 
     // The role ends, and what was enrolled stays.

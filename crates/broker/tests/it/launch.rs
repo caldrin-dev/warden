@@ -172,6 +172,7 @@ async fn renewal_cannot_change_identity_extend_expired_leases_or_reopen_closed_g
 
 #[tokio::test]
 async fn a_renewal_cannot_change_protocol() {
+    let (broker, key, mut body) = fixture().await;
     // Without the field it is protocol 1.
     for (first, second) in [
         (None, Some(2)),
@@ -180,7 +181,8 @@ async fn a_renewal_cannot_change_protocol() {
         (None, Some(3)),
         (Some(2), Some(3)),
     ] {
-        let (broker, key, mut body) = fixture().await;
+        // Another launch of the same agent.
+        (body["session"], body["generation"]) = (json!(Id::random()), json!(Id::random()));
         for (protocol, status) in [
             (Some(0), StatusCode::FORBIDDEN),
             (Some(4), StatusCode::FORBIDDEN),

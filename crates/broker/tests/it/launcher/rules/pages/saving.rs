@@ -40,7 +40,7 @@ impl Begun {
 }
 
 async fn signing(broker: &TestBroker) -> (TestLauncher<'_>, TestLaunch) {
-    let app = TestLauncher::new(broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let app = TestLauncher::stored(broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let launch = app.register(&Id::random()).await;
     (app, launch)
 }
@@ -148,13 +148,15 @@ async fn an_end_that_has_passed_is_asked_for_again() {
 /// The card of a stopped rule says to choose the same reach. Another one saves another rule.
 #[tokio::test]
 async fn a_stopped_rule_comes_back_by_its_own_reach_only() {
+    let broker = TestBroker::new().await;
+    let (_app, launch) = command_asker(&broker).await;
+    let mut scenes = broker.into_scenes().await;
     for (reach, place) in [
         ("repository", " (from the launcher) on example/service</p>"),
         ("project", " (from the launcher)</p>"),
         ("all_sessions", "<p>Any session of any project</p>"),
     ] {
-        let broker = TestBroker::new().await;
-        let (_app, launch) = command_asker(&broker).await;
+        let broker = scenes.next().await;
         always(&broker, &launch, &a_command(&launch).0, reach).await;
         let wide = the_rule(&broker).await;
         let label: String = sqlx::query_scalar("SELECT project_label FROM proxy_launches")

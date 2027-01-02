@@ -44,9 +44,12 @@ async fn one_of_two_uses_at_once_is_sent() {
 /// Between the last look at the backend and the spending, and between that and the mint.
 #[tokio::test]
 async fn what_changes_right_before_the_approval_is_spent_counts() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+    let mut scenes = broker.into_scenes().await;
     for what in ["the enrolment", "the GitHub App", "an outage"] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let payload = issue("a new one");
         let operation = approved(&broker, &launch, &payload).await;
         let using = use_call(&broker, &launch, &operation, &payload);
@@ -76,6 +79,10 @@ async fn what_changes_right_before_the_approval_is_spent_counts() {
 /// may have been sent, as one of an agent does.
 #[tokio::test]
 async fn what_ends_during_the_mint_stops_the_call() {
+    let (broker, upstream) = at_github(10).await;
+    let (launcher, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+    let launcher = launcher.kept();
+    let mut scenes = broker.into_scenes().await;
     for (what, code) in [
         ("closed", "uncertain"),
         ("without the role", "uncertain"),
@@ -83,8 +90,9 @@ async fn what_ends_during_the_mint_stops_the_call() {
         ("another GitHub App", "not_sent"),
         ("an outage", "not_sent"),
     ] {
-        let (broker, upstream) = at_github(10).await;
-        let (launcher, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+        let broker = scenes.next().await;
+        upstream.forget();
+        let launcher = launcher.on(&broker);
         let payload = issue("a new one");
         let operation = approved(&broker, &launch, &payload).await;
         let gate = Gate::new();
@@ -137,13 +145,18 @@ async fn what_ends_during_the_mint_stops_the_call() {
 /// itself can still stop it.
 #[tokio::test]
 async fn what_ends_right_before_the_call_stops_it() {
+    let (broker, upstream) = at_github(10).await;
+    let rights = ["issues:write", "pull_requests:read"];
+    let (launcher, launch) = launcher(&broker, "desk-app", &rights).await;
+    let launcher = launcher.kept();
+    let mut scenes = broker.into_scenes().await;
     for (what, code) in [
         ("withdrawn", "uncertain"),
         ("another GitHub App", "not_sent"),
     ] {
-        let (broker, upstream) = at_github(10).await;
-        let rights = ["issues:write", "pull_requests:read"];
-        let (launcher, launch) = launcher(&broker, "desk-app", &rights).await;
+        let broker = scenes.next().await;
+        upstream.forget();
+        let launcher = launcher.on(&broker);
         let payload = comments();
         let operation = approved(&broker, &launch, &payload).await;
         let needed = [("issues", "write"), ("pull_requests", "read")];
@@ -176,9 +189,12 @@ async fn what_ends_right_before_the_call_stops_it() {
 /// No answer of GitHub, however bad, is one to try again after.
 #[tokio::test]
 async fn an_answer_of_github_is_passed_on_and_a_redirect_is_not_followed() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+    let mut scenes = broker.into_scenes().await;
     for (status, is_answered) in [(422, true), (500, true), (302, false)] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let payload = issue("a new one");
         let operation = approved(&broker, &launch, &payload).await;
         mints(&broker, &upstream, &[("issues", "write")]);

@@ -13,7 +13,7 @@ use super::{
 use crate::launcher::{StatusCode, lock_when_idle};
 
 /// Store `count` more launches as the one that is there, of its app and with its times.
-async fn copy(broker: &TestBroker, count: i64, is_open: bool) {
+pub(super) async fn copy(broker: &TestBroker, count: i64, is_open: bool) {
     let pool = &broker.state().pool;
     let copied = sqlx::query(
         "INSERT INTO proxy_launches (launcher_app, provider, project_label, session_label,
@@ -41,7 +41,7 @@ async fn copy(broker: &TestBroker, count: i64, is_open: bool) {
 #[tokio::test]
 async fn a_renewal_soon_after_the_last_changes_nothing() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     let entries = async || broker.audit_events("launch_renewed").await.len();
     renewed_until(&renew(&broker, &launch).await, launch.end_before);
@@ -85,8 +85,8 @@ async fn a_renewal_soon_after_the_last_changes_nothing() {
 async fn an_app_registers_1024_launches_in_a_lease() {
     let broker = TestBroker::new().await;
     let entries = commits_in(&[PROJECT]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
-    let other = TestLauncher::new(&broker, "other-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
+    let other = TestLauncher::stored(&broker, "other-app", &entries).await;
     let first = launcher.register(&Id::random()).await;
     copy(&broker, 1022, false).await;
     broker.clock.advance(1);
@@ -111,7 +111,7 @@ async fn an_app_registers_1024_launches_in_a_lease() {
 #[tokio::test]
 async fn the_last_place_is_given_once() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     launcher.register(&Id::random()).await;
     copy(&broker, 254, true).await;
     let [one, two] = [(); 2].map(|()| launcher.registration(&Id::random()));
@@ -135,7 +135,7 @@ async fn the_last_place_is_given_once() {
 #[tokio::test]
 async fn a_launch_that_has_not_begun_takes_a_place() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     broker.clock.advance(600);
     let early = launcher.register(&Id::random()).await;
     copy(&broker, 255, true).await;
@@ -151,7 +151,7 @@ async fn a_launch_that_has_not_begun_takes_a_place() {
 #[tokio::test]
 async fn launches_that_were_not_swept_yet_take_places_too() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     launcher.register(&Id::random()).await;
     copy(&broker, 511, true).await;
     broker.clock.advance(LEASE);
@@ -172,7 +172,7 @@ async fn launches_that_were_not_swept_yet_take_places_too() {
 #[tokio::test]
 async fn closing_a_closed_launch_waits_for_nothing() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     assert_eq!(close(&broker, &launch).await.status, StatusCode::NO_CONTENT);
 

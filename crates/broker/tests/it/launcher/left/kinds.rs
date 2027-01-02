@@ -24,7 +24,7 @@ async fn a_pass_for_a_fetch_covers_one_fetch_of_that_repository() {
         "project": PROJECT, "repository": OTHER, "repository_id": 1002,
         "permission": {"kind": "fetch"},
     }));
-    let app = TestLauncher::new(&broker, APP, &entries).await;
+    let app = TestLauncher::stored(&broker, APP, &entries).await;
     let launch = app.register(&Id::random()).await;
     let asked = fetching(&launch, b"wants");
     let call = left(&broker, &launch, &asked).await;
@@ -50,7 +50,7 @@ async fn a_pass_for_a_fetch_covers_one_fetch_of_that_repository() {
 #[tokio::test]
 async fn a_pass_for_a_list_of_branches_covers_one_such_list() {
     let (broker, _upstream) = at_github(10).await;
-    let app = TestLauncher::new(&broker, APP, &may_push(&["topic/"])).await;
+    let app = TestLauncher::stored(&broker, APP, &may_push(&["topic/"])).await;
     let launch = app.register(&Id::random()).await;
     let call = left(&broker, &launch, &listing(&launch)).await;
     approve(&broker, &call.link).await;

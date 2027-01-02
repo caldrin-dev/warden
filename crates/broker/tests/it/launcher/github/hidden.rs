@@ -189,10 +189,13 @@ async fn a_body_of_rest_has_a_limit_of_its_own() {
 /// The page says that Warden checks it before the call is sent, with the body and without.
 #[tokio::test]
 async fn what_a_body_names_must_be_in_the_approved_repository() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, "desk-app", &RIGHTS).await;
+    let mut scenes = broker.into_scenes().await;
     for is_hidden in [false, true] {
         for (id, repository) in [("I_one", "example/other"), ("I_two", REPOSITORY)] {
-            let (broker, upstream) = at_github(10).await;
-            let (_, launch) = launcher(&broker, "desk-app", &RIGHTS).await;
+            let broker = scenes.next().await;
+            upstream.forget();
             let payload = comments();
             let mut asked = launch.asking(&broker, &payload).await;
             if is_hidden {
@@ -220,6 +223,9 @@ async fn a_credential_for_anything_else_is_not_used() {
     let read = [("issues", "read")];
     let more = [("issues", "read"), ("contents", "read")];
     let write = [("issues", "write")];
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, "desk-app", &RIGHTS).await;
+    let mut scenes = broker.into_scenes().await;
     for (what, repositories, permissions) in [
         ("another name", vec![(1001, "example/renamed")], &read[..]),
         ("another ID", vec![(2002, REPOSITORY)], &read[..]),
@@ -232,8 +238,8 @@ async fn a_credential_for_anything_else_is_not_used() {
         ("another level", vec![(1001, REPOSITORY)], &write[..]),
         ("no permission", vec![(1001, REPOSITORY)], &[][..]),
     ] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = launcher(&broker, "desk-app", &RIGHTS).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let operation = approved(&broker, &launch, &reading()).await;
         let ends = broker.clock.now() + 3_600;
         let wrong = token_answer(MINTED, ends, &repositories, permissions, "selected");

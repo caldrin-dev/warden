@@ -47,9 +47,13 @@ unused_workspace_dependencies = "warn"
 [profile.dev]
 debug = "line-tables-only"
 
-# Test brokers and their clients sign, hash and encrypt on nearly every request.
-# Optimize the shared arithmetic while keeping workspace assertions and checks.
-# aws-lc-sys compiles its C code at this level too: TLS, RSA and ECDSA.
+# Test brokers and their clients sign, hash, encrypt, parse and query on nearly every
+# request. Optimize the crates where the tests spend their processor time, and keep the
+# assertions and overflow checks in all of them. The list comes from a sampling profile
+# of the tests: the crates whose compiled code got the most faster when optimized. A list
+# of three times the length took longer to build and gained nothing measurable, and the
+# broker and the CLI themselves take too long to build optimized.
+# The arithmetic is at level 2. aws-lc-sys compiles its C code at that level too.
 [profile.test.package.aws-lc-sys]
 opt-level = 2
 
@@ -67,6 +71,115 @@ opt-level = 2
 
 [profile.test.package.sha2]
 opt-level = 2
+
+# The rest is at level 1.
+[profile.test.package.aes]
+opt-level = 1
+
+[profile.test.package.axum]
+opt-level = 1
+
+[profile.test.package.bytes]
+opt-level = 1
+
+[profile.test.package.crossbeam-utils]
+opt-level = 1
+
+[profile.test.package.crypto-common]
+opt-level = 1
+
+[profile.test.package.ctr]
+opt-level = 1
+
+[profile.test.package.http]
+opt-level = 1
+
+[profile.test.package.icu_locale_core]
+opt-level = 1
+
+[profile.test.package.idna]
+opt-level = 1
+
+[profile.test.package.jiff]
+opt-level = 1
+
+[profile.test.package.matchit]
+opt-level = 1
+
+[profile.test.package.memchr]
+opt-level = 1
+
+[profile.test.package.mio]
+opt-level = 1
+
+[profile.test.package.pem-rfc7468]
+opt-level = 1
+
+[profile.test.package.percent-encoding]
+opt-level = 1
+
+[profile.test.package.reqwest]
+opt-level = 1
+
+[profile.test.package.russh]
+opt-level = 1
+
+[profile.test.package.rustls]
+opt-level = 1
+
+[profile.test.package.rustls-native-certs]
+opt-level = 1
+
+[profile.test.package.rustls-pki-types]
+opt-level = 1
+
+[profile.test.package.rustls-webpki]
+opt-level = 1
+
+[profile.test.package.serde_core]
+opt-level = 1
+
+[profile.test.package.serde_json]
+opt-level = 1
+
+[profile.test.package.signal-hook-registry]
+opt-level = 1
+
+[profile.test.package.socket2]
+opt-level = 1
+
+[profile.test.package.sqlx-core]
+opt-level = 1
+
+[profile.test.package.sqlx-postgres]
+opt-level = 1
+
+[profile.test.package.ssh-encoding]
+opt-level = 1
+
+[profile.test.package.ssh-key]
+opt-level = 1
+
+[profile.test.package.tokio]
+opt-level = 1
+
+[profile.test.package.tungstenite]
+opt-level = 1
+
+[profile.test.package.unicode-properties]
+opt-level = 1
+
+[profile.test.package.url]
+opt-level = 1
+
+[profile.test.package.warden-broker-proto]
+opt-level = 1
+
+[profile.test.package.zerotrie]
+opt-level = 1
+
+[profile.test.package.zerovec]
+opt-level = 1
 
 # An integer overflow panics, as in the dev profile, instead of wrapping: a limit
 # or an expiry computed from a wrapped number could allow what it should refuse.
@@ -189,6 +302,8 @@ wiremock = "0.6.5"
 # used by russh. Production signs GitHub App JWTs through aws-lc-rs.
 rsa = { version = "=0.10.0", default-features = false, features = ["std", "encoding"] }
 tempfile = "3.20.0"
+# The patterns of `git config --get-regexp` in the CLI tests' model of git.
+regex = { version = "1.13.1", default-features = false, features = ["std"] }
 http-body-util = { version = "0.1.5", features = ["channel"] }
 proptest = "1.12.0"
 # Reference encoder for the redaction tests.

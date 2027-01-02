@@ -2,7 +2,7 @@
 //! that approves reads all of it again, so the rule then approves nothing.
 
 use sqlx::PgConnection;
-use warden_broker::testkit::TestResponse;
+use warden_broker::testkit::{KeptLauncher, TestResponse};
 
 use super::super::{lock_when_idle, until_waiting};
 use super::*;
@@ -16,6 +16,26 @@ struct Ruled<'a> {
     rule: Id,
 }
 
+/// A [`Ruled`] without its broker.
+struct KeptRuled {
+    app: KeptLauncher,
+    launch: TestLaunch,
+    asked: CreateCall,
+    rule: Id,
+}
+
+impl KeptRuled {
+    fn on<'a>(&self, broker: &'a TestBroker) -> Ruled<'a> {
+        Ruled {
+            broker,
+            app: self.app.on(broker),
+            launch: self.launch.clone(),
+            asked: self.asked.clone(),
+            rule: self.rule.clone(),
+        }
+    }
+}
+
 /// What the project of [`Ruled`] may ask for.
 fn enrolled() -> Value {
     may_call(&[("GET", "/v1/status")])
@@ -24,7 +44,7 @@ fn enrolled() -> Value {
 /// The launch reads the service at `upstream`.
 async fn ruled<'a>(broker: &'a TestBroker, upstream: &HttpsUpstream) -> Ruled<'a> {
     serves(broker, upstream);
-    let app = TestLauncher::new(broker, APP, &enrolled()).await;
+    let app = TestLauncher::stored(broker, APP, &enrolled()).await;
     let launch = app.register(&Id::random()).await;
     let (asked, _) = reading(&launch);
     always(broker, &launch, &asked, "session").await;
@@ -39,6 +59,15 @@ async fn ruled<'a>(broker: &'a TestBroker, upstream: &HttpsUpstream) -> Ruled<'a
 }
 
 impl Ruled<'_> {
+    fn kept(self) -> KeptRuled {
+        KeptRuled {
+            app: self.app.kept(),
+            launch: self.launch,
+            asked: self.asked,
+            rule: self.rule,
+        }
+    }
+
     /// Ask for one more call that the rule covers.
     async fn create(&self) -> TestResponse {
         let asked = json!(but(&self.asked, &json!({})));
@@ -127,9 +156,12 @@ fn asks_the_owner(answer: &TestResponse, what: &str) {
 #[tokio::test]
 async fn a_rule_that_is_stopped_once_it_was_found_approves_nothing() {
     let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let kept = ruled(&broker, &upstream).await.kept();
+    let mut scenes = broker.into_scenes().await;
     for how in ["pause", "delete"] {
-        let broker = TestBroker::new().await;
-        let ruled = ruled(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        let ruled = kept.on(&broker);
         let stopping = async || stop(&broker, &ruled.rule, how).await;
         let answer = ruled.once_found(stopping).await;
         asks_the_owner(&answer, how);
@@ -140,8 +172,8 @@ async fn a_rule_that_is_stopped_once_it_was_found_approves_nothing() {
         // Stopped, and enabled again since: what the owner decided about it is not what was found.
         "UPDATE automatic_rules SET generation = generation + 2",
     ] {
-        let broker = TestBroker::new().await;
-        let ruled = ruled(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        let ruled = kept.on(&broker);
         let answer = ruled.before_approval_sql(sql).await;
         asks_the_owner(&answer, sql);
         ruled.approved_nothing(sql).await;
@@ -157,14 +189,17 @@ async fn an_enrolment_that_changes_once_a_rule_was_found_leaves_it_nothing_to_ap
         (StatusCode::FORBIDDEN, "not_enrolled"),
         (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     );
+    let broker = TestBroker::new().await;
+    let kept = ruled(&broker, &upstream).await.kept();
+    let mut scenes = broker.into_scenes().await;
     for (what, entries, (status, code)) in [
         ("withdrawn", vec![json!([])], withdrawn),
         ("narrowed", vec![narrowed], unavailable),
         // What is given again is another permission.
         ("given again", vec![json!([]), enrolled()], unavailable),
     ] {
-        let broker = TestBroker::new().await;
-        let ruled = ruled(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        let ruled = kept.on(&broker);
         let changing = async || {
             for entries in &entries {
                 ruled.app.enrol(entries).await;
@@ -181,8 +216,8 @@ async fn an_enrolment_that_changes_once_a_rule_was_found_leaves_it_nothing_to_ap
         }
         assert!(!broker.holds_calls(), "{what}");
     }
-    let broker = TestBroker::new().await;
-    let ruled = ruled(&broker, &upstream).await;
+    let broker = scenes.next().await;
+    let ruled = kept.on(&broker);
     let withdrawal = "DELETE FROM proxy_launcher_policy WHERE launcher_app IS NOT NULL";
     let answer = ruled.before_approval_sql(withdrawal).await;
     refused(&answer, StatusCode::FORBIDDEN, "not_enrolled");
@@ -192,9 +227,12 @@ async fn an_enrolment_that_changes_once_a_rule_was_found_leaves_it_nothing_to_ap
 #[tokio::test]
 async fn an_app_that_is_no_launcher_once_its_rule_was_found_gets_nothing_by_it() {
     let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let kept = ruled(&broker, &upstream).await.kept();
+    let mut scenes = broker.into_scenes().await;
     for end in ["remove", "roles/launcher/remove"] {
-        let broker = TestBroker::new().await;
-        let ruled = ruled(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        let ruled = kept.on(&broker);
         let path = format!("/apps/{}/{end}", ruled.app.id().await);
         let ending = async || {
             let ended = broker.post_json(&path, &json!({})).await;
@@ -208,8 +246,8 @@ async fn an_app_that_is_no_launcher_once_its_rule_was_found_gets_nothing_by_it()
         "UPDATE trusted_apps SET removed_at = 1",
         "UPDATE trusted_app_roles SET removed_at = 1 WHERE role = 'launcher'",
     ] {
-        let broker = TestBroker::new().await;
-        let ruled = ruled(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        let ruled = kept.on(&broker);
         let answer = ruled.before_approval_sql(sql).await;
         refused(&answer, StatusCode::GONE, "launch_over");
         ruled.approved_nothing(sql).await;

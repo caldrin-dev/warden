@@ -61,8 +61,11 @@ impl Agent {
         } else {
             [&*self.relay.origin, api]
         };
-        let config = self.cli.config().replace(from, to);
-        fs::write(self.cli.config_path(), config).unwrap();
+        let config = self.cli.config();
+        // Commands may be reading it, if they reach the broker the same way.
+        if config.contains(from) {
+            fs::write(self.cli.config_path(), config.replace(from, to)).unwrap();
+        }
     }
 
     pub(super) fn start(&self, args: &[&str]) -> Child {

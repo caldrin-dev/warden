@@ -17,13 +17,27 @@ struct Given<'a> {
 }
 
 async fn given<'a>(broker: &'a TestBroker, upstream: &HttpsUpstream) -> Given<'a> {
-    let (app, launch) = {
-        serves(broker, upstream);
-        let entries = may_call(&[("GET", "/v1/status")]);
-        let app = TestLauncher::new(broker, "launch-app", &entries).await;
-        let launch = app.register(&Id::random()).await;
-        (app, launch)
-    };
+    let (app, launch) = asker(broker, upstream).await;
+    given_to(broker, app, launch).await
+}
+
+async fn asker<'a>(
+    broker: &'a TestBroker,
+    upstream: &HttpsUpstream,
+) -> (TestLauncher<'a>, TestLaunch) {
+    serves(broker, upstream);
+    let entries = may_call(&[("GET", "/v1/status")]);
+    let app = TestLauncher::stored(broker, "launch-app", &entries).await;
+    let launch = app.register(&Id::random()).await;
+    (app, launch)
+}
+
+/// As [`given`], for a call of `launch`.
+async fn given_to<'a>(
+    broker: &'a TestBroker,
+    app: TestLauncher<'a>,
+    launch: TestLaunch,
+) -> Given<'a> {
     let (asked, _) = reading(&launch);
     let call = left(broker, &launch, &asked).await;
     approve(broker, &call.link).await;
@@ -47,6 +61,10 @@ async fn ended_by(broker: &TestBroker) -> Vec<Value> {
 #[tokio::test]
 async fn a_pass_does_not_outlive_its_authority() {
     let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = asker(&broker, &upstream).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for (cause, by) in [
         (Cause::LaunchClosed, "launch closed"),
         (Cause::AppRemoved, "launch closed"),
@@ -54,8 +72,8 @@ async fn a_pass_does_not_outlive_its_authority() {
         (Cause::RoleRemoved, "launch closed"),
         (Cause::RoleOver, "launch closed"),
     ] {
-        let broker = TestBroker::new().await;
-        let pass = given(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        let pass = given_to(&broker, app.on(&broker), launch.clone()).await;
         let named = (&pass.launch, &pass.call.operation);
         happen(cause, &pass.app, &broker, named, None).await;
         broker.state().requests.flush_waiting_entries().await;
@@ -150,14 +168,18 @@ async fn a_pass_ends_with_the_passkey_that_answered() {
 #[tokio::test]
 async fn a_restart_ends_a_pass() {
     let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = asker(&broker, &upstream).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for is_clock_usable in [true, false] {
-        let broker = TestBroker::new().await;
+        let broker = scenes.next().await;
         let Given {
             launch,
             asked,
             call,
             ..
-        } = given(&broker, &upstream).await;
+        } = given_to(&broker, app.on(&broker), launch.clone()).await;
         let now = broker.clock.now();
         if !is_clock_usable {
             broker.clock.set(FAR_FUTURE);

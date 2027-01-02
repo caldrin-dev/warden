@@ -27,9 +27,14 @@ async fn sends(
 
 #[tokio::test]
 async fn a_changed_enrolment_sends_nothing() {
+    let (broker, upstream) = at_github(10).await;
+    let (launcher, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+    let launcher = launcher.kept();
+    let mut scenes = broker.into_scenes().await;
     for what in ["another repository", "given again", "another permission"] {
-        let (broker, upstream) = at_github(10).await;
-        let (launcher, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+        let broker = scenes.next().await;
+        upstream.forget();
+        let launcher = launcher.on(&broker);
         let operation = approved(&broker, &launch, &issue("a new one")).await;
         let mut other = may(&["issues:write"]);
         other[0]["repository"] = json!("example/other");
@@ -51,6 +56,10 @@ async fn a_changed_enrolment_sends_nothing() {
 /// is, or too much is read for the app, nothing is known, and the app can try again.
 #[tokio::test]
 async fn a_changed_github_app_sends_nothing() {
+    let (broker, upstream) = at_github(10).await;
+    let (launcher, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+    let launcher = launcher.kept();
+    let mut scenes = broker.into_scenes().await;
     for what in [
         "another",
         "none",
@@ -58,8 +67,9 @@ async fn a_changed_github_app_sends_nothing() {
         "an outage",
         "busy",
     ] {
-        let (broker, upstream) = at_github(10).await;
-        let (launcher, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+        let broker = scenes.next().await;
+        upstream.forget();
+        let launcher = launcher.on(&broker);
         let operation = approved(&broker, &launch, &issue("a new one")).await;
         let backend = &broker.backend;
         let mut places = Vec::new();
@@ -107,9 +117,12 @@ async fn a_changed_github_app_sends_nothing() {
 
 #[tokio::test]
 async fn a_launch_that_is_over_sends_nothing() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+    let mut scenes = broker.into_scenes().await;
     for what in ["closed", "lapsed", "without the role", "removed"] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         // So that the approval outlives the lease.
         broker.clock.advance(LEASE - 1);
         let operation = approved(&broker, &launch, &issue("a new one")).await;
@@ -144,9 +157,12 @@ async fn a_launch_that_is_over_sends_nothing() {
 
 #[tokio::test]
 async fn an_approval_that_was_taken_back_sends_nothing() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+    let mut scenes = broker.into_scenes().await;
     for by in ["the app", "the owner"] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let operation = approved(&broker, &launch, &issue("a new one")).await;
         if by == "the app" {
             let named = json!({"generation": launch.generation, "operation": operation});

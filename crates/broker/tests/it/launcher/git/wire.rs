@@ -76,9 +76,12 @@ async fn a_fetch_over_http_1_0_is_refused_and_keeps_its_approval() {
 
 #[tokio::test]
 async fn only_a_whole_fetch_has_a_last_chunk() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = fetcher(&broker, "desk-app").await;
+    let mut scenes = broker.into_scenes().await;
     for is_cut in [false, true] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = fetcher(&broker, "desk-app").await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let operation = approved(&broker, &launch, ADVERTISE).await;
         let held = Held::new();
         answers(&broker, &upstream, held.answer(START, "b"));

@@ -38,7 +38,8 @@ const THROWAWAY_RSA: &str = include_str!("../fixtures/throwaway-test-only-rsa.ke
 const THROWAWAY_ENCRYPTED: &str =
     include_str!("../fixtures/throwaway-test-only-ed25519-encrypted.key");
 const THROWAWAY_ECDSA: &str = include_str!("../fixtures/throwaway-test-only-ecdsa.key");
-const THROWAWAY_RSA_PKCS8: &str = include_str!("../fixtures/throwaway-test-only-rsa-pkcs8.key");
+pub(crate) const THROWAWAY_RSA_PKCS8: &str =
+    include_str!("../fixtures/throwaway-test-only-rsa-pkcs8.key");
 const THROWAWAY_ECDSA_PKCS8: &str = include_str!("../fixtures/throwaway-test-only-ecdsa-pkcs8.key");
 
 fn target(name: &str) -> TargetName {

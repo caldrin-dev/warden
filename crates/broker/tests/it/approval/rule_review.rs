@@ -135,19 +135,21 @@ async fn save(broker: &TestBroker, review: &TestResponse, input: &Value) {
 
 #[tokio::test]
 async fn review_and_enable_clears_a_changed_destination() {
-    for kind in [
-        Kind::SshHost,
-        Kind::SshHostKey,
-        Kind::Api,
-        Kind::ApiHeaderAndCa,
-        Kind::CommitSigning,
+    let (broker, key) = start().await;
+    let (again, other_key) = start().await;
+    // The same destination changes in two ways, each on a broker of its own.
+    for (broker, key, kind) in [
+        (&broker, &key, Kind::SshHost),
+        (&again, &other_key, Kind::SshHostKey),
+        (&broker, &key, Kind::Api),
+        (&again, &other_key, Kind::ApiHeaderAndCa),
+        (&broker, &key, Kind::CommitSigning),
     ] {
-        let (broker, key) = start().await;
-        let (_, rule) = enable(&broker, &key, &kind.request("First")).await;
-        let shown = kind.change(&broker);
-        stop_rule(&broker, &key, &kind.request("Stopped")).await;
+        let (_, rule) = enable(broker, key, &kind.request("First")).await;
+        let shown = kind.change(broker);
+        stop_rule(broker, key, &kind.request("Stopped")).await;
 
-        let (review, input) = review_edit(&broker, &rule, "15m").await;
+        let (review, input) = review_edit(broker, &rule, "15m").await;
         for text in shown {
             assert!(
                 review.body.contains(&text),
@@ -156,9 +158,9 @@ async fn review_and_enable_clears_a_changed_destination() {
             );
         }
         assert!(!review.body.contains(API_SECRET), "{kind:?}");
-        save(&broker, &review, &input).await;
+        save(broker, &review, &input).await;
 
-        let next = create(&broker, &key, &kind.request("Next")).await;
+        let next = create(broker, key, &kind.request("Next")).await;
         assert_eq!(next.automatic, Some(AutomaticApproval::Granted), "{kind:?}");
     }
 }

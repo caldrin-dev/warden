@@ -17,11 +17,15 @@ async fn remove(broker: &TestBroker, app: &TrustedAppKey, phone: &Phone, by: &st
 
 #[tokio::test]
 async fn a_rule_outlives_the_device_that_saved_it() {
+    let broker = TestBroker::new().await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
+    let launch = app.register(&Id::random()).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for by in ["owner", "app"] {
-        let broker = TestBroker::new().await;
-        let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
-        let phone = Phone::enrol(&broker, &app.app).await;
-        let launch = app.register(&Id::random()).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         let (request, own) = waiting(&broker, &launch, &a_commit(&launch).0).await;
         choose(&broker, (&app.app, &phone), (&request, "project")).await;
         let rule = the_rule(&broker).await;
@@ -49,7 +53,7 @@ async fn a_rule_outlives_the_device_that_saved_it() {
 #[tokio::test]
 async fn a_removed_device_saves_nothing() {
     let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let launch = app.register(&Id::random()).await;
     let (request, _) = waiting(&broker, &launch, &a_commit(&launch).0).await;
