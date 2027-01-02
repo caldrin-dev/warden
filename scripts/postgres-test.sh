@@ -30,6 +30,12 @@ root=$(cd "$root" && pwd -P)
 export PGHOST="$root" PGDATABASE=postgres PGUSER=warden_test PGPORT=5432
 unset PGSERVICE PGSERVICEFILE PGHOSTADDR PGOPTIONS PGPASSWORD PGPASSFILE
 data="$root/data"
+
+# Whether $1 is a filesystem that keep_in_memory made.
+in_memory() {
+    [[ $OSTYPE == darwin* && $(/sbin/mount) == *" on $1 (tmpfs"* ]]
+}
+
 cleanup() {
     local cluster failed=0
     for cluster in "$data" "$data".[0-9]*; do
@@ -45,6 +51,9 @@ cleanup() {
     if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == macOS ]]; then
         return 0
     fi
+    for cluster in "$data".[0-9]*; do
+        ! in_memory "$cluster" || sudo -n /sbin/umount "$cluster" || return 1
+    done
     if [[ $OSTYPE == darwin* && -d "$root/volume" ]]; then
         # Never recurse into a mounted filesystem, including after a failed attach.
         local volume_device root_device
@@ -176,12 +185,30 @@ if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run && -x "$bindir/pg_du
     export TESTKIT_SCHEMA_SNAPSHOT=1
 fi
 
+# On macOS servers wait for each other to make files, some 200 for a schema: six at once take
+# 150 ms each, and now and then half a second. In memory they take 90 ms, 160 ms at most. Only a
+# run of the CLI's tests is small enough for that, and only a virtual machine is asked, as a
+# worker is one: it takes root, which nobody is to give a test on a machine of their own.
+fits_in_memory() {
+    [[ $OSTYPE == darwin* && " $* " == *" -p warden-broker-cli "* && " $* " != *" --workspace "* ]] &&
+        [[ $(sysctl -n kern.hv_vmm_present 2>/dev/null) == 1 ]] && sudo -n true 2>/dev/null
+}
+# Mount a filesystem in memory at $1, of which all $2 together may fill a quarter of it. PostgreSQL
+# syncs as it does on a disk.
+keep_in_memory() {
+    local size=$(($(sysctl -n hw.memsize) / 4 / $2))
+    if ! sudo -n /sbin/mount_tmpfs -s "$size" "$1" || ! sudo -n /usr/sbin/chown "$(id -u)" "$1"; then
+        echo "No filesystem in memory, using the regular test directory" >&2
+    fi
+    chmod 700 "$1"
+}
+
 # Creating a schema takes several times longer while other tests create theirs on
 # the same server: they wait for its lock table, and every session follows the
 # catalog changes of all others. Tests that run at once therefore share no server.
 # Each is a copy of the one prepared above, with the same settings.
 start_cluster_per_slot() {
-    local slots=${NEXTEST_TEST_THREADS:-} slot triple wal starting=()
+    local slots=${NEXTEST_TEST_THREADS:-} slot place triple wal places starting=()
     [[ $slots =~ ^[1-9][0-9]{0,2}$ ]] || slots=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)
     export NEXTEST_TEST_THREADS=$slots
     # Each server has one test, so a quarter of the default cache will do. All the logs
@@ -189,12 +216,23 @@ start_cluster_per_slot() {
     wal=$((1024 / slots))
     ((wal >= 64)) || wal=64
     "$bindir/pg_ctl" -D "$data" -w stop >/dev/null
+    places=("$data")
     for ((slot = 1; slot < slots; slot++)); do
-        cp -R "$data" "$data.$slot"
+        places+=("$data.$slot")
+    done
+    if fits_in_memory "$@"; then
+        places[0]=$data.0
+        for place in "${places[@]}"; do
+            mkdir "$place"
+            keep_in_memory "$place" "$slots"
+        done
+    fi
+    for place in "${places[@]}"; do
+        [[ $place == "$data" ]] || cp -R "$data/." "$place"
     done
     for ((slot = 0; slot < slots; slot++)); do
         mkdir "$root/$slot"
-        start_cluster "$data$( ((slot == 0)) || echo ".$slot")" "$root/$slot" \
+        start_cluster "${places[slot]}" "$root/$slot" \
             "-c shared_buffers=32MB -c min_wal_size=32MB -c max_wal_size=${wal}MB" &
         starting+=($!)
     done
@@ -221,7 +259,7 @@ trust_one_certificate() {
     done
 }
 if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run ]]; then
-    start_cluster_per_slot
+    start_cluster_per_slot "$@"
     # The tests keep their own files there too, each synced as it is stored: on the disk of a
     # hosted runner, which still writes what was unpacked before, that can take seconds.
     [[ $base != /dev/shm ]] || mkdir "$root/tmp"
