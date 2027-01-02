@@ -33,7 +33,7 @@ fn soon_held() -> RelayLimits {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn large_transfers_both_ways() {
-    const SIZE: usize = 3 * 1024 * 1024;
+    const SIZE: usize = 4 * 1024 * 1024 + 512 * 1024;
     // All eight log in at once, from one address.
     let s = key_target_with(&RelayLimits {
         max_unauthenticated_per_ip: 10,
@@ -46,16 +46,14 @@ async fn large_transfers_both_ways() {
         approved_agent(&s.broker, "other"),
     )
     .into();
-    // Eight sessions at once (four per grant), each sending 3 MiB of
+    // Eight sessions at once (four per grant), each sending 4.5 MiB of
     // incompressible bytes up through `cat` and reading them back: both
     // directions of every session run against full windows and queues at
     // the same time, which is when the two connections could stall each
-    // other. One that fits whole into the windows and queues between the agent
-    // and `cat` could not stall. Those hold 2 MiB in the target's OpenSSH and
-    // 0.44 MiB in the relay (its two windows and two queues). The 2 MiB window of
-    // the agent's OpenSSH holds nothing back, as its output is read all the time.
-    // How large the queue of output must be by default is a unit test of the
-    // relay's loop.
+    // other. One that fits whole into the windows and queues on the way could
+    // not stall. Those hold 4 MiB in OpenSSH (the windows of its two ends) and
+    // 0.44 MiB in the relay (its two windows and two queues). How large the queue
+    // of output must be by default is a unit test of the relay's loop.
     let mut random = vec![0_u8; SIZE];
     getrandom::fill(&mut random).unwrap();
     let mut transfers = Vec::new();
