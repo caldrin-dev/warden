@@ -153,7 +153,7 @@ pub async fn looking_again<T>(ended: impl Future<Output = T>) -> T {
     let mut ended = std::pin::pin!(ended);
     loop {
         let next_look = Duration::from_millis(crate::operation::LOOK_AGAIN_MS.get());
-        crate::test_wait::pass(next_look).await;
+        test_wait::pass(next_look).await;
         tokio::select! {
             given = &mut ended => return given,
             () = tokio::time::sleep(Duration::from_millis(50)) => {}
