@@ -200,20 +200,27 @@ async fn a_log_that_comes_and_goes_is_told_once_an_hour() {
 /// Nor does restarting the server in between, whether it saw the log whole or not.
 #[tokio::test]
 async fn a_restart_does_not_shorten_the_hour() {
+    let mut broker = broker().await;
     for is_seen_whole in [true, false] {
-        let broker = broker().await;
-        assert_eq!(rung_after_check(&broker).await, 0);
+        let told = broker.capture.rung().len();
+        assert_eq!(rung_after_check(&broker).await, told);
         cut(&broker).await;
-        assert_eq!(rung_after_check(&broker).await, 1);
+        assert_eq!(rung_after_check(&broker).await, told + 1);
         put_back(&broker).await;
         if is_seen_whole {
-            assert_eq!(rung_after_check(&broker).await, 1);
+            assert_eq!(rung_after_check(&broker).await, told + 1);
         }
-        let broker = broker.restart().await;
+        broker = broker.restart().await;
         cut(&broker).await;
         assert_eq!(rung_after_check(&broker).await, 0, "{is_seen_whole}");
         // The day's wait was for the refusal that is over.
         broker.clock.advance(HOUR);
+        assert_eq!(rung_after_check(&broker).await, 1, "{is_seen_whole}");
+
+        // That is over as well before the next case, once the whole log is read again a day
+        // later: this server has not seen it whole yet.
+        put_back(&broker).await;
+        broker.clock.advance(DAY);
         assert_eq!(rung_after_check(&broker).await, 1, "{is_seen_whole}");
     }
 }
@@ -422,11 +429,13 @@ async fn start(
         }
         let wait = i64::try_from(wait.duration().as_secs()).unwrap();
         assert!((1..=15).contains(&wait), "{wait}");
-        // Nothing is due for most of a day, which is thousands of waits: each takes 20 minutes
+        // Nothing is due for a day, which is thousands of waits: each takes up to 4 hours
         // then, as on a machine that slept. What is told meanwhile is still counted.
-        let quiet = PATIENCE + 60..DAY - 1200;
-        let is_quiet = quiet.contains(&(clock.now() - began));
-        clock.advance(if is_quiet { 1200 } else { wait });
+        let quiet = PATIENCE + 60..PATIENCE + DAY - 60;
+        let waited = clock.now() - began;
+        let is_quiet = quiet.contains(&waited);
+        let most = (4 * HOUR).min(quiet.end - waited);
+        clock.advance(if is_quiet { most } else { wait });
         meanwhile(clock.now() - began).await;
     };
     let elapsed = || Duration::from_secs(u64::try_from(clock.now() - began).unwrap());

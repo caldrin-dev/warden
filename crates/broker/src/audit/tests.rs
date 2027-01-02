@@ -25,7 +25,7 @@ fn canonical_line_golden() {
         &KnownEntry::genesis(),
         &event,
         1_800_000_000,
-        MAX_LINE_BYTES,
+        max_line_bytes(),
     )
     .unwrap();
     assert_eq!(
@@ -51,7 +51,7 @@ fn a_v0_12_0_github_token_minted_line_still_verifies() {
         &KnownEntry::genesis(),
         &event,
         1_800_000_000,
-        MAX_LINE_BYTES,
+        max_line_bytes(),
     )
     .unwrap();
     assert_eq!(read(&format!("{json}\n")).unwrap(), entry);
@@ -114,28 +114,33 @@ async fn an_unusable_clock_adds_no_entry() {
     assert_eq!(verify(&pool).await.unwrap().seq, 2);
 }
 
+/// What the tests of the longest line lower it to. The database keeps one of this length as it
+/// keeps one of 16 MiB, in parts beside its row, and reading it refills every buffer.
+const SHORT_LINE: u64 = 256 * 1024;
+
 /// An `Error` event whose line after `last`, dated 5, is exactly `bytes` long.
 fn error_event_of_line_len(last: &KnownEntry, bytes: usize) -> AuditEvent {
     let event = |message: String| AuditEvent::Error {
         context: "test".to_owned(),
         message,
     };
-    let (empty, _) = encode_line(last, &event(String::new()), 5, MAX_LINE_BYTES).unwrap();
+    let (empty, _) = encode_line(last, &event(String::new()), 5, max_line_bytes()).unwrap();
     event("x".repeat(bytes - empty.len()))
 }
 
 #[tokio::test]
 async fn an_entry_longer_than_the_log_can_read_back_is_refused_unwritten() {
+    let _shorter = MAX_LINE_BYTES.lower(SHORT_LINE);
     let (_dir, pool, log) = log().await;
     log.set_clock(Arc::new(At(5)));
     log.append(denied()).await.unwrap();
     let before = verify(&pool).await.unwrap();
 
-    let too_long = error_event_of_line_len(&before, MAX_LINE_BYTES + 1);
+    let too_long = error_event_of_line_len(&before, max_line_bytes() + 1);
     assert!(matches!(
         log.append(too_long).await,
         Err(AuditError::EntryTooLarge { ref kind, bytes, .. })
-            if kind == "error" && bytes == MAX_LINE_BYTES + 1
+            if kind == "error" && bytes == max_line_bytes() + 1
     ));
     // Nothing was written, and the log goes on.
     assert_eq!(verify(&pool).await.unwrap(), before);
@@ -143,31 +148,21 @@ async fn an_entry_longer_than_the_log_can_read_back_is_refused_unwritten() {
     assert_eq!(verify(&pool).await.unwrap().seq, 2);
 }
 
-/// Append `event` as [`AuditLog::append`] does, but in a transaction without its limits: 2 s for
-/// each statement, and 10 s between two. A test build on a busy machine can take longer than
-/// that to work out a line of 16 MiB, or to check one, as the append after it does: the
-/// database then ends the connection, and the append fails with a broken pipe.
-async fn append_unhurried(pool: &PgPool, log: &AuditLog, event: &AuditEvent) {
-    let mut tx = crate::testkit::hold_write_lock(pool).await;
-    let appended = log.append_in(&mut tx, event).await.unwrap();
-    tx.commit().await.unwrap();
-    appended.log();
-}
-
-/// The bound is per line, not per log: an entry after one of 16 MiB is read too.
+/// The bound is per line, not per log: an entry after the longest one is read too.
 #[tokio::test]
 async fn an_entry_exactly_as_long_as_the_bound_is_written_and_reads_back() {
+    let _shorter = MAX_LINE_BYTES.lower(SHORT_LINE);
     let (dir, pool, log) = log().await;
     log.set_clock(Arc::new(At(5)));
-    let longest = error_event_of_line_len(&KnownEntry::genesis(), MAX_LINE_BYTES);
-    append_unhurried(&pool, &log, &longest).await;
+    let longest = error_event_of_line_len(&KnownEntry::genesis(), max_line_bytes());
+    log.append(longest).await.unwrap();
     assert_eq!(verify(&pool).await.unwrap().seq, 1);
     let stored: i32 = sqlx::query_scalar("SELECT octet_length(line) FROM audit_entries")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(usize::try_from(stored).unwrap(), MAX_LINE_BYTES);
-    append_unhurried(&pool, &log, &denied()).await;
+    assert_eq!(usize::try_from(stored).unwrap(), max_line_bytes());
+    log.append(denied()).await.unwrap();
     let end = verify(&pool).await.unwrap();
     assert_eq!(end.seq, 2);
 
@@ -197,12 +192,14 @@ async fn an_entry_exactly_as_long_as_a_set_bound_is_appended_and_a_longer_one_is
     assert_eq!(verify(&pool).await.unwrap(), before);
 }
 
-/// Something else stored a row that warden could not have written.
+/// Something else stored a row that warden could not have written. The bound is the real one
+/// here, so the database takes and returns a line of 16 MiB.
 #[tokio::test]
 async fn a_stored_line_over_the_bound_is_refused() {
     let (_dir, pool, _log) = log().await;
-    sqlx::query("INSERT INTO audit_entries VALUES (1, repeat('a', 64), repeat('x', $1))")
-        .bind(i32::try_from(MAX_LINE_BYTES + 1).unwrap())
+    assert_eq!(max_line_bytes(), 16 * 1024 * 1024);
+    sqlx::query("INSERT INTO audit_entries VALUES (1, repeat('a', 64), $1)")
+        .bind("x".repeat(max_line_bytes() + 1))
         .execute(&pool)
         .await
         .unwrap();
@@ -220,7 +217,7 @@ async fn only_a_database_that_does_not_take_an_entry_is_reported() {
     let (_dir, pool, log) = log().await;
     log.set_max_line(10);
     log.append(denied()).await.unwrap_err();
-    log.set_max_line(MAX_LINE_BYTES);
+    log.set_max_line(max_line_bytes());
     log.set_clock(Arc::new(At(FAR_FUTURE)));
     log.append(denied()).await.unwrap_err();
     log.set_clock(Arc::new(At(5)));
@@ -265,12 +262,12 @@ async fn take_entries(pool: &PgPool) {
 /// full disk, and what went wrong in a commit.
 #[tokio::test]
 async fn only_an_entry_ends_what_a_rolled_back_one_does_not_meet() {
+    let (_dir, pool, log) = log().await;
     for (code, when) in [
         ("53100", ""),
         ("53400", ""),
         ("42501", "DEFERRABLE INITIALLY DEFERRED"),
     ] {
-        let (_dir, pool, log) = log().await;
         refuse_entries(&pool, code, when).await;
         log.append(denied()).await.unwrap_err();
         take_entries(&pool).await;
@@ -285,9 +282,10 @@ async fn only_an_entry_ends_what_a_rolled_back_one_does_not_meet() {
                 "{code}: {found:?}"
             );
         }
+        let before = verify(&pool).await.unwrap().seq;
         log.append(denied()).await.unwrap();
         log.check_end().await.unwrap();
-        assert_eq!(verify(&pool).await.unwrap().seq, 1);
+        assert_eq!(verify(&pool).await.unwrap().seq, before + 1);
     }
 }
 
@@ -309,14 +307,15 @@ async fn a_full_disk_that_only_the_check_meets_is_over_with_an_entry_too() {
 }
 
 /// Far less than the hour that a statement hangs for here.
-const SHORT_STATEMENT: Duration = Duration::from_millis(300);
+const SHORT_STATEMENT: Duration = Duration::from_millis(100);
 
 /// Make each insert of an entry hang, at once or, with `DEFERRABLE INITIALLY DEFERRED` as
-/// `when`, in its commit.
+/// `when`, in its commit, until [`end_the_hang`].
 async fn hang_inserts(pool: &PgPool, when: &str) {
     let sql = format!(
-        "CREATE FUNCTION hang() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN PERFORM pg_sleep(3600); RETURN NULL; END $$;
+        "CREATE SEQUENCE hung;
+         CREATE FUNCTION hang() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN PERFORM nextval('hung'); PERFORM pg_sleep(3600); RETURN NULL; END $$;
          CREATE CONSTRAINT TRIGGER hang AFTER INSERT ON audit_entries {when}
              FOR EACH ROW EXECUTE FUNCTION hang()"
     );
@@ -326,13 +325,26 @@ async fn hang_inserts(pool: &PgPool, when: &str) {
         .unwrap();
 }
 
+/// Wait until an insert hangs. Others see at once what a sequence holds.
+async fn until_hung(pool: &PgPool) {
+    let has_hung = "SELECT is_called FROM hung";
+    while !sqlx::query_scalar::<_, bool>(has_hung)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    {
+        tokio::task::yield_now().await;
+    }
+}
+
 /// End the sessions that hold the write lock, as a hung one does, and let inserts through.
 async fn end_the_hang(pool: &PgPool) {
     let sql = "SELECT pg_terminate_backend(pid) FROM pg_locks, \
                (SELECT hashtextextended(current_schema(), 0) AS key) AS k \
                WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
                AND ((classid::bigint << 32) | objid::bigint) = k.key";
-    for sql in [sql, "DROP TRIGGER hang ON audit_entries"] {
+    let drop_it = "DROP FUNCTION hang() CASCADE; DROP SEQUENCE hung";
+    for sql in [sql, drop_it] {
         sqlx::raw_sql(sql).execute(pool).await.unwrap();
     }
 }
@@ -344,6 +356,9 @@ async fn in_time<T>(work: impl Future<Output = T>) -> T {
 /// One statement or commit that hangs must not hold back every later entry.
 #[tokio::test]
 async fn an_append_that_hangs_gives_up_and_the_log_goes_on() {
+    let (_dir, pool, log) = log().await;
+    log.append(denied()).await.unwrap();
+    let mut written = 1;
     for (when, is_expected) in [
         (
             "",
@@ -354,11 +369,19 @@ async fn an_append_that_hangs_gives_up_and_the_log_goes_on() {
             matches!(e, AuditError::CommitUnknown)
         }),
     ] {
-        let (_dir, pool, log) = log().await;
-        log.append(denied()).await.unwrap();
         hang_inserts(&pool, when).await;
-        log.set_statement_wait(SHORT_STATEMENT);
-        let hung = in_time(log.append(denied())).await.unwrap_err();
+        let hung = if when.is_empty() {
+            log.set_statement_wait(SHORT_STATEMENT);
+            in_time(log.append(denied())).await
+        } else {
+            // The database does not end a commit. Only warden gives up, after this long.
+            let passing = async {
+                until_hung(&pool).await;
+                crate::test_wait::pass(STATEMENT_WAIT + GRACE).await;
+            };
+            in_time(async { tokio::join!(log.append(denied()), passing).0 }).await
+        };
+        let hung = hung.unwrap_err();
         assert!(is_expected(&hung), "{when}: {hung:?}");
         let found = log.check_end().await;
         assert!(matches!(found, Err(AuditError::Unwritable(_))), "{found:?}");
@@ -367,7 +390,8 @@ async fn an_append_that_hangs_gives_up_and_the_log_goes_on() {
         end_the_hang(&pool).await;
         log.append(denied()).await.unwrap();
         log.check_end().await.unwrap();
-        assert_eq!(verify(&pool).await.unwrap().seq, 2);
+        written += 1;
+        assert_eq!(verify(&pool).await.unwrap().seq, written);
     }
 }
 
@@ -385,16 +409,17 @@ async fn a_check_gives_up_on_a_short_read_and_not_on_a_long_log() {
         .execute(&mut *busy)
         .await
         .unwrap();
-    for late in [in_time(log.check()).await, in_time(log.check_end()).await] {
+    let (whole, end) = tokio::join!(in_time(log.check()), in_time(log.check_end()));
+    for late in [whole, end] {
         assert!(matches!(late, Err(AuditError::Database(_))), "{late:?}");
     }
     busy.rollback().await.unwrap();
 
-    // Each row takes as long as a whole statement may.
+    // The rows together take longer than a whole statement may.
     sqlx::raw_sql(
         "ALTER TABLE audit_entries RENAME TO entries;
          CREATE VIEW audit_entries AS SELECT seq, hash, line FROM entries
-             WHERE pg_sleep(0.3) IS NOT NULL",
+             WHERE pg_sleep(0.05) IS NOT NULL",
     )
     .execute(&pool)
     .await
@@ -410,7 +435,7 @@ fn a_file_is_read_whole_and_a_line_over_the_bound_refused() {
     let mut text = String::new();
     let mut last = KnownEntry::genesis();
     for _ in 0..ENTRIES {
-        let (line, next) = encode_line(&last, &denied(), 5, MAX_LINE_BYTES).unwrap();
+        let (line, next) = encode_line(&last, &denied(), 5, max_line_bytes()).unwrap();
         text.push_str(&line);
         text.push('\n');
         last = next;
@@ -420,7 +445,7 @@ fn a_file_is_read_whole_and_a_line_over_the_bound_refused() {
     std::fs::write(&path, &text).unwrap();
     assert_eq!(verify_file(&path).unwrap(), last);
 
-    text.push_str(&"x".repeat(MAX_LINE_BYTES + 1));
+    text.push_str(&"x".repeat(max_line_bytes() + 1));
     text.push('\n');
     assert!(matches!(
         read(&text),

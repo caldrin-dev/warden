@@ -17,6 +17,7 @@ pub(super) const LIST: &str = include_str!("danger.tsv");
 /// only about names, so it does not take this away.
 const MARKED: &str = "Its answer has fields that AWS marks as sensitive.";
 
+/// Sorted by the operation, as [`LIST`] is, which a test checks.
 static CURATED: LazyLock<Vec<(&str, Warning)>> =
     LazyLock::new(|| LIST.lines().filter_map(line).collect());
 
@@ -75,7 +76,9 @@ pub(super) fn of(prefix: &str, operation: &str, whole: bool) -> Vec<Warning> {
     let of_access = service.is_some_and(|service| decides_access(service.iam));
 
     let name = format!("{prefix}:{operation}");
-    let listed = CURATED.iter().filter(|(listed, _)| *listed == name);
+    let start = CURATED.partition_point(|(listed, _)| *listed < name.as_str());
+    let listed = CURATED.iter().skip(start);
+    let listed = listed.take_while(|(listed, _)| *listed == name);
     let mut found: Vec<Warning> = listed.map(|(_, warning)| *warning).collect();
     // The list has a reason for it, so it says more than the actions do.
     let is_listed = found.iter().any(|w| w.group == Group::Permissions);
