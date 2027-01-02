@@ -2,15 +2,14 @@
 
 use axum::http::StatusCode;
 use serde_json::json;
-use warden_broker::policy::{ReleaseAppKey, ReleaseSigningKey};
+use warden_broker::policy::ReleaseSigningKey;
 use warden_broker::testkit::TestBroker;
-use warden_broker::testkit::github_app::RSA2048_PKCS8;
 use warden_broker_proto::Window;
 
 use super::super::{HEAD, MANIFEST, NOW, REPO, TAG};
 use super::{
-    DAY, GRANTS, HAD_ONE, IN_REVIEW, NONE_LEFT, ask, assert_waits, count, deny_next, granted,
-    pre_approve, ready,
+    DAY, GRANTS, HAD_ONE, IN_REVIEW, NONE_LEFT, allowed_until, ask, assert_waits, check, count,
+    deny_next, granted, pre_approve, ready, release_app,
 };
 use crate::common::ahead::put_rules_in;
 use crate::common::automatic::{Credential, create, revoke, submit};
@@ -20,13 +19,19 @@ const UNTIL: i64 = NOW + 7 * DAY;
 /// Each is part of the policy that the owner saw, as the signing key is.
 #[tokio::test]
 async fn a_changed_app_or_tagger_stops_the_rule() {
-    for changes_app in [true, false] {
-        let (h, key) = ready().await;
-        pre_approve(&h, 2, UNTIL).await;
+    let (h, key) = ready().await;
+    pre_approve(&h, 2, UNTIL).await;
+    for (stops, changes_app) in [(1, true), (2, false)] {
+        h.broker
+            .backend
+            .set_release_app(Some(release_app("987654")));
+        put_rules_in(&h.broker, "enabled").await;
+        let before = check(&h, &key, TAG, HEAD, DAY).await;
+        assert_eq!(before, allowed_until(UNTIL), "app {changes_app}");
         if changes_app {
-            let pem = std::str::from_utf8(RSA2048_PKCS8).unwrap();
-            let app = ReleaseAppKey::new("987655".to_owned(), pem).unwrap();
-            h.broker.backend.set_release_app(Some(app));
+            h.broker
+                .backend
+                .set_release_app(Some(release_app("987655")));
         } else {
             let same = ReleaseSigningKey::for_tests(REPO, h.key.clone(), Some(MANIFEST), true);
             let tagger = same.with_tagger_email("other@example.com");
@@ -35,9 +40,10 @@ async fn a_changed_app_or_tagger_stops_the_rule() {
         let created = create(&h.broker, &key, &ask(TAG, HEAD)).await;
         assert_waits(&h, &created, IN_REVIEW).await;
         let stopped = h.broker.audit_events("automatic_rule_stopped").await;
-        assert_eq!(stopped.len(), 1, "app {changes_app}: {stopped:?}");
-        assert_eq!(stopped[0]["needs_review"], true);
+        assert_eq!(stopped.len(), stops, "app {changes_app}: {stopped:?}");
+        assert_eq!(stopped[stops - 1]["needs_review"], true);
         assert_eq!(count(&h, GRANTS).await, 0, "app {changes_app}");
+        deny_next(&h).await;
     }
 }
 
@@ -70,24 +76,29 @@ async fn the_case_of_the_repository_changes_nothing() {
 
 #[tokio::test]
 async fn an_unreadable_rule_refuses_the_release() {
-    for state in ["enabled", "paused"] {
-        let (h, key) = ready().await;
-        pre_approve(&h, 2, UNTIL).await;
+    const SCOPE: &str = "UPDATE automatic_rule_versions SET scope = $1";
+    let (h, key) = ready().await;
+    pre_approve(&h, 2, UNTIL).await;
+    for (refusals, state) in [(1, "enabled"), (2, "paused")] {
         let requests = "SELECT count(*) FROM requests";
         let before = count(&h, requests).await;
         put_rules_in(&h.broker, state).await;
-        sqlx::query("UPDATE automatic_rule_versions SET scope = '{}'")
-            .execute(&h.broker.state().pool)
-            .await
-            .unwrap();
+        let damaged = sqlx::query(SCOPE).bind("{}");
+        let damaged = damaged.execute(&h.broker.state().pool).await.unwrap();
+        assert_eq!(damaged.rows_affected(), 1, "{state}");
         let refused = submit(&h.broker, &key, &ask(TAG, HEAD)).await;
         assert!(
             refused.status.is_server_error(),
             "{state}: {}",
             refused.body
         );
-        let errors = h.broker.wait_for_audit_kind("error", 1).await;
-        assert_eq!(errors[0]["context"], "automatic approval", "{state}");
+        let errors = h.broker.wait_for_audit_kind("error", refusals).await;
+        assert_eq!(errors.len(), refusals, "{state}: {errors:?}");
+        assert_eq!(
+            errors[refusals - 1]["context"],
+            "automatic approval",
+            "{state}"
+        );
         assert_eq!(count(&h, GRANTS).await, 0, "{state}");
         assert_eq!(count(&h, requests).await, before, "{state}");
     }

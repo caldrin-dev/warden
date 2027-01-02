@@ -73,8 +73,10 @@ async fn one_request_cannot_crowd_out_other_approvals_or_enrollment() {
     let mut token = String::new();
     for _ in 0..40 {
         token = opened_token(&broker, &created.id).await;
+        let target = broker.page_target_digest(&token).await;
         for _ in 0..3 {
-            let begin = broker.begin_approval(&token, Window::M15).await;
+            let begin = broker.begin_approval_for(&token, Window::M15, &target);
+            let begin = begin.await;
             assert_eq!(begin.status, StatusCode::OK, "{}", begin.body);
         }
     }

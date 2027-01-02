@@ -408,14 +408,17 @@ async fn removing_a_damaged_rule_ends_its_grant() {
 /// The grant is found by its request, and the audit log says which rule ended it.
 #[tokio::test]
 async fn removing_a_rule_ends_its_grant_with_a_damaged_id() {
-    for sql in [
+    let broker = TestBroker::new().await;
+    let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+    for (round, sql) in [
         "UPDATE grants SET id = 'planted' WHERE id =
                  (SELECT grant_id FROM automatic_decisions WHERE rule_id = $1)",
         "UPDATE grants SET id = '' WHERE id =
                  (SELECT grant_id FROM automatic_decisions WHERE rule_id = $1)",
-    ] {
-        let broker = TestBroker::new().await;
-        let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let request = TestBroker::pi_request("Check backups", Window::M15);
         let (_, rule) = enable(&broker, &key, &request).await;
         damage(&broker, sql, rule.as_str()).await;
@@ -425,10 +428,11 @@ async fn removing_a_rule_ends_its_grant_with_a_damaged_id() {
         done(&broker, &format!("/automatic/{rule}/delete")).await;
         let access = page(&broker, "/grants").await;
         assert!(!access.contains("Unreadable"), "{sql}: {access}");
-        assert_eq!(broker.audit_events("automatic_rule_stopped").await.len(), 1);
+        let stopped = broker.audit_events("automatic_rule_stopped").await;
+        assert_eq!(stopped.len(), round + 1, "{sql}: {stopped:?}");
         let noted = broker.audit_events("error").await;
-        assert_eq!(noted.len(), 1, "{sql}: {noted:?}");
-        let noted = noted[0]["message"].as_str().unwrap();
+        assert_eq!(noted.len(), round + 1, "{sql}: {noted:?}");
+        let noted = noted[round]["message"].as_str().unwrap();
         assert!(noted.contains(rule.as_str()), "{sql}: {noted}");
         assert!(!noted.contains("planted"), "{sql}: {noted}");
     }

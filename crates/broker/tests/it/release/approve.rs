@@ -232,19 +232,19 @@ async fn approve_refuses_when_tag_appeared() {
 /// is true by the time the owner signs.
 #[tokio::test]
 async fn approve_refuses_when_the_commit_left_or_joined_the_default_branch() {
+    let h = harness(Shape::Everything).await;
+    let mut auth = h.broker.enroll_soft_passkey().await;
+    let github = h.upstream.github_release();
     for (commit, head_then) in [(HEAD, PARENT), (SIDE, SIDE)] {
-        let h = harness(Shape::Everything).await;
+        github.set_default_branch(&repo(REPO), "main", HEAD);
         let mut request = release();
         if let warden_broker_proto::Access::Release { commit: asked, .. } = &mut request.access {
             *asked = commit.to_owned().try_into().unwrap();
         }
         let (_, token) = h.broker.create_request("build-agent", request).await;
-        let mut auth = h.broker.enroll_soft_passkey().await;
         let begin = h.broker.begin_approval(&token, Window::D1).await;
         let (ceremony, credential) = warden_broker::testkit::TestBroker::sign(&mut auth, &begin);
-        h.upstream
-            .github_release()
-            .set_default_branch(&repo(REPO), "main", head_then);
+        github.set_default_branch(&repo(REPO), "main", head_then);
         let done = h
             .broker
             .finish_approval(&token, &ceremony, &credential)
@@ -257,6 +257,7 @@ async fn approve_refuses_when_the_commit_left_or_joined_the_default_branch() {
         );
         assert_eq!(count(&h, "grants").await, 0, "{commit}");
         assert_eq!(count(&h, "release_steps").await, 0, "{commit}");
+        assert_eq!(h.broker.deny(&token).await.status, StatusCode::OK);
     }
 }
 
