@@ -1,7 +1,7 @@
 //! What ends a pass before it is used, or refuses it: it lasts no longer than what let the app ask and
 //! than the trust in whoever answered.
 
-use warden_broker::requests::{Clock as _, FAR_FUTURE, remove_app};
+use warden_broker::requests::{FAR_FUTURE, remove_app};
 
 use super::super::endings::{Cause, happen};
 use super::super::github::approver::Approver;

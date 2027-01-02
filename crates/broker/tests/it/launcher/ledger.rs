@@ -472,7 +472,7 @@ async fn the_sweep_closes_the_idle_launches_of_apps_in_batches() {
 /// The launches of an app end with its role, also if it gets the role again before a sweep.
 #[tokio::test]
 async fn a_role_given_again_after_a_gap_revives_no_launch() {
-    let (broker, key) = TestBroker::with_sessions(2, with_agent()).await;
+    let (broker, key) = Box::pin(TestBroker::with_sessions(2, with_agent())).await;
     let app = TrustedAppKey::new(&broker, "desk-app");
     trusted(&broker, &app, AppRole::Launcher).await;
     let who = principal_of(&broker, &app).await;

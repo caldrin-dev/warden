@@ -1,6 +1,7 @@
 //! A device saves no rule that could approve a call which a stopped rule of the app is for, whatever
 //! call it is saved with. Any call is one that the launcher can make.
 
+use futures_util::future::join_all;
 use warden_broker::testkit::github_payload;
 
 use super::super::github::comment;
@@ -99,7 +100,8 @@ async fn a_push_to_a_later_prefix_brings_no_stopped_prefix_back() {
 }
 
 /// What is on offer for a call of another session, for the reach of the stopped rule and for where
-/// that session is. Each rule is removed in the end, so that only the next one counts after it.
+/// that session is. Each rule is removed in the end, so that only the next one counts after it. The three calls of a rule have nothing to do with each
+/// other, so they are looked at together.
 #[tokio::test]
 async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
     let apart = "once,session";
@@ -108,7 +110,7 @@ async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
         (PROJECT, OTHER),
         (OTHER_PROJECT, REPOSITORY),
     ];
-    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+    let broker = TestBroker::with_sessions(3, TestBroker::new()).await;
     let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let launch = app.register(&Id::random()).await;
@@ -140,18 +142,24 @@ async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
         let rule = the_rule(&broker).await;
         stopped(&broker, &rule, state).await;
 
-        let mut requests = Vec::new();
-        for ((other, repository), scopes) in others.iter().zip(offered) {
+        let asked = others.iter().map(async |(other, repository)| {
             let asked = a_commit_in(other, repository);
-            let (request, _) = waiting(&broker, other, &asked).await;
-            offers(&broker, (&app.app, &phone), &request, scopes).await;
-            requests.push(request);
-        }
+            waiting(&broker, other, &asked).await.0
+        });
+        // All of them, before one is looked at: that also counts the calls.
+        let requests = join_all(asked).await;
+        let on_offer_now = requests
+            .iter()
+            .zip(offered)
+            .map(|(request, scopes)| offers(&broker, (&app.app, &phone), request, scopes));
+        join_all(on_offer_now).await;
 
         // Once the owner removed it, nothing is in the way.
         stop(&broker, &rule, "delete").await;
-        for request in requests {
-            let (_, scopes) = on_offer(&broker, &app.app, &request).await;
+        let shown = requests
+            .iter()
+            .map(|request| on_offer(&broker, &app.app, request));
+        for (_, scopes) in join_all(shown).await {
             assert_eq!(scopes, EVERY, "{reach} {state}");
         }
     }

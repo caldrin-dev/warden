@@ -138,8 +138,8 @@ async fn a_fetch_holds_its_place_until_it_ends_and_gives_it_back_once() {
 async fn all_apps_together_send_eight_at_once() {
     let (broker, upstream) = at_github(100).await;
     let (_, one) = fetcher(&broker, "desk-app").await;
-    let (_, other) = fetcher(&broker, "other-app").await;
-    let (_, third) = fetcher(&broker, "third-app").await;
+    let ((_, other), (_, third)) =
+        tokio::join!(fetcher(&broker, "other-app"), fetcher(&broker, "third-app"),);
     let of_two = [[&one; AT_ONCE], [&other; AT_ONCE]].concat();
     let mut streams = streaming(&broker, &upstream, &of_two).await;
     let waiting = approved(&broker, &third, ADVERTISE).await;
