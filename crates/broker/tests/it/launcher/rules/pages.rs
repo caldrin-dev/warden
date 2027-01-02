@@ -91,9 +91,7 @@ async fn each_reach_on_offer_is_signed_on_its_own() {
     let broker = TestBroker::new().await;
     let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let launch = app.register(&Id::random()).await;
-    let mut scenes = broker.into_scenes().await;
     for reach in ["session", "repository", "project", "all_sessions"] {
-        let broker = scenes.next().await;
         let link = waiting(&broker, &launch, &a_commit(&launch).0).await;
         let first = format!("/approve/{link}/automatic?reach=session");
         let narrow = broker.get(&first).await.body;
@@ -116,13 +114,18 @@ async fn each_reach_on_offer_is_signed_on_its_own() {
         let reviewed = save(&broker, &path, &input).await;
         assert_eq!(digest_in(&reviewed.body), digest_in(&review));
         assert!(passes(&broker, &launch, &a_commit(&launch).0).await);
-        let scope: String = sqlx::query_scalar("SELECT scope FROM automatic_rule_versions")
+        let rule = the_rule(&broker).await;
+        let scope_of = "SELECT scope FROM automatic_rule_versions WHERE rule_id = $1";
+        let scope: String = sqlx::query_scalar(scope_of)
+            .bind(rule.as_str())
             .fetch_one(&broker.state().pool)
             .await
             .unwrap();
         let scope: Value = serde_json::from_str(&scope).unwrap();
         saved.push(scope["target"].to_string());
         assert!(saved.last().unwrap().contains(&format!("\"{reach}\"")));
+        // Removed, it is for no call of the next one.
+        stop(&broker, &rule, "delete").await;
     }
     saved.dedup();
     assert_eq!(saved.len(), 4);
@@ -135,9 +138,7 @@ async fn always_approve_saves_the_reach_that_was_chosen() {
     let broker = TestBroker::new().await;
     broker.enroll_soft_passkey().await;
     let (_app, launch) = command_asker(&broker).await;
-    let mut scenes = broker.into_scenes().await;
-    for reach in ["session", "repository", "project", "all_sessions"] {
-        let broker = scenes.next().await;
+    for (earlier, reach) in (0..).zip(["session", "repository", "project", "all_sessions"]) {
         let asked = a_command(&launch).0;
         let link = waiting(&broker, &launch, &asked).await;
         let call = broker.get(&format!("/approve/{link}")).await.body;
@@ -152,7 +153,9 @@ async fn always_approve_saves_the_reach_that_was_chosen() {
         let saved = save(&broker, &path, &input_in(&review)).await;
         assert_eq!(digest_in(&saved.body), digest_in(&review));
         assert!(passes(&broker, &launch, &a_command(&launch).0).await);
-        assert_eq!(rules(&broker).await, 1);
+        assert_eq!(rules(&broker).await, earlier + 1);
+        // Removed, it is for no call of the next one.
+        stop(&broker, &the_rule(&broker).await, "delete").await;
     }
 }
 

@@ -82,7 +82,7 @@ async fn an_owner_who_revokes_a_call_under_way_is_not_told_that_it_was_not_sent(
         refused(&answer, StatusCode::BAD_GATEWAY, "uncertain");
         uncertain(&broker, &launch, &operation).await;
         assert_eq!(calls(&upstream).len(), sent, "{held}");
-        let outcomes = became(&broker).await;
+        let outcomes = became(&broker, &operation).await;
         let outcomes: Vec<_> = outcomes.iter().map(|(what, _)| what.as_str()).collect();
         assert_eq!(outcomes, ["consumed", "stopped"], "{held}");
     }

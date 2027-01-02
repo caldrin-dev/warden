@@ -14,8 +14,8 @@ enum Way {
     Command,
 }
 
-/// Take `role` from `desk-app`, whose ID is `app`, or the app with all of them.
-async fn remove_by(broker: &TestBroker, way: Way, app: &Id, role: Option<AppRole>) {
+/// Take `role` from the app `name`, whose ID is `app`, or the app with all of them.
+async fn remove_by(broker: &TestBroker, way: Way, (name, app): (&str, &Id), role: Option<AppRole>) {
     match way {
         Way::Page => {
             let path = match role {
@@ -25,7 +25,7 @@ async fn remove_by(broker: &TestBroker, way: Way, app: &Id, role: Option<AppRole
             let answer = broker.post_json(&path, &json!({})).await;
             assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
         }
-        Way::Command => remove(broker, "desk-app", role).await,
+        Way::Command => remove(broker, name, role).await,
     }
 }
 
@@ -41,51 +41,54 @@ async fn is_stopped(broker: &TestBroker, op: &Operation) -> bool {
 #[tokio::test]
 async fn removing_the_app_or_its_role_ends_its_launches_in_the_same_transaction() {
     let (broker, _) = with_agent().await;
-    let app = TrustedAppKey::new(&broker, "desk-app");
-    trusted(&broker, &app, AppRole::Launcher).await;
-    trusted(&broker, &app, AppRole::ApprovalScreen).await;
-    let who = principal_of(&broker, &app).await;
     let other = launcher(&broker, "other-app").await;
-    let generation = launch(&broker, &who).await;
-    let idle = launch(&broker, &who).await;
     let others = with_launches(&broker, [agent(), other]).await;
-    let launches = [&generation, &idle];
-    let mut scenes = broker.into_scenes().await;
     for way in [Way::Page, Way::Command] {
         for role in [None, Some(AppRole::Launcher)] {
             for is_broken in [false, true] {
-                let broker = scenes.next().await;
-                ends_at_once(&broker, (way, role, is_broken), (&who, launches), &others).await;
+                ends_at_once(&broker, (way, role, is_broken), &others).await;
             }
         }
     }
 }
 
-/// That the removal of `role` ends both `launches` of `who`, and an approved call of the first, but
-/// none of `others`.
+/// That the removal of `role` of an app ends both of its launches, and an approved call of the first,
+/// but none of `others`.
 async fn ends_at_once(
     broker: &TestBroker,
     (way, role, is_broken): (Way, Option<AppRole>, bool),
-    (who, launches): (&Principal, [&Id; 2]),
     others: &[(Principal, Id)],
 ) {
     let case = format!("{way:?} {role:?} {is_broken}");
+    let name = format!("desk-app-{}", closed(broker).await.len());
+    let key = TrustedAppKey::new(broker, &name);
+    trusted(broker, &key, AppRole::Launcher).await;
+    trusted(broker, &key, AppRole::ApprovalScreen).await;
+    let who = &principal_of(broker, &key).await;
     let Principal::Launcher(id) = who else {
         panic!("{who:?}")
     };
-    let op = &approved(broker, who, launches[0]).await;
+    let app = (name.as_str(), id);
+    let launches = [launch(broker, who).await, launch(broker, who).await];
+    let op = &approved(broker, who, &launches[0]).await;
     let kept = all_approved(broker, others).await;
-    remove_by(broker, way, id, Some(AppRole::ApprovalScreen)).await;
-    assert_eq!(closed(broker).await, [], "{case}");
+    // Of the apps that were removed before.
+    let over = closed(broker).await;
+    let earlier = broker.audit_types().await.len();
+    remove_by(broker, way, app, Some(AppRole::ApprovalScreen)).await;
+    assert_eq!(closed(broker).await, over, "{case}");
     assert_eq!(status(broker, op).await, Status::Approved, "{case}");
 
     let pool = &broker.state().pool;
     if is_broken {
         break_audit_log(pool).await;
     }
-    remove_by(broker, way, id, role).await;
+    remove_by(broker, way, app, role).await;
     // No sweep came in between.
-    let mut ended = launches.map(|generation| (named(who), generation.to_string()));
+    let mut ended = launches
+        .map(|generation| (named(who), generation.to_string()))
+        .to_vec();
+    ended.extend(over);
     ended.sort();
     assert_eq!(closed(broker).await, ended, "{case}");
     assert!(is_stopped(broker, op).await, "{case}");
@@ -102,7 +105,7 @@ async fn ends_at_once(
     broker.state().requests.flush_waiting_entries().await;
     // Each launch once, after what ended it.
     let types: Vec<String> = broker.audit_types().await;
-    let of_removal: Vec<&str> = types
+    let of_removal: Vec<&str> = types[earlier..]
         .iter()
         .map(String::as_str)
         .filter(|kind| ["trusted_app_removed", "proxy_launch_closed"].contains(kind))
