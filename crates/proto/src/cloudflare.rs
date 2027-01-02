@@ -4,6 +4,7 @@
 pub mod r2;
 pub mod upload;
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 const ROUTES: &str = include_str!("cloudflare/routes.tsv");
@@ -44,16 +45,19 @@ impl Route {
 #[must_use]
 pub fn enrollment(key: &str) -> Option<Route> {
     let (verb, template) = key.split_once(' ')?;
-    routes()
+    routes_like(template)
         .iter()
         .copied()
         .find(|r| r.method == verb && r.template == template)
 }
 
-fn routes() -> &'static [Route] {
-    static CACHE: OnceLock<Vec<Route>> = OnceLock::new();
-    CACHE.get_or_init(|| {
-        ROUTES
+/// The routes with as many parts as `path`, in the order of the file: no other can match it.
+fn routes_like(path: &str) -> &'static [Route] {
+    static CACHE: OnceLock<BTreeMap<usize, Vec<Route>>> = OnceLock::new();
+    let parts = |path: &str| path.split('/').count();
+    let routes = CACHE.get_or_init(|| {
+        let mut routes: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        let all = ROUTES
             .lines()
             .filter_map(|line| {
                 let (method, rest) = line.split_once('\t')?;
@@ -70,9 +74,14 @@ fn routes() -> &'static [Route] {
                 method: "GET",
                 template: "/accounts/{account_id}/workers/services/{service_name}",
                 groups: "Workers Scripts Read",
-            }])
-            .collect()
-    })
+            }]);
+        for route in all {
+            let alike = routes.entry(parts(route.template)).or_default();
+            alike.push(route);
+        }
+        routes
+    });
+    routes.get(&parts(path)).map_or(&[], Vec::as_slice)
 }
 
 fn matches_part(part: &str, value: &str) -> bool {
@@ -110,7 +119,7 @@ pub fn lookup(method: &str, path: &str) -> Option<Route> {
     {
         return None;
     }
-    let candidates: Vec<_> = routes()
+    let candidates: Vec<_> = routes_like(relative)
         .iter()
         .filter(|route| matches_path(route.template, relative))
         .collect();
