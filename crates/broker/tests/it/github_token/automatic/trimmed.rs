@@ -2,9 +2,11 @@
 //! later request, which lost nothing itself, but gives nothing beside it that the owner
 //! left out.
 
+use crate::common::quiet;
 use warden_broker::requests::{Choice, LinkHash};
 
 use super::*;
+use crate::common::ahead::put_rules_in;
 use crate::github_token::permissions::set;
 
 const OTHER: &str = "example-owner/other-repo";
@@ -122,9 +124,14 @@ async fn a_rule_reuses_no_grant_whose_left_out_cannot_be_read() {
 /// the grant was renewed, which leaves nothing out of its own request.
 #[tokio::test]
 async fn a_rule_beside_a_grant_approved_in_part_asks_the_owner() {
+    let (broker, upstream, key) = quiet(start()).await;
+    let one = &[(1001, REPO)];
     for renew in [false, true] {
-        let (broker, upstream, key) = start().await;
-        let one = &[(1001, REPO)];
+        // Nothing of the round before: its rule, its grants and GitHub's answers.
+        put_rules_in(&broker, "deleted").await;
+        broker.clock.advance(3600);
+        upstream.clear_github_tokens();
+        assert!(active_for(&broker, AGENT, REPO).await.is_none());
         let (_, trimmed) = approve_part(&broker, &upstream, &key, one, "contents:write").await;
         if renew {
             resolved(&broker, &upstream, 1001);
@@ -153,5 +160,7 @@ async fn a_rule_beside_a_grant_approved_in_part_asks_the_owner() {
         );
         let live = active_for(&broker, AGENT, REPO).await.unwrap();
         assert_eq!(live.permissions, set("contents:write"), "renewed: {renew}");
+        let token = warden_broker::testkit::CapturingNotifier::token(&broker.capture.next().await);
+        assert_eq!(broker.deny(&token).await.status, StatusCode::OK);
     }
 }

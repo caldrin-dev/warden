@@ -1,5 +1,6 @@
 //! Renewing a signing grant, and the notice before one ends.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::audit::AuditEvent;
@@ -268,7 +269,7 @@ async fn a_damaged_grant_stops_only_its_own_agent() {
 
 #[tokio::test]
 async fn a_short_grant_is_told_about_late_and_a_revoked_one_not_at_all() {
-    let broker = TestBroker::new().await;
+    let broker = quiet(TestBroker::new()).await;
     broker.add_agent("bot").await;
     let (_, token) = broker
         .create_request(

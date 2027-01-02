@@ -40,6 +40,16 @@ static SERVING_LOCK_MS: Limit = Limit::new(10_000);
 /// short read of the audit log. The slowest is a page of the history, which takes far less.
 static SERVING_STATEMENT_MS: Limit = Limit::new(30_000);
 
+/// Most connections of the server, or of a command that changes something.
+const SESSIONS: u32 = 8;
+
+#[cfg(feature = "testkit")]
+tokio::task_local! {
+    /// What a test has instead of [`SESSIONS`] in what it runs within this. Each connection plans
+    /// every statement for itself, which takes longer than what most tests do.
+    pub(crate) static FEWER_SESSIONS: u32;
+}
+
 /// Who uses the connections of a pool.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum For {
@@ -100,7 +110,11 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
     let expected = deployment.clone();
     // SQLx returns a connection asynchronously. Even sequential reads can
     // otherwise start a second connection while the first is being returned.
-    let sessions = if used == For::Reading { 1 } else { 8 };
+    let sessions = if used == For::Reading { 1 } else { SESSIONS };
+    #[cfg(feature = "testkit")]
+    let sessions = FEWER_SESSIONS
+        .try_with(|fewer| sessions.min(*fewer))
+        .unwrap_or(sessions);
     let pool = PgPoolOptions::new().max_connections(sessions)
         .after_connect(move |conn,_|{
             let expected = expected.clone();

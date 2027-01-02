@@ -8,6 +8,7 @@ mod pages;
 mod renewed;
 mod unused;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::requests::{
@@ -283,7 +284,7 @@ async fn only_what_was_kept_is_granted_and_can_be_minted() {
 #[tokio::test]
 async fn the_audit_log_holds_what_was_asked_and_what_was_granted() {
     const FULL: &str = "checks:read,contents:write,issues:write,metadata:read,pull_requests:write";
-    let mut asked = Asked::new().await;
+    let mut asked = quiet(Asked::new()).await;
     for (round, choice, granted, ids) in [
         (0, choice(&[1, 2], ALL), FULL, json!([1, 2])),
         (
@@ -411,7 +412,7 @@ async fn each_ceremony_keeps_its_own_choice() {
 #[tokio::test]
 async fn a_client_that_does_not_accept_it_loses_no_repository() {
     const FIRST: &str = "/v1/requests";
-    let mut asked = Asked::sent_to(FIRST).await;
+    let mut asked = quiet(Asked::sent_to(FIRST)).await;
     for (agent, path) in [
         ("bot", FIRST),
         ("bot-2", "/v1/requests?partial=0"),
@@ -483,7 +484,7 @@ async fn another_kind_of_request_takes_no_choice() {
 
 #[tokio::test]
 async fn a_failed_audit_write_grants_nothing() {
-    let mut asked = Asked::new().await;
+    let mut asked = quiet(Asked::new()).await;
     let part = choice(&[1], &["contents:write"]);
     let begun = asked.begin(&part).await;
     // The last entry the broker writes on its own, so that the log stays as saved here.

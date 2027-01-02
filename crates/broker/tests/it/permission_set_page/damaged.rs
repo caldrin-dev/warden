@@ -1,5 +1,6 @@
 //! A set of which one request is damaged in the database.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker_proto::Window;
@@ -42,7 +43,7 @@ impl Set {
 /// Also when it is the first, from which the page takes what is the same for all.
 #[tokio::test]
 async fn the_others_are_decided_and_the_damaged_one_is_denied() {
-    let mut set = Set::waiting().await;
+    let mut set = quiet(Set::waiting()).await;
     for (n, how) in DAMAGES.into_iter().enumerate() {
         for at in [0, 2] {
             let whole = set
@@ -82,9 +83,12 @@ async fn the_others_are_decided_and_the_damaged_one_is_denied() {
 /// names the other one, and every grant is for the agent on the page.
 #[tokio::test]
 async fn a_set_that_names_two_agents_cannot_be_approved() {
-    let mut set = Set::waiting().await;
+    let mut set = quiet(Set::waiting()).await;
     set.broker.add_agent("other").await;
     for (at, granted_before) in [(0, 0), (1, 3), (2, 6)] {
+        if at > 0 {
+            set = set.by_another(&format!("bot-{at}")).await;
+        }
         let all = [approve("15m"), approve("15m"), approve("15m")];
         let entries = set.entries(&all).await;
         let begin = set.begin(&entries).await;
@@ -127,15 +131,17 @@ async fn a_set_that_names_two_agents_cannot_be_approved() {
         assert_eq!(set.count(granted).await, granted_before + 3);
         let of_other = "SELECT count(*) FROM grants WHERE agent = 'other'";
         assert_eq!(set.count(of_other).await, 0);
-        set = set.by_another(&format!("bot-{at}")).await;
     }
 }
 
 /// Damage while the passkey prompt is open changes what the owner signed for.
 #[tokio::test]
 async fn damage_during_the_ceremony_refuses_the_whole_set() {
-    for how in DAMAGES {
-        let mut set = Set::waiting().await;
+    let mut set = Set::waiting().await;
+    for (n, how) in DAMAGES.into_iter().enumerate() {
+        if n > 0 {
+            set = set.by_another("bot-2").await;
+        }
         let entries = set
             .entries(&[approve("15m"), leave_out(), leave_out()])
             .await;
@@ -171,8 +177,16 @@ async fn a_set_with_a_damaged_request_can_be_denied() {
 /// So Pending shows the others each alone, where the owner decides them.
 #[tokio::test]
 async fn beside_a_damaged_id_the_others_are_decided_from_pending() {
+    let mut set = quiet(Set::waiting()).await;
     for at in [0, 2] {
-        let set = Set::waiting().await;
+        if at > 0 {
+            // Pending shows all that waits, so nothing of the first set may.
+            let back = "UPDATE requests SET id = $1 WHERE id = 'not an id'";
+            set.damage(back, 0).await;
+            let denied = set.on_pending(&set.ids[0], "deny").await;
+            assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+            set = set.by_another("bot-2").await;
+        }
         set.damage("UPDATE requests SET id = 'not an id' WHERE id = $1", at)
             .await;
         assert_eq!(set.page().await.status, StatusCode::INTERNAL_SERVER_ERROR);

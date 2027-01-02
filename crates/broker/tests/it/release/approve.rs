@@ -1,5 +1,6 @@
 //! Approving a release request: what is checked again, and what is stored.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use sqlx::Row as _;
 use warden_broker::audit::AuditEvent;
@@ -232,19 +233,19 @@ async fn approve_refuses_when_tag_appeared() {
 /// is true by the time the owner signs.
 #[tokio::test]
 async fn approve_refuses_when_the_commit_left_or_joined_the_default_branch() {
+    let h = harness(Shape::Everything).await;
+    let mut auth = h.broker.enroll_soft_passkey().await;
+    let github = h.upstream.github_release();
     for (commit, head_then) in [(HEAD, PARENT), (SIDE, SIDE)] {
-        let h = harness(Shape::Everything).await;
+        github.set_default_branch(&repo(REPO), "main", HEAD);
         let mut request = release();
         if let warden_broker_proto::Access::Release { commit: asked, .. } = &mut request.access {
             *asked = commit.to_owned().try_into().unwrap();
         }
         let (_, token) = h.broker.create_request("build-agent", request).await;
-        let mut auth = h.broker.enroll_soft_passkey().await;
         let begin = h.broker.begin_approval(&token, Window::D1).await;
         let (ceremony, credential) = warden_broker::testkit::TestBroker::sign(&mut auth, &begin);
-        h.upstream
-            .github_release()
-            .set_default_branch(&repo(REPO), "main", head_then);
+        github.set_default_branch(&repo(REPO), "main", head_then);
         let done = h
             .broker
             .finish_approval(&token, &ceremony, &credential)
@@ -257,12 +258,13 @@ async fn approve_refuses_when_the_commit_left_or_joined_the_default_branch() {
         );
         assert_eq!(count(&h, "grants").await, 0, "{commit}");
         assert_eq!(count(&h, "release_steps").await, 0, "{commit}");
+        assert_eq!(h.broker.deny(&token).await.status, StatusCode::OK);
     }
 }
 
 #[tokio::test]
 async fn approve_refuses_when_github_cannot_be_asked() {
-    let h = harness(Shape::Everything).await;
+    let h = quiet(harness(Shape::Everything)).await;
     let (_, token) = h.broker.create_request("build-agent", release()).await;
     let mut auth = h.broker.enroll_soft_passkey().await;
     let begin = h.broker.begin_approval(&token, Window::D1).await;
@@ -354,7 +356,7 @@ async fn revocations(h: &Harness) -> usize {
 
 #[tokio::test]
 async fn approving_a_rerun_ends_the_earlier_grant() {
-    let h = harness(Shape::Everything).await;
+    let h = quiet(harness(Shape::Everything)).await;
     let first = super::approved(&h).await;
     let requests = &h.broker.state().requests;
     // The first grant did its tag and manifest steps; the publish step is unused.
@@ -417,7 +419,7 @@ async fn approving_a_rerun_ends_the_earlier_grant() {
 
 #[tokio::test]
 async fn approving_does_not_end_a_grant_for_another_tag_or_agent() {
-    let h = harness(Shape::Everything).await;
+    let h = quiet(harness(Shape::Everything)).await;
     let _other_agent_key = h.broker.add_agent("other-agent").await;
     approve_for(&h, "build-agent", TAG).await;
     approve_for(&h, "other-agent", TAG).await;

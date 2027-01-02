@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
+use crate::common::quiet;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use sqlx::Row as _;
@@ -403,7 +404,7 @@ async fn same_agent_reuse_for_other_target_refused() {
 
 #[tokio::test]
 async fn connect_down_fails_request_without_notifying() {
-    let down = harness_with(broken_connect().await, None).await;
+    let down = quiet(harness_with(broken_connect().await, None)).await;
     let err = down
         .requests
         .create(&agent("bot"), pi_request())
@@ -418,7 +419,7 @@ async fn connect_down_fails_request_without_notifying() {
         [] as [warden_broker::notify::Doorbell; 0]
     );
 
-    let h = harness().await;
+    let h = quiet(harness()).await;
     let err = h
         .requests
         .create(

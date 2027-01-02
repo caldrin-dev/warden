@@ -1,4 +1,5 @@
 use super::{AGENT, REPO, create, enable_review, granted, input, parsed, resolved, start, status};
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use std::path::PathBuf;
@@ -169,7 +170,7 @@ async fn a_rule_that_cannot_be_cut_does_not_keep_the_next_one() {
         ("github = []".to_owned(), "automatic_rule_stopped"),
         (both(SELECTED), "github_rule_reduced"),
     ] {
-        let (broker, _upstream, _dir, path) = two_rules().await;
+        let (broker, _upstream, _dir, path) = quiet(two_rules()).await;
         refuse_the_rule_of(&broker, AGENT).await;
         std::fs::write(&path, file).unwrap();
         let page = broker.get("/automatic").await;
@@ -184,7 +185,7 @@ async fn a_rule_that_cannot_be_cut_does_not_keep_the_next_one() {
 /// of the second alone.
 #[tokio::test]
 async fn the_owner_is_not_told_of_a_stop_that_is_recorded() {
-    let (broker, _upstream, _dir, path) = two_rules().await;
+    let (broker, _upstream, _dir, path) = quiet(two_rules()).await;
     // Nothing waits for this long: the write of the second entry fails at once.
     broker
         .state()
@@ -253,7 +254,7 @@ async fn a_rule_cut_before_a_failure_is_recorded_at_once() {
         ("github = []".to_owned(), "automatic_rule_stopped"),
         (both(SELECTED), "github_rule_reduced"),
     ] {
-        let (broker, _upstream, _dir, path) = two_rules().await;
+        let (broker, _upstream, _dir, path) = quiet(two_rules()).await;
         refuse_the_second_rule(&broker).await;
         std::fs::write(&path, file).unwrap();
         let page = broker.get("/automatic").await;
@@ -385,7 +386,7 @@ async fn file_reduction_revokes_and_rollback_requires_a_new_passkey_after_restar
 #[tokio::test]
 async fn a_rule_stopped_while_the_file_is_reconciled_needs_no_reduction() {
     for state in ["paused", "deleted"] {
-        let (broker, _upstream, _dir, path) = two_rules().await;
+        let (broker, _upstream, _dir, path) = quiet(two_rules()).await;
         let stop = format!(
             "CREATE TRIGGER stop_the_other BEFORE UPDATE OF file_limit ON automatic_rules
              FOR EACH ROW EXECUTE FUNCTION test_stop_other('{state}')"
@@ -524,7 +525,7 @@ async fn file_cut_during_github_lookup_rejects_stale_review_and_issuance() {
 
 #[tokio::test]
 async fn file_increase_only_takes_effect_after_review_and_off_revokes() {
-    let (broker, upstream, key) = start().await;
+    let (broker, upstream, key) = quiet(start()).await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rules.toml");
     std::fs::write(&path, SELECTED).unwrap();

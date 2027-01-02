@@ -1,6 +1,7 @@
 //! An installation rule saved before a missing `extra_permissions` meant no limit keeps the
 //! reach it had: nothing but the owner's review of a new version widens it.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::PrivateKey;
@@ -123,7 +124,7 @@ async fn named_mint(broker: &TestBroker, key: &PrivateKey, permissions: &str) ->
 #[tokio::test]
 async fn an_earlier_rule_gives_no_extra_that_the_item_does_not_list() {
     for selected in [None, Some(SELECTED)] {
-        let (broker, upstream, key, _) = with_rule(selected).await;
+        let (broker, upstream, key, _) = quiet(with_rule(selected)).await;
         age_rules(&broker).await;
         for extra in ["checks:read", "administration:write"] {
             let refused = named_mint(&broker, &key, extra).await;
@@ -141,7 +142,7 @@ async fn an_earlier_rule_gives_no_extra_that_the_item_does_not_list() {
 #[tokio::test]
 async fn a_rule_saved_now_covers_what_the_app_holds() {
     for selected in [None, Some(SELECTED)] {
-        let (broker, upstream, key, _) = with_rule(selected).await;
+        let (broker, upstream, key, _) = quiet(with_rule(selected)).await;
         ask(&broker, &upstream, &key, Some("administration:write"), true).await;
         resolved(&broker, &upstream, 1001);
         upstream.script_github_token(super::super::token_answer(
@@ -204,7 +205,7 @@ async fn an_ended_rule_for_a_repository_does_not_hide_one_for_the_installation()
 #[tokio::test]
 async fn an_earlier_rule_does_not_follow_a_sensitive_default() {
     for (aged, approved) in [(true, false), (false, true)] {
-        let (broker, upstream, key, _) = with_rule(None).await;
+        let (broker, upstream, key, _) = quiet(with_rule(None)).await;
         if aged {
             age_rules(&broker).await;
         }
@@ -247,7 +248,7 @@ async fn editing_the_limits_shows_and_then_gives_the_wider_reach() {
 #[tokio::test]
 async fn the_review_of_a_stopped_earlier_rule_shows_and_then_gives_the_wider_reach() {
     for selected in [None, Some(SELECTED)] {
-        let (broker, upstream, _, rule) = with_rule(selected).await;
+        let (broker, upstream, _, rule) = quiet(with_rule(selected)).await;
         age_rules(&broker).await;
         let key = change_agent_key(&broker, AGENT).await;
         let link =
