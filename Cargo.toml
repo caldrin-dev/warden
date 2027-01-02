@@ -188,10 +188,9 @@ opt-level = 1
 [profile.test.package.warden-agent-hook]
 opt-level = 1
 
-# Its `to_json` writes a body of up to 7 MB, byte by byte. At 1, it also shares its instances of
-# the JSON writer with the broker and the CLI, as `zeroize` does with its users.
+# Its `to_json` writes a body of up to 7 MB, byte by byte.
 [profile.test.package.warden-broker-proto]
-opt-level = 1
+opt-level = 2
 
 # An integer overflow panics, as in the dev profile, instead of wrapping: a limit
 # or an expiry computed from a wrapped number could allow what it should refuse.
