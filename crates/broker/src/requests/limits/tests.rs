@@ -175,6 +175,20 @@ fn refusals_say_what_to_do_and_when() {
 }
 
 #[test]
+fn a_device_gets_ten_tokens_a_second() {
+    assert_eq!(crate::requests::TOKEN_CALLS.get(), 600);
+    let calls = LimitRefusal::TokenCalls {
+        max: 600,
+        period_secs: 60,
+        retry_after_secs: 40,
+    };
+    assert_eq!(
+        calls.to_string(),
+        "too many GitHub token calls: at most 600 every 60 s for all of this agent's sessions. Try again in 40 s"
+    );
+}
+
+#[test]
 fn history_link_keeps_a_path_prefix() {
     let link = |base: &str| history_link(&Url::parse(base).unwrap()).unwrap();
     assert_eq!(
@@ -366,7 +380,7 @@ async fn the_limit_is_checked_without_reading_the_calls_of_rules() {
         .bind(true)
         .bind(None::<i64>);
     let read = rows_read(&pool, query).await;
-    assert!(read < 100.0, "{read} rows");
+    assert!(read < 20.0, "{read} rows");
 }
 
 #[tokio::test]

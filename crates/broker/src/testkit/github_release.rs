@@ -62,6 +62,8 @@ struct State {
     answer_with: Option<Scripted>,
     /// Routes that answer something else, as `(path suffix, answer)`.
     path_answers: Vec<(String, Scripted)>,
+    /// When the tokens that it gives end, if not at [`TOKEN_EXPIRES_AT`].
+    tokens_end: Option<String>,
 }
 
 /// The fake's state. Cloning shares it.
@@ -71,6 +73,15 @@ pub struct GithubReleaseFake(Arc<Mutex<State>>);
 impl GithubReleaseFake {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.0.lock().expect("github release fake poisoned")
+    }
+
+    /// Have the tokens that it gives from now on end at `at`, in Unix seconds.
+    ///
+    /// # Panics
+    /// If `at` is not a time a timestamp can hold.
+    pub fn end_tokens_at(&self, at: i64) {
+        let at = jiff::Timestamp::from_second(at).expect("a representable time");
+        self.state().tokens_end = Some(at.to_string());
     }
 
     /// Install the release App on `repo`.
@@ -297,7 +308,7 @@ impl GithubReleaseFake {
                         json_answer(404, &json!({"message": "Not Found"}))
                     }
                 }
-                (None, Answer::Token) => token_answer(body, &state.installed),
+                (None, Answer::Token) => token_answer(body, &state),
                 (
                     None,
                     Answer::Repository {
@@ -343,9 +354,9 @@ fn json_answer(status: u16, value: &Value) -> Scripted {
 }
 
 /// A token limited to the repositories and permissions the request named, with
-/// the repositories echoed as GitHub does: the ones among `installed` of those
+/// the repositories echoed as GitHub does: the ones among those installed of those
 /// names.
-fn token_answer(body: &[u8], installed: &[String]) -> Scripted {
+fn token_answer(body: &[u8], state: &State) -> Scripted {
     let Ok(request) = serde_json::from_slice::<Value>(body) else {
         return json_answer(422, &json!({"message": "Invalid request"}));
     };
@@ -358,6 +369,7 @@ fn token_answer(body: &[u8], installed: &[String]) -> Scripted {
         .filter_map(Value::as_str)
         .filter_map(|name| {
             let suffix = format!("/{}", name.to_lowercase());
+            let installed = &state.installed;
             installed
                 .iter()
                 .find(|full| full.ends_with(&suffix))
@@ -368,7 +380,7 @@ fn token_answer(body: &[u8], installed: &[String]) -> Scripted {
         201,
         &json!({
             "token": TOKEN,
-            "expires_at": TOKEN_EXPIRES_AT,
+            "expires_at": state.tokens_end.as_deref().unwrap_or(TOKEN_EXPIRES_AT),
             "permissions": request["permissions"],
             "repository_selection": "selected",
             "repositories": repositories,

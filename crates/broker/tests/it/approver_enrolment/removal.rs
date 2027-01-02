@@ -122,7 +122,7 @@ async fn removing_an_app_or_its_role_leaves_its_approver_devices() {
     for loss in [Loss::RoleRemoved, Loss::AppRemoved] {
         let (broker, app) = with_screen().await;
         let (_, id) = SoftDevice::enrol(&broker, &app).await;
-        loss.happen(&broker).await;
+        loss.happen(&broker, "desk-app").await;
         let removed = "SELECT count(*) FROM approver_devices WHERE removed_at IS NOT NULL";
         assert_eq!(count(&broker, removed).await, 0, "{loss:?}");
         let page = broker.get("/devices").await.body;

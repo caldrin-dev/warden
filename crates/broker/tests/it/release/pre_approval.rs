@@ -277,6 +277,7 @@ enum Outside {
 
 #[tokio::test]
 async fn what_the_rule_does_not_cover_asks_the_owner() {
+    let (h, mut key) = ready().await;
     for (outside, why) in [
         (
             Outside::OffTheDefaultBranch,
@@ -286,8 +287,8 @@ async fn what_the_rule_does_not_cover_asks_the_owner() {
         (Outside::Paused, "the owner paused it"),
         (Outside::NewAgentKey, IN_REVIEW),
     ] {
-        let (h, mut key) = ready().await;
-        let until = NOW + 1800;
+        // Replaces the rule of the round before.
+        let until = h.broker.clock.now() + 1800;
         let rule = pre_approve(&h, 2, until).await;
         let decided = "SELECT count(*) FROM automatic_decisions";
         let before = count(&h, decided).await;
@@ -314,6 +315,8 @@ async fn what_the_rule_does_not_cover_asks_the_owner() {
             "{outside:?}"
         );
         assert_eq!(count(&h, decided).await, before, "{outside:?}");
+        let (requests, agent) = (&h.broker.state().requests, AGENT.parse().unwrap());
+        requests.cancel(&agent, &created.id).await.unwrap();
     }
 }
 

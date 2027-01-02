@@ -54,8 +54,11 @@ LINT_NAMES = [
 TEST = [
     "pg_config --bindir",
     "initdb",
-    "pg_ctl",
+    "pg_ctl start",
     "psql",
+    "pg_ctl stop",
+    "pg_ctl start for a slot",
+    "rustc -vV",
     "cargo nextest run --workspace --all-features --locked",
     "cargo test --doc --workspace --all-features --locked",
 ]
@@ -70,6 +73,7 @@ SCRIPTS = [
     "ruff format --check .github/scripts",
     "python3 -I -m unittest discover -s .github/scripts -p test_*.py",
     "python3 -I -m unittest discover -s scripts -p test_aws_catalog.py",
+    "python3 -I -m unittest discover -s scripts -p test_macos_tests.py",
 ]
 ZIZMOR = "uvx zizmor@1.31.1 ."
 
@@ -93,6 +97,10 @@ PYTHON = """case "$*" in
     ;;
 esac
 """
+# The server that is prepared has the default limits, and that of a slot its own.
+PG_CTL = """call="pg_ctl ${!#}"
+[[ "$*" != *max_wal_size* ]] || call+=" for a slot"
+"""
 
 
 class GateTest(unittest.TestCase):
@@ -114,8 +122,10 @@ class GateTest(unittest.TestCase):
         self.tool("bin/python3", PYTHON)
         self.tool("bin/pg_config", 'dirname "$0"\n')
         # The cluster directory is generated anew for each run.
-        for name in ("initdb", "pg_ctl", "psql"):
+        for name in ("initdb", "psql"):
             self.tool(f"bin/{name}", 'call="${0##*/}"\n')
+        self.tool("bin/pg_ctl", PG_CTL)
+        self.tool("bin/rustc", "echo 'host: aarch64-example-os'\n")
 
     def tool(self, path: str, extra: str = "") -> None:
         """Write a recording tool."""
@@ -130,7 +140,13 @@ class GateTest(unittest.TestCase):
         result = subprocess.run(
             ["bash", "scripts/gate.sh", *args],
             cwd=self.root,
-            env={"PATH": f"{self.root}/bin:{os.environ['PATH']}", "GATE_LOG": str(log), **env},
+            env={
+                "PATH": f"{self.root}/bin:{os.environ['PATH']}",
+                "GATE_LOG": str(log),
+                # One test at a time has the one server that is prepared.
+                "NEXTEST_TEST_THREADS": "1",
+                **env,
+            },
             capture_output=True,
             text=True,
             check=False,
@@ -158,6 +174,8 @@ class GateTest(unittest.TestCase):
         """Each of CI's jobs gets exactly its own commands."""
         for args, expected in (
             (("lint",), LINT),
+            (("lint-workspace",), LINT[:9]),
+            (("lint-shipped",), LINT[9:]),
             (("test",), TEST),
             (("scripts",), SCRIPTS),
             (("--base", "HEAD^1", "crate-age"), [CRATE_AGE.format("HEAD^1")]),
@@ -180,7 +198,7 @@ class GateTest(unittest.TestCase):
             f"cargo nextest run --archive-file tests.tar.zst --extract-to {self.root} "
             f"--workspace-remap {self.root} --partition slice:2/2"
         )
-        self.assertEqual((status, calls), (0, [*TEST[:4], run]))
+        self.assertEqual((status, calls), (0, [*TEST[:7], run]))
 
     def test_nextest_runner_owns_postgres_even_when_submission_fails(self) -> None:
         """warden-5fr2.5: the gate must not create a second cluster on the submitter."""
@@ -237,7 +255,7 @@ class GateTest(unittest.TestCase):
         ended = "FATAL:  terminating connection due to idle-in-transaction timeout"
         lines = f"1 [2] {ended}\\n1 [2] STATEMENT:  SELECT 1\\n"
         # Called as: pg_ctl -D <data> -l <log> ...
-        self.tool("bin/pg_ctl", f'call="${{0##*/}}"\nprintf \'{lines}\' > "$4"\n')
+        self.tool("bin/pg_ctl", f"{PG_CTL}printf '{lines}' > \"$4\"\n")
         status, _, errors = self.gate("nextest", FAIL_ON="cargo nextest")
         self.assertNotEqual(status, 0)
         self.assertIn(ended, errors)
@@ -245,6 +263,24 @@ class GateTest(unittest.TestCase):
         status, _, errors = self.gate("nextest")
         self.assertEqual(status, 0)
         self.assertNotIn(ended, errors)
+
+    def test_a_server_that_does_not_stop_leaves_no_other_running(self) -> None:
+        """Every slot has a server, and the files stay for the one that may still run."""
+        self.tool("bin/initdb", 'call=initdb\nmkdir "$2"\ntouch "$2/postmaster.pid"\n')
+        refuse = '[[ "$call" != "pg_ctl stop data.1" ]] || FAIL_ON=$call\n'
+        self.tool("bin/pg_ctl", PG_CTL + 'call+=" ${2##*/}"\necho "$2" >> dirs\n' + refuse)
+        run = ["bash", "scripts/postgres-test.sh", "cargo", "nextest", "run"]
+        path = f"{self.root}/bin:{os.environ['PATH']}"
+        env = {"PATH": path, "GATE_LOG": "log", "NEXTEST_TEST_THREADS": "3"}
+        status = subprocess.run(run, cwd=self.root, env=env, check=False).returncode
+        kept = Path((self.root / "dirs").read_text().split()[0]).parent
+        self.addCleanup(shutil.rmtree, kept)
+        calls = (self.root / "log").read_text().splitlines()
+        self.assertEqual(status, 1)
+        self.assertEqual(calls[-4], "cargo nextest run")
+        self.assertEqual(calls[-3:], [f"pg_ctl stop data{slot}" for slot in ("", ".1", ".2")])
+        starts = [call for call in calls if "for a slot" in call]
+        self.assertEqual(len(starts), 3)
 
     def test_refuses_what_it_does_not_know(self) -> None:
         """A mistyped check, or a missing base, runs nothing."""
@@ -255,7 +291,7 @@ class GateTest(unittest.TestCase):
 
 
 class WorkflowTest(unittest.TestCase):
-    """CI calls the script for each group, from the job that the ruleset requires."""
+    """CI calls the script for each group, from a job that a required check needs."""
 
     def test_ci_calls_every_group(self) -> None:
         """A pull request compares with the first parent of its merge commit."""
@@ -263,7 +299,8 @@ class WorkflowTest(unittest.TestCase):
         blocks = r"^  ([a-z-]+):\n(.*?)(?=^  [a-z-]+:\n|\Z)"
         jobs = dict(re.findall(blocks, text, re.MULTILINE | re.DOTALL))
         for job, args in (
-            ("lint", "lint"),
+            ("lint-workspace", "lint-workspace"),
+            ("lint-shipped", "lint-shipped"),
             ("test-build", "doctest"),
             ("test-part", "nextest"),
             ("deny", "deny"),
@@ -274,6 +311,14 @@ class WorkflowTest(unittest.TestCase):
                 self.assertRegex(
                     jobs[job], rf"(?m)^ +(- )?run: scripts/gate\.sh {re.escape(args)}$"
                 )
+
+    def test_the_required_lint_check_needs_both_halves(self) -> None:
+        """`lint` runs whatever happened to the halves, and reads the result of each."""
+        text = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = text.split("\n  lint:\n")[1].split("\n    steps:\n")[0]
+        self.assertIn("    needs: [main-ci, lint-workspace, lint-shipped]\n    if: always()\n", job)
+        self.assertIn("WORKSPACE: ${{ needs.lint-workspace.result }}\n", text)
+        self.assertIn("SHIPPED: ${{ needs.lint-shipped.result }}\n", text)
 
     def test_the_required_test_check_needs_every_part(self) -> None:
         """All parts are there, and a part that failed or never ran fails `test`."""

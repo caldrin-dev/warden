@@ -16,7 +16,7 @@ use warden_broker_proto::{
 use zeroize::Zeroizing;
 
 use super::{grant_count, status};
-use ceremony::{AGENT, create, enable, revoke, sign_approval_with_rule, submit};
+use ceremony::{AGENT, change_agent_key, create, enable, revoke, sign_approval_with_rule, submit};
 
 async fn start() -> (TestBroker, PrivateKey) {
     let broker = TestBroker::new().await;
@@ -418,6 +418,7 @@ async fn an_edit_of_a_rule_that_changed_meanwhile_is_about_the_rule() {
 
 #[tokio::test]
 async fn an_approval_with_a_rule_says_why_it_could_not_apply() {
+    let (broker, _) = start().await;
     for (interruption, expected, message) in [
         (
             Interruption::Expiry,
@@ -425,17 +426,19 @@ async fn an_approval_with_a_rule_says_why_it_could_not_apply() {
             "this request expired before it was approved",
         ),
         (
-            Interruption::AgentRevoked,
-            StatusCode::CONFLICT,
-            "the agent that made this request was revoked, so nothing was approved",
-        ),
-        (
             Interruption::AgentKeyChanged,
             StatusCode::CONFLICT,
             "the agent was revoked or its key changed, so nothing was approved; reload and review",
         ),
+        (
+            Interruption::AgentRevoked,
+            StatusCode::CONFLICT,
+            "the agent that made this request was revoked, so nothing was approved",
+        ),
     ] {
-        let (broker, key) = start().await;
+        // The request of the round before is over.
+        broker.clock.advance(1800);
+        let key = change_agent_key(&broker, AGENT).await;
         let request = TestBroker::pi_request("Check backups", Window::M15);
         let (_, finish) = sign_approval_with_rule(&broker, &key, &request).await;
         let stall = broker
