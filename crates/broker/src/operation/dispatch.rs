@@ -9,6 +9,11 @@ use warden_broker_proto::launch::{MAY_BE_SENT, WAS_SENT};
 use warden_broker_proto::operation::{Digest, Operation, Request, Scope};
 use zeroize::Zeroizing;
 
+use crate::limit::Limit;
+
+/// How long after each look at whether a call that is being sent may go on the next one comes.
+pub(crate) static LOOK_AGAIN_MS: Limit = Limit::new(200);
+
 /// Available only within a supervised dispatch. An adapter uses this to
 /// check the target and credential policy before exchanging credentials.
 pub struct Guard<'a> {
@@ -337,7 +342,7 @@ impl Dispatch<'_> {
             .ok_or(Error::Refused)?;
         let watch = async {
             loop {
-                sleep(Duration::from_millis(200)).await;
+                sleep(Duration::from_millis(LOOK_AGAIN_MS.get())).await;
                 if !matches!(
                     timeout(Duration::from_secs(1), self.check(live())).await,
                     Ok(Ok(()))
