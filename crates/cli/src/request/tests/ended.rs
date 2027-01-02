@@ -2,6 +2,7 @@
 //! CLI, the answer of the broker, History and the audit log name the same one. The causes that
 //! only a call of `warden launch` can have are in the tests of the broker.
 
+use futures_util::future::join_all;
 use warden_broker::testkit::wait::within_hang;
 
 use super::*;
@@ -119,7 +120,8 @@ async fn ended(broker: &TestBroker, client: &Client, end: End) -> Id {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_cause_reads_the_same_everywhere() {
-    for (end, by, said, history, kind) in CAUSES {
+    // All at once, each with a broker of its own.
+    let checks = CAUSES.map(async |(end, by, said, history, kind)| {
         let broker = TestBroker::new().await;
         let key = broker.add_agent("bot").await;
         let urls = broker.spawn_behind_serve().await;
@@ -148,5 +150,6 @@ async fn every_cause_reads_the_same_everywhere() {
         if kind == "request_ended" {
             assert_eq!(entries[0]["by"], by, "{end:?}");
         }
-    }
+    });
+    join_all(checks).await;
 }

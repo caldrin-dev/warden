@@ -20,6 +20,8 @@ use warden_broker::testkit::upstream::HttpsUpstream;
 use warden_broker::testkit::{CapturingNotifier, TestBroker, github_app_key};
 use warden_broker_proto::Window;
 
+use crate::common::{hasten, nobody_trusted};
+
 mod extras;
 mod local;
 mod narrowing;
@@ -86,6 +88,8 @@ impl Machine {
             .open(root.path().join("config/warden/config.toml"))
             .unwrap();
         write!(f, "server = \"{server}\"\nagent = \"{AGENT}\"\n").unwrap();
+        // Before a test looks at which files change.
+        nobody_trusted(root.path());
         let gh = root.path().join("bin/gh");
         fs::write(
             &gh,
@@ -133,7 +137,7 @@ impl Machine {
 
     fn warden(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_warden"));
-        self.env(&mut cmd);
+        self.env(hasten(&mut cmd, self.root.path()));
         cmd.stdin(Stdio::null());
         cmd
     }

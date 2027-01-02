@@ -2,12 +2,9 @@
 //! what `--undo` removes, puts back and leaves.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 
-use getrandom::{SysRng, rand_core::UnwrapErr};
-
-use super::{Machine, Setup, get_grant, setup, text};
+use super::machine::{Machine, all_in, append, doctor, file, run, run_by, succeeded, text};
+use crate::fake_git::Git;
 
 const NAMES: [&str; 4] = [
     "gpg.format",
@@ -31,67 +28,6 @@ const OWN: [&str; 4] = [
     "[commit]\n\tgpgsign = false\n\tgpgsign = true\n",
 ];
 
-/// Runs `warden setup git` with `extra`.
-pub(super) fn run(machine: &Machine, extra: &[&str]) -> Output {
-    run_on(machine, &file(machine, "--global"), extra)
-}
-
-/// The same with `global` as git's global configuration.
-pub(super) fn run_on(machine: &Machine, global: &Path, extra: &[&str]) -> Output {
-    machine
-        .warden()
-        .args(["setup", "git"])
-        .args(extra)
-        .env("GIT_CONFIG_GLOBAL", global)
-        .output()
-        .unwrap()
-}
-
-pub(super) fn succeeded(out: &Output) -> String {
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    text(&out.stdout)
-}
-
-/// A copy of the CLI that is not called warden.
-pub(super) fn warden_cli(machine: &Machine) -> PathBuf {
-    let program = machine.root.path().join("warden-cli");
-    fs::copy(env!("CARGO_BIN_EXE_warden"), &program).unwrap();
-    program
-}
-
-/// The file that `scope` names.
-pub(super) fn file(machine: &Machine, scope: &str) -> PathBuf {
-    if scope == "--local" {
-        machine.repo().join(".git/config")
-    } else {
-        machine.root.path().join("home/gitconfig")
-    }
-}
-
-/// Everything set in `config`, sorted: git moves a section it empties and fills again.
-pub(super) fn all_in(machine: &Machine, config: &Path) -> Vec<String> {
-    let listed = machine.git_ok(&["config", "--file", config.to_str().unwrap(), "--list"]);
-    let mut lines: Vec<String> = listed
-        .lines()
-        // Without a value: git writes back the `true` it stands for.
-        .map(|line| line.replace("commit.gpgsign=true", "commit.gpgsign"))
-        .collect();
-    lines.sort();
-    lines
-}
-
-pub(super) fn append(file: &Path, contents: &str) {
-    let mut all = fs::read_to_string(file).unwrap_or_default();
-    all.push_str(contents);
-    fs::write(file, all).unwrap();
-}
-
-/// What `warden doctor` says of git's signing setup, and its exit status.
-pub(super) fn doctor(machine: &Machine) -> (Option<i32>, String) {
-    let out = machine.warden().arg("doctor").output().unwrap();
-    (out.status.code(), text(&out.stdout))
-}
-
 /// Has git sign with someone's own program and key, where the other two settings of
 /// warden's already fit.
 pub(super) fn move_to_own_signer(machine: &Machine) {
@@ -103,18 +39,11 @@ pub(super) fn move_to_own_signer(machine: &Machine) {
     }
 }
 
-pub(super) async fn with_grant() -> Setup {
-    let s = setup().await;
-    get_grant(&s).await;
-    s
-}
-
 /// Settings that git reads after warden's keep commits from being signed by it, and
 /// running setup again changes nothing: setup and doctor name them.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_setting_read_after_wardens_is_named_by_setup_and_doctor() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_setting_read_after_wardens_is_named_by_setup_and_doctor() {
+    let machine = &Machine::new();
     machine.git_ok(&["config", "extensions.worktreeConfig", "true"]);
     let worktree = machine.repo().join(".git/config.worktree");
     let included = machine.repo().join(".git/more");
@@ -154,10 +83,9 @@ async fn a_setting_read_after_wardens_is_named_by_setup_and_doctor() {
 
 /// A repository's own choice over a global setup is no fault, and nobody is told that its
 /// commits are signed by the broker.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_repositorys_own_choice_over_a_global_setup_is_named_and_no_failure() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_repositorys_own_choice_over_a_global_setup_is_named_and_no_failure() {
+    let machine = &Machine::new();
     let said = succeeded(&run(machine, &[]));
     assert!(said.contains("commits are now signed by the broker"));
     assert!(!said.contains("This repository"), "{said}");
@@ -205,10 +133,9 @@ async fn a_repositorys_own_choice_over_a_global_setup_is_named_and_no_failure() 
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn undo_puts_back_exactly_what_setup_replaced() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn undo_puts_back_exactly_what_setup_replaced() {
+    let machine = &Machine::new();
     for scope in ["--global", "--local"] {
         let extra: &[&str] = if scope == "--local" {
             &["--local"]
@@ -225,10 +152,7 @@ async fn undo_puts_back_exactly_what_setup_replaced() {
             assert_ne!(all_in(machine, &config), before);
             // Again, and with another key: what was there at first is still what counts.
             succeeded(&run(machine, extra));
-            s.broker.backend.set_commit_signing_key(Some(
-                ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), ssh_key::Algorithm::Ed25519)
-                    .unwrap(),
-            ));
+            machine.set_key(&format!("{}x", machine.key()));
             succeeded(&run(machine, extra));
 
             succeeded(&run(machine, &undo));
@@ -241,12 +165,35 @@ async fn undo_puts_back_exactly_what_setup_replaced() {
     }
 }
 
+/// The same on the real git, with a setting that had several values: they are put back one
+/// after the other, in their order.
+#[test]
+fn undo_puts_back_several_values_with_the_real_git() {
+    let machine = &Machine::new();
+    let config = file(machine, "--global");
+    fs::write(&config, OWN[3]).unwrap();
+    let host = machine.host_with(Git::Real, Some(&config), &machine.repo());
+    let run = |extra: &[&str]| {
+        let program = machine.program("warden");
+        succeeded(&run_by(machine, &host, &program, extra))
+    };
+    let said = run(&[]);
+    assert!(said.contains("commits are now signed"), "{said}");
+    let set_up = all_in(machine, &config);
+    for setting in ["commit.gpgsign", "gpg.format=ssh"] {
+        assert!(set_up.iter().any(|line| line == setting), "{set_up:?}");
+    }
+    assert!(!set_up.contains(&"commit.gpgsign=false".to_owned()));
+
+    run(&["--undo"]);
+    assert_eq!(fs::read_to_string(&config).unwrap(), OWN[3]);
+}
+
 /// What was changed stays. With another program or key, so do the format and
 /// `commit.gpgsign`: they are what has git sign with it.
-#[tokio::test(flavor = "multi_thread")]
-async fn undo_leaves_what_was_changed_since() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn undo_leaves_what_was_changed_since() {
+    let machine = &Machine::new();
     for (name, value) in [
         ("user.signingkey", "FEDCBA"),
         ("gpg.format", "x509"),
@@ -279,10 +226,9 @@ async fn undo_leaves_what_was_changed_since() {
 
 /// Someone who signs with their own program since setup keeps signing with it, also when
 /// warden was set up again over it.
-#[tokio::test(flavor = "multi_thread")]
-async fn undo_never_turns_off_signing_with_a_signer_chosen_since() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn undo_never_turns_off_signing_with_a_signer_chosen_since() {
+    let machine = &Machine::new();
     let config = file(machine, "--global");
     for own in [OWN[0], OWN[1]] {
         for again in [false, true] {
@@ -335,13 +281,11 @@ async fn undo_never_turns_off_signing_with_a_signer_chosen_since() {
 /// Nothing says which key an older version wrote, so the key stays, and undo says so. A
 /// setup by this version in between knows the broker's key, but not what the older one
 /// replaced either.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_setup_by_an_older_version_is_undone_as_far_as_it_can_be_told() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_setup_by_an_older_version_is_undone_as_far_as_it_can_be_told() {
+    let machine = &Machine::new();
     let config = file(machine, "--global");
-    let public = s.broker.backend.commit_signing_public_key();
-    let same_key = OLDER.replace("ssh-ed25519 AAAA", &public.to_openssh().unwrap());
+    let same_key = OLDER.replace("ssh-ed25519 AAAA", &machine.key());
     let warned = |said: &str| {
         let last = said.lines().last().unwrap().to_owned();
         for part in [
@@ -391,20 +335,20 @@ async fn a_setup_by_an_older_version_is_undone_as_far_as_it_can_be_told() {
     assert!(!said.contains("not recorded"), "{said}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn undo_without_a_setup_changes_nothing() {
-    let s = setup().await;
-    let config = file(&s.machine, "--global");
+#[test]
+fn undo_without_a_setup_changes_nothing() {
+    let machine = &Machine::new();
+    let config = file(machine, "--global");
     for own in OWN {
         fs::write(&config, own).unwrap();
-        let said = succeeded(&run(&s.machine, &["--undo"]));
+        let said = succeeded(&run(machine, &["--undo"]));
         assert!(said.contains("nothing to undo"), "{said}");
         assert_eq!(fs::read_to_string(&config).unwrap(), own);
     }
     // Nor does it where git could not be read.
     let broken = "[commit]\n\tgpgsign = banana\n";
     fs::write(&config, format!("{broken}{OLDER}")).unwrap();
-    let out = run(&s.machine, &["--undo"]);
+    let out = run(machine, &["--undo"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("nothing was changed"));
     assert_eq!(
@@ -415,14 +359,12 @@ async fn undo_without_a_setup_changes_nothing() {
 
 /// Git reads both `~/.gitconfig` and the file in `$XDG_CONFIG_HOME`, but `git config
 /// --global` changes only the first where there is one.
-#[tokio::test(flavor = "multi_thread")]
-async fn undo_names_the_other_global_file_that_still_holds_wardens_settings() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn undo_names_the_other_global_file_that_still_holds_wardens_settings() {
+    let machine = &Machine::new();
     let run = |extra: &[&str]| {
-        let mut cmd: Command = machine.warden();
-        cmd.args(["setup", "git"]).args(extra);
-        succeeded(&cmd.env_remove("GIT_CONFIG_GLOBAL").output().unwrap())
+        let host = machine.host(None, &machine.repo());
+        succeeded(&run_by(machine, &host, &machine.program("warden"), extra))
     };
     let other = machine.root.path().join("config/git/config");
     fs::create_dir_all(other.parent().unwrap()).unwrap();
@@ -449,10 +391,9 @@ async fn undo_names_the_other_global_file_that_still_holds_wardens_settings() {
 }
 
 /// What was recorded is shown escaped, also for a setting that was removed since.
-#[tokio::test(flavor = "multi_thread")]
-async fn undo_shows_what_was_replaced_escaped() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn undo_shows_what_was_replaced_escaped() {
+    let machine = &Machine::new();
     let key = "key\u{1b}[31m\u{202e}";
     let own = format!("[user]\n\tsigningkey = \"{key}\"\n");
     for since in [None, Some("MINE\u{1b}[0m"), Some("")] {

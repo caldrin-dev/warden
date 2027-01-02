@@ -33,19 +33,19 @@ jobs:
       - name: Sample
         run: |
           scripts/apt-install.sh linux-tools-azure linux-tools-common || sudo apt-get install -y linux-tools-azure
-          perf=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-azure-*-tools-*/perf 2>/dev/null | tail -1)
+          perf=$(sudo find /usr/lib -name perf -type f -perm -u+x | sort | tail -1); echo "perf: $perf"; "$perf" --version
           sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
           out=$RUNNER_TEMP/out; mkdir -p "$out"
           export LAB_LOG=$out NEXTEST_TEST_THREADS=1
           for t in uses always_all asks; do
             sudo "$perf" record -a -e cpu-clock -F 999 --call-graph fp -o "$RUNNER_TEMP/perf-$t" -- sleep 600 & sleep 2
-            LAB_SQL= scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked --no-capture -E "test(/lab21::$t\$/)" 2>&1 | tee "$out/$t.txt" | tail -40 || true
+            LAB_SQL= bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked --no-capture -E "test(/lab21::$t\$/)" 2>&1 | tee "$out/$t.txt" | tail -40 || true
             sudo pkill -TERM -x perf; wait || true
             sudo "$perf" script -i "$RUNNER_TEMP/perf-$t" -F comm,tid,ip,sym 2>/dev/null | python3 -I lab/fold.py > "$out/$t.folded"
             wc "$out/$t.folded"
           done
           for t in uses always_all asks; do
-            LAB_SQL=1 LAB_NAME=$t scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked --no-capture -E "test(/lab21::$t\$/)" > "$out/$t.sql.txt" 2>&1 || true
+            LAB_SQL=1 LAB_NAME=$t bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked --no-capture -E "test(/lab21::$t\$/)" > "$out/$t.sql.txt" 2>&1 || true
           done
           ls -l "$out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

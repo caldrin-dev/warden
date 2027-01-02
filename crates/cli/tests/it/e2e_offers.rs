@@ -20,6 +20,8 @@ use warden_broker::testkit::upstream::HttpsUpstream;
 use warden_broker::testkit::{FakeBackend, TestBroker, github_app_key};
 use warden_broker_proto::github_permissions::PermissionSet;
 
+use crate::common::hasten;
+
 const AGENT: &str = "build-agent";
 const REPO: &str = "example-org/example-repo";
 
@@ -147,7 +149,7 @@ impl Setup {
     /// own checkout: `list` and `prime` ask about the checkout they run in.
     fn warden_in(&self, dir: &Path, args: &[&str]) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_warden"));
-        self.git_env(&mut cmd);
+        self.git_env(hasten(&mut cmd, self.root.path()));
         let out = cmd
             .env("XDG_CONFIG_HOME", self.root.path().join("config"))
             .env("XDG_STATE_HOME", self.root.path().join("state"))

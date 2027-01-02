@@ -13,14 +13,19 @@ const ENDS_TOLD: usize = 256;
 
 #[tokio::test]
 async fn every_way_to_end_is_told() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for (cause, status, by) in [
         (Cause::Cancelled, "cancelled", "agent"),
         (Cause::LaunchClosed, "cancelled", "launch closed"),
         (Cause::Denied, "denied", "owner"),
     ] {
-        let broker = TestBroker::new().await;
-        let (app, launch) = reader(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         let mut asks = app.asks().await;
         let call = waits(&broker, &launch, &reading(&launch).0).await;
         expect(&mut asks, "waiting", &call.request).await;
@@ -36,6 +41,7 @@ async fn every_way_to_end_is_told() {
 /// It was told as approved, and then as taken back. What took it back is only in the ledger.
 #[tokio::test]
 async fn an_approval_that_is_taken_back_is_told() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
@@ -59,6 +65,7 @@ async fn an_approval_that_is_taken_back_is_told() {
 /// Nobody can answer it from the moment its time is over, but it has no end until the sweep stores one.
 #[tokio::test]
 async fn an_ask_expires_with_the_sweep() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
@@ -88,9 +95,14 @@ async fn an_ask_expires_with_the_sweep() {
 
 #[tokio::test]
 async fn an_end_says_how_far_the_rule_reaches() {
+    let _soon = read_asks_again_soon();
+    let (broker, _upstream) = at_github(10).await;
+    let (app, launch) = launcher(&broker, APP, &["issues:write"]).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for reach in ["session", "repository", "project", "all_sessions"] {
-        let (broker, _upstream) = at_github(10).await;
-        let (app, launch) = launcher(&broker, APP, &["issues:write"]).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         let asked = launch.asking(&broker, &issue("a new one")).await;
         always(&broker, &launch, &asked, reach).await;
         let end = app.asks().await.next().await.unwrap();
@@ -105,6 +117,7 @@ async fn an_end_says_how_far_the_rule_reaches() {
 /// each ask that waits, however old.
 #[tokio::test]
 async fn only_ends_are_left_out_and_the_oldest_first() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;

@@ -226,6 +226,14 @@ impl Deployment {
         self.owner = Some(owner);
     }
 
+    /// Let the owner of [`Self::give_to_an_owner`] have `most` sessions at once.
+    pub(crate) async fn limit_the_owner(&self, most: u8) {
+        let owner = self.owner.as_ref().unwrap();
+        self.database
+            .change(format!("ALTER ROLE {owner} CONNECTION LIMIT {most}"))
+            .await;
+    }
+
     /// Have Connect hold `item`, which its list does not name.
     pub(crate) async fn hold(&self, item: &Value) {
         let at = format!("/v1/vaults/vault1/items/{}", item["id"].as_str().unwrap());

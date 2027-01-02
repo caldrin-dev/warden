@@ -8,7 +8,7 @@ use warden_broker::requests::{Clock as _, StoredEntries, remove_app};
 use warden_broker::testkit::{TestBroker, TestResponse, TrustedAppKey, audit_events};
 use warden_broker_proto::{AppName, AppRole, Id};
 
-use super::{AGENT, StatusCode, delayed, trust, with_launcher};
+use super::{AGENT, StatusCode, delayed, trust, trusted, with_launcher};
 
 mod shown;
 
@@ -265,9 +265,9 @@ async fn an_ambiguous_or_sensitive_enrolment_changes_nothing() {
 
     // None of these is a launcher, whatever is asked for it.
     let screen = TrustedAppKey::new(&broker, "screen-app");
-    trust(&broker, &screen, AppRole::ApprovalScreen).await;
+    trusted(&broker, &screen, AppRole::ApprovalScreen).await;
     let removed = TrustedAppKey::new(&broker, "old-app");
-    trust(&broker, &removed, AppRole::Launcher).await;
+    trusted(&broker, &removed, AppRole::Launcher).await;
     let pool = &broker.state().pool;
     let now = broker.clock.now();
     remove_app(pool, &"old-app".parse().unwrap(), None, now)
@@ -307,7 +307,7 @@ async fn an_enrolment_is_of_one_app_while_it_is_a_launcher() {
         .await
         .unwrap();
     let later = TrustedAppKey::new(&broker, "desk-app");
-    trust(&broker, &later, AppRole::Launcher).await;
+    trusted(&broker, &later, AppRole::Launcher).await;
     enrol(&broker, "desk-app", input.as_bytes()).await.unwrap();
     enrol(&broker, "desk-app", b"[]").await.unwrap();
     let left: Vec<bool> = sqlx::query_scalar(
@@ -328,9 +328,11 @@ async fn an_enrolment_is_of_one_app_while_it_is_a_launcher() {
 #[tokio::test]
 async fn an_enrolment_is_cleared_without_a_live_role() {
     let input = json!([fetch()]).to_string();
+    let (broker, app) = with_launcher().await;
+    enrol(&broker, "desk-app", input.as_bytes()).await.unwrap();
+    let mut scenes = broker.into_scenes().await;
     for how in ["expired", "removed"] {
-        let (broker, app) = with_launcher().await;
-        enrol(&broker, "desk-app", input.as_bytes()).await.unwrap();
+        let broker = scenes.next().await;
         if how == "expired" {
             broker.clock.advance(3600);
         } else {
@@ -360,7 +362,7 @@ async fn an_enrolment_is_cleared_without_a_live_role() {
     let broker = TestBroker::new().await;
     broker.add_agent(AGENT).await;
     let screen = TrustedAppKey::new(&broker, "screen-app");
-    trust(&broker, &screen, AppRole::ApprovalScreen).await;
+    trusted(&broker, &screen, AppRole::ApprovalScreen).await;
     enrol(&broker, "screen-app", b"[]").await.unwrap();
     assert_eq!(recorded(&broker).await.len(), 1);
 }
@@ -406,9 +408,11 @@ async fn a_role_that_ends_before_the_change_starts_gives_nothing() {
 #[tokio::test]
 async fn an_enrolment_that_was_not_cleared_is_there_when_the_role_is_given_again() {
     let input = json!([fetch()]).to_string();
+    let (broker, app) = with_launcher().await;
+    enrol(&broker, "desk-app", input.as_bytes()).await.unwrap();
+    let mut scenes = broker.into_scenes().await;
     for how in ["expired", "removed"] {
-        let (broker, app) = with_launcher().await;
-        enrol(&broker, "desk-app", input.as_bytes()).await.unwrap();
+        let broker = scenes.next().await;
         let before = stored(&broker).await;
         assert_eq!(before.len(), 1, "{how}");
         if how == "expired" {
@@ -432,7 +436,7 @@ async fn an_enrolment_that_was_not_cleared_is_there_when_the_role_is_given_again
 async fn an_enrolment_changes_nothing_of_another_launcher() {
     let (broker, _) = with_launcher().await;
     let other = TrustedAppKey::new(&broker, "other-app");
-    trust(&broker, &other, AppRole::Launcher).await;
+    trusted(&broker, &other, AppRole::Launcher).await;
     broker
         .add_signing_agent("launcher", Algorithm::Ed25519)
         .await;
