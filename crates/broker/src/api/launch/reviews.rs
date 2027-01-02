@@ -376,6 +376,14 @@ impl Reviews {
         ])
     }
 
+    /// Take `bytes` of the share of `agent`, as its calls would.
+    #[cfg(feature = "testkit")]
+    pub(crate) fn hold_bytes(&self, agent: &AgentName, bytes: u32) -> Option<OwnedSemaphorePermit> {
+        let agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
+        let share = agents.get(agent)?.bytes.clone();
+        share.try_acquire_many_owned(bytes).ok()
+    }
+
     /// Room for a call of `agent` with `size` bytes.
     ///
     /// # Errors

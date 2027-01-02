@@ -65,6 +65,21 @@ impl TestBroker {
         }
     }
 
+    /// Hold `bytes` of what the calls of `agent` can take, so that small ones reach the limit.
+    ///
+    /// # Panics
+    /// If the agent has never made a call or has less left.
+    pub fn hold_call_bytes(&self, agent: &str, bytes: u32) -> LiveHold {
+        let agent = AgentName::try_from(agent.to_owned()).expect("valid agent name");
+        let reviews = &self.state.requests.reviews;
+        let held = reviews
+            .hold_bytes(&agent, bytes)
+            .expect("reserve available bytes");
+        LiveHold {
+            _held: Box::new(held),
+        }
+    }
+
     /// The bytes `(to the target, from the target)` of each live relay
     /// session, oldest first.
     #[must_use]

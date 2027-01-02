@@ -513,20 +513,31 @@ async fn a_waiting_operation_counts_once() {
     );
 }
 
-#[tokio::test]
-async fn an_agent_whose_calls_fill_its_share_is_told_to_wait() {
-    let f = Fixture::new().await;
-    // Each byte of the name takes four on the page, so three of these are more than 12 MiB.
-    let job = json!({"Job":{"ID":"demo","Name":"\u{e9}".repeat(520_000)},"Diff":true});
+/// A plan of a job whose name has `letters` of two bytes, with a header of `header` bytes. Each
+/// byte of the name takes four on the page, so three plans with 520 000 letters and 40 000 bytes
+/// are more than 12 MiB.
+pub(super) fn long_plan(letters: usize, header: usize) -> Value {
+    let job = json!({"Job":{"ID":"demo","Name":"\u{e9}".repeat(letters)},"Diff":true});
     let mut plan = request();
     plan["method"] = json!("PUT");
     plan["path_and_query"] = json!("/v1/job/demo/plan");
     plan["body_b64"] = json!(STANDARD.encode(job.to_string()));
     plan["headers"] = json!([
         ["accept", "Ki8q"],
-        ["user-agent", STANDARD.encode("x".repeat(40_000))]
+        ["user-agent", STANDARD.encode("x".repeat(header))]
     ]);
-    let body = json!({"generation":f.generation,"request":plan});
+    plan
+}
+
+#[tokio::test]
+async fn an_agent_whose_calls_fill_its_share_is_told_to_wait() {
+    /// What the calls of an agent can take together.
+    const SHARE: u32 = 12 * 1024 * 1024;
+    let f = Fixture::new().await;
+    // Its share is there from its first call on, which takes next to nothing of it.
+    f.propose().await;
+    let _held = f.broker.hold_call_bytes("launcher", SHARE / 100 * 99);
+    let body = json!({"generation":f.generation,"request":long_plan(6_000, 400)});
     for _ in 0..2 {
         let created = f.post("create", &body).await;
         assert_eq!(created.status, StatusCode::OK, "{}", created.body);
