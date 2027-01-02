@@ -70,17 +70,14 @@ impl Ready {
 
 impl Asker {
     async fn of(kind: &'static str) -> Self {
-        let (broker, github) = match kind {
-            "github_token" => {
-                let (broker, _, github) = crate::github_token::configured_on_fake().await;
-                (broker, Some(github))
-            }
-            _ => {
-                let broker = TestBroker::new().await;
-                let policy = FakeBackend::example_api_secret();
-                broker.backend.set_api_secret(policy, "not-a-real-secret");
-                (broker, None)
-            }
+        let (broker, github) = if kind == "github_token" {
+            let (broker, _, github) = crate::github_token::configured_on_fake().await;
+            (broker, Some(github))
+        } else {
+            let broker = TestBroker::new().await;
+            let policy = FakeBackend::example_api_secret();
+            broker.backend.set_api_secret(policy, "not-a-real-secret");
+            (broker, None)
         };
         let key = if kind == "github_token" {
             // The agent of that fixture has a bearer key.
