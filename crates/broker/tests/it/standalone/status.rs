@@ -1,6 +1,6 @@
 //! What the service says of the setup, and `standalone status`, which prints it.
 
-use std::io::{ErrorKind, Read as _, Write as _};
+use std::io::{Read as _, Write as _};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -328,16 +328,13 @@ fn answered(code: &str, body: &str, args: &[&str]) -> (Option<i32>, String, Stri
             }
             assert!(request.starts_with(b"GET /v1/status HTTP/1.1\r\n"));
             let length = body.len();
-            let written = write!(
+            // Who asks hangs up once it has read more than an answer of warden has, and each system
+            // has errors of its own for that. Any other answer that is cut short fails the test by
+            // what is said of it.
+            let _ = write!(
                 stream,
                 "HTTP/1.1 {code}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
             );
-            // Who asks hangs up once it has read more than an answer of warden has.
-            if let Err(error) = written {
-                let kind = error.kind();
-                let hung_up = [ErrorKind::BrokenPipe, ErrorKind::ConnectionReset];
-                assert!(hung_up.contains(&kind), "{error}");
-            }
         });
         asked(&socket, args)
     })
