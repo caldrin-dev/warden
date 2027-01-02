@@ -483,6 +483,7 @@ async fn lose(f: &Fixture, what: Lost) {
 
 #[tokio::test]
 async fn a_revoked_agent_or_a_new_key_ends_the_credential() {
+    let _often = warden_broker::testkit::look_at_calls_every(50);
     let rows = [Lost::Agent, Lost::Key, Lost::Policy, Lost::PolicyKey];
     let launches = Fixture::all_speaking(&[V3; 4]).await;
     let (addr, listener) = listener(&launches[0]).await;

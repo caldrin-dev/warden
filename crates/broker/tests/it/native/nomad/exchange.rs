@@ -177,22 +177,28 @@ fn raw_dispatch_payload_cannot_supply_scope() {
     }
 }
 
-async fn setup(
-    request: Request<'_>,
-) -> (
+type Setup = (
     wiremock::MockServer,
     warden_broker::testkit::HttpsUpstream,
     TestBroker,
     Scope,
     serde_json::Value,
-) {
+);
+
+async fn setup(request: Request<'_>) -> Setup {
+    setup_with_sessions(2, request).await
+}
+
+/// [`setup`], with at most `sessions` connections to the database.
+async fn setup_with_sessions(sessions: u32, request: Request<'_>) -> Setup {
     let (upstream, mut item) = fixture().await;
     item["fields"][4]["value"] = json!("management");
     item["fields"].as_array_mut().unwrap().truncate(7);
     let (server, backend) = crate::policy::single_item(&item).await;
     let target = "scheduler".parse().unwrap();
     let identity = backend.nomad_management(&target).await.unwrap();
-    let broker = TestBroker::with_secret_backend(Arc::new(backend)).await;
+    let made = TestBroker::with_secret_backend(Arc::new(backend));
+    let broker = TestBroker::with_sessions(sessions, made).await;
     broker.add_agent("worker").await;
     let policy = classify(request).unwrap();
     let scope = Scope {

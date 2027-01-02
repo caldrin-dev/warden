@@ -240,6 +240,13 @@ impl TestBroker {
         Self::with_proxy_limits(ProxyLimits::default()).await
     }
 
+    /// The broker that `made` starts, with at most `sessions` connections to its database instead
+    /// of 8. Two are enough for a change and a read at the same time. A test that holds some
+    /// itself needs more. Once restarted, the broker has 8.
+    pub async fn with_sessions(sessions: u32, made: impl Future<Output = Self>) -> Self {
+        store::FEWER_SESSIONS.scope(sessions, made).await
+    }
+
     /// Like [`TestBroker::new`], on the database that the file `warden.db` in `dir` names, where
     /// the broker logs in as `role`. `operator` is an administrator's pool on it.
     ///
@@ -570,7 +577,9 @@ impl TestBroker {
     /// Stop this broker and start another on the same database, audit log,
     /// clock, policy source and passkey. Everything held in memory is lost,
     /// as in a process restart: begun ceremonies, long polls, listeners and
-    /// captured doorbells.
+    /// captured doorbells. Its idle database sessions go on, as new ones but
+    /// for the statements that they prepared, as [`TestScenes::next`] keeps
+    /// them, unless the operator has a login of its own.
     ///
     /// The ports it served on stay held, so that nothing else can take them:
     /// until [`TestBroker::spawn_behind_serve_at`] serves on them again, each
@@ -607,6 +616,9 @@ impl TestBroker {
         }
         let ports = std::mem::take(&mut self.ports).down();
         let login = self.state.pool.connect_options();
+        if self.operator.is_none() {
+            store::warm::keep(&self.state.pool, &store::fixture::deployment(&self.db_path));
+        }
         self.state.pool.close().await;
         let passkey = self.default_passkey.clone();
         let operator = self.operator.take();
