@@ -33,8 +33,8 @@ pub use crate::test_wait as wait;
 pub use approver::{TrustedAppKey, proof_by};
 pub use audit::{
     Lowered, allow_fewer_token_calls, audit_entries, audit_events, audit_text, break_audit_log,
-    give_up_on_the_lock_soon, hold_write_lock, let_fewer_entries_wait, repair_audit_log,
-    wait_for_audit, wait_for_audit_kind,
+    give_up_on_the_lock_soon, hold_write_lock, let_fewer_entries_wait, look_at_calls_sooner,
+    repair_audit_log, wait_for_audit, wait_for_audit_kind,
 };
 pub use backend::{CaState, FakeBackend, ItemFault};
 pub use broker::{BaseUrls, LiveHold, TestBroker, TestResponse, TestScenes, request_signature};
@@ -92,13 +92,6 @@ pub fn settle_sooner() -> Option<Vec<Lowered>> {
         }
         lowered
     })
-}
-
-/// Have the broker look ten times as often whether a call that is under way may go on, for a test
-/// that ends one, until the result is dropped.
-#[must_use = "the broker looks as often as before once this is dropped"]
-pub fn recheck_calls_often() -> Lowered {
-    crate::operation::RECHECK_MS.lower(20)
 }
 pub use github_app::github_app_key;
 pub use notify::{CapturingNotifier, FailingNotifier, LongErrorNotifier};

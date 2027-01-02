@@ -7,7 +7,7 @@ use super::{
     requests::{self, Entry},
 };
 use crate::audit::{AuditEvent, NativeCommitSigned};
-use crate::operation::{RECHECK_MS, principal};
+use crate::operation::{LOOK_AGAIN_MS, principal};
 use crate::upstream::{GithubNeed, Use, api, aws, git, github, nomad, sign, ssh};
 use crate::{AppState, github_app::MintError, load::BodyReservation};
 use axum::{body::Bytes, response::Response};
@@ -56,7 +56,7 @@ impl DelegateUse<'_> {
     }
 
     async fn watch(&self) -> Failure {
-        let mut check = tokio::time::interval(Duration::from_millis(RECHECK_MS.get()));
+        let mut check = tokio::time::interval(Duration::from_millis(LOOK_AGAIN_MS.get()));
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             check.tick().await;
