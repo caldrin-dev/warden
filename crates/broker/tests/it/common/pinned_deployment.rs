@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::process::Output;
 
-use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
+use rcgen::{CertificateParams, KeyPair};
 use serde_json::{Value, json};
+use warden_broker::testkit::another_rsa_key as rsa;
 use warden_broker_proto::Id;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -15,11 +16,6 @@ use super::own_database::OwnDatabase;
 const TOKEN: &str = "connect-token-do-not-leak-0123456789";
 pub(crate) const SECRET: &str = "synthetic-credential-value";
 const CA: &str = include_str!("../../fixtures/throwaway-test-only-ca.pem");
-
-pub(crate) fn rsa() -> String {
-    let key = KeyPair::generate_for(&PKCS_RSA_SHA256).unwrap();
-    key.serialize_pem()
-}
 
 pub(crate) fn item(id: &str, tag: &str, title: &str, fields: &[(&str, &str, &str)]) -> Value {
     let fields: Vec<_> = fields
@@ -60,11 +56,11 @@ pub(crate) fn nomad(id: &str, name: &str, key: &str) -> Value {
     item(id, "warden:nomad", name, &fields)
 }
 
-fn app(id: &str, tag: &str, app_id: &str) -> Value {
-    let (key, key_field) = (rsa(), format!("key{id}"));
+fn app(id: &str, tag: &str, app_id: &str, key: &str) -> Value {
+    let key_field = format!("key{id}");
     let mut fields = vec![
         ("a", "app_id", app_id),
-        (key_field.as_str(), "private_key", key.as_str()),
+        (key_field.as_str(), "private_key", key),
     ];
     if tag == "warden:github-app" {
         fields.push(("b", "installation_id", "7"));
@@ -129,7 +125,9 @@ pub(crate) struct Deployment {
 
 impl Deployment {
     pub(crate) async fn with(more: &[Value]) -> Self {
-        let cluster_key = rsa();
+        // Two Apps must have different keys. Nothing compares that of a cluster with them, and a
+        // third key would have to be made.
+        let (cluster_key, app_key) = (rsa(), rsa());
         let api = item(
             "api1",
             "warden:api-secret",
@@ -139,8 +137,8 @@ impl Deployment {
         let mut items = vec![
             api,
             nomad("nomad1", "manager", &cluster_key),
-            app("app1", "warden:github-app", "123456"),
-            app("app2", "warden:github-release-app", "654321"),
+            app("app1", "warden:github-app", "123456", &cluster_key),
+            app("app2", "warden:github-release-app", "654321", &app_key),
         ];
         items.extend_from_slice(more);
         let server = MockServer::start().await;
@@ -261,7 +259,8 @@ impl Deployment {
         self.run_with(&settings, &["serve"])
     }
 
-    fn run_with(&self, more: &[(&str, &str)], args: &[&str]) -> Output {
+    /// [`run`](Self::run) with the settings `more`.
+    pub(crate) fn run_with(&self, more: &[(&str, &str)], args: &[&str]) -> Output {
         let url = self.server.uri();
         let mut settings = vec![
             ("WARDEN_OP_CONNECT_URL", url.as_str()),

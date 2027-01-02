@@ -15,7 +15,7 @@ use std::process::{Child, Command, Output, Stdio};
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
-use warden_broker::testkit::{CapturingNotifier, ClosedPort, TestBroker};
+use warden_broker::testkit::{CapturingNotifier, ClosedPort, TestBroker, git};
 use warden_broker_proto::Window;
 
 use crate::common::hasten;
@@ -50,7 +50,7 @@ impl Machine {
             .unwrap();
         write!(f, "server = \"{server}\"\nagent = \"{AGENT}\"\n").unwrap();
         let machine = Self { root, key };
-        machine.git_ok(&["init", "-q"]);
+        machine.git_ok(&["init", "-q", "--template="]);
         machine
     }
 
@@ -59,7 +59,8 @@ impl Machine {
     }
 
     fn env(&self, cmd: &mut Command) {
-        cmd.env("HOME", self.root.path().join("home"))
+        hasten(cmd, self.root.path())
+            .env("HOME", self.root.path().join("home"))
             .env("GIT_CONFIG_GLOBAL", self.root.path().join("home/gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("XDG_CONFIG_HOME", self.root.path().join("config"))
@@ -79,7 +80,7 @@ impl Machine {
 
     fn warden(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_warden"));
-        self.env(hasten(&mut cmd, self.root.path()));
+        self.env(&mut cmd);
         cmd
     }
 
@@ -301,7 +302,8 @@ async fn a_real_git_commit_is_signed_through_the_broker_and_verifies() {
 async fn a_sha256_repository_gets_the_right_header_and_id() {
     let s = ready_to_sign().await;
     fs::remove_dir_all(s.machine.repo().join(".git")).unwrap();
-    s.machine.git_ok(&["init", "-q", "--object-format=sha256"]);
+    s.machine
+        .git_ok(&["init", "-q", "--template=", "--object-format=sha256"]);
     let out = s.machine.commit("sha-256");
     assert!(out.status.success(), "{}", text(&out.stderr));
     let object = s.machine.git_ok(&["cat-file", "commit", "HEAD"]);
@@ -774,7 +776,7 @@ async fn setup_git_finds_a_program_started_by_name_in_path() {
     get_grant(&s).await;
     let (dir, link) = linked_cli("warden");
     let mut path = vec![dir.path().to_path_buf()];
-    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    path.extend(std::env::split_paths(&git::path()));
     let mut cmd = Command::new("warden");
     s.machine.env(&mut cmd);
     cmd.env("PATH", std::env::join_paths(path).unwrap());

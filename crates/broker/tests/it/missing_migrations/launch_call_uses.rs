@@ -3,8 +3,8 @@
 use sqlx::{PgPool, postgres::PgDatabaseError};
 
 use super::{
-    BrokerLease, GIVING, LAUNCH_CALL_USES, LAUNCHER_RULES, LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY,
-    Server, undo_launch_call_uses, undo_launcher_rules, undo_left_calls, with_database,
+    BrokerLease, GIVING, LAUNCH_CALL_USES, NOT_FIRST, REMOVE_PASSKEY, Server,
+    undo_launch_call_uses, undo_launcher_rules, undo_left_calls,
 };
 
 const UNDO_LAUNCH_CALL_USES: &str = concat!(
@@ -18,28 +18,23 @@ const UNDO_LAUNCH_CALL_USES: &str = concat!(
 #[test]
 fn without_0021_a_change_that_gives_access_names_it_and_the_others_work() {
     let server = Server::new(&[UNDO_LAUNCH_CALL_USES]);
-    for args in GIVING {
-        server.names(args, "0021_launch_call_uses.sql");
-    }
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(&["app", "list"]);
-    server.succeeds(&["approver-device", "list"]);
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
-    server.change(LAUNCH_CALL_USES);
-    server.change(LAUNCHER_RULES);
-    server.change(LEFT_CALLS);
+    server.all_name(&GIVING, "0021_launch_call_uses.sql");
+    server.all_succeed(&[
+        &["audit", "verify"],
+        &["app", "list"],
+        &["approver-device", "list"],
+    ]);
+    server.all_succeed(&[REMOVE_PASSKEY, &["agent", "revoke", "bot"]]);
+    server.upgrade(LAUNCH_CALL_USES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
 #[test]
 fn the_database_refuses_0021_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::refuses_wrong_versions(LAUNCH_CALL_USES, "lacks migration 0020");
-
     let server = Server::new(&[UNDO_LAUNCH_CALL_USES]);
     // An earlier broker would serve on beside it until it loses its connections.
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses(LAUNCH_CALL_USES, "a broker");
         drop(running);
@@ -51,6 +46,8 @@ fn the_database_refuses_0021_where_it_does_not_belong() {
     let added = "SELECT count(*) FROM pg_attribute WHERE attname IN ('budget', 'used_at')
                  AND attrelid = 'proxy_operations'::regclass AND NOT attisdropped";
     assert_eq!(server.count(added), 0);
+
+    server.refuses_wrong_versions(LAUNCH_CALL_USES, "lacks migration 0020");
 }
 
 /// A database made by 0001 to 0020 and one made with 0021 have the same.
@@ -58,9 +55,7 @@ fn the_database_refuses_0021_where_it_does_not_belong() {
 fn applying_0021_leaves_what_a_new_database_has() {
     let (new, earlier) = Server::downgraded(&[UNDO_LAUNCH_CALL_USES]);
     assert_ne!(earlier.schema(), new);
-    earlier.change(LAUNCH_CALL_USES);
-    earlier.change(LAUNCHER_RULES);
-    earlier.change(LEFT_CALLS);
+    earlier.upgrade(LAUNCH_CALL_USES);
     assert_eq!(earlier.schema(), new);
     for line in [
         "proxy_operations budget text YES",
@@ -100,12 +95,10 @@ async fn operations(pool: &PgPool) -> Vec<String> {
 #[test]
 fn migration_0021_keeps_every_operation_and_counts_none() {
     let server = Server::new(&[UNDO_LAUNCH_CALL_USES, OPERATIONS]);
-    let read = || with_database(&server.db(), async |pool| operations(pool).await);
+    let read = || server.on(async |pool| operations(pool).await);
     let before = read();
     assert_eq!(before.len(), 12, "{before:#?}");
-    server.change(LAUNCH_CALL_USES);
-    server.change(LAUNCHER_RULES);
-    server.change(LEFT_CALLS);
+    server.upgrade(LAUNCH_CALL_USES);
     assert_eq!(read(), before);
     let counted = "SELECT count(*) FROM proxy_operations
                    WHERE num_nonnulls(budget, used_at, exit_status) > 0";
@@ -115,7 +108,7 @@ fn migration_0021_keeps_every_operation_and_counts_none() {
 #[test]
 fn a_use_counts_for_a_limit_that_there_is() {
     let server = Server::new(&[OPERATIONS]);
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         for (budget, refused_by) in [
             ("github", None),
             ("api", None),
