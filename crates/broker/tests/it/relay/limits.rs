@@ -44,6 +44,12 @@ async fn snapshot_counts_bytes() {
     assert_eq!(s.broker.live_relay_bytes(), [] as [(u64, u64); 0]);
 }
 
+/// What the tests here lower.
+#[test]
+fn thirty_refused_sessions_a_minute_are_written_one_by_one() {
+    assert_eq!(RelayLimits::default().session_refusals_per_minute, 30);
+}
+
 /// A session's last activity stays while nothing moves and follows the bytes
 /// that move, by the broker's clock.
 #[tokio::test(flavor = "multi_thread")]
@@ -349,14 +355,8 @@ async fn concurrent_sessions_at_the_daily_limit_pass_exactly_the_limit() {
     )
     .await;
     let agent = approved_agent(&s.broker, "bot").await;
-    let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
-    let outs = tokio::join!(
-        ssh.run(&["echo", "ok"]),
-        ssh.run(&["echo", "ok"]),
-        ssh.run(&["echo", "ok"]),
-        ssh.run(&["echo", "ok"]),
-        ssh.run(&["echo", "ok"]),
-    );
+    let session = || run_here(&s, &agent.key, "echo ok");
+    let outs = tokio::join!(session(), session(), session(), session(), session());
     let outs = [outs.0, outs.1, outs.2, outs.3, outs.4];
     let ok = outs.iter().filter(|o| text(&o.stdout) == "ok\n").count();
     assert_eq!(ok, 3);
@@ -368,12 +368,14 @@ async fn concurrent_sessions_at_the_daily_limit_pass_exactly_the_limit() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn refused_sessions_beyond_the_allowance_are_counted() {
+    const WRITTEN: u32 = 5;
     // Seven at a time, which the other limits must not refuse.
     let s = key_target_daily(
         1,
         &RelayLimits {
             max_sessions_per_grant: 16,
             max_unauthenticated_per_ip: 10,
+            session_refusals_per_minute: WRITTEN,
             ..RelayLimits::default()
         },
     )
@@ -385,20 +387,18 @@ async fn refused_sessions_beyond_the_allowance_are_counted() {
         let out = run_here(s, &agent.key, "echo ok").await;
         assert_eq!(out.exit_status, Some(255), "{out:?}");
     };
-    for _ in 0..5 {
-        tokio::join!(
-            refused(&s),
-            refused(&s),
-            refused(&s),
-            refused(&s),
-            refused(&s),
-            refused(&s),
-            refused(&s),
-        );
-    }
+    tokio::join!(
+        refused(&s),
+        refused(&s),
+        refused(&s),
+        refused(&s),
+        refused(&s),
+        refused(&s),
+        refused(&s),
+    );
     assert_eq!(
         events_of(&s.broker, "relay_session_refused").await.len(),
-        30
+        usize::try_from(WRITTEN).unwrap()
     );
     assert_eq!(
         events_of(&s.broker, "relay_sessions_refused_held").await,
@@ -408,7 +408,7 @@ async fn refused_sessions_beyond_the_allowance_are_counted() {
     let held = events_of(&s.broker, "relay_sessions_refused_held").await;
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0]["grant_id"], agent.grant_id.as_str());
-    assert_eq!(held[0]["count"], 5);
+    assert_eq!(held[0]["count"], 7 - WRITTEN);
 }
 
 #[tokio::test(flavor = "multi_thread")]
