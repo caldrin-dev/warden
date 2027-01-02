@@ -1,6 +1,8 @@
 //! A call of GitHub that the owner approved is sent: once, exactly as it was shown, by a credential
 //! that the broker mints for it and keeps.
 
+use std::iter;
+
 use axum::body::Body;
 use axum::http::{Request, header};
 use futures_util::future::join_all;
@@ -12,8 +14,8 @@ use warden_broker::testkit::github_app::token_answer;
 use warden_broker::testkit::upstream::{Received, Scripted};
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{
-    CapturingNotifier, HeldCall, HttpsUpstream, TestBroker, TestLaunch, TestLauncher, TestResponse,
-    github_app_key, github_payload,
+    CapturingNotifier, CopiedCall, HeldCall, HttpsUpstream, TestBroker, TestLaunch, TestLauncher,
+    TestResponse, github_app_key, github_payload,
 };
 use warden_broker_proto::launch::LIVE_SECS;
 use warden_broker_proto::launch::call::{CreateCall, Decided};
@@ -157,6 +159,28 @@ pub(super) async fn approved_at_once(
             operation
         });
     join_all(told).await
+}
+
+/// The operation of a call for each of `by`, an app and its launch, all of which do what `asked` says.
+/// That is the call of the first. The owner approved it, and the others are copies of it.
+pub(super) async fn approved_for_each(
+    broker: &TestBroker,
+    by: &[(&TestLauncher<'_>, &TestLaunch)],
+    asked: &CreateCall,
+) -> Vec<Id> {
+    let ((_, launch), others) = by.split_first().unwrap();
+    let (operation, link) = wait_for_owner(broker, launch, asked).await;
+    let original = waiting_call(broker, launch, &operation).await;
+    approve(broker, &link).await;
+    let others = others.iter().map(|(launcher, launch)| CopiedCall {
+        launcher,
+        launch,
+        approver: None,
+    });
+    let others: Vec<_> = others.collect();
+    let copies = broker.copies_of_call(&original, &others).await;
+    let copies = copies.into_iter().map(|copy| copy.operation);
+    iter::once(operation).chain(copies).collect()
 }
 
 /// The operation of the call that `payload` makes, which its app described truly and the owner

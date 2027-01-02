@@ -509,7 +509,7 @@ async fn a_rule_that_is_stopped_ends_what_it_approved() {
 #[tokio::test]
 async fn a_changed_destination_stops_the_rule_for_review() {
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     serves(&broker, &upstream);
     let app = TestLauncher::stored(&broker, APP, &may_call(&[("GET", "/v1/status")])).await;
     let launch = app.register(&Id::random()).await;

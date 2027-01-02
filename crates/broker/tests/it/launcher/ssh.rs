@@ -482,12 +482,10 @@ async fn a_command_does_not_start_after_a_change_while_warden_logs_in() {
     let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (host, user) = (Host::start(), current_user());
     let (_launcher, launch) = commander(&broker, &user).await;
-    let mut scenes = broker.into_scenes().await;
     for (meanwhile, code) in [
         (Meanwhile::HostKey, "not_sent"),
         (Meanwhile::Revoked, "uncertain"),
     ] {
-        let broker = scenes.next().await;
         let between = Between::before(&host).await;
         host.logs_in(&broker, host.at(between.port()));
         let (asked, bytes) = running(&launch, &user, &host.long_command(), "");
@@ -525,13 +523,11 @@ async fn a_command_that_never_started_is_not_sent() {
     let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let user = current_user();
     let (_launcher, launch) = commander(&broker, &user).await;
-    let mut scenes = broker.into_scenes().await;
     for (what, at, login) in [
         ("no connection", host.at(nobody), None),
         ("another host", other_key, None),
         ("no login", host.here(), Some(stranger)),
     ] {
-        let broker = scenes.next().await;
         match login {
             Some(login) => broker.backend.set_relay_target(at, login),
             None => host.logs_in(&broker, at),
@@ -546,7 +542,8 @@ async fn a_command_that_never_started_is_not_sent() {
              and you can ask again.",
             "{what}"
         );
-        assert_eq!(kept(&broker).await, ("revoked".to_owned(), None), "{what}");
+        let left = ("revoked".to_owned(), None);
+        assert_eq!(kept_of(&broker, &operation).await, left, "{what}");
         assert!(!host.marker().exists(), "{what}");
     }
 }

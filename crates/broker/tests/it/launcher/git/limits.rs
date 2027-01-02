@@ -3,7 +3,7 @@
 use futures_util::future::join_all;
 use warden_broker::testkit::hold_write_lock;
 
-use super::super::github::approved_at_once;
+use super::super::github::approved_for_each;
 use super::super::github::busy::NO_ROOM;
 use super::super::github::{approve, wait_for_owner, waiting_call};
 use super::*;
@@ -35,19 +35,15 @@ pub(in crate::launcher) async fn soon(using: impl AsyncFn() -> Response) -> Resp
     .await
 }
 
-/// Fetches of `launches` whose bodies have started and do not end yet, one for each of them.
+/// Fetches whose bodies have started and do not end yet, one for each of `by`, an app and its launch.
 async fn streaming(
     broker: &TestBroker,
     upstream: &HttpsUpstream,
-    launches: &[&TestLaunch],
+    by: &[(&TestLauncher<'_>, &TestLaunch)],
 ) -> Vec<(Id, Held, Body)> {
-    let calls: Vec<_> = launches
-        .iter()
-        .map(|launch| (*launch, fetching(launch, ADVERTISE)))
-        .collect();
-    let operations = approved_at_once(broker, &calls).await;
+    let operations = approved_for_each(broker, by, &fetching(by[0].1, ADVERTISE)).await;
     let mut streams = Vec::new();
-    for (launch, operation) in launches.iter().zip(operations) {
+    for ((_, launch), operation) in by.iter().zip(operations) {
         let held = Held::new();
         answers(broker, upstream, held.answer(START, "b"));
         let response = fetch_soon(broker, launch, &operation).await;
@@ -101,8 +97,9 @@ pub(in crate::launcher) async fn every_place_is_free(
 async fn a_fetch_holds_its_place_until_it_ends_and_gives_it_back_once() {
     let _sooner = warden_broker::testkit::look_at_calls_every(50);
     let (broker, upstream) = TestBroker::with_sessions(2, at_github(100)).await;
-    let (_, launch) = fetcher(&broker, "desk-app").await;
-    let mut streams = streaming(&broker, &upstream, &[&launch; AT_ONCE]).await;
+    let (launcher, launch) = fetcher(&broker, "desk-app").await;
+    let by = [(&launcher, &launch); AT_ONCE];
+    let mut streams = streaming(&broker, &upstream, &by).await;
     let waiting = approved(&broker, &launch, ADVERTISE).await;
     finds_no_place(&broker, &launch, &waiting).await;
 
@@ -136,16 +133,16 @@ async fn a_fetch_holds_its_place_until_it_ends_and_gives_it_back_once() {
 
 #[tokio::test]
 async fn all_apps_together_send_eight_at_once() {
-    let (broker, upstream) = at_github(100).await;
-    let (_, one) = fetcher(&broker, "desk-app").await;
-    let ((_, other), (_, third)) =
+    let (broker, upstream) = TestBroker::with_sessions(3, at_github(100)).await;
+    let (app, one) = fetcher(&broker, "desk-app").await;
+    let ((other_app, other), (third_app, third)) =
         tokio::join!(fetcher(&broker, "other-app"), fetcher(&broker, "third-app"),);
-    let of_two = [[&one; AT_ONCE], [&other; AT_ONCE]].concat();
+    let of_two = [[(&app, &one); AT_ONCE], [(&other_app, &other); AT_ONCE]].concat();
     let mut streams = streaming(&broker, &upstream, &of_two).await;
     let waiting = approved(&broker, &third, ADVERTISE).await;
     finds_no_place(&broker, &third, &waiting).await;
     streams.pop();
-    streaming(&broker, &upstream, &[&third]).await;
+    streaming(&broker, &upstream, &[(&third_app, &third)]).await;
 }
 
 /// The app decides how fast it reads, so nothing that others need waits for it.

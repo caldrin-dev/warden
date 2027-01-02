@@ -1,6 +1,7 @@
 //! The answered request once a later call has its approval: what ends the answer ends that call, and
 //! what its app is told of each.
 
+use warden_broker::testkit::look_at_calls_every;
 use warden_broker::testkit::upstream::{Gate, Scripted};
 
 use super::super::endings::{Cause, happen};
@@ -173,7 +174,9 @@ async fn revoking_the_answered_request_leaves_a_later_call_that_is_finished() {
 #[tokio::test]
 async fn a_revoke_of_the_answer_and_a_send_at_once_stop_the_call() {
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
+    // Two of them wait in line for the lock that a third one has.
+    let broker = TestBroker::with_sessions(3, TestBroker::new()).await;
+    let _sooner = look_at_calls_every(50);
     let (app, launch) = reader(&broker, &upstream).await;
     let app = app.kept();
     let mut scenes = broker.into_scenes().await;

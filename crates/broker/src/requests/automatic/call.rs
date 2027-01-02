@@ -11,7 +11,6 @@ use warden_broker_proto::operation::{Digest, Principal};
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, Id, SecretName, TargetName, UnixUser, Window};
 
-use super::prepared::check_plan;
 use super::{
     BoundKey, Replacement, Rule, RuleInput, RulePlan, RuleScope, RuleTarget, UnreadableRule,
     enrolled_key, refused,
@@ -445,12 +444,7 @@ impl RuleScope {
         let Some(app) = self.app() else {
             return enrolled_key(conn, &self.agent).await;
         };
-        Ok(sqlx::query_scalar(
-            "SELECT key_fingerprint FROM trusted_apps WHERE id = $1 AND removed_at IS NULL",
-        )
-        .bind(app.as_str())
-        .fetch_optional(conn)
-        .await?)
+        key_of_app(conn, app).await
     }
 
     /// As [`Self::current_key`], and `None` for an app that is no launcher at `now`.
@@ -471,6 +465,59 @@ impl RuleScope {
             }
         }
         self.current_key(conn).await
+    }
+}
+
+/// The identity of the trusted app `app`, or `None` once it is removed.
+pub(super) async fn key_of_app(
+    conn: &mut PgConnection,
+    app: &Id,
+) -> Result<Option<String>, RequestError> {
+    Ok(sqlx::query_scalar(
+        "SELECT key_fingerprint FROM trusted_apps WHERE id = $1 AND removed_at IS NULL",
+    )
+    .bind(app.as_str())
+    .fetch_optional(conn)
+    .await?)
+}
+
+impl RulePlan {
+    /// As [`Requests::plan_for_app`], for an app that has the identity `key` now. Whoever stores the
+    /// plan looks at all of this again, in the transaction that does.
+    ///
+    /// # Errors
+    /// As that has them.
+    pub(super) async fn for_app(
+        conn: &mut PgConnection,
+        covered: CallScope,
+        (name, key): (AgentName, Option<String>),
+        expires_at: Option<i64>,
+        now: i64,
+    ) -> Result<Self, RequestError> {
+        let scope = RuleScope {
+            agent: name,
+            key_fingerprint: key.ok_or_else(|| refused("this app is not trusted any more"))?,
+            target: RuleTarget::Call(Box::new(covered)),
+            // A call gets no grant, so nothing of its rule depends on this.
+            cap: Window::M15,
+            expires_at,
+        };
+        let (slot, extras) = scope.target.slot()?;
+        let row = sqlx::query(rules_where!(
+            "launcher_app = $1 AND repository = $2 AND extras = $3 AND state != 'deleted'"
+        ))
+        .bind(scope.app().map(Id::as_str))
+        .bind(slot)
+        .bind(extras)
+        .fetch_optional(conn)
+        .await?;
+        let existing = row.as_ref().map(Rule::from_row).transpose()?;
+        scope.validate(now)?;
+        Ok(Self {
+            scopes: vec![scope],
+            replacement: existing.map(Replacement::from),
+            current: None,
+        })
     }
 }
 
@@ -535,34 +582,9 @@ impl Requests {
         expires_at: Option<i64>,
         now: i64,
     ) -> Result<RulePlan, RequestError> {
-        let mut scope = RuleScope {
-            agent: name,
-            key_fingerprint: String::new(),
-            target: RuleTarget::Call(Box::new(covered)),
-            // A call gets no grant, so nothing of its rule depends on this.
-            cap: Window::M15,
-            expires_at,
-        };
         let mut conn = self.pool.acquire().await?;
-        let key = scope.current_key(&mut conn).await?;
-        scope.key_fingerprint = key.ok_or_else(|| refused("this app is not trusted any more"))?;
-        let (slot, extras) = scope.target.slot()?;
-        let row = sqlx::query(rules_where!(
-            "launcher_app = $1 AND repository = $2 AND extras = $3 AND state != 'deleted'"
-        ))
-        .bind(scope.app().map(Id::as_str))
-        .bind(slot)
-        .bind(extras)
-        .fetch_optional(&mut *conn)
-        .await?;
-        let existing = row.as_ref().map(Rule::from_row).transpose()?;
-        let plan = RulePlan {
-            scopes: vec![scope],
-            replacement: existing.map(Replacement::from),
-            current: None,
-        };
-        check_plan(&mut conn, &plan, now).await?;
-        Ok(plan)
+        let key = key_of_app(&mut conn, &covered.app).await?;
+        RulePlan::for_app(&mut conn, covered, (name, key), expires_at, now).await
     }
 
     /// Stop `rule` for review if it was saved for another destination than `now`, where the call
