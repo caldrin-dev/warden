@@ -129,14 +129,17 @@ impl TestLauncher<'_> {
     /// # Panics
     /// If the app is not in the database.
     pub async fn id(&self) -> Id {
-        let id: String = sqlx::query_scalar(
-            "SELECT id FROM trusted_apps WHERE key_fingerprint = $1 ORDER BY created_at DESC LIMIT 1",
-        )
-        .bind(self.app.fingerprint())
-        .fetch_one(&self.broker.state().pool)
-        .await
-        .expect("the trusted app");
-        id.parse().expect("the ID of the app")
+        let read = async || {
+            let id: String = sqlx::query_scalar(
+                "SELECT id FROM trusted_apps WHERE key_fingerprint = $1 ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(self.app.fingerprint())
+            .fetch_one(&self.broker.state().pool)
+            .await
+            .expect("the trusted app");
+            id.parse().expect("the ID of the app")
+        };
+        self.id.get_or_init(read).await.clone()
     }
 
     /// What a call of GitHub by this app for `launch` stores, on the repository `example/service`.

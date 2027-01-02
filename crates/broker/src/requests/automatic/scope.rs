@@ -279,7 +279,7 @@ impl RuleTarget {
         self
     }
 
-    pub(super) fn slot(&self) -> Result<(String, String), RequestError> {
+    pub(crate) fn slot(&self) -> Result<(String, String), RequestError> {
         match self {
             Self::Installation {
                 file_owner: Some(owner),
