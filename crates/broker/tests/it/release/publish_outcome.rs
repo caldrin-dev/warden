@@ -562,7 +562,7 @@ async fn a_publish_without_an_answer_leaves_time_to_read_the_release() {
 #[tokio::test]
 async fn the_outcome_of_a_used_step_is_not_throttled() {
     let h = quiet(harness(Shape::PublishOnly)).await;
-    let _draft = quiet(ready(&h)).await;
+    let _draft = ready(&h).await;
     let other = json!({"repository": "example-owner/other", "tag": TAG});
     while recorded(&h, "release_refused").await < 30 {
         let refused = h

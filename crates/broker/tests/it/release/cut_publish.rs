@@ -186,7 +186,7 @@ async fn a_report_that_cannot_be_stored_is_made_again() {
 async fn a_notice_that_was_cut_is_sent_at_the_next_start() {
     for is_public in [false, true] {
         let h = quiet(harness(Shape::PublishOnly)).await;
-        let _draft = quiet(ready(&h)).await;
+        let _draft = ready(&h).await;
         let github = h.upstream.github_release();
         let (event, title, says) = if is_public {
             github.move_tag_before_publish(&repo(REPO), TAG, PARENT);
@@ -274,7 +274,7 @@ async fn a_publish_with_an_outcome_is_not_reported() {
         (Some(Scripted::status(422)), StatusCode::CONFLICT),
     ] {
         let h = quiet(harness(Shape::PublishOnly)).await;
-        let _draft = quiet(ready(&h)).await;
+        let _draft = ready(&h).await;
         if let Some(answer) = answer {
             h.upstream
                 .github_release()
