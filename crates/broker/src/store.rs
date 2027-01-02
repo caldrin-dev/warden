@@ -97,7 +97,14 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
     let expected = deployment.clone();
     // SQLx returns a connection asynchronously. Even sequential reads can
     // otherwise start a second connection while the first is being returned.
-    let sessions = if used == For::Reading { 1 } else { 8 };
+    let lab = std::env::var("LAB_SESSIONS")
+        .ok()
+        .and_then(|n| n.parse().ok());
+    let sessions = if used == For::Reading {
+        1
+    } else {
+        lab.unwrap_or(8)
+    };
     let pool = PgPoolOptions::new().max_connections(sessions)
         .after_connect(move |conn,_|{
             let expected = expected.clone();
