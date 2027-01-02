@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use futures_util::future::join_all;
 use warden_broker::audit::{self, AuditEvent};
 use warden_broker::requests::{self, AuditOutcome, Clock, FAR_FUTURE, Requests};
 use warden_broker::testkit::{
@@ -288,10 +289,10 @@ async fn ends(broker: &TestBroker, case: &Case, fault: Fault, before: usize) -> 
 async fn all_end(fault: Fault, endings: &[Ending]) {
     let broker = TestBroker::new().await;
     broker.enroll_soft_passkey().await;
-    let mut cases = Vec::new();
-    for (n, ending) in endings.iter().enumerate() {
-        cases.push(Case::new(&broker, *ending, &format!("bot-{n}")).await);
-    }
+    let names: Vec<_> = (0..endings.len()).map(|n| format!("bot-{n}")).collect();
+    let cases = endings.iter().zip(&names);
+    let cases = cases.map(|(ending, name)| Case::new(&broker, *ending, name));
+    let cases = join_all(cases).await;
     broker
         .wait_for_audit_kind("notified", 2 * cases.len())
         .await;
