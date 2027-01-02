@@ -28,7 +28,7 @@ mod others;
 #[cfg(test)]
 mod prepare;
 #[cfg(test)]
-mod serve;
+pub(crate) mod serve;
 #[cfg(test)]
 mod start_over;
 #[cfg(test)]
@@ -39,7 +39,7 @@ mod unconfirmed;
 mod update;
 
 /// The choice of a database without a helper.
-const ROOT: Option<&Administrator> = Some(&Administrator::Root);
+pub(crate) const ROOT: Option<&Administrator> = Some(&Administrator::Root);
 
 /// The arguments of `prepare-database` for `role`, without a helper.
 fn prepare_args(role: &str) -> [&str; 6] {
@@ -80,7 +80,7 @@ fn put_the_server_in(path: &Path, mode: u32) {
 }
 
 /// Every schema, relation, right and row of the database of `pool`, to see that nothing changed.
-async fn snapshot(pool: &PgPool) -> Vec<String> {
+pub(crate) async fn snapshot(pool: &PgPool) -> Vec<String> {
     const USERS: &str = "n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\\_%'";
     let mut seen: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT concat_ws(' ', 'database', datacl::text) FROM pg_database \

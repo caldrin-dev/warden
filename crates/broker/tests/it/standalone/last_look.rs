@@ -313,8 +313,15 @@ async fn a_role_that_became_a_member_of_another_during_the_wait_is_refused() {
     assert!(said.contains("it is a member of another role"), "{said}");
 }
 
+/// The names of `doors` as a refusal lists them, up to what it says next.
+fn listed(mut doors: Vec<String>) -> String {
+    doors.sort();
+    format!("with a right to write to {}. Take that", doors.join(", "))
+}
+
 /// Who may write to a view writes to the table under it with the rights of the view's owner.
-/// A rule, a parent table and a foreign key that cascades lead to it too.
+/// A rule, a parent table and a foreign key that cascades lead to it too. Each is there at the
+/// same time, and a refusal names them all.
 #[tokio::test]
 async fn a_relation_that_leads_to_the_audit_log_stops_the_grants_and_an_update() {
     let (database, role, deployment) = prepared().await;
@@ -326,80 +333,86 @@ async fn a_relation_that_leads_to_the_audit_log_stops_the_grants_and_an_update()
             "CREATE TABLE {archive} (seq bigint); CREATE SCHEMA reports"
         ))
         .await;
-    for (make, grant, name, undo) in [
+    let role_name = role.to_string();
+    let mut doors = Vec::new();
+    for (make, right, name, holder) in [
         (
             format!("CREATE VIEW reports.log AS SELECT * FROM {log}"),
-            format!("GRANT DELETE ON reports.log TO {role}"),
+            "DELETE",
             "reports.log",
-            "DROP VIEW reports.log".to_owned(),
+            role_name.as_str(),
         ),
         (
             format!("CREATE VIEW reports.kept AS SELECT * FROM {archive}"),
-            format!("GRANT UPDATE (seq) ON reports.kept TO {role}"),
+            "UPDATE (seq)",
             "reports.kept",
-            "DROP VIEW reports.kept".to_owned(),
+            &role_name,
         ),
         (
             format!(
-                "CREATE VIEW reports.log AS SELECT * FROM {log}; \
-                 CREATE VIEW reports.above AS SELECT * FROM reports.log"
+                "CREATE VIEW reports.under AS SELECT * FROM {log}; \
+                 CREATE VIEW reports.above AS SELECT * FROM reports.under"
             ),
-            "GRANT INSERT ON reports.above TO PUBLIC".to_owned(),
+            "INSERT",
             "reports.above",
-            "DROP VIEW reports.log CASCADE".to_owned(),
+            "PUBLIC",
         ),
         (
             format!("CREATE MATERIALIZED VIEW reports.copy AS SELECT * FROM {log}"),
-            format!("GRANT TRUNCATE ON reports.copy TO {role}"),
+            "TRUNCATE",
             "reports.copy",
-            "DROP MATERIALIZED VIEW reports.copy".to_owned(),
+            &role_name,
         ),
         (
             format!(
                 "CREATE TABLE reports.door (x int); CREATE RULE through AS \
                  ON INSERT TO reports.door DO ALSO DELETE FROM {log}"
             ),
-            format!("GRANT INSERT ON reports.door TO {role}"),
+            "INSERT",
             "reports.door",
-            "DROP TABLE reports.door".to_owned(),
+            &role_name,
         ),
         (
             format!(
                 "CREATE TABLE reports.parent (seq bigint); ALTER TABLE {archive} INHERIT reports.parent"
             ),
-            format!("GRANT DELETE ON reports.parent TO {role}"),
+            "DELETE",
             "reports.parent",
-            format!("ALTER TABLE {archive} NO INHERIT reports.parent; DROP TABLE reports.parent"),
+            &role_name,
         ),
         (
             format!(
                 "CREATE TABLE reports.key (seq bigint PRIMARY KEY); ALTER TABLE {archive} \
                  ADD FOREIGN KEY (seq) REFERENCES reports.key ON DELETE CASCADE"
             ),
-            format!("GRANT DELETE ON reports.key TO {role}"),
+            "DELETE",
             "reports.key",
-            "DROP TABLE reports.key CASCADE".to_owned(),
+            &role_name,
         ),
     ] {
-        database.change(make).await;
-        database.change(grant).await;
-        let before = snapshot(&database.pool).await;
-        for done in [
-            prepare(&role, ROOT).await,
-            fixture::prepare_with_next(&role, ROOT, NEXT).await,
-        ] {
-            let said = format!("{:#}", done.expect_err(name));
-            assert!(said.contains(name), "{said}");
-            assert!(said.contains("nothing was changed"), "{said}");
-        }
-        assert_eq!(snapshot(&database.pool).await, before);
-        database.change(undo).await;
+        database
+            .change(format!("{make}; GRANT {right} ON {name} TO {holder}"))
+            .await;
+        doors.push(name.to_owned());
     }
+    let listed = listed(doors);
+    let before = snapshot(&database.pool).await;
+    for done in [
+        prepare(&role, ROOT).await,
+        fixture::prepare_with_next(&role, ROOT, NEXT).await,
+    ] {
+        let said = format!("{:#}", done.unwrap_err());
+        assert!(said.contains(&listed), "{said}");
+        assert!(said.contains("nothing was changed"), "{said}");
+    }
+    assert_eq!(snapshot(&database.pool).await, before);
 
     // To read it is no harm.
     database
         .change(format!(
-            "CREATE VIEW reports.log AS SELECT * FROM {log}; GRANT SELECT ON reports.log TO {role}"
+            "ALTER TABLE {archive} NO INHERIT reports.parent; DROP SCHEMA reports CASCADE; \
+             CREATE SCHEMA reports; CREATE VIEW reports.log AS SELECT * FROM {log}; \
+             GRANT SELECT ON reports.log TO {role}"
         ))
         .await;
     assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
@@ -429,85 +442,79 @@ async fn refused_for_the_choice(
 }
 
 /// Whoever can write to one of these can store `root`, and a later start-over then needs no word.
+/// Each is there at the same time, once for the role and once for PUBLIC, and a refusal names
+/// them all.
 #[tokio::test]
 async fn a_relation_that_leads_to_the_stored_choice_stops_every_command() {
+    const LAYOUT: &str = "warden_standalone.layout";
+    /// What makes the relation `{door}`, which leads to `{layout}`, and a right on it.
+    const DOORS: [(&str, &str, &str); 6] = [
+        (
+            "one",
+            "CREATE VIEW {door} AS SELECT * FROM {layout}",
+            "INSERT",
+        ),
+        (
+            "two",
+            "CREATE VIEW {door} AS SELECT * FROM {layout}",
+            "UPDATE (administrator)",
+        ),
+        (
+            "above",
+            "CREATE VIEW {door}_under AS SELECT * FROM {layout}; \
+             CREATE VIEW {door} AS SELECT * FROM {door}_under",
+            "DELETE",
+        ),
+        (
+            "door",
+            "CREATE TABLE {door} (x int); CREATE RULE through AS ON INSERT TO {door} \
+             DO ALSO UPDATE {layout} SET administrator = 'root'",
+            "INSERT",
+        ),
+        (
+            "parent",
+            "CREATE TABLE {door} (administrator text NOT NULL); \
+             ALTER TABLE {layout} INHERIT {door}",
+            "TRUNCATE",
+        ),
+        (
+            "key",
+            "CREATE TABLE {door} AS SELECT administrator FROM {layout}; \
+             ALTER TABLE {door} ADD PRIMARY KEY (administrator); \
+             ALTER TABLE {layout} ADD FOREIGN KEY (administrator) REFERENCES {door} \
+             ON UPDATE CASCADE",
+            "UPDATE",
+        ),
+    ];
     let _sooner = fixture::wait_for_no_service();
     let (database, role, deployment) = prepared().await;
-    let layout = "warden_standalone.layout";
     database.change("CREATE SCHEMA reports").await;
-    for (make, right, name, undo) in [
-        (
-            format!("CREATE VIEW reports.choice AS SELECT * FROM {layout}"),
-            "INSERT",
-            "reports.choice",
-            "DROP VIEW reports.choice".to_owned(),
-        ),
-        (
-            format!("CREATE VIEW reports.choice AS SELECT * FROM {layout}"),
-            "UPDATE (administrator)",
-            "reports.choice",
-            "DROP VIEW reports.choice".to_owned(),
-        ),
-        (
-            format!(
-                "CREATE VIEW reports.choice AS SELECT * FROM {layout}; \
-                 CREATE VIEW reports.above AS SELECT * FROM reports.choice"
-            ),
-            "DELETE",
-            "reports.above",
-            "DROP VIEW reports.choice CASCADE".to_owned(),
-        ),
-        (
-            format!(
-                "CREATE TABLE reports.door (x int); CREATE RULE through AS ON INSERT \
-                 TO reports.door DO ALSO UPDATE {layout} SET administrator = 'root'"
-            ),
-            "INSERT",
-            "reports.door",
-            "DROP TABLE reports.door".to_owned(),
-        ),
-        (
-            format!(
-                "CREATE TABLE reports.parent (administrator text NOT NULL); \
-                 ALTER TABLE {layout} INHERIT reports.parent"
-            ),
-            "TRUNCATE",
-            "reports.parent",
-            format!("ALTER TABLE {layout} NO INHERIT reports.parent; DROP TABLE reports.parent"),
-        ),
-        (
-            format!(
-                "CREATE TABLE reports.key AS SELECT administrator FROM {layout}; \
-                 ALTER TABLE reports.key ADD PRIMARY KEY (administrator); \
-                 ALTER TABLE {layout} ADD FOREIGN KEY (administrator) REFERENCES reports.key \
-                 ON UPDATE CASCADE"
-            ),
-            "UPDATE",
-            "reports.key",
-            "DROP TABLE reports.key CASCADE".to_owned(),
-        ),
-    ] {
-        database.change(make).await;
-        for holder in [role.to_string(), "PUBLIC".to_owned()] {
+    let role_name = role.to_string();
+    let mut doors = Vec::new();
+    for (whose, holder) in [("roles", role_name.as_str()), ("everyones", "PUBLIC")] {
+        for (name, make, right) in DOORS {
+            let door = format!("reports.{whose}_{name}");
+            let make = make.replace("{door}", &door).replace("{layout}", LAYOUT);
             database
-                .change(format!("GRANT {right} ON {name} TO {holder}"))
+                .change(format!("{make}; GRANT {right} ON {door} TO {holder}"))
                 .await;
-            for said in refused_for_the_choice(&database, &role, &deployment).await {
-                assert!(said.contains(&format!("to write to {name}.")), "{said}");
-                assert!(said.contains("who may start over"), "{said}");
-                assert!(said.contains("nothing was changed"), "{said}");
-            }
-            database
-                .change(format!("REVOKE {right} ON {name} FROM {holder}"))
-                .await;
+            doors.push(door);
         }
-        database.change(undo).await;
+    }
+    let listed = listed(doors);
+    for said in refused_for_the_choice(&database, &role, &deployment).await {
+        assert!(said.contains(&listed), "{said}");
+        assert!(said.contains("who may start over"), "{said}");
+        assert!(said.contains("nothing was changed"), "{said}");
     }
 
     // To read it is no harm.
     database
         .change(format!(
-            "CREATE VIEW reports.choice AS SELECT * FROM {layout}; \
+            "ALTER TABLE {LAYOUT} NO INHERIT reports.roles_parent, \
+                 NO INHERIT reports.everyones_parent; \
+             DROP SCHEMA reports CASCADE; CREATE SCHEMA reports; \
+             CREATE VIEW reports.choice AS SELECT * FROM {LAYOUT}; \
              GRANT SELECT ON reports.choice TO {role}"
         ))
         .await;

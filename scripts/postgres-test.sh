@@ -202,7 +202,21 @@ start_cluster_per_slot() {
     triple=$(tr 'a-z-' 'A-Z_' <<<"$triple")
     export "CARGO_TARGET_${triple}_RUNNER=$PWD/scripts/postgres-slot.sh"
 }
+# On Linux each HTTP client reads every certificate that the system trusts when it is made, and
+# parses it: some 140, twice. A test makes several clients, and so does each program that it
+# starts. None of them reaches a public server, so the first certificate stands for all of them.
+# scripts/postgres-slot.sh names the file for the tests alone: cargo may have to download.
+trust_one_certificate() {
+    local bundle
+    for bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
+        [[ -r $bundle ]] || continue
+        awk '/BEGIN CERTIFICATE/ { found = 1 } found { print } /END CERTIFICATE/ { exit }' \
+            "$bundle" >"$root/ca.pem"
+        return
+    done
+}
 if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run ]]; then
     start_cluster_per_slot
+    [[ $OSTYPE != linux* ]] || trust_one_certificate
 fi
 "$@"

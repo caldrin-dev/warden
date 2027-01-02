@@ -56,10 +56,11 @@ const SETTLE_SOONER: &str = "TESTKIT_SETTLE_SOONER";
 /// a test that holds the lock.
 pub const SHORT_LOCK_WAIT: &str = "TESTKIT_SHORT_LOCK_WAIT";
 
-/// Connection settings for children that run against the isolated test cluster. A server
-/// among them does not wait for an earlier broker to end.
+/// Connection settings for children that run against the isolated test cluster, and the
+/// certificates that the run trusts. A server among them does not wait for an earlier broker to
+/// end.
 pub fn postgres_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
-    ["PGHOST", "PGPORT", "PGUSER", "PGDATABASE"]
+    ["PGHOST", "PGPORT", "PGUSER", "PGDATABASE", "SSL_CERT_FILE"]
         .into_iter()
         .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
         .chain([(SETTLE_SOONER, "1".into())])
