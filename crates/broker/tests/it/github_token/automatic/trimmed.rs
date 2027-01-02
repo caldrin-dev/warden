@@ -5,6 +5,7 @@
 use warden_broker::requests::{Choice, LinkHash};
 
 use super::*;
+use crate::common::ahead::put_rules_in;
 use crate::github_token::permissions::set;
 
 const OTHER: &str = "example-owner/other-repo";
