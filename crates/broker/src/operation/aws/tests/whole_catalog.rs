@@ -5,8 +5,9 @@ use std::{slice, thread};
 
 use warden_broker_proto::aws::catalog::{self, Service};
 
-use super::super::Whole;
-use super::{Call, FORM, JSON, actions, call, operation, target_in};
+use super::super::{Narrowing, Whole};
+use super::{Call, FORM, JSON, call, target_in};
+use crate::operation::permission::Action;
 use crate::policy::AwsTarget;
 
 pub(super) const CATALOG: &str = include_str!("../../../../../proto/src/aws/catalog.tsv");
@@ -82,8 +83,8 @@ pub(super) fn in_parts<T: Sync, R: Send>(
     })
 }
 
-#[test]
-fn every_operation_of_the_catalog_is_found_as_itself() {
+/// Each operation of the catalog but those of S3, with its service and its routes.
+pub(super) fn all_operations() -> Vec<(&'static Service, &'static str, &'static str)> {
     let mut operations = Vec::new();
     let mut service = None;
     for line in CATALOG.lines() {
@@ -97,6 +98,12 @@ fn every_operation_of_the_catalog_is_found_as_itself() {
             operations.push((service, fields[1], fields[2]));
         }
     }
+    operations
+}
+
+#[test]
+fn every_operation_of_the_catalog_is_found_as_itself() {
+    let operations = all_operations();
     let target = &target_in("eu-west-1", "");
     let known: usize = in_parts(&operations, |part| {
         part.map(|(service, name, routes)| known_calls(service, name, routes, target))
@@ -125,13 +132,13 @@ fn known_calls(service: &Service, name: &str, routes: &str, target: &AwsTarget) 
             continue;
         }
         let found = found.unwrap_or_else(|why| panic!("{prefix}:{name}: {why}"));
-        assert_eq!(
-            operation(&found),
-            format!("{prefix}:{name}"),
-            "{}",
-            call.uri
-        );
-        assert_ne!(actions(&found.narrowing), Err(Whole::Unknown), "{name}");
+        let Action::Aws(meant) = &found.permission.action else {
+            panic!("{prefix}:{name}: {:?}", found.permission);
+        };
+        let meant = (meant.service.as_str(), meant.operation.as_str());
+        assert_eq!(meant, (prefix, name), "{}", call.uri);
+        let is_unknown = matches!(found.narrowing, Narrowing::WholeRole(Whole::Unknown));
+        assert!(!is_unknown, "{name}");
         known += 1;
     }
     known

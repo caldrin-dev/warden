@@ -208,10 +208,12 @@ pub fn routes(service: &Service) -> impl Iterator<Item = &'static Operation> + u
 
 /// The routes of `service` that a path of `parts` can match, in the order of the catalog: those
 /// without a literal part, and those whose last one is among `parts`.
-pub fn routes_with<'a>(service: &Service, parts: impl Iterator<Item = &'a [u8]>) -> Vec<Route> {
+#[must_use]
+pub fn routes_with(service: &Service, parts: &[&[u8]]) -> Vec<Route> {
     let all = service.routes.get_or_init(|| by_literal(service));
     let mut found: Vec<Route> = Vec::new();
-    for part in parts.filter(|part| !part.is_empty()).chain([&[][..]]) {
+    let filled = parts.iter().copied().filter(|part| !part.is_empty());
+    for part in filled.chain([&[][..]]) {
         let start = all.partition_point(|route| route.literal.as_bytes() < part);
         let same = all.iter().skip(start);
         found.extend(same.take_while(|route| route.literal.as_bytes() == part));

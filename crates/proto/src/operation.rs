@@ -89,6 +89,14 @@ pub enum Provider {
 }
 
 impl Provider {
+    /// Its JSON.
+    ///
+    /// # Errors
+    /// Refuse an unencodable provider.
+    pub fn to_json(&self) -> serde_json::Result<String> {
+        serde_json::to_string(self)
+    }
+
     /// The name that people know it by.
     #[must_use]
     pub const fn name(&self) -> &'static str {
