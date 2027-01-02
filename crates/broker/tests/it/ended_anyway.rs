@@ -13,7 +13,7 @@ use warden_broker::testkit::{
 };
 use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
 
-use crate::common::hung::{HungLog, is_lock_awaited, until_lock_awaited};
+use crate::common::hung::{HungLog, SHORT_STATEMENT, USUAL_STATEMENT};
 
 /// What keeps the log from taking an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,13 +28,9 @@ enum Fault {
     Hang,
 }
 
-/// How long a statement on the log that hangs may take here, and how long what ends access
-/// waits for the log: shorter than the real 30 s and 2 s, and given up in the same way.
-const HUNG_STATEMENT: Duration = Duration::from_millis(15);
+/// How long what ends access waits for a log that hangs here: shorter than the real 2 s, and
+/// given up in the same way.
 const HUNG_WRITE: Duration = Duration::from_millis(5);
-
-/// The real limit, with which a statement of an append hangs for 2 s: until the test ends it.
-const USUAL_STATEMENT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ending {
@@ -235,15 +231,9 @@ async fn ends_behind_a_hung_append(
     state.audit.set_statement_wait(USUAL_STATEMENT);
     let ending = async {
         hung.until_hung(before + 1).await;
-        assert!(!is_lock_awaited(pool).await, "only the ending is to wait");
         // For the appends after this one.
-        state.audit.set_statement_wait(HUNG_STATEMENT);
-        let meeting = async {
-            until_lock_awaited(pool).await;
-            assert_eq!(hung.count().await, before + 1, "the denial's own append");
-            hung.end_one().await;
-        };
-        tokio::join!(case.end(broker, Fault::Hang), meeting).0
+        state.audit.set_statement_wait(SHORT_STATEMENT);
+        hung.end_one_before(case.end(broker, Fault::Hang)).await
     };
     let ended = tokio::join!(state.requests.deny(&case.first.1), ending);
     // And it leaves the lock to the next, with the log as it was.

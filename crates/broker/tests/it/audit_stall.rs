@@ -17,12 +17,12 @@ use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
 
 use warden_broker::testkit::wait::{HANG, within_hang};
 
-use crate::common::hung::{HungLog, SHORT_STATEMENT};
+use crate::common::hung::{HungLog, SHORT_STATEMENT, USUAL_STATEMENT};
 
 /// How long a change waits for its entries here: shorter than the real 2 s, so that these
 /// tests do not wait it out. The log hangs throughout, so the change gives up the same way
 /// however long it waits.
-const SHORT_WRITE_WAIT: Duration = Duration::from_millis(50);
+const SHORT_WRITE_WAIT: Duration = Duration::from_millis(5);
 
 fn bot() -> AgentName {
     AgentName::try_from("bot".to_owned()).unwrap()
@@ -93,10 +93,11 @@ async fn api_grant() -> (TestBroker, String, Id) {
 }
 
 /// Have the log hang, and start a change that gives access. Its append hangs with the write
-/// lock held when this returns: the writer that whatever ends access must get past.
+/// lock held when this returns: the writer that whatever ends access must get past. It hangs
+/// until [`HungLog::end_one_before`] ends it, and each append after it for a shorter time.
 async fn other_writer_hangs(broker: &TestBroker) -> HungLog {
     let state = broker.state();
-    state.audit.set_statement_wait(SHORT_STATEMENT);
+    state.audit.set_statement_wait(USUAL_STATEMENT);
     state.requests.set_audit_write_wait(SHORT_WRITE_WAIT).await;
     let hung = HungLog::new(&state.pool).await;
     let passkeys = state.passkeys.clone();
@@ -104,6 +105,7 @@ async fn other_writer_hangs(broker: &TestBroker) -> HungLog {
         passkeys.create_enrollment_code().await
     }));
     hung.until_hung(1).await;
+    state.audit.set_statement_wait(SHORT_STATEMENT);
     hung
 }
 
@@ -111,8 +113,7 @@ async fn other_writer_hangs(broker: &TestBroker) -> HungLog {
 async fn follows_once_it_answers(broker: &TestBroker, hung: HungLog, kind: &str) {
     assert!(!has_entry(broker, kind).await, "the log hangs");
     hung.let_go().await;
-    let usual = Duration::from_secs(30);
-    broker.state().audit.set_statement_wait(usual);
+    broker.state().audit.set_statement_wait(USUAL_STATEMENT);
     within_hang("writing what waits", async {
         while !has_entry(broker, kind).await {
             // As the sweep does.
@@ -128,7 +129,8 @@ async fn revoking_a_grant_commits_and_answers_while_the_log_hangs() {
     let hung = other_writer_hangs(&broker).await;
 
     let requests = &broker.state().requests;
-    let revoke = within_hang("revoking", requests.revoke_grant(&grant, "owner")).await;
+    let revoke = hung.end_one_before(requests.revoke_grant(&grant, "owner"));
+    let revoke = within_hang("revoking", revoke).await;
     assert_eq!(revoke.unwrap(), AuditOutcome::Missing);
     // Its own append hung too.
     hung.until_hung(2).await;
@@ -149,7 +151,9 @@ async fn revoking_an_agent_commits_and_answers_while_the_log_hangs() {
     let hung = other_writer_hangs(&broker).await;
 
     let requests = &broker.state().requests;
-    let revoke = within_hang("revoking", requests.revoke_agent(&bot())).await;
+    let bot = bot();
+    let revoke = hung.end_one_before(requests.revoke_agent(&bot));
+    let revoke = within_hang("revoking", revoke).await;
     assert_eq!(revoke.unwrap(), AuditOutcome::Missing);
     hung.until_hung(2).await;
     until_row(
@@ -172,7 +176,7 @@ async fn the_agent_revoke_command_path_commits_and_answers_while_the_log_hangs()
 
     let pool = &broker.state().pool;
     let bot = bot();
-    let revoke = requests::revoke_agent(pool, &bot, broker.clock.now());
+    let revoke = hung.end_one_before(requests::revoke_agent(pool, &bot, broker.clock.now()));
     let revoked = within_hang("revoking", revoke).await.unwrap();
     let refused = broker.api_get(&key, "/v1/grants").await;
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{}", refused.body);
@@ -197,7 +201,8 @@ async fn denying_commits_and_answers_while_the_log_hangs() {
     until_recorded(&broker, "notified").await;
     let hung = other_writer_hangs(&broker).await;
 
-    let denied = within_hang("denying", broker.state().requests.deny(&to_deny)).await;
+    let denied = hung.end_one_before(broker.state().requests.deny(&to_deny));
+    let denied = within_hang("denying", denied).await;
     assert_eq!(denied.unwrap(), AuditOutcome::Missing);
     hung.until_hung(2).await;
     until_row(

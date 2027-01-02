@@ -22,7 +22,7 @@ use warden_broker_proto::{
     Window,
 };
 
-use crate::common::hung::{HungLog, SHORT_STATEMENT};
+use crate::common::hung::{HungLog, SHORT_STATEMENT, USUAL_STATEMENT};
 
 async fn audit_events(broker: &TestBroker) -> Vec<Value> {
     broker
@@ -545,7 +545,7 @@ async fn an_audit_log_that_has_stalled_does_not_stop_a_revocation() {
 /// How long a revocation waits for its entry while another writer holds the log's
 /// lock: shorter than the real 2 s, so that these tests do not wait it out. The lock
 /// is held throughout, so the revocation gives up the same way however long it waits.
-const SHORT_WRITE_WAIT: Duration = Duration::from_millis(50);
+const SHORT_WRITE_WAIT: Duration = Duration::from_millis(5);
 
 // --- writing the log never holds up the database ------------------------------
 
@@ -745,16 +745,16 @@ async fn a_revocation_goes_through_once_a_change_that_hangs_on_the_log_is_given_
         .set_audit_write_wait(SHORT_WRITE_WAIT)
         .await;
     let hanging = hang_the_log(&broker).await;
+    let state = broker.state();
+    state.audit.set_statement_wait(USUAL_STATEMENT);
 
-    let passkeys = broker.state().passkeys.clone();
+    let passkeys = state.passkeys.clone();
     let other = tokio::spawn(async move { passkeys.create_enrollment_code().await });
     hanging.until_hung(1).await;
-    let outcome = broker
-        .state()
-        .requests
-        .revoke_grant(&grant, "owner")
-        .await
-        .unwrap();
+    // For the append of the revocation.
+    state.audit.set_statement_wait(SHORT_STATEMENT);
+    let revoke = hanging.end_one_before(state.requests.revoke_grant(&grant, "owner"));
+    let outcome = revoke.await.unwrap();
     assert_eq!(outcome, AuditOutcome::Missing);
     assert_eq!(status(&broker, &created).await, RequestStatus::Revoked);
     assert!(other.await.unwrap().is_err(), "made without its entry");

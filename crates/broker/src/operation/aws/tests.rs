@@ -2,7 +2,7 @@ use std::sync::{Arc, LazyLock};
 
 use http::uri::PathAndQuery;
 use http::{HeaderName, HeaderValue, Method};
-use warden_broker_proto::aws::catalog::{Keys, Operation};
+use warden_broker_proto::aws::catalog::{self, Keys, Operation};
 use warden_broker_proto::operation::{Provider, Request, Transport};
 use zeroize::Zeroizing;
 
@@ -582,6 +582,47 @@ fn rest_prefers_the_longest_literal_match() {
     for uri in ["/a", "/a/", "/a//"] {
         assert_eq!(chosen(&["/a/{x+}"], uri), Ok(None), "{uri}");
     }
+}
+
+/// Only the routes that share a literal part with the path are compared with it. That finds what
+/// comparing all of them does, also where the path is read in two ways.
+#[test]
+fn a_path_means_the_same_among_all_the_routes_of_its_service() {
+    let mut meant = 0;
+    for prefix in ["apigateway", "lambda"] {
+        let service = catalog::service(prefix).unwrap();
+        let all = || {
+            catalog::routes(service).flat_map(|entry| {
+                let routes = entry.routes.iter();
+                routes.map(move |(method, template)| (entry, *method, *template))
+            })
+        };
+        for (_, method, template) in all() {
+            let (path, query) = template.split_once('?').unwrap_or((template, ""));
+            let with = |value: &str| {
+                let parts = path.split('/');
+                let parts = parts.map(|part| if part.starts_with('{') { value } else { part });
+                parts.collect::<Vec<_>>().join("/")
+            };
+            let plain = with("x-1");
+            for path in [
+                with("x%2Fy"),
+                with("functions"),
+                format!("{plain}/"),
+                format!("{plain}%2F{}", plain.trim_start_matches('/')),
+                plain,
+            ] {
+                let uri: PathAndQuery = format!("{path}?{query}").parse().unwrap();
+                let of_method = all().filter(|route| route.1 == method);
+                let among_all = routes::choose(of_method.map(|route| (route.0, route.2)), &uri);
+                let name = |found: Option<&Operation>| found.map(|entry| entry.name);
+                let found = routes::find(service, method, &uri).map(name);
+                assert_eq!(found, among_all.map(name), "{method} {uri}");
+                meant += usize::from(found.is_ok_and(|name| name.is_some()));
+            }
+        }
+    }
+    assert!(meant > 300, "{meant}");
 }
 
 #[test]

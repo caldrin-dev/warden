@@ -13,7 +13,10 @@ const LOCK_WAIT_MS: i64 = 5_000;
 /// How long a statement on a log that hangs may take in these tests, by
 /// `AuditLog::set_statement_wait`: shorter than the real 2 s or 30 s, and ended by the database
 /// in the same way.
-pub(crate) const SHORT_STATEMENT: Duration = Duration::from_millis(100);
+pub(crate) const SHORT_STATEMENT: Duration = Duration::from_millis(15);
+
+/// The real limit, with which a statement of an append hangs for 2 s: until the test ends it.
+pub(crate) const USUAL_STATEMENT: Duration = Duration::from_secs(30);
 
 /// Whether a writer waits for the write lock.
 const IS_LOCK_AWAITED: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks, \
@@ -128,6 +131,22 @@ impl HungLog {
             .await
             .unwrap();
         assert_eq!(ended, [true], "one append hangs with the write lock");
+    }
+
+    /// Have `ending` meet the one append that hangs now, and has the write lock: end that
+    /// append once `ending` is seen waiting for the lock.
+    pub(crate) async fn end_one_before<T>(&self, ending: impl Future<Output = T>) -> T {
+        let before = self.count().await;
+        assert!(
+            !is_lock_awaited(&self.pool).await,
+            "only the ending is to wait"
+        );
+        let meeting = async {
+            until_lock_awaited(&self.pool).await;
+            assert_eq!(self.count().await, before, "one append hangs");
+            self.end_one().await;
+        };
+        tokio::join!(ending, meeting).0
     }
 
     /// Let the appends through from now on. Each that hung had a limit so short that a
