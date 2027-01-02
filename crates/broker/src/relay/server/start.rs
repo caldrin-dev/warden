@@ -261,10 +261,16 @@ pub(super) async fn open_target(
     }
     let timeout = shared.limits.onward_timeout;
     let onward = async {
-        onward::connect(&target, &grant.user, credential, timeout)
-            .await?
-            .start(pty, env, program, timeout)
-            .await
+        onward::connect(
+            &target,
+            &grant.user,
+            credential,
+            timeout,
+            shared.limits.buffers.target_window,
+        )
+        .await?
+        .start(pty, env, program, timeout)
+        .await
     };
     // A stopping relay does not wait for a slow target: the session ends
     // now, on record, and dropping the attempt closes its connection.

@@ -15,8 +15,8 @@ use warden_broker::policy::RelayCredential;
 use warden_broker::testkit::wait;
 
 use super::{
-    Setup, TARGET, approved_agent, await_events, key_target, login, nas_pinned, openssh_private,
-    random_key,
+    Setup, TARGET, approved_agent, await_events, key_target, key_target_with, login, nas_pinned,
+    openssh_private, random_key, without_grant_checks,
 };
 
 /// Well before the 90 s and more that the relay's keepalives take to give up on a
@@ -145,13 +145,10 @@ async fn revoking_while_the_target_starts_the_session_cuts_its_connection() {
     assert_eq!(ended[0]["reason"], "revoked");
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_target_that_does_not_start_the_session_in_time_is_cut_off() {
-    let s = super::key_target_with(&warden_broker::relay::RelayLimits {
-        onward_timeout: Duration::from_millis(750),
-        ..Default::default()
-    })
-    .await;
+    let limits = without_grant_checks();
+    let s = key_target_with(&limits).await;
     let (in_exchange, closed) = stuck_target(&s).await;
     let agent = approved_agent(&s.broker, "bot").await;
     let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
@@ -160,6 +157,7 @@ async fn a_target_that_does_not_start_the_session_in_time_is_cut_off() {
     wait::within_hang("the key exchange", in_exchange)
         .await
         .unwrap();
+    wait::pass(limits.onward_timeout).await;
     assert_cut(closed).await;
     let ended = await_events(&s.broker, "relay_session_ended", 1).await;
     assert_eq!(ended[0]["reason"], "target refused the session");
