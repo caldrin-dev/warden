@@ -95,7 +95,7 @@ fi
 # runner, it compiles a query that it expects to be costly. It knows nothing of tables that were
 # just made, so it expects that of joins over a few rows, and can compile for over a second.
 start_cluster() {
-    "$bindir/pg_ctl" -D "$1" -l "$root/log" \
+    "$bindir/pg_ctl" -D "$1" -l "$root/log.$(basename "$1")" \
         -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 -c jit=off ${3:-}" \
         -w start >/dev/null
 }
@@ -192,7 +192,7 @@ start_cluster_per_slot() {
     for ((slot = 0; slot < slots; slot++)); do
         mkdir "$root/$slot"
         start_cluster "$data$( ((slot == 0)) || echo ".$slot")" "$root/$slot" \
-            "-c shared_buffers=32MB -c min_wal_size=32MB -c max_wal_size=${wal}MB" &
+            "-c shared_buffers=32MB -c min_wal_size=32MB -c max_wal_size=${wal}MB ${LAB_PGOPTS:-}" &
         starting+=($!)
     done
     for slot in "${starting[@]}"; do
@@ -221,4 +221,5 @@ if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run ]]; then
     start_cluster_per_slot
     [[ $OSTYPE != linux* ]] || trust_one_certificate
 fi
-"$@"
+code=0; "$@" || code=$?
+mkdir -p "$LAB_OUT"; for f in "$root"/log.*; do cp "$f" "$LAB_OUT/pg-$(basename "$f")"; done; exit $code
