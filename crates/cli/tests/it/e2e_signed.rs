@@ -445,8 +445,12 @@ async fn e2e_signed_login_request_approve_and_call() {
     );
     assert!(config.contains("[ssh_key]"), "{config}");
 
-    api_calls(&s, &cli).await;
-    ssh_session(&s, &cli).await;
+    // Neither needs the other's grant, so both are asked for and used at the same time.
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::scope(|threads| {
+        threads.spawn(|| runtime.block_on(api_calls(&s, &cli)));
+        threads.spawn(|| runtime.block_on(ssh_session(&s, &cli)));
+    });
 
     // Nothing secret was written: no bearer key, no private key, no secret.
     assert!(!cli.wrote("wdn_"));

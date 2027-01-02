@@ -23,7 +23,7 @@ use crate::limit::Limit;
 pub(crate) static SESSIONS_END_MS: Limit = Limit::new(10_000);
 
 /// How often their end is looked for.
-const LOOK_EVERY: Duration = Duration::from_millis(50);
+pub(crate) static LOOK_MS: Limit = Limit::new(50);
 
 /// What to do about an object that another role could have made. Never to keep it under another
 /// owner: its code would then run as that owner.
@@ -275,14 +275,17 @@ pub(super) async fn wait_until_nothing_older_can_commit(conn: &mut PgConnection)
     Ok(())
 }
 
-/// Wait until there is no session that `counts`, and no prepared transaction. It fails once
-/// [`SESSIONS_END_MS`] have passed since `start`.
+/// Wait until there is no session that `counts`, and no prepared transaction. It fails with what
+/// the first look finds that begins once [`SESSIONS_END_MS`] have passed since `start`.
 async fn wait(
     conn: &mut PgConnection,
     start: Instant,
     counts: impl Fn(&Session) -> bool,
 ) -> Result<()> {
     loop {
+        // Before the look: what a session became meanwhile, such as a prepared transaction, is
+        // what the error must name.
+        let is_last = start.elapsed() >= Duration::from_millis(SESSIONS_END_MS.get());
         let mut left: Vec<String> = sessions(&mut *conn)
             .await?
             .into_iter()
@@ -296,14 +299,14 @@ async fn wait(
         if left.is_empty() {
             return Ok(());
         }
-        if start.elapsed() >= Duration::from_millis(SESSIONS_END_MS.get()) {
+        if is_last {
             bail!(
                 "there is {}. End the session or roll the transaction back, as that role or as a \
                  superuser",
                 left.join(", ")
             );
         }
-        tokio::time::sleep(LOOK_EVERY).await;
+        tokio::time::sleep(Duration::from_millis(LOOK_MS.get())).await;
     }
 }
 

@@ -3,6 +3,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+use warden_broker::testkit::SHORT_LOCK_WAIT;
 
 use super::{
     LATER, PROJECT, add_request, api_rule, assert_refused, body, remove, run_sql, two_secrets,
@@ -324,7 +325,18 @@ async fn a_removal_is_of_the_approved_catalog_of_a_stopped_broker() {
             .execute(&mut *broker)
             .await
             .unwrap();
-        assert_refused(&remove(&deployment, &["--commit"]), "stop it first");
+        let refused = deployment.run_with(
+            &[(SHORT_LOCK_WAIT, "1")],
+            &[
+                "stage-catalog",
+                "--remove",
+                &deployment.pin,
+                "--item",
+                "api1",
+                "--commit",
+            ],
+        );
+        assert_refused(&refused, "stop it first");
         broker.rollback().await.unwrap();
     }
 

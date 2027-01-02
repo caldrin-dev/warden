@@ -1,7 +1,10 @@
 //! Private PostgreSQL databases and roles for tests.
 use sqlx::pool::PoolConnection;
 use sqlx::{PgPool, Postgres};
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use tokio::runtime::{Builder, Runtime};
 
 /// Create a private test schema, and the file at `path` that names its deployment.
 ///
@@ -13,10 +16,16 @@ pub async fn new_database(path: &Path) -> PgPool {
         .expect("initialize test database")
 }
 
-pub(super) async fn fresh_broker(path: &Path) -> PgPool {
+/// A database as [`new_database`] leaves it, for tests of what is done with one. In a run of
+/// `scripts/postgres-test.sh` it is a copy of the schema that the migration files made there,
+/// which takes a fraction of the time. A test of the migrations uses [`new_database`].
+///
+/// # Panics
+/// If it cannot be made.
+pub async fn ready_database(path: &Path) -> PgPool {
     crate::store::fixture::fresh_broker(path)
         .await
-        .expect("initialize broker database")
+        .expect("initialize a ready database")
 }
 
 /// Create a role for the server, with the grants that `docs/postgres.md` gives it on the
@@ -111,38 +120,74 @@ pub async fn hold_all(pool: &PgPool) -> Vec<PoolConnection<Postgres>> {
     held
 }
 
+/// What [`with_database`] opened in this process, by deployment and by who connects to which
+/// database. The pools stay open: connecting for each use takes longer than most uses.
+static OPENED: LazyLock<Mutex<HashMap<String, PgPool>>> = LazyLock::new(Mutex::default);
+
+/// The runtime of those pools. It has a thread of its own, so that one use can be during another.
+static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
+    Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("start a runtime")
+});
+
+fn key(path: &Path) -> String {
+    let chosen = crate::store::fixture::chosen();
+    let who = chosen
+        .as_ref()
+        .map(|to| (to.get_database(), to.get_username()));
+    format!("{} {who:?}", crate::store::fixture::setting(path))
+}
+
+fn opened() -> MutexGuard<'static, HashMap<String, PgPool>> {
+    OPENED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Leave a new database at `path` for a program to open, as a server that has
-/// started once does. Unlike [`new_database`], it needs no runtime, and it may be
+/// started once does. Unlike [`ready_database`], it needs no runtime, and it may be
 /// called from inside one.
 ///
 /// # Panics
-/// As for [`new_database`].
+/// As for [`ready_database`].
 pub fn create_database(path: &Path) {
-    on_own_runtime(async || new_database(path).await.close().await);
+    let pool = on_own_runtime(async || ready_database(path).await);
+    opened().insert(key(path), pool);
+}
+
+/// As [`create_database`], with a database on which each migration file ran: for the tests of
+/// those.
+///
+/// # Panics
+/// As for [`new_database`].
+pub fn create_migrated_database(path: &Path) {
+    let pool = on_own_runtime(async || new_database(path).await);
+    opened().insert(key(path), pool);
 }
 
 /// Run `work` on the database at `path`, made if it is not there. Like
-/// [`create_database`], it needs no runtime, and it may be called from inside one.
+/// [`create_database`], it needs no runtime, and it may be called from inside one. Its
+/// connections are used again: `work` closes one of which it changed a setting.
 ///
 /// # Panics
 /// If the database cannot be opened, or `work` panics.
 pub fn with_database<T: Send>(path: &Path, work: impl AsyncFnOnce(&PgPool) -> T + Send) -> T {
     on_own_runtime(async || {
-        let pool = crate::store::open(path).await.expect("open test database");
-        let done = work(&pool).await;
-        pool.close().await;
-        done
+        let known = path.exists().then(|| opened().get(&key(path)).cloned());
+        let pool = if let Some(Some(pool)) = known {
+            pool
+        } else {
+            let pool = crate::store::open(path).await.expect("open test database");
+            opened().insert(key(path), pool.clone());
+            pool
+        };
+        work(&pool).await
     })
 }
 
-/// Run `work` on a thread and a runtime of its own.
+/// Run `work` on a thread of its own, with the runtime of the databases.
 fn on_own_runtime<T: Send>(work: impl AsyncFnOnce() -> T + Send) -> T {
-    let run = || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("start a runtime")
-            .block_on(work())
-    };
+    let run = || RUNTIME.block_on(work());
     std::thread::scope(|scope| scope.spawn(run).join().expect("work on a test database"))
 }
