@@ -367,9 +367,9 @@ async fn a_server_that_lost_its_deployment_ends_though_nobody_reads_its_log() {
 
     let holder = "pid IN (SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted \
          AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(current_schema(), 1))";
-    sqlx::raw_sql(sqlx::AssertSqlSafe(warden_broker::testkit::end_sessions(
-        holder,
-    )))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(
+        warden_broker::store::fixture::end_sessions(holder),
+    ))
     .execute(&pool)
     .await
     .unwrap();
