@@ -244,7 +244,7 @@ ed25519-dalek = { version = "3.0.0", default-features = false, features = ["pkcs
 # russh leaves out every algorithm whose feature is off, so these are the ones
 # the relay offers (`transport_algorithms` in `relay/mod.rs` checks them). Off:
 # CBC, 3DES, SHA-1 MACs, DSA, compression, encrypted private keys.
-russh = { version = "=0.66.2", default-features = false, features = ["aws-lc-rs", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-mlkem", "key-ecdsa", "key-rsa"] }
+russh = { version = "=0.67.1", default-features = false, features = ["aws-lc-rs", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-mlkem", "key-ecdsa", "key-rsa"] }
 # Signs the GitHub App JWT (RS256) with the App's RSA private key. This is the
 # only code that does an RSA private-key operation; the `rsa` crate is never
 # used with a private key. Already in the tree through rustls and russh, at the
