@@ -304,7 +304,7 @@ impl Machine {
         let entries = file::entries(&text)
             .map_err(|file::Malformed| fatal(format!("bad config in {}", path.display())))?;
         for entry in entries {
-            let included = self.included(&entry).filter(|_| follows);
+            let included = self.included(&entry).filter(|()| follows);
             let value = entry.value.clone();
             all.push(Listed {
                 scope,
