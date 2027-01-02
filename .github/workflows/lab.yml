@@ -11,11 +11,10 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
-  RUSTFLAGS: "-C force-frame-pointers=yes -C symbol-mangling-version=v0"
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,8 +26,14 @@ jobs:
         with:
           tool: cargo-nextest@0.9.151
           fallback: none
-      - run: cargo nextest archive --workspace --all-features --locked --zstd-level 1 --archive-file "$RUNNER_TEMP/tests.tar.zst"
-      - run: bash lab/run.sh
+      - run: cargo nextest archive --workspace --all-features --locked --zstd-level 1 --archive-file "$RUNNER_TEMP/base.tar.zst"
+      - run: |
+          git apply lab/new.patch
+          cp lab/tasks.rs crates/broker/tests/it/common/tasks.rs
+          mkdir -p crates/broker/src/operation/nomad/streams
+          cp lab/streams_tests.rs crates/broker/src/operation/nomad/streams/tests.rs
+          cargo nextest archive --workspace --all-features --locked --zstd-level 1 --archive-file "$RUNNER_TEMP/new.tar.zst"
+      - run: bash lab/ab.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

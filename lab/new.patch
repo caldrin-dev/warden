@@ -1,0 +1,766 @@
+diff --git a/crates/broker/src/api/launch/operation/bytes.rs b/crates/broker/src/api/launch/operation/bytes.rs
+index e289343e..4a8dd278 100644
+--- a/crates/broker/src/api/launch/operation/bytes.rs
++++ b/crates/broker/src/api/launch/operation/bytes.rs
+@@ -169,9 +169,9 @@ fn is_longer_escaped(body: &[u8], limit: usize) -> bool {
+ 
+ /// The headers and the body of `request`, or what `upload` says of contents that are not in it.
+ fn details(request: Request<'_>, upload: Option<&Manifest>) -> Zeroizing<String> {
++    use std::fmt::Write as _;
+     let mut details = Zeroizing::new(String::new());
+     if let Some(info) = upload {
+-        use std::fmt::Write as _;
+         let _ = writeln!(
+             details,
+             "Large upload: {} bytes. Contents not displayed. SHA-256 {}",
+@@ -182,7 +182,7 @@ fn details(request: Request<'_>, upload: Option<&Manifest>) -> Zeroizing<String>
+     for (name, value) in request.headers {
+         details.push_str(name.as_str());
+         details.push_str(": ");
+-        details.extend(value.as_bytes().escape_ascii().map(char::from));
++        let _ = write!(details, "{}", value.as_bytes().escape_ascii());
+         details.push('\n');
+     }
+     if upload.is_some() {
+@@ -195,7 +195,8 @@ fn details(request: Request<'_>, upload: Option<&Manifest>) -> Zeroizing<String>
+         STANDARD.encode_string(request.body, &mut details);
+     } else {
+         details.push_str("Body: ");
+-        details.extend(request.body.escape_ascii().map(char::from));
++        // Whole runs of plain text at a time. Writing to a string does not fail.
++        let _ = write!(details, "{}", request.body.escape_ascii());
+     }
+     details
+ }
+diff --git a/crates/broker/src/api/launch/operation/bytes/tests.rs b/crates/broker/src/api/launch/operation/bytes/tests.rs
+index e11a7bc8..051d8ec6 100644
+--- a/crates/broker/src/api/launch/operation/bytes/tests.rs
++++ b/crates/broker/src/api/launch/operation/bytes/tests.rs
+@@ -1,4 +1,6 @@
+-use super::is_longer_escaped;
++use super::{
++    HeaderName, HeaderValue, Method, PathAndQuery, Request, Transport, details, is_longer_escaped,
++};
+ 
+ #[test]
+ fn a_body_is_measured_as_it_is_escaped() {
+@@ -13,3 +15,28 @@ fn a_body_is_measured_as_it_is_escaped() {
+         }
+     }
+ }
++
++#[test]
++fn every_byte_of_a_call_is_shown_as_it_is_escaped() {
++    let all: Vec<u8> = (0..=u8::MAX).chain(*b"text after it").collect();
++    let value = HeaderValue::from_bytes(b"a\\\"'\t\xff b").unwrap();
++    let name = HeaderName::from_static("accept");
++    let shown = details(
++        Request {
++            transport: Transport::Http,
++            method: &Method::PUT,
++            host: None,
++            path_and_query: &PathAndQuery::from_static("/"),
++            headers: &[(&name, &value)],
++            body: &all,
++        },
++        None,
++    );
++    let escaped = |bytes: &[u8]| -> String { bytes.escape_ascii().map(char::from).collect() };
++    let expected = format!(
++        "accept: {}\nBody: {}",
++        escaped(value.as_bytes()),
++        escaped(&all)
++    );
++    assert_eq!(*shown, expected);
++}
+diff --git a/crates/broker/src/operation/nomad/streams.rs b/crates/broker/src/operation/nomad/streams.rs
+index 364794e8..febe912e 100644
+--- a/crates/broker/src/operation/nomad/streams.rs
++++ b/crates/broker/src/operation/nomad/streams.rs
+@@ -186,6 +186,19 @@ pub(super) fn classify(request: Request<'_>, provider: Provider) -> Result<Class
+     })
+ }
+ 
++/// Whether `text` holds `token` in any mix of upper and lower case. An empty token is in every text.
++/// Only where its first character stands is the rest compared.
++fn holds(text: &[u8], token: &[u8]) -> bool {
++    let Some(first) = token.first() else {
++        return true;
++    };
++    let cases = (first.to_ascii_lowercase(), first.to_ascii_uppercase());
++    memchr::memchr2_iter(cases.0, cases.1, text).any(|at| {
++        text.get(at..at + token.len())
++            .is_some_and(|part| part.eq_ignore_ascii_case(token))
++    })
++}
++
+ struct Session<'a, 'b> {
+     guard: &'a Guard<'b>,
+     expiry: i64,
+@@ -219,10 +232,7 @@ impl Session<'_, '_> {
+     // Nomad JSON wraps each chunk in a separate base64 envelope.
+     fn check(&mut self, data: &[u8]) -> Option<()> {
+         self.tail.extend_from_slice(data);
+-        if self
+-            .tail
+-            .windows(self.token.len())
+-            .any(|part| part.eq_ignore_ascii_case(self.token.as_bytes()))
++        if holds(&self.tail, self.token.as_bytes())
+             || crate::proxy::redact(
+                 &self.tail,
+                 &crate::proxy::Needles::new(&self.token, &self.token),
+@@ -318,3 +328,6 @@ async fn carry(
+         result=tokio::time::timeout(deadline,run)=>result.ok()?,
+     }
+ }
++
++#[cfg(test)]
++mod tests;
+diff --git a/crates/broker/tests/it/aws/ahead.rs b/crates/broker/tests/it/aws/ahead.rs
+index 1ce68f21..142f897c 100644
+--- a/crates/broker/tests/it/aws/ahead.rs
++++ b/crates/broker/tests/it/aws/ahead.rs
+@@ -1,7 +1,6 @@
+ //! Calls to AWS that an agent asks for ahead: what the owner approves is a rule that the real calls
+ //! then match, and that no other call does.
+ 
+-use futures_util::future::join_all;
+ use http::StatusCode;
+ use serde_json::{Value, json};
+ use warden_broker::testkit::{CapturingNotifier, TestResponse};
+@@ -12,6 +11,7 @@ use warden_broker_proto::{Window, fingerprint};
+ use super::WHOLE_ROLE;
+ use super::calls::{Calls, EC2, Shared, ec2, instances, request, users};
+ use crate::common::ahead::{PATH, need};
++use crate::common::tasks::side_by_side;
+ 
+ const HOUR: i64 = 3600;
+ const TWO_REGIONS: (&str, &str) = ("regions", "eu-west-1 eu-central-1");
+@@ -65,10 +65,10 @@ async fn comes_to(calls: &Calls, raw: &Value) -> String {
+ }
+ 
+ /// The agent names the target alone, which its owner can have hidden: the broker knows the role.
+-#[tokio::test]
++#[tokio::test(flavor = "multi_thread")]
+ async fn the_name_of_the_target_is_enough() {
+     // Each at a broker of its own, which remembers what it last read of the target.
+-    let rows = ["full", "name", "hidden"].map(async |listed| {
++    side_by_side(["full", "name", "hidden"], |listed| async move {
+         let fields = [("list", listed), TWO_REGIONS];
+         let calls = Box::pin(Calls::new(&fields)).await;
+         let offers = calls.api("GET", "/v1/offers", &[]).await;
+@@ -122,8 +122,8 @@ async fn the_name_of_the_target_is_enough() {
+         };
+         assert!(!reason.contains("warden-build"), "{reason}");
+         assert!(!ask(&calls, &access).await.status.is_success());
+-    });
+-    join_all(rows).await;
++    })
++    .await;
+ }
+ 
+ /// The name of a target of AWS can also be that of a cluster, and an agent that may launch at the
+@@ -261,7 +261,7 @@ async fn a_service_without_regions_is_asked_for_in_any_of_the_target() {
+ 
+ /// The page of an operation that the agent asks for says what that of a real call says, and that
+ /// what the call sends does not matter.
+-#[tokio::test]
++#[tokio::test(flavor = "multi_thread")]
+ async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
+     // Each at a broker of its own, which remembers what it last read of the target.
+     let rows = [
+@@ -282,7 +282,7 @@ async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
+              in whole_role.",
+         ),
+     ];
+-    let rows = rows.map(async |(operation, fields, said)| {
++    side_by_side(rows, |(operation, fields, said)| async move {
+         let calls = Box::pin(Calls::new(fields)).await;
+         let (_, token) = calls
+             .propose(&ec2(&format!("Action={operation}&Version=2016-11-15")))
+@@ -298,8 +298,8 @@ async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
+         ] {
+             assert!(ahead.contains(said), "{said}: {ahead}");
+         }
+-    });
+-    join_all(rows).await;
++    })
++    .await;
+ }
+ 
+ /// The notification, the pending list and History say whether anything but the role limits them, and
+diff --git a/crates/broker/tests/it/aws/answers.rs b/crates/broker/tests/it/aws/answers.rs
+index 563e3e38..f0b9df3e 100644
+--- a/crates/broker/tests/it/aws/answers.rs
++++ b/crates/broker/tests/it/aws/answers.rs
+@@ -1,11 +1,11 @@
+ //! What the session gets of an answer of AWS, and which ones it does not get at all.
+ 
+-use futures_util::future::join_all;
+ use http::StatusCode;
+ use warden_broker::proxy::ProxyLimits;
+ use warden_broker::testkit::TestBroker;
+ 
+ use super::calls::{Calls, body, headers, instances, request};
++use crate::common::tasks::side_by_side;
+ 
+ /// The longest answer that is passed on.
+ const MAX: usize = 1024 * 1024;
+@@ -112,14 +112,14 @@ async fn an_answer_that_cannot_be_passed_on_whole_is_withheld() {
+     withheld(&calls, &answers).await;
+ }
+ 
+-#[tokio::test]
++#[tokio::test(flavor = "multi_thread")]
+ async fn an_answer_is_passed_on_up_to_the_lower_of_both_limits() {
+     let limits = ProxyLimits {
+         max_response_bytes: 4,
+         ..ProxyLimits::default()
+     };
+     let rows = [(ProxyLimits::default(), MAX), (limits, 4)];
+-    let rows = rows.map(async |(limits, limit)| {
++    side_by_side(rows, |(limits, limit)| async move {
+         let said = if limit == MAX { "1 MiB" } else { "4 bytes" };
+         let made = TestBroker::with_sessions(2, TestBroker::with_proxy_limits(limits));
+         let broker = Box::pin(made).await;
+@@ -133,8 +133,8 @@ async fn an_answer_is_passed_on_up_to_the_lower_of_both_limits() {
+         let sent = calls.run(&instances()).await;
+         assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE, "{limit}");
+         assert!(sent.body.contains(said), "{}", sent.body);
+-    });
+-    join_all(rows).await;
++    })
++    .await;
+ }
+ 
+ /// AWS names the key in some of its errors, and the rest of those is of use.
+diff --git a/crates/broker/tests/it/common/mod.rs b/crates/broker/tests/it/common/mod.rs
+index b7df7c11..111a3173 100644
+--- a/crates/broker/tests/it/common/mod.rs
++++ b/crates/broker/tests/it/common/mod.rs
+@@ -9,4 +9,5 @@ pub(crate) mod pinned_deployment;
+ pub(crate) mod removal;
+ pub(crate) mod saved_rule;
+ pub(crate) mod still;
++pub(crate) mod tasks;
+ pub(crate) mod together;
+diff --git a/crates/broker/tests/it/common/saved_rule.rs b/crates/broker/tests/it/common/saved_rule.rs
+index cbe84e79..fa409480 100644
+--- a/crates/broker/tests/it/common/saved_rule.rs
++++ b/crates/broker/tests/it/common/saved_rule.rs
+@@ -9,8 +9,10 @@ use webauthn_rs::prelude::PublicKeyCredential;
+ /// broker's own passkey. Returns the review.
+ pub(crate) async fn save(broker: &TestBroker, path: &str, input: &Value) -> TestResponse {
+     broker.enroll_default().await;
+-    let sign = async |started: &TestResponse| broker.sign_with_default(started).await;
+-    save_signed(broker, path, input, sign).await
++    let review = review(broker, path).await;
++    let started = begin(broker, &review, input).await;
++    finish(broker, input, broker.sign_with_default(&started).await).await;
++    review
+ }
+ 
+ /// [`save`], signed with `passkey`.
+@@ -20,25 +22,42 @@ pub(crate) async fn save_with(
+     path: &str,
+     input: &Value,
+ ) -> TestResponse {
+-    let sign = async |started: &TestResponse| TestBroker::sign(passkey, started);
+-    save_signed(broker, path, input, sign).await
++    let review = review(broker, path).await;
++    sign(broker, passkey, &review, input).await;
++    review
+ }
+ 
+-async fn save_signed(
+-    broker: &TestBroker,
+-    path: &str,
+-    input: &Value,
+-    sign: impl AsyncFnOnce(&TestResponse) -> (Value, PublicKeyCredential),
+-) -> TestResponse {
++/// The review at `path`, which shows a rule.
++pub(crate) async fn review(broker: &TestBroker, path: &str) -> TestResponse {
+     let review = broker.get(path).await;
+     assert_eq!(review.status, StatusCode::OK, "{}", review.body);
++    review
++}
++
++/// Sign the rule that `review` shows with `passkey`, and save it with `input`.
++pub(crate) async fn sign(
++    broker: &TestBroker,
++    passkey: &mut SoftAuthenticator,
++    review: &TestResponse,
++    input: &Value,
++) {
++    let started = begin(broker, review, input).await;
++    finish(broker, input, TestBroker::sign(passkey, &started)).await;
++}
++
++async fn begin(broker: &TestBroker, review: &TestResponse, input: &Value) -> TestResponse {
+     let digest = review.body.split_once("data-digest=\"").unwrap().1;
+     let digest = digest.split_once('"').unwrap().0;
+     let begin = json!({"input":input,"digest":digest});
+-    let started = broker.post_json("/automatic/begin", &begin).await;
+-    let (ceremony, credential) = sign(&started).await;
++    broker.post_json("/automatic/begin", &begin).await
++}
++
++async fn finish(
++    broker: &TestBroker,
++    input: &Value,
++    (ceremony, credential): (Value, PublicKeyCredential),
++) {
+     let finish = json!({"input":input,"ceremony":ceremony,"credential":credential});
+     let saved = broker.post_json("/automatic/finish", &finish).await;
+     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+-    review
+ }
+diff --git a/crates/broker/tests/it/native/nomad/exchange/launch.rs b/crates/broker/tests/it/native/nomad/exchange/launch.rs
+index 0214e6ef..068c2e84 100644
+--- a/crates/broker/tests/it/native/nomad/exchange/launch.rs
++++ b/crates/broker/tests/it/native/nomad/exchange/launch.rs
+@@ -134,7 +134,15 @@ impl Fixture {
+ 
+     /// [`Self::several`], approved with one passkey.
+     async fn several_with_a_passkey(count: usize) -> Vec<Self> {
+-        let mut launches = Self::several(count).await;
++        Self::with_one_passkey(Self::several(count).await)
++    }
++
++    /// [`Self::several_with_a_passkey`], each for a task of its own.
++    async fn several_in_tasks(count: usize) -> Vec<Self> {
++        Self::with_one_passkey(Self::all_in_tasks(&vec![Some(2); count]).await)
++    }
++
++    fn with_one_passkey(mut launches: Vec<Self>) -> Vec<Self> {
+         let passkey = launches[0].passkey.clone();
+         for launch in &mut launches {
+             launch.passkey = passkey.clone();
+@@ -144,7 +152,17 @@ impl Fixture {
+ 
+     /// Launches on one broker whose launchers speak `protocols`.
+     async fn all_speaking(protocols: &[Option<u8>]) -> Vec<Self> {
+-        let first = Box::pin(Self::speaking(protocols[0])).await;
++        Self::all_with_sessions(2, protocols).await
++    }
++
++    /// [`Self::all_speaking`], each for a task of its own: their broker has a connection to its
++    /// database for each of the threads that they share.
++    async fn all_in_tasks(protocols: &[Option<u8>]) -> Vec<Self> {
++        Self::all_with_sessions(4, protocols).await
++    }
++
++    async fn all_with_sessions(sessions: u32, protocols: &[Option<u8>]) -> Vec<Self> {
++        let first = Box::pin(Self::with_sessions(sessions, protocols[0])).await;
+         let others = protocols
+             .iter()
+             .enumerate()
+diff --git a/crates/broker/tests/it/native/nomad/exchange/launch/credential_over.rs b/crates/broker/tests/it/native/nomad/exchange/launch/credential_over.rs
+index db047c24..b84816a5 100644
+--- a/crates/broker/tests/it/native/nomad/exchange/launch/credential_over.rs
++++ b/crates/broker/tests/it/native/nomad/exchange/launch/credential_over.rs
+@@ -1,5 +1,7 @@
+ //! What a credential can still do once its launch is over, and what ends a launch for good.
+ 
++use std::sync::Arc;
++
+ use futures_util::future::join_all;
+ use warden_broker::agents::{self, AgentPublicKey, set_key_audited};
+ use warden_broker::requests::{Clock as _, FAR_FUTURE};
+@@ -11,6 +13,7 @@ use super::credential::{is_denied, recorded, register};
+ use super::key_change::set_key;
+ use super::rules::proposal;
+ use super::{Algorithm, Fixture, Id, StatusCode, TEST_START, Value, json, request};
++use crate::common::tasks::side_by_side;
+ 
+ const V3: Option<u8> = Some(3);
+ 
+@@ -32,7 +35,7 @@ async fn withdraw_policy(f: &Fixture) {
+ 
+ /// The launcher learns what became of its calls and withdraws them, with a credential as with a
+ /// signature.
+-#[tokio::test]
++#[tokio::test(flavor = "multi_thread")]
+ async fn a_launch_that_is_over_is_told_of_its_calls_and_ends_them() {
+     // Each in a launch of protocol 2 and in one of protocol 3, with a call that waits and one
+     // that is approved. So late that the approval has time left when the lease is over.
+@@ -43,41 +46,43 @@ async fn a_launch_that_is_over_is_told_of_its_calls_and_ends_them() {
+         Over::Swept,
+     ];
+     let protocols = [Some(2), V3].repeat(rows.len());
+-    let launches = Fixture::all_speaking(&protocols).await;
+-    let clock = &launches[0].broker.clock;
+-    clock.advance(890);
+-    let calls = join_all(launches.iter().map(async |f| {
++    let launches = Fixture::all_in_tasks(&protocols).await;
++    let broker = launches[0].broker.clone();
++    broker.clock.advance(890);
++    let launches = side_by_side(launches, |f| async move {
+         let (waiting, _, _) = f.propose().await;
+         let (approved, url, _) = f.propose().await;
+         f.approve(&url).await;
+-        [waiting, approved]
+-    }))
++        Arc::new((f, [waiting, approved]))
++    })
+     .await;
+-    let launches: Vec<_> = launches.iter().zip(&calls).collect();
+-    for (over, pair) in rows.iter().zip(launches.chunks(2)) {
++    for (over, pair) in rows.into_iter().zip(launches.chunks(2)) {
+         match over {
+             Over::Closed => {
+-                join_all(pair.iter().map(|(f, _)| close(f))).await;
++                join_all(pair.iter().map(|launch| close(&launch.0))).await;
+             }
+             Over::PolicyWithdrawn => {
+-                join_all(pair.iter().map(|(f, _)| withdraw_policy(f))).await;
++                join_all(pair.iter().map(|launch| withdraw_policy(&launch.0))).await;
+             }
+-            Over::Lapsed => clock.advance(10),
++            Over::Lapsed => broker.clock.advance(10),
+             // Their lease is over too by now.
+             Over::Swept => {
+                 assert_eq!(closed(pair).await, 0);
+-                let requests = &pair[0].0.broker.state().requests;
++                let requests = &broker.state().requests;
+                 assert!(requests.sweep_launches().await.unwrap() >= 2);
+                 assert_eq!(closed(pair).await, 2);
+             }
+         }
+-        let told = join_all(pair.iter().map(|(f, calls)| told_of(f, calls, *over))).await;
++        let told = side_by_side(pair.to_vec(), |launch| async move {
++            told_of(&launch.0, &launch.1, over).await
++        })
++        .await;
+         assert_eq!(told[0], told[1], "{over:?}");
+     }
+ }
+ 
+ /// How many of `launches` have an entry that they were ended.
+-async fn closed(launches: &[(&Fixture, &[Value; 2])]) -> usize {
++async fn closed(launches: &[Arc<(Fixture, [Value; 2])>]) -> usize {
+     let broker = &launches[0].0.broker;
+     let entries = broker.audit_events("proxy_launch_closed").await;
+     let has_entry = |f: &Fixture| {
+@@ -86,7 +91,10 @@ async fn closed(launches: &[(&Fixture, &[Value; 2])]) -> usize {
+             .iter()
+             .any(|entry| entry["generation"] == generation)
+     };
+-    launches.iter().filter(|(f, _)| has_entry(f)).count()
++    launches
++        .iter()
++        .filter(|launch| has_entry(&launch.0))
++        .count()
+ }
+ 
+ /// What `f`, whose launch is over, is told of its two calls while it ends them.
+diff --git a/crates/broker/tests/it/native/nomad/exchange/launch/deploy.rs b/crates/broker/tests/it/native/nomad/exchange/launch/deploy.rs
+index cac896dc..e759dac1 100644
+--- a/crates/broker/tests/it/native/nomad/exchange/launch/deploy.rs
++++ b/crates/broker/tests/it/native/nomad/exchange/launch/deploy.rs
+@@ -1,7 +1,9 @@
+ use super::rules::always;
+ use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, operation, request};
++use crate::common::tasks::side_by_side;
+ use base64::Engine as _;
+ use futures_util::future::join_all;
++use std::sync::Arc;
+ 
+ pub(super) const EVAL: &str = "11111111-1111-4111-8111-111111111111";
+ const ALLOC: &str = "22222222-2222-4222-8222-222222222222";
+@@ -603,7 +605,7 @@ async fn a_launch_can_deploy_again_once_its_deployment_is_over() {
+ }
+ 
+ // warden-wnic.20: both lookups must resolve the registered revision.
+-#[tokio::test]
++#[tokio::test(flavor = "multi_thread")]
+ async fn cleanup_rejects_other_jobs_and_revision_changes() {
+     let wrong = [
+         ("ID", None),
+@@ -613,14 +615,21 @@ async fn cleanup_rejects_other_jobs_and_revision_changes() {
+     // Each in a deployment of its own: those with the wrong list in one launch, those with the
+     // wrong job in another, which go through them together. A rule that approves the first
+     // deployment of a launch approves its others.
+-    let launches = Fixture::several_with_a_passkey(2).await;
+-    let scenes = [(&launches[0], true), (&launches[1], false)];
+-    for (nth, (field, value)) in wrong.iter().enumerate() {
++    let launches = Fixture::several_in_tasks(2).await;
++    let broker = launches[0].broker.clone();
++    let scenes: Vec<_> = launches
++        .into_iter()
++        .map(Arc::new)
++        .zip([true, false])
++        .collect();
++    for (nth, (field, value)) in wrong.into_iter().enumerate() {
+         if nth > 0 {
+             // The ones before are over.
+-            launches[0].broker.clock.advance(300);
++            broker.clock.advance(300);
+         }
+-        join_all(scenes.map(async |(f, in_list)| {
++        let scenes = scenes.iter().map(|scene| (scene.clone(), value.clone()));
++        side_by_side(scenes, |((f, in_list), value)| async move {
++            let f = &*f;
+             let mut body = deploy(f);
+             body["cleanup"] = json!(true);
+             body["logs"] = Value::Null;
+@@ -636,7 +645,7 @@ async fn cleanup_rejects_other_jobs_and_revision_changes() {
+             register_approved(f, &root, &body).await;
+             let mut wrong = revision(f);
+             let other_job = || json!(format!("{}-other", f.job()));
+-            wrong[field] = value.clone().unwrap_or_else(other_job);
++            wrong[field] = value.unwrap_or_else(other_job);
+             let status = if in_list {
+                 step(f, &list(f), json!([wrong])).await
+             } else {
+@@ -649,7 +658,7 @@ async fn cleanup_rejects_other_jobs_and_revision_changes() {
+                 StatusCode::BAD_GATEWAY,
+                 "{field}, in the list: {in_list}"
+             );
+-        }))
++        })
+         .await;
+     }
+ }
+diff --git a/crates/broker/tests/it/native/nomad/exchange/launch/rules.rs b/crates/broker/tests/it/native/nomad/exchange/launch/rules.rs
+index bb270d9d..6062c1b5 100644
+--- a/crates/broker/tests/it/native/nomad/exchange/launch/rules.rs
++++ b/crates/broker/tests/it/native/nomad/exchange/launch/rules.rs
+@@ -42,8 +42,10 @@ pub(super) fn deployment(f: &Fixture, image: &str, logs: bool) -> Value {
+ 
+ /// Have the owner sign the rule that the review at `path` shows, saved with `input`.
+ pub(super) async fn save(f: &Fixture, path: &str, input: &Value) -> TestResponse {
++    let review = saved_rule::review(&f.broker, path).await;
+     let mut passkey = f.passkey().await;
+-    saved_rule::save_with(&f.broker, &mut passkey, path, input).await
++    saved_rule::sign(&f.broker, &mut passkey, &review, input).await;
++    review
+ }
+ 
+ /// Always approve what `body` proposes to `action`. Returns the rule, the page that the
+diff --git a/crates/broker/tests/it/native/nomad/exchange/launch/rules/types.rs b/crates/broker/tests/it/native/nomad/exchange/launch/rules/types.rs
+index d4ad3350..1a9696d2 100644
+--- a/crates/broker/tests/it/native/nomad/exchange/launch/rules/types.rs
++++ b/crates/broker/tests/it/native/nomad/exchange/launch/rules/types.rs
+@@ -1,9 +1,12 @@
+ //! Which calls a rule that always approves covers, for each type of call.
+ 
++use std::sync::Arc;
++
+ use futures_util::future::join_all;
+ 
+-use super::{Fixture, StatusCode, request, state, stop};
++use super::{Fixture, Id, StatusCode, request, state, stop};
+ use super::{TEST_START, Value, always, asked, call, enable, json, proposal};
++use crate::common::tasks::side_by_side;
+ 
+ const NODE: &str = "01234567-89ab-cdef-0123-456789abcdef";
+ const ALLOC: &str = "22222222-2222-4222-8222-222222222222";
+@@ -85,22 +88,47 @@ fn types_of_call() -> [(&'static str, Value, Value); 10] {
+     ]
+ }
+ 
+-#[tokio::test]
++/// A type of call, and the launch whose rule approves it.
++struct Row {
++    f: Fixture,
++    says: &'static str,
++    /// A call of the type with other arguments than the one that the rule is made from.
++    same: Value,
++    rule: Id,
++    /// What links to the rule.
++    version: String,
++}
++
++/// What each of `rows` asks for comes to `outcome`.
++async fn all_come_to(rows: &[Arc<Row>], outcome: &'static str) {
++    side_by_side(rows.to_vec(), |row| async move {
++        let got = asked(&row.f, "create", &row.same).await;
++        assert_eq!(got, outcome, "{}", row.says);
++    })
++    .await;
++}
++
++#[tokio::test(flavor = "multi_thread")]
+ async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
+     let table = types_of_call();
+     // Each row has an agent of its own, and all go through the same steps together.
+-    let launches = Fixture::several_with_a_passkey(table.len()).await;
+-    let broker = &launches[0].broker;
+-    let rows = join_all(
+-        launches
+-            .iter()
+-            .zip(&table)
+-            .map(async |(f, (says, first, same))| {
+-                let (rule, review, _) = Box::pin(always(f, "create", &proposal(f, first))).await;
+-                assert!(review.contains(says), "{says}: {review}");
+-                let version = format!("href=\"/automatic/{rule}/versions/1\"");
+-                (f, *says, proposal(f, same), rule, version)
+-            }),
++    let launches = Fixture::several_in_tasks(table.len()).await;
++    let broker = launches[0].broker.clone();
++    let rows = side_by_side(
++        launches.into_iter().zip(table),
++        |(f, (says, first, same))| async move {
++            let (rule, review, _) = Box::pin(always(&f, "create", &proposal(&f, &first))).await;
++            assert!(review.contains(says), "{says}: {review}");
++            let version = format!("href=\"/automatic/{rule}/versions/1\"");
++            let same = proposal(&f, &same);
++            Arc::new(Row {
++                f,
++                says,
++                same,
++                rule,
++                version,
++            })
++        },
+     )
+     .await;
+     let rung = broker.capture.rung().len();
+@@ -111,18 +139,13 @@ async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
+         "{access}"
+     );
+     assert!(!access.contains("Auto-approved"), "{access}");
+-    for (_, says, _, _, version) in &rows {
+-        assert_eq!(access.matches(version).count(), 1, "{says}: {access}");
++    for row in &rows {
++        let linked = access.matches(&row.version).count();
++        assert_eq!(linked, 1, "{}: {access}", row.says);
+     }
+ 
+     let before = broker.audit_events("proxy_operation").await.len();
+-    let come_to = async |outcome: &str| {
+-        join_all(rows.iter().map(async |(f, says, same, ..)| {
+-            assert_eq!(asked(f, "create", same).await, outcome, "{says}");
+-        }))
+-        .await;
+-    };
+-    come_to("approved").await;
++    all_come_to(&rows, "approved").await;
+     let access = broker.get("/grants").await.body;
+     let auto_approved = access.matches("Auto-approved").count();
+     assert_eq!(auto_approved, rows.len(), "{access}");
+@@ -133,31 +156,28 @@ async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
+     assert!(approved.iter().all(|event| event["outcome"] == "approved"));
+     // Of every agent, with room for all their calls.
+     let history = broker.get("/history").await.body;
+-    join_all(rows.iter().map(async |(f, says, _, rule, version)| {
++    for row in &rows {
++        let (says, version) = (row.says, &row.version);
+         assert_eq!(access.matches(version).count(), 2, "{says}: {access}");
+         assert_eq!(history.matches(version).count(), 1, "{says}");
+         // It is in the row of its own agent.
+-        let row = history.split("<tr>").find(|row| row.contains(version));
+-        let agent = format!("<bdi>{}</bdi>", f.launcher());
+-        assert!(row.unwrap().contains(&agent), "{says}: {row:?}");
+-        let by_rule = approved.iter().filter(|e| e["rule_id"] == json!(rule));
++        let shown = history.split("<tr>").find(|shown| shown.contains(version));
++        let agent = format!("<bdi>{}</bdi>", row.f.launcher());
++        assert!(shown.unwrap().contains(&agent), "{says}: {shown:?}");
++        let by_rule = approved.iter().filter(|e| e["rule_id"] == json!(row.rule));
+         assert_eq!(by_rule.count(), 1, "{says}");
+-        stop(f, rule, "pause").await;
+-    }))
+-    .await;
+-    come_to("pending").await;
+-    join_all(
+-        rows.iter()
+-            .map(|(f, _, _, rule, _)| enable(f, rule, Some(TEST_START + 86_400))),
+-    )
+-    .await;
+-    come_to("approved").await;
+-    join_all(
+-        rows.iter()
+-            .map(|(f, _, _, rule, _)| stop(f, rule, "delete")),
+-    )
+-    .await;
+-    come_to("pending").await;
++    }
++    let pause = |row: Arc<Row>| async move { stop(&row.f, &row.rule, "pause").await };
++    side_by_side(rows.clone(), pause).await;
++    all_come_to(&rows, "pending").await;
++    let resume = |row: Arc<Row>| async move {
++        enable(&row.f, &row.rule, Some(TEST_START + 86_400)).await;
++    };
++    side_by_side(rows.clone(), resume).await;
++    all_come_to(&rows, "approved").await;
++    let delete = |row: Arc<Row>| async move { stop(&row.f, &row.rule, "delete").await };
++    side_by_side(rows.clone(), delete).await;
++    all_come_to(&rows, "pending").await;
+ }
+ 
+ /// Calls that name one object by its ID: what a rule for them says, whether the region that
+@@ -203,45 +223,36 @@ fn by_id(line: &str, id: &str, place: &str) -> Value {
+ 
+ /// Nomad finds these by ID, so neither the rule nor its text is held to the namespace that a
+ /// call names, nor to its region where a Nomad agent may not check that.
+-#[tokio::test]
++#[tokio::test(flavor = "multi_thread")]
+ async fn a_rule_for_calls_by_id_says_and_covers_every_namespace() {
+-    let launches = Fixture::several_with_a_passkey(BY_ID.len()).await;
+-    let rules = join_all(
+-        launches
+-            .iter()
+-            .zip(BY_ID)
+-            .map(async |(f, (says, in_region, line))| {
+-                let first = proposal(f, &by_id(line, ALLOC, "namespace=default"));
+-                let (rule, review, _) = Box::pin(always(f, "create", &first)).await;
+-                assert_covers(&review, says, *in_region);
+-                rule
+-            }),
+-    )
++    let launches = Fixture::several_in_tasks(BY_ID.len()).await;
++    let broker = launches[0].broker.clone();
++    let rows = side_by_side(launches.into_iter().zip(BY_ID), |(f, row)| async move {
++        let (says, in_region, line) = *row;
++        let first = proposal(&f, &by_id(line, ALLOC, "namespace=default"));
++        let (rule, review, _) = Box::pin(always(&f, "create", &first)).await;
++        assert_covers(&review, says, in_region);
++        (f, row, rule)
++    })
+     .await;
+-    let saved = launches[0].broker.get("/automatic").await.body;
+-    join_all(
+-        launches
+-            .iter()
+-            .zip(BY_ID)
+-            .zip(&rules)
+-            .map(async |((f, row), rule)| {
+-                let (says, in_region, line) = row;
+-                let mut cards = saved.split("<section class=\"card rule-card").skip(1);
+-                let card = cards.find(|card| card.contains(rule.as_str())).unwrap();
+-                assert_covers(card, says, *in_region);
+-                assert_eq!(card.contains("region <bdi>"), *in_region, "{says}");
+-
+-                let elsewhere = if *in_region { "pending" } else { "approved" };
+-                for (place, outcome) in [
+-                    ("namespace=prod", "approved"),
+-                    ("namespace=prod&region=west", elsewhere),
+-                ] {
+-                    let other = proposal(f, &by_id(line, OTHER_ALLOC, place));
+-                    let asked = asked(f, "create", &other).await;
+-                    assert_eq!(asked, outcome, "{says} {place}");
+-                }
+-            }),
+-    )
++    let saved = broker.get("/automatic").await.body;
++    for (_, (says, in_region, _), rule) in &rows {
++        let mut cards = saved.split("<section class=\"card rule-card").skip(1);
++        let card = cards.find(|card| card.contains(rule.as_str())).unwrap();
++        assert_covers(card, says, *in_region);
++        assert_eq!(card.contains("region <bdi>"), *in_region, "{says}");
++    }
++    side_by_side(rows, |(f, (says, in_region, line), _)| async move {
++        let elsewhere = if *in_region { "pending" } else { "approved" };
++        for (place, outcome) in [
++            ("namespace=prod", "approved"),
++            ("namespace=prod&region=west", elsewhere),
++        ] {
++            let other = proposal(&f, &by_id(line, OTHER_ALLOC, place));
++            let asked = asked(&f, "create", &other).await;
++            assert_eq!(asked, outcome, "{says} {place}");
++        }
++    })
+     .await;
+ }
+ 
