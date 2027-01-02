@@ -37,6 +37,7 @@ pub(super) mod controller;
 mod deploy;
 mod http;
 mod nomad_node;
+mod output;
 #[cfg(test)]
 mod tests;
 
@@ -645,7 +646,7 @@ impl Session<'_> {
         let mut err = launch.child.stderr.take().context("missing stderr")?;
         let mut stdout = tokio::io::stdout();
         let mut stderr = tokio::io::stderr();
-        let drive = async {
+        let drive = async |launch: &mut Launch| {
             let tls = launch.tls.clone();
             let (exit, exited) = watch::channel(false);
             let mut active = FuturesUnordered::new();
@@ -704,12 +705,11 @@ impl Session<'_> {
             patiently(rest, notice).await;
             generation.outcome(status)
         };
-        tokio::try_join!(
-            drive,
-            async { Ok(tokio::io::copy(&mut out, &mut stdout).await?) },
-            async { Ok(tokio::io::copy(&mut err, &mut stderr).await?) }
-        )?;
-        Ok(())
+        // One that ended already is not there to be killed, and the handle's drop tries again.
+        let end = |launch: &mut Launch| drop(launch.child.start_kill());
+        let out = tokio::io::copy(&mut out, &mut stdout);
+        let err = tokio::io::copy(&mut err, &mut stderr);
+        output::alongside(&mut launch, drive, end, out, err).await
     }
 }
 

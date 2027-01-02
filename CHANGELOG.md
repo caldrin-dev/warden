@@ -23,6 +23,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `warden launch` no longer loses the last lines of a tool, such as its error, when the launch fails or the tool exits
+  with an error. It ends the tool first, as before, and waits at most 2 seconds for an output that stays open or that
+  nothing reads.
 - `warden-server` no longer says that migration 0013 is missing if it starts, or runs a command, at the moment that
   migration 0024 is applied.
 - `warden-server` checks that it is on the right database with one session again. Since 0.47.0 it opened a second one, so
