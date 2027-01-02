@@ -44,17 +44,20 @@ fn keep(choice: &Choice) -> Value {
     json!({"repositories": choice.repositories, "permissions": choice.permissions})
 }
 
-/// A pending request of `bot` for both repositories, the legacy default and
+/// A pending request of an agent, `bot` unless said, for both repositories, the legacy default and
 /// `checks:read`, which the owner can approve.
 struct Asked {
     broker: TestBroker,
     upstream: HttpsUpstream,
+    agent: String,
     /// The agent's key.
     key: String,
     /// The owner's passkey.
     passkey: SoftAuthenticator,
     id: Id,
     token: String,
+    /// How many grants, records of one and audit entries of an approval there were before.
+    earlier: [usize; 3],
 }
 
 fn request() -> CreateRequest {
@@ -84,9 +87,39 @@ impl Asked {
     /// As [`Self::new`], for `extras` on top of `default`.
     async fn asking(path: &str, default: &str, extras: &str) -> Self {
         let (broker, key, upstream) = configured_on_fake().await;
+        let passkey = broker.enroll_soft_passkey().await;
+        let asked = Self {
+            broker,
+            upstream,
+            agent: "bot".to_owned(),
+            key,
+            passkey,
+            id: Id::random(),
+            token: String::new(),
+            earlier: [0; 3],
+        };
+        asked.ask_anew(path, default, extras).await
+    }
+
+    /// The same request of another agent of the same broker, whose settings are as at the start.
+    async fn by_another(mut self, agent: &str, path: &str) -> Self {
+        self.key = self.broker.add_agent(agent).await;
+        agent.clone_into(&mut self.agent);
+        self.ask_anew(path, LEGACY, "checks:read").await
+    }
+
+    async fn ask_anew(self, path: &str, default: &str, extras: &str) -> Self {
+        let Self {
+            broker,
+            upstream,
+            agent,
+            key,
+            passkey,
+            ..
+        } = self;
         allow(&broker, default, extras);
         upstream.answer_github_installation(Some(installation_with(&[("checks", "read")])));
-        let passkey = broker.enroll_soft_passkey().await;
+        let earlier = approved(&broker).await;
         let request = with_extras_for(Window::H1, &[REPO_A, REPO_B], extras);
         let (id, token) = ask(&broker, &key, path, &request).await;
         upstream.script_github_token(resolved(&broker, BOTH));
@@ -96,10 +129,12 @@ impl Asked {
         Self {
             broker,
             upstream,
+            agent,
             key,
             passkey,
             id,
             token,
+            earlier,
         }
     }
 
@@ -166,12 +201,18 @@ impl Asked {
 
     /// Nothing was approved: no grant, no record of one, and the request still waits.
     async fn assert_nothing_granted(&self) {
-        for table in ["grants", "trimmed_approvals"] {
-            assert_eq!(rows(&self.broker, table).await, 0, "{table}");
-        }
+        assert_eq!(approved(&self.broker).await, self.earlier);
         assert_eq!(self.status().await["status"], "pending");
-        assert_eq!(entries(&self.broker, "approved").await, [] as [Value; 0]);
     }
+}
+
+/// How many grants, records of a grant approved in part and audit entries of an approval there are.
+async fn approved(broker: &TestBroker) -> [usize; 3] {
+    [
+        usize::try_from(rows(broker, "grants").await).unwrap(),
+        usize::try_from(rows(broker, "trimmed_approvals").await).unwrap(),
+        entries(broker, "approved").await.len(),
+    ]
 }
 
 async fn rows(broker: &TestBroker, table: &str) -> i64 {
@@ -242,17 +283,23 @@ async fn only_what_was_kept_is_granted_and_can_be_minted() {
 #[tokio::test]
 async fn the_audit_log_holds_what_was_asked_and_what_was_granted() {
     const FULL: &str = "checks:read,contents:write,issues:write,metadata:read,pull_requests:write";
-    for (choice, granted, ids) in [
-        (choice(&[1, 2], ALL), FULL, json!([1, 2])),
+    let mut asked = Asked::new().await;
+    for (round, choice, granted, ids) in [
+        (0, choice(&[1, 2], ALL), FULL, json!([1, 2])),
         (
+            1,
             choice(&[2], &["contents:write"]),
             "contents:write,metadata:read",
             json!([2]),
         ),
     ] {
-        let mut asked = Asked::new().await;
+        if round > 0 {
+            asked = asked.by_another("bot-2", "/v1/requests?partial=1").await;
+        }
         asked.approve(&choice).await;
-        let approved = &entries(&asked.broker, "approved").await[0];
+        let approved = entries(&asked.broker, "approved").await;
+        assert_eq!(approved.len(), round + 1);
+        let approved = &approved[round];
         assert_eq!(approved["permissions"], granted);
         assert_eq!(approved["repository_ids"], ids);
         assert_eq!(approved["asked_permissions"], FULL);
@@ -363,13 +410,17 @@ async fn each_ceremony_keeps_its_own_choice() {
 /// all. Its permissions can still be left out.
 #[tokio::test]
 async fn a_client_that_does_not_accept_it_loses_no_repository() {
-    for path in [
-        "/v1/requests",
-        "/v1/requests?partial=0",
-        "/v1/requests?partial=true",
-        "/v1/requests?partial=1&partial=1",
+    const FIRST: &str = "/v1/requests";
+    let mut asked = Asked::sent_to(FIRST).await;
+    for (agent, path) in [
+        ("bot", FIRST),
+        ("bot-2", "/v1/requests?partial=0"),
+        ("bot-3", "/v1/requests?partial=true"),
+        ("bot-4", "/v1/requests?partial=1&partial=1"),
     ] {
-        let mut asked = Asked::sent_to(path).await;
+        if path != FIRST {
+            asked = asked.by_another(agent, path).await;
+        }
         let whole = asked.target(None).await;
         let begun = asked.begin_for(&whole, keep(&choice(&[1], ALL))).await;
         assert_eq!(begun.status, StatusCode::BAD_REQUEST, "{}", begun.body);

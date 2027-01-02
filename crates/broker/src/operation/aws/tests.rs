@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use http::uri::PathAndQuery;
 use http::{HeaderName, HeaderValue, Method};
@@ -25,6 +25,9 @@ mod s3;
 mod sent;
 mod whole_catalog;
 mod words;
+
+/// On Linux each new client reads the certificates of the system. These tests send nothing.
+static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
 
 const EC2: &str = "ec2.eu-west-1.amazonaws.com";
 const FORM: &str = "application/x-www-form-urlencoded; charset=utf-8";
@@ -53,7 +56,7 @@ pub(crate) fn target_in(regions: &str, whole_role: &str) -> AwsTarget {
         };
         Ok(Some(Zeroizing::new(value.to_owned())))
     });
-    make.unwrap()(Arc::new(issuer.unwrap()), reqwest::Client::new())
+    make.unwrap()(Arc::new(issuer.unwrap()), CLIENT.clone())
 }
 
 fn target() -> AwsTarget {

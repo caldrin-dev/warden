@@ -67,6 +67,18 @@ impl Set {
         }
     }
 
+    /// A set that another agent of the same broker asks for. Nothing of the first is decided.
+    async fn by_another(self, agent: &str) -> Self {
+        let key = self.broker.add_agent(agent).await;
+        let (ids, token) = ask(&self.broker, &key, needs(1)).await;
+        Self {
+            key,
+            token,
+            ids,
+            ..self
+        }
+    }
+
     async fn page(&self) -> TestResponse {
         self.broker.get(&format!("/sets/{}", self.token)).await
     }
