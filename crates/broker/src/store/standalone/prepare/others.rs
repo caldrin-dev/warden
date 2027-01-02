@@ -258,8 +258,7 @@ pub(super) async fn wait_for_sessions(conn: &mut PgConnection) -> Result<()> {
 /// 17 and 18. If a superuser took that away, the queries fail, and the command with them.
 pub(super) async fn wait_until_nothing_older_can_commit(conn: &mut PgConnection) -> Result<()> {
     let start = Instant::now();
-    let rounds = if std::env::args().any(|arg| arg.contains("::stress::m0")) { 1 } else { 2 };
-    for _ in 0..rounds {
+    for _ in 0..2 {
         let open: Vec<String> = sessions(&mut *conn)
             .await?
             .into_iter()
