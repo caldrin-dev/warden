@@ -13,7 +13,14 @@ use crate::test_wait::within_hang;
 
 /// Low enough for a test to wait for it, and what each statement of these tests that is
 /// not blocked stays under on a busy machine.
-const SOON_MS: u64 = 100;
+const SOON_MS: u64 = 300;
+
+/// Longer than [`SOON_MS`], so a statement of such a time would be ended at that limit.
+const LONGER: Duration = Duration::from_millis(SOON_MS + 100);
+
+/// The limit on the wait for a lock. It can be lower: a statement that does not wait for a lock
+/// has nothing to fear from it, however slow it is.
+const LOCK_MS: u64 = 50;
 
 /// A pool without limits, and the deployment to open others.
 async fn deployment() -> (tempfile::TempDir, Deployment, PgPool) {
@@ -61,8 +68,8 @@ async fn only_the_server_has_limits_on_each_statement() {
 
 #[tokio::test]
 async fn a_statement_that_waits_or_runs_too_long_is_an_error_and_its_connection_works_on() {
-    let _lock = SERVING_LOCK_MS.lower(SOON_MS);
-    let _statement = SERVING_STATEMENT_MS.lower(2 * SOON_MS);
+    let _lock = SERVING_LOCK_MS.lower(LOCK_MS);
+    let _statement = SERVING_STATEMENT_MS.lower(SOON_MS);
     let (_dir, named, unlimited) = deployment().await;
     let serving = open_serving(&named).await.unwrap();
     let mut blocking = unlimited.begin().await.unwrap();
@@ -72,12 +79,10 @@ async fn a_statement_that_waits_or_runs_too_long_is_an_error_and_its_connection_
         .unwrap();
     let deleting = sqlx::query("DELETE FROM native_requests").execute(&serving);
     let sleeping = sqlx::query("SELECT pg_sleep(600)").execute(&serving);
-    // At once, each on a connection of its own.
-    let (waited, ran) = within_hang(
-        "a statement that waits for a lock and one that runs for long",
-        async { tokio::join!(deleting, sleeping) },
-    )
-    .await;
+    let (waited, ran) = tokio::join!(
+        within_hang("a statement that waits for a lock", deleting),
+        within_hang("a statement that runs for long", sleeping),
+    );
     assert_eq!(code(&waited.unwrap_err()), "55P03");
     assert_eq!(code(&ran.unwrap_err()), "57014");
     blocking.rollback().await.unwrap();
@@ -99,15 +104,15 @@ async fn no_limit_ends_a_commit() {
              BEGIN PERFORM pg_sleep({}); RETURN NULL; END $$;
          CREATE CONSTRAINT TRIGGER wait AFTER INSERT ON slow DEFERRABLE INITIALLY DEFERRED
              FOR EACH ROW EXECUTE FUNCTION wait()",
-        Duration::from_millis(2 * SOON_MS).as_secs_f64()
+        LONGER.as_secs_f64()
     );
     sqlx::raw_sql(AssertSqlSafe(slow))
         .execute(&unlimited)
         .await
         .unwrap();
     let serving = open_serving(&named).await.unwrap();
-    let of_its_own = sqlx::query("INSERT INTO slow VALUES (1)").execute(&serving);
-    let of_a_change = async {
+    let alone = sqlx::query("INSERT INTO slow VALUES (1)").execute(&serving);
+    let in_transaction = async {
         let mut tx = begin(&serving).await.unwrap();
         sqlx::query("INSERT INTO slow VALUES (2)")
             .execute(&mut *tx)
@@ -115,16 +120,15 @@ async fn no_limit_ends_a_commit() {
             .unwrap();
         tx.commit().await
     };
-    // At once, each on a connection of its own.
-    let (of_its_own, of_a_change) = tokio::join!(of_its_own, of_a_change);
-    of_its_own.unwrap();
-    of_a_change.unwrap();
+    let (alone, in_transaction) = tokio::join!(alone, in_transaction);
+    alone.unwrap();
+    in_transaction.unwrap();
 }
 
 /// The check of the whole log has limits of its own.
 #[tokio::test]
 async fn the_check_of_the_log_outlasts_the_limits() {
-    let _lock = SERVING_LOCK_MS.lower(SOON_MS);
+    let _lock = SERVING_LOCK_MS.lower(LOCK_MS);
     let _statement = SERVING_STATEMENT_MS.lower(SOON_MS);
     let (_dir, named, unlimited) = deployment().await;
     let serving = open_serving(&named).await.unwrap();
@@ -135,9 +139,23 @@ async fn the_check_of_the_log_outlasts_the_limits() {
         .await
         .unwrap();
     let mut checking = std::pin::pin!(audit.check());
-    let longer = Duration::from_millis(2 * SOON_MS);
-    let early = tokio::time::timeout(longer, &mut checking).await;
-    assert!(early.is_err(), "{early:?}");
+    // PostgreSQL itself says for how long the statement has been waiting.
+    let waited_longer = async {
+        let sql = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'
+               AND clock_timestamp() - query_start > make_interval(secs => $1))";
+        loop {
+            let longer = sqlx::query_scalar(sql).bind(LONGER.as_secs_f64());
+            if longer.fetch_one(&unlimited).await.unwrap() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        early = &mut checking => panic!("the check ended early: {early:?}"),
+        () = within_hang("a long wait of the check", waited_longer) => {}
+    }
     blocking.rollback().await.unwrap();
     within_hang("the check", checking).await.unwrap();
 }

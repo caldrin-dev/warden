@@ -40,12 +40,16 @@ async fn a_review_says_what_becomes_of_the_rule_that_it_replaces() {
 #[tokio::test]
 async fn the_forms_for_agents_neither_change_nor_enable_a_rule_of_an_app() {
     const WHY: &str = "this rule is for the calls of a launcher";
+    let (broker, _upstream) = at_github(10).await;
+    let (app, launch) = fetcher(&broker, APP).await;
+    let asked = || fetching(&launch, ADVERTISE);
+    always(&broker, &launch, &asked(), "session").await;
+    let rule = the_rule(&broker).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for state in ["enabled", "paused", "needs_review"] {
-        let (broker, _upstream) = at_github(10).await;
-        let (app, launch) = fetcher(&broker, APP).await;
-        let asked = || fetching(&launch, ADVERTISE);
-        always(&broker, &launch, &asked(), "session").await;
-        let rule = the_rule(&broker).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         match state {
             "paused" => stop(&broker, &rule, "pause").await,
             "needs_review" => {

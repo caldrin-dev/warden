@@ -47,13 +47,14 @@ async fn a_login_of_the_tool_that_cannot_be_set_up_is_not_told_as_a_login_of_war
     // The target is read before the approval is used, which refuses the call, and again to set
     // the call up.
     let mut reads = 0;
-    let (calls, sent) = loop {
-        let calls = Calls::new(SCOPES).await;
+    let calls = Calls::new(SCOPES).await;
+    let sent = loop {
+        calls.broker.backend.fail_tailscale_reads_after(usize::MAX);
         let operation = calls.approved(&login).await;
         calls.broker.backend.fail_tailscale_reads_after(reads);
         let sent = calls.send(&operation, &login).await;
         if sent.body.contains("Not sent: ") {
-            break (calls, sent);
+            break sent;
         }
         reads += 1;
         assert!(reads < 10, "{}", sent.body);

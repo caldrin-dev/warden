@@ -137,7 +137,7 @@ async fn each_outcome_finds_its_requests_among_the_calls_of_a_rule() {
     }
     for name in ["", "automatic", "approved"] {
         let newest = found(&requests, &outcome(name), 2).await;
-        assert_eq!(newest, ["call-20000", "call-19999"], "{name}");
+        assert_eq!(newest, ["call-4000", "call-3999"], "{name}");
     }
     let limited = found(&requests, &outcome("limited"), 100).await;
     assert_eq!(limited, Vec::<String>::new());
@@ -169,7 +169,7 @@ async fn a_rare_outcome_is_found_without_reading_the_calls_of_rules() {
                 .bind(None::<&str>)
                 .bind(None::<Vec<String>>);
             let read = rows_read(&pool, query).await;
-            assert!(read < 1_000.0, "{name}, {repository:?}: {read} rows");
+            assert!(read < 200.0, "{name}, {repository:?}: {read} rows");
         }
     }
 }

@@ -67,6 +67,12 @@ pub(super) async fn two_pending() -> (TestBroker, [(Id, String); 2]) {
 /// A broker with a live grant of `bot` and one of `helper`, and the grants' ids.
 async fn two_grants() -> (TestBroker, [String; 2]) {
     let (broker, requests) = two_pending().await;
+    let grants = granted(&broker, requests).await;
+    (broker, grants)
+}
+
+/// Approve both of `requests`, and return their grants.
+async fn granted(broker: &TestBroker, requests: [(Id, String); 2]) -> [String; 2] {
     let mut grants = Vec::new();
     for (id, token) in requests {
         let approved = broker.approve(&token, Window::M15).await;
@@ -78,7 +84,7 @@ async fn two_grants() -> (TestBroker, [String; 2]) {
             .unwrap();
         grants.push(grant);
     }
-    (broker, grants.try_into().unwrap())
+    grants.try_into().unwrap()
 }
 
 fn revoke_button(grant: &str) -> String {
@@ -87,6 +93,11 @@ fn revoke_button(grant: &str) -> String {
 
 #[tokio::test]
 async fn access_lists_a_damaged_grant_and_can_end_it() {
+    let broker = TestBroker::new().await;
+    broker.add_agent("bot").await;
+    broker.add_agent("helper").await;
+    let secret = FakeBackend::example_api_secret();
+    broker.backend.set_api_secret(secret, "not-a-real-secret");
     for (sql, names_agent) in [
         ("UPDATE grants SET view = 'planted' WHERE id = $1", true),
         (
@@ -111,7 +122,19 @@ async fn access_lists_a_damaged_grant_and_can_end_it() {
             false,
         ),
     ] {
-        let (broker, [damaged, good]) = Box::pin(two_grants()).await;
+        let mut requests = Vec::new();
+        for (agent, request) in [
+            (
+                "bot",
+                TestBroker::pi_request("restart the backup job", Window::M30),
+            ),
+            ("helper", api_request()),
+        ] {
+            let (created, token) = broker.create_request(agent, request).await;
+            requests.push((created.id, token));
+        }
+        let [damaged, good] = granted(&broker, requests.try_into().unwrap()).await;
+        let revoked_before = broker.audit_events("grant_revoked").await.len();
         damage(&broker, sql, &damaged).await;
 
         let access = page(&broker, "/grants").await;
@@ -129,12 +152,15 @@ async fn access_lists_a_damaged_grant_and_can_end_it() {
 
         done(&broker, &format!("/grants/{damaged}/revoke")).await;
         let revoked = broker.audit_events("grant_revoked").await;
-        assert_eq!(revoked.len(), 1, "{sql}: {revoked:?}");
-        assert_eq!(revoked[0]["grant_id"], json!(damaged), "{sql}");
-        assert_eq!(revoked[0]["by"], "owner", "{sql}");
+        let [revoked] = &revoked[revoked_before..] else {
+            panic!("{sql}: {revoked:?}");
+        };
+        assert_eq!(revoked["grant_id"], json!(damaged), "{sql}");
+        assert_eq!(revoked["by"], "owner", "{sql}");
         let access = page(&broker, "/grants").await;
         assert!(!access.contains(&damaged), "{sql}: {access}");
         assert!(access.contains(&revoke_button(&good)), "{sql}: {access}");
+        done(&broker, &format!("/grants/{good}/revoke")).await;
     }
 }
 

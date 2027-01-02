@@ -16,7 +16,7 @@ pub(super) async fn approve_extra(asked: &mut Asked, extras: &str) -> String {
         .approve_with(&mut asked.passkey, &token, Window::H1)
         .await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
-    super::super::approved_grant(&asked.broker, "bot", &id).await
+    super::super::approved_grant(&asked.broker, &asked.agent, &id).await
 }
 
 /// Mint for `REPO_A` naming `wanted`, which must give exactly `granted`, and return the
@@ -364,14 +364,17 @@ async fn a_grant_cut_down_does_not_take_over_from_the_everyday_one() {
             .approve_with(&mut asked.passkey, &token, Window::H1)
             .await;
         assert_eq!(done.status, StatusCode::OK, "{}", done.body);
-        super::super::approved_grant(&asked.broker, "bot", &id).await
+        super::super::approved_grant(&asked.broker, &asked.agent, &id).await
     };
     let kept = choice(
         &[1],
         &["checks:read", "issues:write", "pull_requests:write"],
     );
+    let mut asked = Asked::new().await;
     for part_is_newer in [true, false] {
-        let mut asked = Asked::new().await;
+        if !part_is_newer {
+            asked = asked.by_another("bot-2", "/v1/requests?partial=1").await;
+        }
         let whole = if part_is_newer {
             let whole = everyday(&mut asked).await;
             asked.broker.clock.advance(60);

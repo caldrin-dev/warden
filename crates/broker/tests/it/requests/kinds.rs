@@ -4,14 +4,11 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::json;
-use warden_broker::testkit::{
-    CapturingNotifier, FakeBackend, HttpsUpstream, TestBroker, TrustedAppKey,
-};
+use warden_broker::requests::Clock as _;
+use warden_broker::testkit::{CapturingNotifier, HttpsUpstream, TestBroker, TrustedAppKey};
 use warden_broker_proto::{Access, AppRole, CreateRequest, Window};
 
 use crate::native::nomad::exchange::launch::Fixture;
-
-const GOAL: &str = "check that this kind is ordinary";
 
 /// The kinds of access. A new one does not compile until it is added here.
 const fn kind(access: &Access) -> &'static str {
@@ -42,72 +39,79 @@ const KINDS: [&str; 8] = [
     "trusted_app",
 ];
 
+/// Where an agent with a key asks for every kind but `operation`.
+struct Ready {
+    broker: TestBroker,
+    key: String,
+    github: HttpsUpstream,
+}
+
+impl Ready {
+    async fn new() -> Self {
+        let (broker, key, github) = super::ready_for_every_kind().await;
+        Self {
+            broker,
+            key,
+            github,
+        }
+    }
+}
+
 /// An agent that asks for one kind of access.
-enum Asker {
-    Key(Box<Keyed>),
+enum Asker<'a> {
+    Key(Keyed<'a>),
     Launcher(Box<Fixture>),
 }
 
-/// An agent with a key, what it asks for and where.
-struct Keyed {
-    broker: TestBroker,
-    key: String,
+/// An agent with a key, where it asks and what for.
+struct Keyed<'a> {
+    at: &'a Ready,
+    /// Only the requests of its kind say this.
+    goal: String,
     request: CreateRequest,
-    _github: Option<HttpsUpstream>,
 }
 
-impl Asker {
-    async fn of(kind: &str) -> Self {
+impl<'a> Asker<'a> {
+    async fn of(kind: &str, at: &'a Ready) -> Self {
         let window = Window::M15;
-        let (broker, key, github) = match kind {
+        let goal = &*format!("check that {kind} is ordinary");
+        let request = match kind {
             "operation" => return Self::Launcher(Box::new(Fixture::new().await)),
+            "ssh" => TestBroker::pi_request(goal, window),
+            "api" => TestBroker::api_request("github", goal, window),
+            "commit_signing" => TestBroker::commit_signing_request(goal, window),
             "github_token" => {
-                let (broker, key, github) = crate::github_token::configured_on_fake().await;
                 // For the one page of a request that is shown.
                 let names = [(1001, "acme/home-lab")];
-                github.script_github_token(crate::github_token::resolved(&broker, &names));
-                (broker, key, Some(github))
+                let answer = crate::github_token::resolved(&at.broker, &names);
+                at.github.script_github_token(answer);
+                TestBroker::github_token_request(goal, window, &["acme/home-lab"])
             }
-            "release" | "release_permission" => crate::release::ready().await,
-            _ => {
-                let broker = TestBroker::new().await;
-                let policy = FakeBackend::example_api_secret();
-                broker.backend.set_api_secret(policy, "not-a-real-secret");
-                let key = broker.add_agent("bot").await;
-                (broker, key, None)
-            }
-        };
-        let request = match kind {
-            "ssh" => TestBroker::pi_request(GOAL, window),
-            "api" => TestBroker::api_request("github", GOAL, window),
-            "commit_signing" => TestBroker::commit_signing_request(GOAL, window),
-            "github_token" => TestBroker::github_token_request(GOAL, window, &["acme/home-lab"]),
             "trusted_app" => CreateRequest {
-                goal: GOAL.parse().unwrap(),
-                ..TrustedAppKey::new(&broker, "desk-app").ask(AppRole::Launcher, window)
+                goal: goal.parse().unwrap(),
+                ..TrustedAppKey::new(&at.broker, "desk-app").ask(AppRole::Launcher, window)
             },
-            "release_permission" => crate::release::asked_for_two(GOAL),
-            _ => crate::release::asked(GOAL),
+            "release_permission" => crate::release::asked_for_two(goal),
+            _ => crate::release::asked(goal),
         };
-        Self::Key(Box::new(Keyed {
-            broker,
-            key,
+        Self::Key(Keyed {
+            at,
+            goal: goal.to_owned(),
             request,
-            _github: github,
-        }))
+        })
     }
 
     fn broker(&self) -> &TestBroker {
         match self {
-            Self::Key(keyed) => &keyed.broker,
+            Self::Key(keyed) => &keyed.at.broker,
             Self::Launcher(f) => &f.broker,
         }
     }
 
     /// What its requests say in the lists.
-    const fn goal(&self) -> &'static str {
+    fn goal(&self) -> &str {
         match self {
-            Self::Key(_) => GOAL,
+            Self::Key(keyed) => &keyed.goal,
             Self::Launcher(_) => "check &lt;script&gt; status",
         }
     }
@@ -116,11 +120,9 @@ impl Asker {
     async fn ask(&self) -> (String, String) {
         match self {
             Self::Key(keyed) => {
-                let broker = &keyed.broker;
+                let Ready { broker, key, .. } = keyed.at;
                 let body = serde_json::to_value(&keyed.request).unwrap();
-                let created = broker
-                    .api_post_json(&keyed.key, "/v1/requests", &body)
-                    .await;
+                let created = broker.api_post_json(key, "/v1/requests", &body).await;
                 assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
                 let id = created.json()["id"].as_str().unwrap().to_owned();
                 (id, CapturingNotifier::token(&broker.capture.next().await))
@@ -136,7 +138,7 @@ impl Asker {
     async fn cancel(&self, id: &str) -> StatusCode {
         let path = format!("/v1/requests/{id}/cancel");
         match self {
-            Self::Key(keyed) => keyed.broker.api_post(&keyed.key, &path).await.status,
+            Self::Key(Keyed { at, .. }) => at.broker.api_post(&at.key, &path).await.status,
             Self::Launcher(f) => f.api("POST", &path).await.status,
         }
     }
@@ -175,14 +177,18 @@ impl Asker {
 
 #[tokio::test]
 async fn every_kind_is_an_ordinary_request() {
+    let ready = Ready::new().await;
     for kind in KINDS {
-        let asker = Box::pin(Asker::of(kind)).await;
+        let github = ready.github.github_release();
+        github.end_tokens_at(ready.broker.clock.now() + 3600);
+        let asker = Box::pin(Asker::of(kind, &ready)).await;
         let broker = asker.broker();
+        let rung = broker.capture.rung().len();
 
         // Its link is replaced by Review, and the new one denies it.
         let (id, old) = asker.ask().await;
         assert_eq!(asker.stored_kind(&id).await, kind);
-        assert_eq!(broker.capture.rung().len(), 1, "{kind}");
+        assert_eq!(broker.capture.rung().len(), rung + 1, "{kind}");
         assert!(asker.is_pending(&id).await, "{kind}");
         let opened = broker
             .post_json(&format!("/pending/{id}/open"), &json!({}))
@@ -208,14 +214,15 @@ async fn every_kind_is_an_ordinary_request() {
         broker.clock.advance(1800);
         broker.state().requests.sweep_expired().await.unwrap();
         asker.assert_ended_as(&id, "expired", "expired").await;
-        assert_eq!(broker.capture.rung().len(), 3, "{kind}");
+        assert_eq!(broker.capture.rung().len(), rung + 3, "{kind}");
     }
 }
 
 #[tokio::test]
 async fn every_kind_ends_as_a_caller_timeout() {
+    let ready = Ready::new().await;
     for kind in KINDS {
-        let asker = Box::pin(Asker::of(kind)).await;
+        let asker = Box::pin(Asker::of(kind, &ready)).await;
         let (id, _) = asker.ask().await;
         let requests = asker.broker().state().requests.clone();
         let requests = requests.with_unheard_after(Duration::ZERO);

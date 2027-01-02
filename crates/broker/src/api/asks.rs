@@ -30,6 +30,7 @@ use crate::AppState;
 use crate::approver::asks::{self, AskState, NotAcked, OpenAsk};
 use crate::approver::display::{NoDisplay, display_offering};
 use crate::identity::{ApprovalScreen, WithRole, is_held};
+use crate::limit::Limit;
 use crate::load::AskStream;
 use crate::requests::automatic::OnOffer;
 use crate::requests::{PendingView, RequestError};
@@ -40,9 +41,10 @@ use crate::serve::Connection;
 /// connection open.
 const READ_EVERY: Duration = Duration::from_secs(15);
 
-/// Shortest from one read to the next that a message causes. The messages are about the requests of
-/// everybody, so without this anyone who asks often would have each stream read all the time.
-const READ_AGAIN_AFTER: Duration = Duration::from_secs(1);
+/// Shortest from one read to the next that a message causes, in milliseconds. The messages are about
+/// the requests of everybody, so without this anyone who asks often would have each stream read all
+/// the time.
+pub(crate) static READ_AGAIN_AFTER_MS: Limit = Limit::new(1000);
 
 /// A comment, which a reader of the stream ignores.
 const STILL_HERE: &str = ":\n\n";
@@ -172,7 +174,7 @@ impl Asks {
         }
     }
 
-    /// Wait until there may be something to tell, and for a change until [`READ_AGAIN_AFTER`] the last
+    /// Wait until there may be something to tell, and for a change until [`READ_AGAIN_AFTER_MS`] the last
     /// read. `None` if the broker stops.
     async fn woken(&mut self) -> Option<Woken> {
         if self.read_at.is_none() {
@@ -188,9 +190,10 @@ impl Asks {
             }
         }
         if let Some(read_at) = self.read_at {
+            let again_at = read_at + Duration::from_millis(READ_AGAIN_AFTER_MS.get());
             tokio::select! {
                 () = stopped(self.stopping.as_mut()) => return None,
-                () = tokio::time::sleep_until(read_at + READ_AGAIN_AFTER) => {}
+                () = tokio::time::sleep_until(again_at) => {}
             }
         }
         Some(Woken::Changed)

@@ -81,13 +81,50 @@ fn one<'a>(page: &'a Value, id: &Id) -> &'a Value {
         .unwrap()
 }
 
+/// Store `count` more calls as the one of `operation`, which a rule approved: with its app, its time
+/// and its rule.
+async fn copy(broker: &TestBroker, operation: &Id, count: i32) {
+    for (sql, what) in [
+        (
+            "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
+                 status, created_at, expires_at, decided_at, ended_by, launcher_app, call_nonce,
+                 call_description)
+             SELECT md5('copy' || n), agent, fingerprint, agent || '|operation|' || md5('of' || n),
+                 body, 'automatic:' || md5('copy' || n), status, created_at, expires_at, decided_at,
+                 ended_by, launcher_app, md5('nonce' || n), call_description
+             FROM requests, generate_series(1, $2) n
+             WHERE id = (SELECT request_id FROM proxy_operations WHERE operation = $1)",
+            "requests",
+        ),
+        (
+            "INSERT INTO proxy_operations
+             SELECT (jsonb_populate_record(o, jsonb_build_object('operation', md5('of' || n),
+                 'nonce', md5('nonce' || n), 'request_id', md5('copy' || n)))).*
+             FROM proxy_operations o, generate_series(1, $2) n WHERE operation = $1",
+            "operations",
+        ),
+    ] {
+        let copied = sqlx::query(sql)
+            .bind(operation.as_str())
+            .bind(count)
+            .execute(broker.operator())
+            .await
+            .unwrap();
+        assert_eq!(
+            copied.rows_affected(),
+            u64::from(count.unsigned_abs()),
+            "{what}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_launcher_lists_its_rules_and_requests() {
     let (broker, _upstream) = at_github(10).await;
     a_command_target(&broker);
     let mut entries = may(&["issues:write", "issues:read"]);
     entries.as_array_mut().unwrap().push(may_run("deploy"));
-    let app = TestLauncher::new(&broker, APP, &entries).await;
+    let app = TestLauncher::stored(&broker, APP, &entries).await;
     let launch = app.register(&Id::random()).await;
 
     let body = json!({"title": MARKER}).to_string();
@@ -153,10 +190,11 @@ async fn a_launcher_lists_its_rules_and_requests() {
     assert_eq!(read(&broker, (APP, &app.app), REQUESTS).await, listed);
 
     // Many at one time, so that only their IDs say which is first.
-    for _ in 0..102 {
-        let asked = launch.asking(&broker, &payload).await;
-        passed(&broker, &launch, &asked).await;
-    }
+    let asked = launch.asking(&broker, &payload).await;
+    passed(&broker, &launch, &asked).await;
+    let asked = launch.asking(&broker, &payload).await;
+    let (operation, _) = passed(&broker, &launch, &asked).await;
+    copy(&broker, &operation, 100).await;
     let newest = read(&broker, (APP, &app.app), REQUESTS).await;
     let mut seen = ids(&newest);
     assert_eq!((seen.len(), &newest["more"]), (100, &json!(true)));
@@ -191,7 +229,7 @@ async fn a_launcher_lists_its_rules_and_requests() {
 #[tokio::test]
 async fn a_request_is_told_as_history_tells_it() {
     let (broker, _upstream) = at_github(50).await;
-    let app = TestLauncher::new(&broker, APP, &may(&["issues:write"])).await;
+    let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;
     let launch = app.register(&Id::random()).await;
     let phone = Phone::enrol(&broker, &app.app).await;
 
@@ -314,7 +352,7 @@ async fn a_launcher_sees_nothing_of_others() {
     let (broker, _upstream) = at_github(10).await;
     let rights = may(&["issues:write"]);
     let agents = a_rule_of_an_agent(&broker).await;
-    let earlier = TestLauncher::new(&broker, APP, &rights).await;
+    let earlier = TestLauncher::stored(&broker, APP, &rights).await;
     let agents_request: String = sqlx::query_scalar("SELECT id FROM requests WHERE agent = 'bot'")
         .fetch_one(&broker.state().pool)
         .await
@@ -322,7 +360,7 @@ async fn a_launcher_sees_nothing_of_others() {
 
     // One rule and request of the earlier app of the name, and one of another app.
     let mut kept = Vec::new();
-    let other = TestLauncher::new(&broker, "other-app", &rights).await;
+    let other = TestLauncher::stored(&broker, "other-app", &rights).await;
     for (name, app) in [(APP, &earlier), ("other-app", &other)] {
         let launch = app.register(&Id::random()).await;
         let asked = launch.asking(&broker, &issue("theirs")).await;
@@ -340,7 +378,7 @@ async fn a_launcher_sees_nothing_of_others() {
     remove_app(&broker.state().pool, &name, None, now)
         .await
         .unwrap();
-    let app = TestLauncher::new(&broker, APP, &rights).await;
+    let app = TestLauncher::stored(&broker, APP, &rights).await;
 
     assert_eq!(
         read(&broker, (APP, &app.app), RULES).await,
@@ -372,7 +410,7 @@ async fn a_launcher_sees_nothing_of_others() {
 #[tokio::test]
 async fn reading_needs_the_role() {
     let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &may(&["issues:write"])).await;
+    let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;
     let launch = app.register(&Id::random()).await;
     let screen = TrustedAppKey::new(&broker, "screen-app");
     let asked = screen.ask(AppRole::ApprovalScreen, Window::D1);

@@ -20,6 +20,14 @@ const AGENT: &str = "build-agent";
 /// A waiting `request` of [`AGENT`], its token, and an approver device that decided about it.
 async fn decided(broker: &TestBroker, request: CreateRequest) -> (Id, String, Id, DeviceProof) {
     broker.add_agent(AGENT).await;
+    decided_again(broker, request).await
+}
+
+/// [`decided`], once the agent is there.
+async fn decided_again(
+    broker: &TestBroker,
+    request: CreateRequest,
+) -> (Id, String, Id, DeviceProof) {
     let (created, token) = broker.create_request(AGENT, request).await;
     let (id, device) = (created.id, Id::random());
     let proof = DeviceProof::by_test_device(&broker.state().pool, &device, &id).await;
@@ -163,10 +171,9 @@ async fn a_decision_about_another_request_approves_nothing() {
 }
 
 /// Why a grant of `access` is not stored for an approver device. Nothing is.
-async fn not_stored(access: GrantAccess) -> RequestError {
-    let broker = TestBroker::new().await;
+async fn not_stored(broker: &TestBroker, access: GrantAccess) -> RequestError {
     let request = TestBroker::pi_request("Check the disks", Window::M15);
-    let (id, token, _, proof) = decided(&broker, request).await;
+    let (id, token, _, proof) = decided_again(broker, request).await;
     let now = broker.clock.now();
     let grant = GrantView {
         grant_id: Id::random(),
@@ -178,14 +185,18 @@ async fn not_stored(access: GrantAccess) -> RequestError {
     let requests = &broker.state().requests;
     let stored = requests.mark_approved(&token, Window::M15, grant, proof, &[]);
     let refused = stored.await.unwrap_err();
-    assert_nothing_approved(&broker, &id).await;
+    assert_nothing_approved(broker, &id).await;
+    // It would answer the next request for the same.
+    broker.state().requests.deny_pending(&id).await.unwrap();
     refused
 }
 
 /// The function that stores a grant refuses it by itself, whatever was checked before.
 #[tokio::test]
 async fn a_release_is_not_stored_for_a_device() {
-    let refused = not_stored(GrantAccess::Release(ReleaseGrant {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let release = GrantAccess::Release(ReleaseGrant {
         repository: "example-owner/repo-a".to_owned().try_into().unwrap(),
         tag: "v1.2.3".to_owned().try_into().unwrap(),
         commit: "2".repeat(40).try_into().unwrap(),
@@ -197,8 +208,8 @@ async fn a_release_is_not_stored_for_a_device() {
             publish: true,
         },
         digest: "0".repeat(64),
-    }))
-    .await;
+    });
+    let refused = not_stored(&broker, release).await;
     assert!(matches!(refused, RequestError::PasskeyOnly), "{refused}");
 }
 
@@ -235,16 +246,18 @@ async fn sensitive_github_tokens_are_not_stored_for_a_device() {
         });
         GrantAccess::GithubToken(serde_json::from_value(grant).unwrap())
     };
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
     for sensitive in [
         "administration:write",
         "contents:read,secrets:read",
         "issues:admin",
         "of_a_later_broker:read",
     ] {
-        let refused = not_stored(with(sensitive)).await;
+        let refused = not_stored(&broker, with(sensitive)).await;
         assert!(matches!(refused, RequestError::PasskeyOnly), "{refused}");
     }
-    let refused = not_stored(with("contents:write")).await;
+    let refused = not_stored(&broker, with("contents:write")).await;
     assert!(!matches!(refused, RequestError::PasskeyOnly), "{refused}");
 }
 
