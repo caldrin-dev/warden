@@ -4,10 +4,9 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::process::Command;
 
-use super::text;
-use super::undo::{OLDER, all_in, append, doctor, file, run, succeeded, warden_cli, with_grant};
+use super::machine::{Machine, all_in, append, doctor, file, run, run_by, succeeded, text};
+use super::undo::OLDER;
 
 const SIGNER: &str = "/opt/bin/my-signer";
 const NAME: &str = "[user]\n\tname = someone\n";
@@ -17,15 +16,14 @@ fn signer_config() -> String {
 }
 
 /// The record says which program setup wrote, whatever that is called.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_program_not_called_warden_is_known_by_the_record() {
-    let s = with_grant().await;
-    let machine = &s.machine;
-    let program = warden_cli(machine);
+#[test]
+fn a_program_not_called_warden_is_known_by_the_record() {
+    let machine = &Machine::new();
+    let program = machine.program("warden-cli");
     let run = |extra: &[&str]| {
-        let mut cmd = Command::new(&program);
-        machine.env(&mut cmd);
-        succeeded(&cmd.args(["setup", "git"]).args(extra).output().unwrap())
+        let global = file(machine, "--global");
+        let host = machine.host(Some(&global), &machine.repo());
+        succeeded(&run_by(machine, &host, &program, extra))
     };
     let own = "[user]\n\tsigningkey = ABCDEF\n[gpg]\n\tformat = openpgp\n\
                [gpg \"ssh\"]\n\tprogram = /opt/bin/other-signer\n[commit]\n\tgpgsign = false\n";
@@ -52,23 +50,21 @@ async fn a_program_not_called_warden_is_known_by_the_record() {
     // Set up in the repository too, by a program elsewhere: neither is someone's own.
     fs::write(&global, NAME).unwrap();
     run(&["--local"]);
-    let said = succeeded(&machine.setup());
+    let said = run(&[]);
     assert!(!said.contains("does not sign through warden"), "{said}");
-    let undo = machine.warden().args(["setup", "git", "--undo"]).output();
-    let said = succeeded(&undo.unwrap());
+    let said = run(&["--undo"]);
     assert!(!said.contains("names its own signer"), "{said}");
 }
 
 /// Doctor goes by the record too, and checks that program as it does one called warden.
-#[tokio::test(flavor = "multi_thread")]
-async fn doctor_knows_a_program_not_called_warden_by_the_record() {
-    let s = with_grant().await;
-    let machine = &s.machine;
-    let program = warden_cli(machine);
+#[test]
+fn doctor_knows_a_program_not_called_warden_by_the_record() {
+    let machine = &Machine::new();
+    let program = machine.program("warden-cli");
     let run = |extra: &[&str]| {
-        let mut cmd = Command::new(&program);
-        machine.env(&mut cmd);
-        succeeded(&cmd.args(["setup", "git"]).args(extra).output().unwrap())
+        let global = file(machine, "--global");
+        let host = machine.host(Some(&global), &machine.repo());
+        succeeded(&run_by(machine, &host, &program, extra))
     };
     for local in [&[][..], &["--local"]] {
         run(local);
@@ -96,10 +92,9 @@ async fn doctor_knows_a_program_not_called_warden_by_the_record() {
 }
 
 /// Git takes a global configuration that it may not read for one that is not there.
-#[tokio::test(flavor = "multi_thread")]
-async fn undo_refuses_a_global_configuration_it_cannot_read() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn undo_refuses_a_global_configuration_it_cannot_read() {
+    let machine = &Machine::new();
     let xdg = machine.root.path().join("config/git/config");
     fs::create_dir_all(xdg.parent().unwrap()).unwrap();
     fs::write(&xdg, NAME).unwrap();
@@ -108,13 +103,8 @@ async fn undo_refuses_a_global_configuration_it_cannot_read() {
     let refused = |unreadable: &Path, global: Option<&Path>| {
         let mode = |mode| fs::set_permissions(unreadable, fs::Permissions::from_mode(mode));
         mode(0o000).unwrap();
-        let mut cmd = machine.warden();
-        cmd.args(["setup", "git", "--undo"]);
-        match global {
-            Some(global) => cmd.env("GIT_CONFIG_GLOBAL", global),
-            None => cmd.env_remove("GIT_CONFIG_GLOBAL"),
-        };
-        let out = cmd.output().unwrap();
+        let host = machine.host(global, &machine.repo());
+        let out = run_by(machine, &host, &machine.program("warden"), &["--undo"]);
         mode(0o600).unwrap();
         assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
         assert_eq!(text(&out.stdout), "");
@@ -130,10 +120,9 @@ async fn undo_refuses_a_global_configuration_it_cannot_read() {
 
 /// A repository's own `commit.gpgsign` says nothing of the others, which a global undo is
 /// about.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_global_undo_is_not_judged_by_the_repository_it_is_run_in() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_global_undo_is_not_judged_by_the_repository_it_is_run_in() {
+    let machine = &Machine::new();
     let global = file(machine, "--global");
     machine.git_ok(&["config", "--local", "commit.gpgsign", "true"]);
     fs::write(&global, OLDER).unwrap();
@@ -149,10 +138,9 @@ async fn a_global_undo_is_not_judged_by_the_repository_it_is_run_in() {
 }
 
 /// A repository can name its own signer and leave the rest to the global configuration.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_global_undo_names_the_repository_whose_signer_relied_on_it() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_global_undo_names_the_repository_whose_signer_relied_on_it() {
+    let machine = &Machine::new();
     fs::write(file(machine, "--global"), NAME).unwrap();
     let config = file(machine, "--local");
     let start = fs::read_to_string(&config).unwrap();
@@ -200,10 +188,9 @@ async fn a_global_undo_names_the_repository_whose_signer_relied_on_it() {
 
 /// Where warden was set up in the repository itself, another program is no silent pass:
 /// its record is there still, though its program is not.
-#[tokio::test(flavor = "multi_thread")]
-async fn doctor_fails_when_the_program_of_a_repositorys_own_setup_was_changed() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn doctor_fails_when_the_program_of_a_repositorys_own_setup_was_changed() {
+    let machine = &Machine::new();
     let config = file(machine, "--local");
     let start = fs::read_to_string(&config).unwrap();
     for changed in [Some(SIGNER), None] {

@@ -26,7 +26,7 @@ use warden_broker_proto::{
 use zeroize::Zeroizing;
 
 use super::{call::Call, provider::Rules, supervisor::controller::Channel};
-use crate::{config::Config, pin, sign::Signer, unix_now};
+use crate::{config::Config, pause::Pause, pin, sign::Signer, unix_now};
 mod offers;
 mod refused;
 pub(super) mod stream;
@@ -63,7 +63,7 @@ pub(super) const USE: Duration = Duration::from_secs(310);
 const ABANDON: Duration = Duration::from_secs(5);
 
 /// How often the broker is asked whether the owner has decided.
-const POLL: Duration = Duration::from_secs(1);
+const POLL: Pause = Pause::new(Duration::from_secs(1));
 
 /// Whether what failed may work when it is asked again: the broker was not reached, or could
 /// not answer.
@@ -210,7 +210,7 @@ impl Broker {
             login,
             agent: config.agent.clone(),
             controller,
-            poll: POLL,
+            poll: POLL.length(),
             registration,
             credential: OnceLock::new(),
             tailnet: OnceLock::new(),

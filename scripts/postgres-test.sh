@@ -103,22 +103,17 @@ start_cluster "$data" "$root"
     -f crates/broker/postgres/0013_federation_kinds.sql \
     -c "INSERT INTO warden_catalog.entries VALUES ('ca1','vault0000000000000000000a1','warden:ssh-ca','warden-ssh-ca','{}');
         INSERT INTO warden_catalog.bindings VALUES ('ca1','private_key','private_key','CONCEALED');"
-# Build the final schema once, before any test can change the private cluster.
-# The dump contains only this new schema. Nothing is reused across runs.
-snapshot_dump() {
-    "$bindir/pg_dump" --no-owner --inserts --schema="$1" |
-        awk -v name="$1" '
-            /^\\(un)?restrict [A-Za-z0-9]+$/ { next }
-            /^\\/ { exit 1 }
-            $0 == "CREATE SCHEMA " name ";" { found = 1 }
-            !found || /^SET default_(tablespace|table_access_method) = / { next }
-            { print }
-            END { if (!found) exit 1 }
-        '
+# Apply the real migrations once, before any test can change the private cluster, in a
+# database that no test uses itself: each test broker gets a copy of it. Copying the files of
+# a database takes a fraction of the time of making its tables. Nothing is reused across runs.
+ready=testkit_ready
+dump_schema() {
+    "$bindir/pg_dump" -d "$1" --no-owner --inserts --schema="$2" |
+        sed -E '/^\\(un)?restrict [A-Za-z0-9]+$/d'
 }
 
-prepare_snapshot() {
-    local seed clone file ddl expected actual
+prepare_ready_database() {
+    local seed clone file expected actual
     local db=("$bindir/psql" -XqAt -v ON_ERROR_STOP=1)
     local next=()
     # The random name occurs only as a schema, including in function search paths.
@@ -131,46 +126,53 @@ prepare_snapshot() {
         esac
         next+=(-f "$file")
     done
+    # It begins with the policy catalog that the tests share.
+    "${db[@]}" -d template1 -c "CREATE DATABASE $ready TEMPLATE $PGDATABASE"
     # Match store::migrations::make_state up to its per-deployment inserts.
     awk -v name="$seed" '{gsub(/pg_catalog, warden, pg_temp/, "pg_catalog, " name ", pg_temp"); print}' \
         crates/broker/postgres/0001_state.sql |
-        "${db[@]}" -1 -c "CREATE SCHEMA $seed; SET LOCAL search_path = $seed, pg_catalog, pg_temp" \
+        "${db[@]}" -d "$ready" -1 -c "CREATE SCHEMA $seed; SET LOCAL search_path = $seed, pg_catalog, pg_temp" \
             -f - "${next[@]}"
-    ddl=$(snapshot_dump "$seed")
-    # Use the dump only inside an invoker-rights function with a fixed search
-    # path. As in pg_dump, defer checking function bodies until all exist.
-    [[ $ddl != *"\$factory\$"* && $ddl != *"\$snapshot\$"* ]]
+    # A copy is given the name of its own deployment. Apart from the schema itself, only the
+    # functions that set a search path have it.
     printf '%s\n' "CREATE SCHEMA testkit_snapshot;
         REVOKE ALL ON SCHEMA testkit_snapshot FROM PUBLIC;
-        CREATE FUNCTION testkit_snapshot.make_state(destination text) RETURNS void
-        LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp SET check_function_bodies = off
-        AS \$factory\$
+        CREATE FUNCTION testkit_snapshot.name_state(destination text) RETURNS void
+        LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+        AS \$\$
+        DECLARE
+            named regprocedure;
         BEGIN
             IF destination IS NULL OR destination !~ '^warden_[a-f0-9]{32}$' THEN
                 RAISE EXCEPTION 'invalid test schema';
             END IF;
-            EXECUTE replace(\$snapshot\$$ddl\$snapshot\$, '$seed', destination);
+            EXECUTE format('ALTER SCHEMA $seed RENAME TO %I', destination);
+            FOR named IN SELECT oid FROM pg_proc
+                WHERE pronamespace = destination::regnamespace AND proconfig IS NOT NULL
+            LOOP
+                EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, %I, pg_temp',
+                    named, destination);
+            END LOOP;
         END;
-        \$factory\$;" | "${db[@]}" -1 -f -
-    # Compare the complete generated SQL, including grants, trigger paths,
-    # identity sequences and initial rows. Refuse drift before running any test.
-    "${db[@]}" -c "SELECT testkit_snapshot.make_state('$clone')"
-    # Leave the clone untouched so a stale reference to the seed is visible.
-    expected=$(printf '%s\n' "$ddl" |
+        \$\$;" | "${db[@]}" -d "$ready" -1 -f -
+    # Compare the complete SQL of a copy, including grants, trigger paths, identity sequences
+    # and initial rows. Refuse drift before running any test.
+    "${db[@]}" -d template1 -c "CREATE DATABASE $clone TEMPLATE $ready"
+    "${db[@]}" -d "$clone" -c "SELECT testkit_snapshot.name_state('$clone')"
+    # A reference to the seed that stayed in the copy is visible.
+    expected=$(dump_schema "$ready" "$seed" |
         awk -v original="$seed" -v name="$clone" '{gsub(original, name); print}')
-    actual=$(snapshot_dump "$clone")
-    if [[ $actual != "$expected" ]]; then
-        echo "The test snapshot differs from the migrated schema" >&2
+    actual=$(dump_schema "$clone" "$clone")
+    if [[ $expected != *"CREATE SCHEMA $clone;"* || $actual != "$expected" ]]; then
+        echo "A copy of the prepared database differs from the migrated schema" >&2
         return 1
     fi
-    "${db[@]}" -c "SET client_min_messages = warning; DROP SCHEMA $clone, $seed CASCADE"
+    "${db[@]}" -d template1 -c "DROP DATABASE $clone" -c "ALTER DATABASE $ready IS_TEMPLATE true"
 }
-unset TESTKIT_SCHEMA_SNAPSHOT
+unset TESTKIT_READY_DATABASE
 if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run && -x "$bindir/pg_dump" ]]; then
-    prepare_snapshot
-    "$bindir/psql" -Xq -d template1 -v ON_ERROR_STOP=1 -c "CREATE DATABASE lab_ready TEMPLATE postgres"
-    "$bindir/psql" -Xq -d lab_ready -v ON_ERROR_STOP=1 -c "SELECT testkit_snapshot.make_state('warden_00000000000000000000000000000000')" -c "CHECKPOINT"
-    export TESTKIT_SCHEMA_SNAPSHOT=1
+    prepare_ready_database
+    export TESTKIT_READY_DATABASE=$ready
 fi
 
 # Creating a schema takes several times longer while other tests create theirs on
@@ -191,8 +193,14 @@ start_cluster_per_slot() {
     done
     for ((slot = 0; slot < slots; slot++)); do
         mkdir "$root/$slot"
-        start_cluster "$data$( ((slot == 0)) || echo ".$slot")" "$root/$slot" \
-            "-c shared_buffers=32MB -c min_wal_size=32MB -c max_wal_size=${wal}MB" &
+        {
+            start_cluster "$data$( ((slot == 0)) || echo ".$slot")" "$root/$slot" \
+                "-c shared_buffers=32MB -c min_wal_size=32MB -c max_wal_size=${wal}MB"
+            # The first session of a database writes a cache of its catalog, which a start of
+            # the server deletes. Copies have it if the prepared database does.
+            [[ -z ${TESTKIT_READY_DATABASE:-} ]] ||
+                "$bindir/psql" -Xq -h "$root/$slot" -d "$ready" -c "SELECT" >/dev/null
+        } &
         starting+=($!)
     done
     for slot in "${starting[@]}"; do

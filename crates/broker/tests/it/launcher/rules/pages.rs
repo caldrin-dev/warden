@@ -88,10 +88,12 @@ fn input_in(page: &str) -> Value {
 #[tokio::test]
 async fn each_reach_on_offer_is_signed_on_its_own() {
     let mut saved = Vec::new();
+    let broker = TestBroker::new().await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let launch = app.register(&Id::random()).await;
+    let mut scenes = broker.into_scenes().await;
     for reach in ["session", "repository", "project", "all_sessions"] {
-        let broker = TestBroker::new().await;
-        let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
-        let launch = app.register(&Id::random()).await;
+        let broker = scenes.next().await;
         let link = waiting(&broker, &launch, &a_commit(&launch).0).await;
         let first = format!("/approve/{link}/automatic?reach=session");
         let narrow = broker.get(&first).await.body;
@@ -130,10 +132,12 @@ async fn each_reach_on_offer_is_signed_on_its_own() {
 /// approves the call and saves the reach that was chosen, and to the next call, which asks nobody.
 #[tokio::test]
 async fn always_approve_saves_the_reach_that_was_chosen() {
+    let broker = TestBroker::new().await;
+    broker.enroll_soft_passkey().await;
+    let (_app, launch) = command_asker(&broker).await;
+    let mut scenes = broker.into_scenes().await;
     for reach in ["session", "repository", "project", "all_sessions"] {
-        let broker = TestBroker::new().await;
-        broker.enroll_soft_passkey().await;
-        let (_app, launch) = command_asker(&broker).await;
+        let broker = scenes.next().await;
         let asked = a_command(&launch).0;
         let link = waiting(&broker, &launch, &asked).await;
         let call = broker.get(&format!("/approve/{link}")).await.body;
@@ -271,7 +275,7 @@ async fn a_service_call_with_a_hidden_body_saves_no_rule() {
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     serves(&broker, &upstream);
-    let app = TestLauncher::new(&broker, APP, &may_call(&[("POST", "/v1/status")])).await;
+    let app = TestLauncher::stored(&broker, APP, &may_call(&[("POST", "/v1/status")])).await;
     let launch = app.register(&Id::random()).await;
     let asked = but(&reading(&launch).0, &json!({"method": "POST"}));
     let link = waiting(&broker, &launch, &hiding(&asked, "body")).await;
@@ -290,7 +294,7 @@ async fn a_command_with_a_hidden_input_saves_no_rule() {
 #[tokio::test]
 async fn a_commit_that_is_not_shown_saves_no_rule() {
     let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let launch = app.register(&Id::random()).await;
     let asked = hiding(&a_commit(&launch).0, "object");
     let link = waiting(&broker, &launch, &asked).await;

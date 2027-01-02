@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 use crate::client::{CallError, Client, MAX_WAIT_SECS};
 use crate::config::Config;
 use crate::interruption::Interruption;
+use crate::pause::Pause;
 use crate::request_context::{self, Answered, RequestContext, compare};
 use crate::{
     EXIT_CANCELLED, EXIT_DENIED, EXIT_ERROR, EXIT_EXPIRED, EXIT_INTERRUPTED, EXIT_NO_GRANT,
@@ -29,7 +30,7 @@ use crate::{
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// First pause before retrying an unavailable broker.
-const FIRST_RETRY_DELAY: Duration = Duration::from_secs(1);
+const FIRST_RETRY_DELAY: Pause = Pause::new(Duration::from_secs(1));
 
 /// The exit code for a request that reached `status`, or `None` while it is
 /// still pending.
@@ -270,7 +271,7 @@ async fn decision(
     let deadline = Instant::now() + decision_timeout(created.expires_at, created_at);
     let poll = || client.status(&created.id, MAX_WAIT_SECS);
     let waited = tokio::select! {
-        waited = wait_for_decision(poll, deadline, FIRST_RETRY_DELAY) => Some(waited),
+        waited = wait_for_decision(poll, deadline, FIRST_RETRY_DELAY.length()) => Some(waited),
         () = interrupt.recv() => None,
     };
     let Some(waited) = waited else {

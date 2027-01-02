@@ -13,6 +13,8 @@ use webauthn_authenticator_rs::WebauthnAuthenticator;
 use webauthn_authenticator_rs::softpasskey::SoftPasskey;
 use webauthn_rs::prelude::{CreationChallengeResponse, RequestChallengeResponse};
 
+use crate::common::hasten;
+
 /// `warden <args>` in a shell that sourced the demo's settings, and nothing
 /// else from this process's environment that could point it elsewhere. It
 /// runs in the demo's own directory, outside any repository, with that
@@ -37,6 +39,7 @@ fn agent(demo: &Demo, args: &[&str]) -> Command {
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
         .stdin(Stdio::null());
+    hasten(&mut cmd, dir);
     cmd
 }
 

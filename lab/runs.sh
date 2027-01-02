@@ -6,7 +6,7 @@ go() {
   grep Summary "$LAB_OUT/log" || tail -20 "$LAB_OUT/log"
   cat "$LAB_OUT"/marks-* > "$LAB_OUT/marks"; rm "$LAB_OUT"/marks-*
 }
-go alone 1 -E 'test(/^lab25::/)'
-go four 4 -E 'test(/^lab25::/)'
-go slice 4 --partition slice:3/3
+go alone 1 -E 'test(/^lab25::[sn]/)'
+go four 4 -E 'test(/^lab25::[sn]/)'
+go slice 4 --partition slice:3/3 -E 'not test(/^lab25::c/)'
 grep -m1 'model name' /proc/cpuinfo > "$RUNNER_TEMP/out/cpu"

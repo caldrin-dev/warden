@@ -138,6 +138,12 @@ async fn a_device_saves_a_rule_with_the_scope_it_signed() {
     // What the launcher calls the session cannot close the quotes of the notice.
     let named = r#"Only in the session "fix \u{22}it\u{22}" (from the launcher)."#;
     let of_project = r#"Any session of the project "service" (from the launcher)"#;
+    let broker = TestBroker::new().await;
+    let places = signs_in(&[(PROJECT, REPOSITORY), (PROJECT, other)]);
+    let app = TestLauncher::stored(&broker, APP, &places).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for (scope, where_, card, reached) in [
         (
             "session",
@@ -158,10 +164,8 @@ async fn a_device_saves_a_rule_with_the_scope_it_signed() {
             [true, true, true],
         ),
     ] {
-        let broker = TestBroker::new().await;
-        let places = signs_in(&[(PROJECT, REPOSITORY), (PROJECT, other)]);
-        let app = TestLauncher::new(&broker, APP, &places).await;
-        let phone = Phone::enrol(&broker, &app.app).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         let session = Id::random();
         let mut body = app.registration(&session);
         body["labels"]["session"] = json!(r#"fix "it""#);
@@ -255,9 +259,11 @@ async fn is_the_phones(broker: &TestBroker, phone: &Phone, rule: &Id) {
 async fn each_kind_of_call_offers_the_scopes_of_its_page_but_all_sessions() {
     let all = "once,session,repository,project";
     let upstream = HttpsUpstream::start().await;
+    let (broker, _github) = at_github(10).await;
+    serves(&broker, &upstream);
+    let mut scenes = broker.into_scenes().await;
     for kind in ["github", "fetch", "refs", "push", "service", "ssh"] {
-        let (broker, _github) = at_github(10).await;
-        serves(&broker, &upstream);
+        let broker = scenes.next().await;
         let (app, launch) = match kind {
             "github" => launcher(&broker, APP, &["issues:write"]).await,
             "fetch" => fetcher(&broker, APP).await,
@@ -265,7 +271,7 @@ async fn each_kind_of_call_offers_the_scopes_of_its_page_but_all_sessions() {
             "ssh" => command_asker(&broker).await,
             _ => {
                 let entries = may_call(&[("GET", "/v1/status")]);
-                let app = TestLauncher::new(&broker, APP, &entries).await;
+                let app = TestLauncher::stored(&broker, APP, &entries).await;
                 let launch = app.register(&Id::random()).await;
                 (app, launch)
             }
@@ -369,7 +375,7 @@ async fn a_scope_that_was_not_offered_is_refused() {
 #[tokio::test]
 async fn a_signature_for_once_never_saves_a_rule() {
     let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let launch = app.register(&Id::random()).await;
     let (request, operation) = waiting(&broker, &launch, &a_commit(&launch).0).await;

@@ -17,11 +17,11 @@ async fn copies() {
     let mut said = String::from("LAB25");
     for round in 0..4 {
         let id = || format!("warden_{}", warden_broker_proto::Id::random().as_str());
-        for kind in ["schema", "wal_log", "file_copy"] {
+        for kind in ["wal_log", "file_copy"] {
             let n = id();
             let t = std::time::Instant::now();
             let sql = if kind == "schema" { format!("SELECT testkit_snapshot.make_state('{n}')") }
-                else { format!("CREATE DATABASE {n} TEMPLATE lab_ready STRATEGY {kind}") };
+                else { format!("CREATE DATABASE {n} TEMPLATE testkit_ready STRATEGY {kind}") };
             c.execute(sqlx::AssertSqlSafe(sql)).await.unwrap();
             let made = t.elapsed();
             let mut first = std::time::Duration::ZERO;

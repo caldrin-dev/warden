@@ -25,6 +25,7 @@ use futures_util::FutureExt as _;
 use tokio::{io::Interest, net::TcpStream, sync::watch, time::sleep};
 
 use super::{call::Call, lsof};
+use crate::pause::Pause;
 
 #[cfg(test)]
 mod tests;
@@ -33,7 +34,7 @@ mod tests;
 const NAMED: usize = 10;
 
 /// How often to look whether a tool that closed its sending side still holds its socket.
-const LOOK: Duration = Duration::from_secs(1);
+const LOOK: Pause = Pause::new(Duration::from_secs(1));
 
 /// Why a call was not sent, when the tool caused it by leaving.
 #[derive(Debug, thiserror::Error)]
@@ -136,7 +137,7 @@ impl Caller {
             return std::future::pending().await;
         }
         while self.holds().await.unwrap_or(true) {
-            sleep(LOOK).await;
+            sleep(LOOK.length()).await;
         }
     }
 

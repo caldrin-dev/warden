@@ -1,6 +1,7 @@
 //! Real launcher, signer, sandboxed client and TLS, with a scripted broker.
 
 use super::{HANG, HttpsUpstream, SignedCli, now};
+use crate::common::all_at_once;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::json;
 use ssh_key::Algorithm;
@@ -219,12 +220,12 @@ async fn ambiguous_or_bearer_profiles_cannot_register_a_launch() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn device_launch_uses_serve_and_checks_the_audience_before_dispatch() {
-    for (audience, matches) in [
+    all_at_once([
         ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true),
         ("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", false),
-    ] {
+    ], |(audience, matches)| async move {
         let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
         let broker = HttpsUpstream::start().await;
         let checkout = setup(&cli, &broker);
@@ -282,7 +283,8 @@ async fn device_launch_uses_serve_and_checks_the_audience_before_dispatch() {
             assert_eq!(call.path_and_query, path);
             assert_caller(path, &call.headers, true);
         }
-    }
+    })
+    .await;
 }
 
 fn script_result(broker: &HttpsUpstream, scenario: Scenario, operation: &str) {
@@ -495,19 +497,19 @@ async fn sequential_requests_need_separate_approvals() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn invalid_preflight_never_contacts_the_broker() {
-    let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
-    let broker = HttpsUpstream::start().await;
-    let checkout = setup(&cli, &broker);
-    for (name, transport, bytes, method_len) in [
+    all_at_once([
         ("x-nomad-token", "http", 0, 4),
         ("authorization", "http", 0, 4),
         ("user-agent", "web_socket", 0, 4),
         ("user-agent", "http", 1_048_577, 4),
         ("user-agent", "http", 0, 33),
         ("user-agent", "http", 1_048_576, 32),
-    ] {
+    ], |(name, transport, bytes, method_len)| async move {
+    let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
+    let broker = HttpsUpstream::start().await;
+    let checkout = setup(&cli, &broker);
         let mut command = launch_command(&cli, &checkout, Scenario::Changed);
         let descriptor = json!({"transport":transport,"method":"X".repeat(method_len),"path_and_query":"/v1/jobs","headers":[[name,"YQ=="]],"body_b64":STANDARD.encode(vec![0;bytes])});
         fs::write(checkout.join("request.json"), descriptor.to_string()).unwrap();
@@ -520,14 +522,16 @@ async fn invalid_preflight_never_contacts_the_broker() {
         } else {
             assert!(broker.received().is_empty());
         }
-    }
+    })
+    .await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn termination_closes_the_generation_and_preserves_the_primary_error() {
-    for during_use in [false, true] {
+    all_at_once([false, true], |during_use| async move {
         terminate_held_request(during_use).await;
-    }
+    })
+    .await;
 }
 
 async fn terminate_held_request(during_use: bool) {

@@ -16,11 +16,12 @@ its nextest slot, as creating schemas at once on one server takes each several t
 longer. Set the number of workers with `NEXTEST_TEST_THREADS`, not `--test-threads`:
 a worker without a server fails its tests.
 When the same PostgreSQL installation includes `pg_dump`, the test harness
-applies the migrations once and checks that recreating the schema produces
-the same definitions and initial data. Each in-process test broker still
-gets its own schema, deployment and audience. Database initialization and
-migration tests use the original migrations. Without `pg_dump`, every broker
-applies those migrations itself.
+applies the migrations once, in a database of its own, and checks that a copy of
+it has the same definitions and initial data under the name of another
+deployment. Each in-process test broker gets such a copy as its own database,
+with its own deployment and audience. Database initialization and migration tests
+use the original migrations. Without `pg_dump`, every broker applies those
+migrations itself.
 For workspace tests on Macs with `diskutil image`, it keeps the servers' files in
 a private sparse disk image (16 GB maximum) and ejects it on exit. This avoids
 deleting each table and index individually. Package runs, the demo and Macs

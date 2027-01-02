@@ -2,11 +2,15 @@
 //! a second broker, or the real binary, can be started on the same database.
 
 use std::path::Path;
+#[cfg(feature = "testkit")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use anyhow::Result;
 use sqlx::PgPool;
 use sqlx::postgres::PgConnectOptions;
+#[cfg(feature = "testkit")]
+use sqlx::{ConnectOptions as _, Connection as _, PgConnection};
 use warden_broker_proto::Id;
 
 use super::migrations::{MIGRATIONS, Migration, STATE_VERSION};
@@ -144,56 +148,143 @@ pub(crate) async fn initialize_with_helpers(path: &Path) -> Result<PgPool> {
     Ok(pool)
 }
 
+/// The deployments of this process that have a database to themselves, which is called like their
+/// schema.
+#[cfg(feature = "testkit")]
+static OWN_DATABASES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Names them for a program that a test starts, with a comma between two.
+#[cfg(feature = "testkit")]
+pub(crate) const OWN_DATABASES_OF_TEST: &str = "TESTKIT_OWN_DATABASES";
+
+/// The value of [`OWN_DATABASES_OF_TEST`] for a program that this process starts now.
+#[cfg(feature = "testkit")]
+pub(crate) fn own_databases() -> String {
+    let own = OWN_DATABASES.lock().unwrap_or_else(PoisonError::into_inner);
+    own.join(",")
+}
+
+/// `options`, to the database of its own that a test gave `deployment`, if it did.
+#[cfg(feature = "testkit")]
+pub(super) fn to_own_database(
+    options: PgConnectOptions,
+    deployment: &Deployment,
+) -> PgConnectOptions {
+    let schema = deployment.schema();
+    let of_test = std::env::var(OWN_DATABASES_OF_TEST).unwrap_or_default();
+    if own_databases()
+        .split(',')
+        .chain(of_test.split(','))
+        .any(|own| own == schema)
+    {
+        options.database(schema)
+    } else {
+        options
+    }
+}
+
+/// A new database for `deployment`: a copy of the one in which `scripts/postgres-test.sh`
+/// applied the migration files, and named for the deployment. `server` is a session on the same
+/// server, in another database.
+#[cfg(feature = "testkit")]
+async fn copy_ready_database(
+    server: &mut PgConnection,
+    ready: &str,
+    deployment: &Deployment,
+) -> Result<()> {
+    let schema = deployment.schema();
+    OWN_DATABASES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(schema.to_owned());
+    // Copying the files is the faster way while few pages wait to be written. Both names
+    // consist only of lowercase letters, digits and underscores.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE {schema} TEMPLATE {ready} STRATEGY FILE_COPY"
+    )))
+    .execute(server)
+    .await?;
+    Ok(())
+}
+
+/// Delete the databases that the tests before this one left on `server`, which runs one test at
+/// a time: those of a full run do not fit in the memory that holds them.
+#[cfg(feature = "testkit")]
+async fn drop_left_databases(server: &mut PgConnection) -> Result<()> {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::Relaxed) {
+        return Ok(());
+    }
+    let left: Vec<String> = sqlx::query_scalar(
+        "SELECT datname::text FROM pg_database WHERE datname ~ '^warden_[a-f0-9]{32}$'",
+    )
+    .fetch_all(&mut *server)
+    .await?;
+    let own = own_databases();
+    for name in left.iter().filter(|name| !own.contains(name.as_str())) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
+        )))
+        .execute(&mut *server)
+        .await?;
+    }
+    Ok(())
+}
+
 /// Only for an in-process test broker on the private cluster. Explicit connections,
 /// migration tests and the real initializer continue to apply the migration files.
 #[cfg(feature = "testkit")]
 pub(crate) async fn fresh_broker(path: &Path) -> Result<PgPool> {
-    use super::{Audience, For, WrongDatabase, connect, standalone};
+    use super::{For, connect, connection_options};
 
-    if chosen().is_some() || std::env::var_os("TESTKIT_SCHEMA_SNAPSHOT").is_none() {
+    let Some(ready) = std::env::var_os("TESTKIT_READY_DATABASE").filter(|_| chosen().is_none())
+    else {
         return initialize_with_helpers(path).await;
-    }
+    };
     anyhow::ensure!(
-        std::env::var("TESTKIT_SCHEMA_SNAPSHOT")? == "1"
+        ready == "testkit_ready"
             && Path::new(&std::env::var("PGHOST")?).is_absolute()
             && std::env::var("PGUSER")? == "warden_test"
             && std::env::var("PGDATABASE")? == "postgres",
-        "schema snapshot requires the private test cluster"
+        "a copy of the prepared database requires the private test cluster"
     );
     std::mem::forget(crate::lease::SETTLE_MS.lower(0));
     let deployment = Deployment::random();
-    let pool = connect(&deployment, For::Command, true).await?;
+    let mut server = connection_options().await?.connect().await?;
+    crate::testkit::lab::mark("server");
+    copy_ready_database(&mut server, "testkit_ready", &deployment).await?;
+    crate::testkit::lab::mark("copied");
+    let filled = async {
+        let pool = connect(&deployment, For::Command, true).await?;
     crate::testkit::lab::mark("connected");
+        fill_copy(&pool, &deployment).await?;
+        anyhow::Ok(pool)
+    };
+    let (pool, ()) = tokio::try_join!(filled, drop_left_databases(&mut server))?;
+    crate::testkit::lab::mark("joined");
+    server.close().await?;
+    tokio::fs::write(path, deployment.to_string()).await?;
+    Ok(pool)
+}
+
+/// What [`make_state`](super::migrations::make_state) does for each deployment, on a copy of a
+/// database in which it was done but for that.
+#[cfg(feature = "testkit")]
+async fn fill_copy(pool: &PgPool, deployment: &Deployment) -> Result<()> {
     let mut tx = pool.begin().await?;
-    if standalone::is_standalone(&mut tx).await? {
-        return Err(WrongDatabase::Standalone(deployment).into());
-    }
-    crate::testkit::lab::mark("begun");
-    sqlx::query("SELECT testkit_snapshot.make_state($1)")
+    sqlx::query("SELECT testkit_snapshot.name_state($1)")
         .bind(deployment.schema())
         .execute(&mut *tx)
         .await?;
-    crate::testkit::lab::mark("schema");
-    super::migrations::use_schema(&mut tx, &deployment).await?;
-    sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES($1,$2,$3)")
-        .bind(STATE_VERSION)
-        .bind(deployment.id().as_str())
-        .bind(Audience::random().as_str())
-        .execute(&mut *tx)
-        .await?;
-    // The transaction already targets this broker's private schema. Install the
-    // helpers here to avoid a second pool checkout and commit for every broker.
+    crate::testkit::lab::mark("named");
+    super::migrations::use_schema(&mut tx, deployment).await?;
+    super::migrations::insert_identity(&mut tx, deployment, STATE_VERSION).await?;
     crate::testkit::lab::mark("rows");
+    // Here they need neither another session nor another commit.
     sqlx::raw_sql(HELPERS).execute(&mut *tx).await?;
-    crate::testkit::lab::mark("helpers");
     tx.commit().await?;
     crate::testkit::lab::mark("committed");
-    
-    tokio::fs::write(path, deployment.to_string()).await?;
-    Ok(pool)
+    Ok(())
 }
 
 /// Open the database that `path` names, initialized if there is no file.

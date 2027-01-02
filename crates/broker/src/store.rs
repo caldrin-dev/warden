@@ -94,6 +94,8 @@ const HAS_IDENTITY: &str = "SELECT EXISTS (SELECT FROM pg_catalog.pg_class c
 /// is `new`.
 async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool> {
     let options = connection_options().await?;
+    #[cfg(feature = "testkit")]
+    let options = fixture::to_own_database(options, deployment);
     let expected = deployment.clone();
     // SQLx returns a connection asynchronously. Even sequential reads can
     // otherwise start a second connection while the first is being returned.

@@ -282,13 +282,25 @@
       "binary": "warden-broker-cli::bin/warden",
       "tests": [
         "doctor::github::config::",
-        "doctor::github::tests::(a_repository_or_owner|an_unreadable|git_decides|git_says).*",
+        "doctor::github::tests::an_unreadable_configuration_or_no_git_could_not_be_checked",
+        "fake_git::contract::",
         "github_repo::tests::origin_url_.*",
         "list::tests::no_repository_section_outside_github_checkout",
         "prime::tests::limited_repository_question_leaves_the_rest",
         "prime::tests::prime_includes_repository_answer_in_github_checkout"
       ],
       "reason": "the git of the system, which on a Mac can be Apple's with a configuration file of its own"
+    },
+    {
+      "binary": "warden-broker-cli::bin/warden",
+      "tests": [
+        "setup_git::tests::damaged::(a_program_left|another_program|the_refusal)_.*",
+        "setup_git::tests::other_signers::undo_refuses_a_global_configuration_it_cannot_read",
+        "setup_git::tests::repeated::(a_second_setup|the_commands|the_reset_commands)_.*",
+        "setup_git::tests::restored::(a_signer_set|setup_and_undo|undo_names)_.*",
+        "setup_git::tests::undo::undo_puts_back_several_values_with_the_real_git"
+      ],
+      "reason": "the system's git and ssh-keygen sign after setup and undo, its shell reads the commands they print, and a file's mode"
     },
     {
       "binary": "warden-broker-cli::bin/warden",
