@@ -212,6 +212,11 @@ pub(crate) struct Agent {
 }
 
 pub(crate) async fn approved_agent(broker: &TestBroker, name: &str) -> Agent {
+    approved_agent_for(broker, name, TARGET).await
+}
+
+/// Like [`approved_agent`], with a grant for `target`.
+async fn approved_agent_for(broker: &TestBroker, name: &str, target: &str) -> Agent {
     broker.add_agent(name).await;
     let key = random_key();
     let request = CreateRequest {
@@ -219,7 +224,7 @@ pub(crate) async fn approved_agent(broker: &TestBroker, name: &str) -> Agent {
         link: None,
         goal: Goal::try_from("relay test".to_owned()).unwrap(),
         access: Access::Ssh {
-            target: TargetName::try_from(TARGET.to_owned()).unwrap(),
+            target: TargetName::try_from(target.to_owned()).unwrap(),
             user: UnixUser::try_from(current_user()).unwrap(),
             public_key: key.public_key().to_openssh().unwrap(),
         },
@@ -488,7 +493,12 @@ async fn log_in(mut c: Connected, user: &str, key: &PrivateKey) -> Connected {
 /// Run `command` in a session of its own from this process, which starts no `ssh`. For what
 /// does not depend on the client.
 async fn run_here(s: &Setup, key: &PrivateKey, command: &str) -> Collected {
-    let c = login(&s.broker, s.relay, TARGET, key).await;
+    run_here_on(s, TARGET, key, command).await
+}
+
+/// Like [`run_here`], on `target`.
+async fn run_here_on(s: &Setup, target: &str, key: &PrivateKey, command: &str) -> Collected {
+    let c = login(&s.broker, s.relay, target, key).await;
     let mut channel = c.handle.channel_open_session().await.unwrap();
     channel.exec(true, command).await.unwrap();
     collect(&mut channel).await

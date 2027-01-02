@@ -98,13 +98,11 @@ async fn concurrency_limits_enforced() {
     let (first, second, third, fourth) = tokio::join!(session(), session(), session(), session());
     let mut held = vec![first, second, third, fourth];
     let ssh_a = OpenSsh::new(&s.broker, s.relay, &a.key);
-    too_many(
-        &ssh_a.run(&["true"]).await,
-        "warden relay: too many sessions for this grant",
-    );
-
-    // 5 overall (configured): b gets one, then none.
-    held.push(hold_session(&s, &b.key).await);
+    // 5 overall (configured): a gets no fifth, whoever has it, and b gets one, then none.
+    let fifth = ["true"];
+    let (refused, of_b) = tokio::join!(ssh_a.run(&fifth), hold_session(&s, &b.key));
+    too_many(&refused, "warden relay: too many sessions for this grant");
+    held.push(of_b);
     let ssh_b = OpenSsh::new(&s.broker, s.relay, &b.key);
     too_many(
         &ssh_b.run(&["true"]).await,
