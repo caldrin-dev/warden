@@ -94,12 +94,10 @@ impl Workflow {
             "-json".into(),
             file,
         ];
-        let plan = preview(session, &plan_args)
-            .await
-            .context("cannot capture job plan")?;
-        let run = preview(session, &run_args)
-            .await
-            .context("cannot capture job run")?;
+        // Both at once, as neither needs the other.
+        let (plan, run) = tokio::join!(preview(session, &plan_args), preview(session, &run_args));
+        let plan = plan.context("cannot capture job plan")?;
+        let run = run.context("cannot capture job run")?;
         let job = plan
             .path_and_query
             .strip_prefix("/v1/job/")

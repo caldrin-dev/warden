@@ -4,6 +4,8 @@ use warden_broker::requests::FAR_FUTURE;
 use warden_broker::testkit::upstream::Scripted;
 
 use super::super::github::{ISSUES, mints};
+use super::board::{Asked, Cell};
+use super::every_way::used;
 use super::*;
 
 /// That the approval of `operation` can still be used, once.
@@ -29,8 +31,8 @@ async fn an_unusable_clock_ends_nothing_wrongly() {
     let (broker, upstream) = at_github(10).await;
     let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
     let payload = issue("a new one");
-    let (approved, _) = asked_until(State::Approved, Cause::Revoked, &broker, &launch).await;
-    let (waiting, _) = asked_until(State::Waiting, Cause::Revoked, &broker, &launch).await;
+    let approved = asked_until(State::Approved, &broker, &launch).await;
+    let waiting = asked_until(State::Waiting, &broker, &launch).await;
     let before = [
         told(&broker, &launch, &approved).await,
         told(&broker, &launch, &waiting).await,
@@ -66,8 +68,8 @@ async fn an_unusable_clock_ends_nothing_wrongly() {
 async fn a_restart_by_an_unusable_clock_leaves_an_approval_that_goes_on() {
     let (mut broker, upstream) = at_github(10).await;
     let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
-    let (approved, _) = asked_until(State::Approved, Cause::Revoked, &broker, &launch).await;
-    let (waiting, _) = asked_until(State::Waiting, Cause::Revoked, &broker, &launch).await;
+    let approved = asked_until(State::Approved, &broker, &launch).await;
+    let waiting = asked_until(State::Waiting, &broker, &launch).await;
     let now = broker.clock.now();
     broker.clock.set(FAR_FUTURE);
     broker = broker.restart().await;
@@ -83,70 +85,76 @@ async fn a_restart_by_an_unusable_clock_leaves_an_approval_that_goes_on() {
 /// ended by themselves before.
 #[tokio::test]
 async fn what_is_ended_by_an_unusable_clock_stays_ended() {
-    let mut cells = Vec::new();
-    for (cause, used, by) in [
-        (Cause::Cancelled, ENDED, AGENT),
-        (Cause::Revoked, ENDED, OWNER),
-        (Cause::LaunchClosed, OVER, CLOSED),
-        (Cause::AppRemovedByCommand, OVER, CLOSED),
-        (Cause::DeviceRemoved, ENDED, NO_APPROVER),
-        (Cause::DeviceRemovedByCommand, ENDED, NO_APPROVER),
-    ] {
-        for is_restarted in [false, true] {
-            let cell = Box::pin(stays_ended(cause, used, by, is_restarted));
-            cells.push((format!("{cause:?}, restarted: {is_restarted}"), cell));
-        }
-    }
-    each_holds(cells).await;
-}
-
-/// A restart with the right time after that is not what ended it.
-async fn stays_ended(
-    cause: Cause,
-    (status, code): (u16, &str),
-    by: Option<&str>,
-    is_restarted: bool,
-) {
-    let (mut broker, upstream) = at_github(10).await;
-    let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
-    let (operation, approver) = asked_until(State::Approved, cause, &broker, &launch).await;
-    let request = told(&broker, &launch, &operation).await["request"].clone();
+    let (broker, upstream) = at_github(10).await;
+    let (launcher, launch) = launcher(&broker, APP, &["issues:write"]).await;
+    let asked = asking(Kind::Issue, &broker, &launch).await;
+    // The first of each is looked at before a restart, and the second after it.
+    let twice = [ENDINGS, ENDINGS];
+    let each = twice.as_flattened();
+    let wanted: Vec<_> = each
+        .iter()
+        .map(|(cause, _, _)| (State::Approved, Some(*cause)))
+        .collect();
+    let (cells, _) = placed(&broker, (&launcher, &launch), &asked, &wanted).await;
     let now = broker.clock.now();
     broker.clock.set(FAR_FUTURE);
-    end_at_wrong_time(cause, &broker, (&launch, &operation), &request, approver).await;
-    // A removed approver is on record at once. What status and History work out from the device
-    // that is gone would say the same of a row that was left approved.
-    if matches!(cause, Cause::DeviceRemoved | Cause::DeviceRemovedByCommand) {
-        let (state, stored_by) = stored(&broker, &operation).await;
-        assert_eq!((state.as_str(), stored_by.as_deref()), ("revoked", by));
+    for ((cause, _, by), cell) in each.iter().zip(&cells) {
+        end_at_wrong_time(*cause, &broker, cell).await;
+        // A removed approver is on record at once. What status and History work out from the device
+        // that is gone would say the same of a row that was left approved.
+        if matches!(cause, Cause::DeviceRemoved | Cause::DeviceRemovedByCommand) {
+            let (state, stored_by) = stored(&broker, &cell.asked.operation).await;
+            assert_eq!((state.as_str(), stored_by.as_deref()), ("revoked", *by));
+        }
     }
     broker.clock.set(now);
-    if is_restarted {
-        broker = broker.restart().await;
-    }
-    let answer = use_call(&broker, &launch, &operation, &issue("a new one")).await;
-    refused(&answer, StatusCode::from_u16(status).unwrap(), code);
-    // An app that is gone is told only that its launch is over.
-    if cause != Cause::AppRemovedByCommand {
-        let said = told(&broker, &launch, &operation).await;
-        assert_eq!(said["ended"]["by"].as_str(), by, "{said}");
-    }
-    let history = broker.get("/history").await.body;
-    let by = by.unwrap();
-    assert!(history.contains(&format!("· {by}</span>")), "{history}");
-    assert!(!history.contains("broker restarted"), "{history}");
+    let asked: Vec<_> = cells.into_iter().map(|cell| cell.asked).collect();
+    let (before, after) = asked.split_at(ENDINGS.len());
+    let mut failed = Failed::default();
+    stay_ended(&broker, before, "not restarted", &mut failed).await;
+    // A restart with the right time after that is not what ended them.
+    let broker = broker.restart().await;
+    stay_ended(&broker, after, "restarted", &mut failed).await;
     assert!(upstream.received().is_empty());
+    failed.report();
 }
 
-/// Have `cause` end the call that is named by its launch and its operation, of `request`. Nothing is
-/// asked of the broker that needs a usable clock.
-async fn end_at_wrong_time(
-    cause: Cause,
-    broker: &TestBroker,
-    (launch, operation): (&TestLaunch, &Id),
-    request: &serde_json::Value,
-    approver: Option<Approver>,
-) {
+/// What ends a call for good, what a use of it gets then, and what ended it.
+const ENDINGS: [(Cause, (u16, &str), Option<&str>); 6] = [
+    (Cause::Cancelled, ENDED, AGENT),
+    (Cause::Revoked, ENDED, OWNER),
+    (Cause::LaunchClosed, OVER, CLOSED),
+    (Cause::AppRemovedByCommand, OVER, CLOSED),
+    (Cause::DeviceRemoved, ENDED, NO_APPROVER),
+    (Cause::DeviceRemovedByCommand, ENDED, NO_APPROVER),
+];
+
+/// That each of `all`, in the order of [`ENDINGS`], ended by what those say. Adds what did not to
+/// `failed`.
+async fn stay_ended(broker: &TestBroker, all: &[Asked], when: &str, failed: &mut Failed) {
+    let pages = &told::Pages::of_calls(broker).await;
+    let checks = ENDINGS.iter().zip(all);
+    let checks = checks.map(|((cause, (status, code), by), asked)| {
+        let stays = async move {
+            let answer = used(broker, asked).await;
+            refused(&answer, StatusCode::from_u16(*status).unwrap(), code);
+            // An app that is gone is told only that its launch is over.
+            if *cause != Cause::AppRemovedByCommand {
+                let said = told(broker, &asked.launch, &asked.operation).await;
+                assert_eq!(said["ended"]["by"].as_str(), *by, "{said}");
+            }
+            let (entry, by) = (pages.entry(&asked.app), by.unwrap());
+            assert!(entry.contains(&format!("· {by}</span>")), "{entry}");
+            assert!(!entry.contains("broker restarted"), "{entry}");
+        };
+        (format!("{cause:?}, {when}"), stays)
+    });
+    failed.look_at(checks.collect()).await;
+}
+
+/// Have `cause` end the call of `cell`. Nothing is asked of the broker that needs a usable clock.
+async fn end_at_wrong_time(cause: Cause, broker: &TestBroker, cell: &Cell<'_>) {
+    let (launch, operation) = cell.asked.named();
     let named = json!({"generation": launch.generation, "operation": operation});
     let answer = match cause {
         Cause::Cancelled => launch.post(broker, "/v1/launch/cancel", &named).await,
@@ -155,16 +163,16 @@ async fn end_at_wrong_time(
             launch.post(broker, "/v1/launch/close", &end).await
         }
         Cause::Revoked => {
-            let path = format!("/requests/{}/revoke", request.as_str().unwrap());
+            let path = format!("/requests/{}/revoke", cell.asked.request);
             broker.post_json(&path, &json!({})).await
         }
         Cause::DeviceRemoved | Cause::DeviceRemovedByCommand => {
-            end_approver(cause, broker, approver).await;
+            end_approver(cause, broker, cell.approver.as_ref()).await;
             return;
         }
         _ => {
-            let (name, now) = (APP.parse().unwrap(), broker.clock.now());
-            let removed = remove_app(&broker.state().pool, &name, None, now).await;
+            let (pool, now) = (&broker.state().pool, broker.clock.now());
+            let removed = remove_app(pool, cell.launcher.name(), None, now).await;
             assert!(removed.is_ok());
             return;
         }
