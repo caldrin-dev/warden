@@ -1,6 +1,7 @@
 //! The signing key: missing, unusable, replaced or unreadable, kept out of
 //! every answer, and its public half.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use serde_json::Value;
@@ -33,7 +34,7 @@ async fn a_broker_without_a_key_says_so_and_signs_nothing() {
 
 #[tokio::test]
 async fn an_agent_with_no_grant_cannot_make_the_broker_read_the_key() {
-    let broker = TestBroker::new().await;
+    let broker = quiet(TestBroker::new()).await;
     let key = broker.add_agent("bot").await;
     let public = broker.api_get(&key, "/v1/commit-signing/key").await;
     assert_eq!(public.status, StatusCode::FORBIDDEN, "{}", public.body);

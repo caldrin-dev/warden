@@ -6,16 +6,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use ssh_key::PrivateKey;
 use tokio::io::AsyncWriteExt as _;
-use warden_broker::policy::RelayCredential;
+use warden_broker::policy::{RelayCredential, SshTarget};
 use warden_broker::relay::RelayLimits;
+use warden_broker::testkit::TestBroker;
+use warden_broker::testkit::sshd::{Sshd, SshdLogin};
 use warden_broker::testkit::wait::{self, HANG};
+use warden_broker_proto::TargetName;
 
 use super::{
-    Agent, OpenSsh, Setup, TARGET, WATCH_EVERY, approved_agent, assert_each_start_ended,
-    audit_events, await_events, collect, events_of, key_target, key_target_with, login, nas,
-    nas_pinned, openssh_private, pass_until, random_key, reply, run_here, small_buffers, text,
-    too_many, without_grant_checks,
+    Agent, OpenSsh, Setup, TARGET, WATCH_EVERY, approved_agent, approved_agent_for,
+    assert_each_start_ended, audit_events, await_events, collect, events_of, key_target,
+    key_target_started, key_target_with, login, nas, nas_pinned, openssh_private, pass_until,
+    random_key, reply, run_here, run_here_on, small_buffers, text, too_many, without_grant_checks,
 };
 
 /// The default limits for a session that stops making progress: with small buffers, which
@@ -34,13 +38,17 @@ fn soon_held() -> RelayLimits {
 #[tokio::test(flavor = "multi_thread")]
 async fn large_transfers_both_ways() {
     const SIZE: usize = 5 * 1024 * 1024;
+    // On both connections. What is tested does not depend on the cipher, and the usual one,
+    // which the other tests here use, takes half as long again for this much data.
+    const CIPHER: &str = "aes256-gcm@openssh.com";
     // All eight log in at once, from one address.
-    let s = key_target_with(&RelayLimits {
+    let limits = RelayLimits {
         max_unauthenticated_per_ip: 10,
         buffers: small_buffers(),
         ..RelayLimits::default()
-    })
-    .await;
+    };
+    let start = |login: &SshdLogin| Sshd::start_with_cipher(login, CIPHER);
+    let s = key_target_started(TestBroker::new().await, &limits, start).await;
     let agents: [Agent; 2] = tokio::join!(
         approved_agent(&s.broker, "bot"),
         approved_agent(&s.broker, "other"),
@@ -65,7 +73,9 @@ async fn large_transfers_both_ways() {
         let mut payload = random.clone();
         payload.rotate_left(i * SIZE / 8);
         transfers.push(tokio::spawn(async move {
-            let out = ssh.run_as(TARGET, &[], &["cat"], &payload).await;
+            // The first leaves the cipher to the client.
+            let cipher: &[&str] = if i == 0 { &[] } else { &["-c", CIPHER] };
+            let out = ssh.run_as(TARGET, cipher, &["cat"], &payload).await;
             assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
             assert_eq!(out.stdout.len(), payload.len());
             // Not `assert_eq`, which would print both.
@@ -498,12 +508,26 @@ async fn pty_full_environment_and_window_changes_fit_before_start() {
 async fn every_started_session_has_exactly_one_end() {
     let s = key_target_with(&RelayLimits {
         stall_timeout: Duration::from_millis(100),
+        max_unauthenticated_per_ip: 10,
         ..soon_held()
     })
     .await;
-    let (agent, last) = tokio::join!(
+    // Two more targets on the same sshd: one that does not take the relay's login, and one
+    // pinned to another host key. Each has an agent of its own.
+    let named = |name: &str, target: SshTarget, login: &PrivateKey| {
+        let name = TargetName::try_from(name.to_owned()).unwrap();
+        let login = RelayCredential::Key(openssh_private(login));
+        let target = SshTarget { name, ..target };
+        s.broker.backend.set_relay_target(target, login);
+    };
+    named("refuses", nas(&s.sshd), &random_key());
+    let other_host = random_key().public_key().clone();
+    named("mispinned", nas_pinned(&s.sshd, other_host), &s.onward);
+    let (agent, last, refused, mispinned) = tokio::join!(
         approved_agent(&s.broker, "bot"),
         approved_agent(&s.broker, "last"),
+        approved_agent_for(&s.broker, "refused", "refuses"),
+        approved_agent_for(&s.broker, "other", "mispinned"),
     );
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
     // A command that exits, one killed by a signal, a session the agent
@@ -523,31 +547,23 @@ async fn every_started_session_has_exactly_one_end() {
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
-        await_events(&s.broker, "relay_session_started", 5).await;
+        await_events(&s.broker, "relay_session_started", 7).await;
         leaving.kill().await.unwrap();
     };
-    let (_, _, (), (mut stalled, _stdout, _)) = tokio::join!(
+    let (_, _, _, _, (), (mut stalled, _stdout, _)) = tokio::join!(
         run_here(&s, &agent.key, "echo ok"),
         run_here(&s, &agent.key, "kill -TERM $$"),
+        run_here_on(&s, "refuses", &refused.key, "true"),
+        run_here_on(&s, "mispinned", &mispinned.key, "true"),
         leaves,
         wedge(&s, &ssh),
     );
-    await_events(&s.broker, "relay_session_ended", 4).await;
+    let ended = await_events(&s.broker, "relay_session_ended", 6).await;
+    for reason in ["onward login refused", "host key mismatch"] {
+        let of_reason = ended.iter().filter(|e| e["reason"] == reason);
+        assert_eq!(of_reason.count(), 1, "{reason}: {ended:?}");
+    }
     stalled.kill().await.unwrap();
-    s.broker.backend.set_relay_target(
-        nas(&s.sshd),
-        RelayCredential::Key(openssh_private(&random_key())),
-    );
-    run_here(&s, &agent.key, "true").await;
-    // A host key mismatch needs a grant approved for the wrong pin: one
-    // whose pin changed since approval is refused before connecting.
-    s.broker.backend.set_relay_target(
-        nas_pinned(&s.sshd, random_key().public_key().clone()),
-        RelayCredential::Key(openssh_private(&s.onward)),
-    );
-    let mispinned = approved_agent(&s.broker, "other").await;
-    run_here(&s, &mispinned.key, "true").await;
-    await_events(&s.broker, "relay_session_ended", 6).await;
     assert_eq!(s.broker.live_relay_bytes().len(), 1, "one left to stop");
     s.broker.stop_relay().await;
     let _ = held.kill().await;

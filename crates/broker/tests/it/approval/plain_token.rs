@@ -1,6 +1,7 @@
 //! Automatic approval rules of an agent with a bearer key: bound to that key, and shown
 //! with a warning (warden-49bn.8).
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -144,7 +145,7 @@ async fn a_key_that_changes_during_the_review_saves_nothing() {
             }
         };
 
-        let (broker, key) = start().await;
+        let (broker, key) = quiet(start()).await;
         let (_, finish) = sign_approval_with_rule(&broker, &key, &request()).await;
         change(&broker, "B").await;
         let refused = broker.post_json("/automatic/finish", &finish).await;
@@ -267,7 +268,7 @@ async fn rule_of(bearer: bool) -> (TestBroker, Id) {
 #[tokio::test]
 async fn after_a_key_change_the_saved_rule_says_that_it_gives_the_new_key_nothing() {
     for bearer in [true, false] {
-        let (broker, rule) = rule_of(bearer).await;
+        let (broker, rule) = quiet(rule_of(bearer)).await;
         for page in saved_pages(&broker, &rule).await {
             assert_eq!(page.contains(WARNING), bearer, "{page}");
             assert!(!page.contains(KEY_CHANGED), "{page}");
@@ -283,7 +284,7 @@ async fn after_a_key_change_the_saved_rule_says_that_it_gives_the_new_key_nothin
 #[tokio::test]
 async fn after_a_revoke_the_saved_rule_says_that_it_gives_nothing() {
     for bearer in [true, false] {
-        let (broker, rule) = rule_of(bearer).await;
+        let (broker, rule) = quiet(rule_of(bearer)).await;
         let edit = format!("/automatic?edit={rule}");
         assert!(broker.get("/automatic").await.body.contains(&edit));
         broker

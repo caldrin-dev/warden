@@ -1,5 +1,6 @@
 //! What an approved call may do, against real PostgreSQL. Its approval on the owner's page is
 //! tested with the launcher, in `native::nomad::exchange::launch`.
+use crate::common::quiet;
 use http::{Method, uri::PathAndQuery};
 use warden_broker::{
     operation::{Error, Ledger, Sent, Status},
@@ -277,7 +278,7 @@ async fn a_restart_with_a_wrong_clock_ends_no_call() {
 #[tokio::test]
 async fn the_owner_revokes_an_unsent_call_whatever_the_time() {
     for sent in [false, true] {
-        let (broker, op) = pending().await;
+        let (broker, op) = quiet(pending()).await;
         approve(&broker, &op).await;
         let ledger = Ledger::new(broker.state());
         if sent {

@@ -1,10 +1,11 @@
 //! An agent asks for the next releases of a repository before there is a tag or a commit.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::PrivateKey;
 use warden_broker::policy::ReleaseSigningKey;
-use warden_broker::requests::{RequestError, RequestLimits};
+use warden_broker::requests::RequestError;
 use warden_broker::testkit::upstream::Scripted;
 use warden_broker::testkit::{FakeBackend, TestBroker, TestResponse};
 use warden_broker_proto::permissions::Answer;
@@ -12,9 +13,10 @@ use warden_broker_proto::release::NOT_CONFIGURED;
 use warden_broker_proto::{CreateRequest, PendingRequest, Window};
 
 use super::super::{HEAD, Harness, MANIFEST, NOW, REPO, TAG, asked_ahead};
-use super::{DAY, ahead, count, granted, next_token, pre_approve, ready};
+use super::{DAY, ahead, count, granted, next_token, pre_approve, ready, release_app};
 use crate::common::ahead::{PATH, answer, need, put_rules_in};
 use crate::common::automatic::{AGENT, Credential, create, submit};
+use crate::common::request_limits::lower_new_requests;
 
 const REQUESTS: &str = "SELECT count(*) FROM requests";
 /// The places in the agent's limits that no stored request holds.
@@ -128,6 +130,8 @@ enum Without {
 #[tokio::test]
 async fn a_repository_that_cannot_be_released_is_refused_before_the_owner_is_asked() {
     let unavailable = RequestError::ReleaseUnavailable.to_string();
+    let (h, key) = ready().await;
+    let backend = &h.broker.backend;
     for (without, status, why) in [
         (Without::Key, StatusCode::BAD_REQUEST, NOT_CONFIGURED),
         (Without::App, StatusCode::BAD_REQUEST, NOT_CONFIGURED),
@@ -142,16 +146,19 @@ async fn a_repository_that_cannot_be_released_is_refused_before_the_owner_is_ask
             unavailable.as_str(),
         ),
     ] {
-        let (h, key) = ready().await;
+        // What the round before took away.
+        let same = ReleaseSigningKey::for_tests(REPO, h.key.clone(), Some(MANIFEST), true);
+        backend.replace_release_keys(same);
+        backend.set_release_app(Some(release_app("987654")));
         let mut repository = REPO;
         match without {
             Without::Key => repository = "example-owner/no-key",
-            Without::App => h.broker.backend.set_release_app(None),
+            Without::App => backend.set_release_app(None),
             Without::Installation => {
                 repository = "example-owner/not-installed";
                 let signing =
                     ReleaseSigningKey::for_tests(repository, h.key.clone(), Some(MANIFEST), true);
-                h.broker.backend.replace_release_keys(signing);
+                backend.replace_release_keys(signing);
             }
             Without::Answer => {
                 let answer = Scripted::with_body(500, r#"{"message":"marker-github-said-this"}"#);
@@ -170,7 +177,7 @@ async fn a_repository_that_cannot_be_released_is_refused_before_the_owner_is_ask
 
 #[tokio::test]
 async fn what_a_rule_allows_already_is_not_asked_again() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let until = NOW + 7 * DAY;
     pre_approve(&h, 2, until).await;
     let before = (count(&h, REQUESTS).await, h.broker.capture.rung().len());
@@ -236,10 +243,12 @@ async fn a_set_goes_by_the_rule_before_a_request_that_waits() {
 
 #[tokio::test]
 async fn a_set_that_a_rule_allows_gives_its_place_back() {
-    let (h, key) = ready().await;
+    const MAX_NEW: u32 = 6;
+    let (h, key) = quiet(ready()).await;
+    lower_new_requests(&h.broker, MAX_NEW).await;
     pre_approve(&h, 2, NOW + 7 * DAY).await;
     // More often than an agent may ask for something new.
-    for _ in 0..=RequestLimits::default().max_new {
+    for _ in 0..=MAX_NEW {
         assert_eq!(ask_in_set(&h, &key).await["result"], "allowed");
         assert_eq!(count(&h, PLACES).await, 0);
     }
@@ -252,14 +261,15 @@ async fn a_set_that_a_rule_allows_gives_its_place_back() {
 /// The rule cannot be compared with the release policy, so nothing says that it allows this.
 #[tokio::test]
 async fn an_outage_uses_up_the_limits_also_while_a_request_waits() {
-    let (h, key) = ready().await;
+    const MAX_NEW: u32 = 6;
+    let (h, key) = quiet(ready()).await;
+    lower_new_requests(&h.broker, MAX_NEW).await;
     pre_approve(&h, 2, NOW + 7 * DAY).await;
     create(&h.broker, &key, &ahead(3, 7)).await;
     let made = count(&h, REQUESTS).await;
-    let max_new = i64::from(RequestLimits::default().max_new);
     let down = Some("connect down");
     h.broker.backend.set_release_app_outage(down);
-    for taken in 1..=max_new - made {
+    for taken in 1..=i64::from(MAX_NEW) - made {
         let refused = post_set(&h, &key, &[next_releases()]).await;
         let status = refused.status;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{}", refused.body);
@@ -305,11 +315,14 @@ async fn a_set_keeps_its_place_if_one_of_it_needed_the_policy() {
 /// The first release would stop the rule for review, and ask the owner at the last minute.
 #[tokio::test]
 async fn a_rule_of_another_policy_does_not_keep_the_owner_from_being_asked() {
-    for in_set in [false, true] {
-        let (h, key) = ready().await;
-        let until = NOW + 7 * DAY;
-        pre_approve(&h, 2, until).await;
+    let (h, key) = quiet(ready()).await;
+    let until = NOW + 7 * DAY;
+    // A tag gets one grant, whichever rule gives it.
+    for (in_set, tag) in [(false, TAG), (true, "v1.2.4")] {
+        put_rules_in(&h.broker, "deleted").await;
         let same = ReleaseSigningKey::for_tests(REPO, h.key.clone(), Some(MANIFEST), true);
+        h.broker.backend.replace_release_keys(same.clone());
+        pre_approve(&h, 2, until).await;
         if in_set {
             let allowed = ask_in_set(&h, &key).await;
             assert_eq!(allowed, json!({"result": "allowed", "until": until}));
@@ -331,7 +344,7 @@ async fn a_rule_of_another_policy_does_not_keep_the_owner_from_being_asked() {
             h.broker.approve(&token, Window::D7).await
         };
         assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
-        granted(&h, &key, TAG, HEAD).await;
+        granted(&h, &key, tag, HEAD).await;
     }
 }
 
@@ -351,13 +364,14 @@ async fn a_rule_does_not_hide_that_releases_are_not_configured() {
 
 #[tokio::test]
 async fn a_rule_that_was_stopped_or_ended_allows_nothing_ahead() {
+    let (h, key) = ready().await;
+    pre_approve(&h, 2, NOW + DAY).await;
     for (state, now) in [
         ("paused", NOW),
         ("needs_review", NOW),
         ("enabled", NOW + DAY),
     ] {
-        let (h, key) = ready().await;
-        pre_approve(&h, 2, NOW + DAY).await;
+        put_rules_in(&h.broker, "enabled").await;
         assert!(matches!(
             check(&h, &key, &ahead(1, 1)).await,
             Answer::Allowed { .. }

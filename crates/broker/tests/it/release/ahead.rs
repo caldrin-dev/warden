@@ -1,5 +1,6 @@
 //! Checking ahead for a release whose grant has steps left, and none.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::requests::Clock as _;
@@ -14,7 +15,12 @@ use crate::common::automatic::{AGENT, Credential as _, create, enable};
 const DAY: i64 = 86_400;
 
 async fn check(h: &Harness, key: &String) -> Answer {
-    let access = serde_json::to_value(&asked("Release").access).unwrap();
+    check_tag(h, key, TAG).await
+}
+
+async fn check_tag(h: &Harness, key: &String, tag: &str) -> Answer {
+    let mut access = serde_json::to_value(&asked("Release").access).unwrap();
+    access["tag"] = json!(tag);
     answer(&key.post(&h.broker, PATH, &need(&access, DAY)).await)
 }
 
@@ -26,26 +32,29 @@ async fn claim(h: &Harness, release: &warden_broker::requests::ActiveRelease, st
 
 #[tokio::test]
 async fn a_release_is_allowed_while_an_approved_step_is_left() {
-    for (shape, steps) in [
-        (Shape::TagOnly, &[ReleaseStep::Tag][..]),
+    let h = harness(Shape::Everything).await;
+    for (shape, tag, steps) in [
+        (Shape::TagOnly, TAG, &[ReleaseStep::Tag][..]),
         (
             Shape::TagAndManifest,
+            "v1.2.4",
             &[ReleaseStep::Tag, ReleaseStep::Manifest],
         ),
         (
             Shape::PublishOnly,
+            "v1.2.5",
             &[ReleaseStep::Tag, ReleaseStep::Publish],
         ),
     ] {
-        let h = harness(shape).await;
-        let release = approved(&h).await;
+        h.reshape(shape);
+        let release = approved_tag(&h, tag).await;
         for step in steps {
-            let answer = check(&h, &h.agent_key).await;
+            let answer = check_tag(&h, &h.agent_key, tag).await;
             assert!(matches!(answer, Answer::Allowed { .. }), "{step:?}");
             claim(&h, &release, *step).await;
         }
         assert_eq!(
-            check(&h, &h.agent_key).await,
+            check_tag(&h, &h.agent_key, tag).await,
             Answer::NeedsApproval,
             "{steps:?}"
         );
@@ -54,7 +63,7 @@ async fn a_release_is_allowed_while_an_approved_step_is_left() {
 
 #[tokio::test]
 async fn a_finished_release_with_a_rule_needs_approval() {
-    let h = harness(Shape::TagAndManifest).await;
+    let h = quiet(harness(Shape::TagAndManifest)).await;
     let key = h.broker.add_agent(AGENT).await;
     let request = TestBroker::release_request("Release", REPO, TAG, HEAD, Window::M15);
     enable(&h.broker, &key, &request).await;

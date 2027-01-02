@@ -1,5 +1,6 @@
 //! Asking for several permissions at once, through the agent API.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::requests::RequestLimits;
@@ -135,7 +136,7 @@ async fn what_waits_or_cannot_be_given_is_not_requested() {
 /// waits for the owner until it does.
 #[tokio::test]
 async fn an_outage_is_no_answer_about_a_permission() {
-    let (broker, key, github) = crate::release::ready().await;
+    let (broker, key, github) = quiet(crate::release::ready()).await;
     let secret = FakeBackend::example_api_secret();
     broker.backend.set_api_secret(secret, "not-a-real-secret");
     let needs = vec![api(1), need(&crate::release::asked("nightly run")), ssh()];
@@ -162,7 +163,7 @@ async fn an_outage_is_no_answer_about_a_permission() {
 
 #[tokio::test]
 async fn a_set_that_cannot_be_stored_whole_stores_nothing() {
-    let (broker, key, _github) = crate::github_token::configured_on_fake().await;
+    let (broker, key, _github) = quiet(crate::github_token::configured_on_fake()).await;
     let secret = FakeBackend::example_api_secret();
     broker.backend.set_api_secret(secret, "not-a-real-secret");
     let tokens = |repositories: &[&str]| {

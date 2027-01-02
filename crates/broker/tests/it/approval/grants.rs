@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::common::quiet;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::json;
@@ -261,7 +262,7 @@ async fn history_shows_the_other_entries_when_some_are_damaged() {
         "UPDATE grants SET view = 'planted' WHERE request_id = $1",
         "UPDATE requests SET body = 'planted' WHERE id = $1",
     ] {
-        let (broker, _denied, token) = pending().await;
+        let (broker, _denied, token) = quiet(pending()).await;
         assert_eq!(broker.deny(&token).await.status, StatusCode::OK);
         broker.clock.advance(10);
         // Two words: the random words of a fingerprint on the page could contain one.

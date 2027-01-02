@@ -1,5 +1,6 @@
 //! API secrets: scoped requests, their approval pages and grants.
 
+use crate::common::quiet;
 use axum::http::{HeaderName, Method, StatusCode};
 use serde_json::json;
 use sqlx::Row as _;
@@ -486,7 +487,7 @@ async fn invented_method_is_labelled_unknown() {
 
 #[tokio::test]
 async fn grants_page_labels_api_grants() {
-    let (broker, _created, token) = api_pending().await;
+    let (broker, _created, token) = quiet(api_pending()).await;
     let approved = broker.approve(&token, Window::M30).await;
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
     let page = broker.get("/grants").await;

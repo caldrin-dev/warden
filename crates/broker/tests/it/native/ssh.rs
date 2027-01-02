@@ -46,6 +46,7 @@ async fn cancel_handshake(
 
 #[tokio::test]
 async fn broker_logs_in_to_pinned_relay_and_certificate_hosts_without_exporting_keys() {
+    let _often = warden_broker::testkit::look_at_calls_every(50);
     let b = TestBroker::new().await;
     let key = b.add_delegate("controller").await;
     let user = UnixUser::try_from(current_user()).unwrap();

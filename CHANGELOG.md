@@ -32,6 +32,8 @@ All notable changes to this project are recorded here. The format follows
 - `warden-server` checks that it is on the right database with one session again. Since 0.47.0 it opened a second one, so
   `stage-catalog` failed for a login limited to two sessions: after 30 seconds it said "catalog database operation failed",
   and the PostgreSQL log said "too many connections for role".
+- The SSH relay sends small packets to the agent's side at once, as it already did to the target. Each echo of a keystroke,
+  and each step of a login, could wait about 40 ms before.
 
 ## [0.49.0] - 2027-01-01
 

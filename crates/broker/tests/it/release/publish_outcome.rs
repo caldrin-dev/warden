@@ -1,6 +1,7 @@
 //! What a step does when GitHub's answer does not say whether it acted, and one step
 //! of a grant at a time.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -171,7 +172,7 @@ async fn a_release_published_under_another_tag_name_is_recorded_and_refused() {
 #[tokio::test]
 async fn a_publish_whose_answer_is_lost_is_found_and_recorded() {
     // Share the broker, but give every answer its own tag, grant and draft.
-    let h = harness(Shape::PublishOnly).await;
+    let h = quiet(harness(Shape::PublishOnly)).await;
     let github = h.upstream.github_release();
     for (before, answer) in [
         (0, Scripted::with_body(200, "{").cut()),
@@ -236,7 +237,7 @@ async fn a_publish_that_cannot_be_read_back_is_recorded_and_the_owner_told() {
 #[tokio::test]
 async fn a_release_that_is_still_a_draft_was_not_published() {
     // Share the broker, but give every status its own tag, grant and draft.
-    let h = harness(Shape::PublishOnly).await;
+    let h = quiet(harness(Shape::PublishOnly)).await;
     let github = h.upstream.github_release();
     // Only the first four are GitHub's decision not to publish.
     let cases = [
@@ -277,11 +278,14 @@ async fn a_release_that_is_still_a_draft_was_not_published() {
             .filter(|call| call.method == "GET" && call.path_and_query.ends_with(&path))
             .count();
         assert_eq!(read, reads, "{status}");
-        assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
-        assert_eq!(recorded(&h, "release_published").await, 0);
         let again = publish().await;
         assert_eq!(again.status, StatusCode::CONFLICT);
         assert_eq!(error(&again), STEP_USED);
+    }
+    // Of none of them, as the log only grows.
+    for kind in [UNCONFIRMED, "release_published"] {
+        let entries = h.broker.audit_events(kind).await;
+        assert!(entries.is_empty(), "{entries:?}");
     }
 }
 
@@ -559,7 +563,7 @@ async fn a_publish_without_an_answer_leaves_time_to_read_the_release() {
 /// repeat is not a second outcome.
 #[tokio::test]
 async fn the_outcome_of_a_used_step_is_not_throttled() {
-    let h = harness(Shape::PublishOnly).await;
+    let h = quiet(harness(Shape::PublishOnly)).await;
     let _draft = ready(&h).await;
     let other = json!({"repository": "example-owner/other", "tag": TAG});
     while recorded(&h, "release_refused").await < 30 {

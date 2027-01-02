@@ -1,6 +1,7 @@
 //! How many token calls may check an installation rule: each reads the App, so they have
 //! an allowance of their own, as large as the one for requests and apart from it.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use ssh_key::PrivateKey;
@@ -10,9 +11,14 @@ use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::{CreateRequest, Window};
 
 use super::{AGENT, REPO, create, enable_review, input, parsed, resolved, start};
+use crate::common::request_limits::lower_new_requests;
 
 /// The default automatic token allowance, independent of ordinary requests.
 const LIMIT: usize = 10;
+
+/// How many requests an agent may make in a minute in the tests that make them all: more than may
+/// wait at once, and another number than that of the mints.
+const MAX_NEW: u32 = 8;
 
 /// A broker with a rule for `extras` on every repository of `example-owner`.
 async fn with_installation_rule(extras: &str) -> (TestBroker, HttpsUpstream, PrivateKey) {
@@ -82,7 +88,8 @@ async fn mints_the_rule_does_not_cover_count_before_the_app_is_read() {
 
 #[tokio::test]
 async fn failed_mints_hold_back_no_request_and_survive_a_restart() {
-    let (broker, _upstream, key) = with_installation_rule("issues:read").await;
+    let (broker, _upstream, key) = quiet(with_installation_rule("issues:read")).await;
+    lower_new_requests(&broker, MAX_NEW).await;
     for _ in 0..LIMIT {
         // GitHub gives no token.
         let failed = mint(&broker, &key, REPO, "issues:read").await;
@@ -96,7 +103,7 @@ async fn failed_mints_hold_back_no_request_and_survive_a_restart() {
     let limited = mint(&broker, &key, REPO, "issues:read").await;
     assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
     // Requests keep their whole allowance, and taking it forgets no mint.
-    for _ in 0..60 {
+    for _ in 0..MAX_NEW {
         let refused = create(&broker, &key, &refused_request()).await;
         assert_eq!(refused.status, StatusCode::NOT_FOUND, "{}", refused.body);
     }
@@ -118,7 +125,8 @@ async fn failed_mints_hold_back_no_request_and_survive_a_restart() {
 
 #[tokio::test]
 async fn refused_and_pending_requests_hold_back_no_mint_and_a_mint_no_request() {
-    let (broker, upstream, key) = with_installation_rule("issues:read").await;
+    let (broker, upstream, key) = quiet(with_installation_rule("issues:read")).await;
+    lower_new_requests(&broker, MAX_NEW).await;
     for secret in 0..5 {
         let policy = {
             let mut policy = warden_broker::testkit::FakeBackend::example_api_secret();
@@ -163,7 +171,7 @@ async fn refused_and_pending_requests_hold_back_no_mint_and_a_mint_no_request() 
             cancelled.body
         );
     }
-    for _ in 0..55 {
+    for _ in 5..MAX_NEW {
         let refused = create(&broker, &key, &refused_request()).await;
         assert_eq!(refused.status, StatusCode::NOT_FOUND, "{}", refused.body);
     }

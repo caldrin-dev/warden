@@ -2,19 +2,19 @@
 
 use std::time::Duration;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use warden_broker::policy::{ReleaseAppKey, ReleaseSigningKey};
+use warden_broker::policy::ReleaseSigningKey;
 use warden_broker::requests::Clock as _;
-use warden_broker::testkit::github_app::RSA2048_PKCS8;
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::{Id, RequestStatus, Window};
 
 use super::super::{HEAD, Harness, MANIFEST, NOW, REPO, TAG};
 use super::edit::save_edit;
 use super::{
-    DAY, GRANTS, HAD_ONE, NONE_LEFT, ahead, ask, assert_waits, count, granted, next_token,
-    pre_approve, random_key, ready, rule_of,
+    DAY, GRANTS, HAD_ONE, NONE_LEFT, ahead, ask, assert_waits, count, deny_next, granted,
+    next_token, pre_approve, random_key, ready, release_app, rule_of,
 };
 use crate::common::ahead::put_rules_in;
 use crate::common::automatic::{AGENT, Credential, change_agent_key, create};
@@ -75,7 +75,7 @@ async fn approving_saves_the_rule_and_gives_no_grant() {
 
 #[tokio::test]
 async fn the_owner_can_change_the_number_and_the_end() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let mut passkey = h.broker.enroll_soft_passkey().await;
     create(&h.broker, &key, &ahead(5, 30)).await;
     let token = next_token(&h).await;
@@ -106,7 +106,7 @@ async fn the_owner_can_change_the_number_and_the_end() {
 /// The number asked for may not be the one approved, so it does not stand in for that.
 #[tokio::test]
 async fn history_names_no_number_when_the_saved_rule_cannot_be_read() {
-    let (h, _) = ready().await;
+    let (h, _) = quiet(ready()).await;
     pre_approve(&h, 5, NOW + 7 * DAY).await;
     let history = h.broker.get("/history").await;
     let five = format!("<code>the next 5 releases of {REPO}</code>");
@@ -137,10 +137,13 @@ async fn another_kind_has_no_number_of_releases() {
 
 #[tokio::test]
 async fn a_new_approval_replaces_the_rule_and_nothing_carries_over() {
-    for paused in [false, true] {
-        let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
+    let mut ended = Vec::new();
+    // A tag gets one grant, whichever rule gives it, so the second round has tags of its own.
+    for (round, paused, tag, next) in [(1, false, TAG, "v1.2.4"), (2, true, "v2.0.0", "v2.0.1")] {
+        put_rules_in(&h.broker, "deleted").await;
         let rule = pre_approve(&h, 3, NOW + 7 * DAY).await;
-        let first = granted(&h, &key, TAG, HEAD).await;
+        let first = granted(&h, &key, tag, HEAD).await;
         if paused {
             let path = format!("/automatic/{rule}/pause");
             let done = h.broker.post_json(&path, &json!({})).await;
@@ -152,24 +155,30 @@ async fn a_new_approval_replaces_the_rule_and_nothing_carries_over() {
         assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
 
         assert_eq!(rule_of(&h, &asked.id).await, rule, "paused {paused}");
-        assert_eq!(count(&h, RULES).await, 1, "paused {paused}");
-        assert_eq!(count(&h, REVISION).await, 2, "paused {paused}");
+        assert_eq!(count(&h, RULES).await, round, "paused {paused}");
+        let revision = sqlx::query_scalar("SELECT revision FROM automatic_rules WHERE id = $1")
+            .bind(rule.as_str())
+            .fetch_one(&h.broker.state().pool);
+        let revision: i64 = revision.await.unwrap();
+        assert_eq!(revision, 2, "paused {paused}");
         let access = h.broker.get("/grants").await;
         let left = "5 of 5 releases left";
         assert!(access.body.contains(left), "{}", access.body);
         let revoked = h.broker.audit_events("grant_revoked").await;
-        assert_eq!(revoked.len(), 1, "paused {paused}: {revoked:?}");
-        assert_eq!(revoked[0]["grant_id"], first.grant_id.as_str());
+        let revoked: Vec<_> = revoked.iter().map(|entry| &entry["grant_id"]).collect();
+        ended.push(json!(first.grant_id));
+        assert_eq!(revoked, ended.iter().collect::<Vec<_>>(), "paused {paused}");
 
-        let again = create(&h.broker, &key, &ask(TAG, HEAD)).await;
+        let again = create(&h.broker, &key, &ask(tag, HEAD)).await;
         assert_waits(&h, &again, HAD_ONE).await;
-        granted(&h, &key, "v1.2.4", HEAD).await;
+        granted(&h, &key, next, HEAD).await;
+        deny_next(&h).await;
     }
 }
 
 #[tokio::test]
 async fn a_release_taken_during_the_approval_refuses_it() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 3, NOW + 7 * DAY).await;
     let asked = create(&h.broker, &key, &ahead(5, 30)).await;
     let token = next_token(&h).await;
@@ -201,12 +210,6 @@ enum Meanwhile {
     AgentKey,
 }
 
-/// The release App with this `id`.
-fn release_app(id: &str) -> ReleaseAppKey {
-    let pem = std::str::from_utf8(RSA2048_PKCS8).unwrap();
-    ReleaseAppKey::new(id.to_owned(), pem).unwrap()
-}
-
 impl Meanwhile {
     async fn happens(self, h: &Harness, rule: &Id) {
         let backend = &h.broker.backend;
@@ -234,8 +237,9 @@ impl Meanwhile {
 
 #[tokio::test]
 async fn what_changes_during_the_approval_refuses_it() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let backend = &h.broker.backend;
+    let rule = pre_approve(&h, 3, NOW + 7 * DAY).await;
     for change in [
         Meanwhile::SigningKey,
         Meanwhile::Tagger,
@@ -255,11 +259,10 @@ async fn what_changes_during_the_approval_refuses_it() {
         h.broker.clock.advance(600);
         let github = h.upstream.github_release();
         github.end_tokens_at(h.broker.clock.now() + 3600);
-        let rule = pre_approve(&h, 3, h.broker.clock.now() + 7 * DAY).await;
         // A new key also stops a rule that is there, which would refuse the approval by itself.
-        if matches!(change, Meanwhile::RuleMade | Meanwhile::AgentKey) {
-            put_rules_in(&h.broker, "deleted").await;
-        }
+        let is_there = !matches!(change, Meanwhile::RuleMade | Meanwhile::AgentKey);
+        let state = if is_there { "enabled" } else { "deleted" };
+        put_rules_in(&h.broker, state).await;
         let asked = create(&h.broker, &key, &ahead(5, 30)).await;
         let token = next_token(&h).await;
         let begun = h.broker.begin_approval(&token, Window::D30).await;
