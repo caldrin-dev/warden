@@ -313,7 +313,17 @@ async fn at_aws(broker: &Broker, tool: &Tool<'_>) -> Result<Option<aws::Session>
     Ok(Some(aws::Session { region }))
 }
 
+/// Seed the random generator of TLS on a thread of its own. Its first use in a process measures
+/// the jitter of the processor for some 20 ms, which the first call to the broker would wait for.
+fn seed_early() {
+    std::thread::spawn(|| {
+        // Whoever needs randomness gets the error, if there is one: nothing uses this byte.
+        let _ = aws_lc_rs::rand::fill(&mut [0]);
+    });
+}
+
 pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<()> {
+    seed_early();
     let profile = Profile::load()?;
     let target = profile.target(options.target.as_ref())?;
     let (tool, args) = options.command.split_first().context("missing tool")?;
