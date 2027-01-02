@@ -130,9 +130,7 @@ impl TestBroker {
     /// # Panics
     /// If the host key cannot be loaded or the listener cannot be bound.
     pub async fn spawn_relay_with(&self, limits: RelayLimits) -> std::net::SocketAddr {
-        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .await
-            .expect("bind relay listener");
+        let listener = crate::test_wait::lab_listener(&crate::test_wait::LAB_R);
         let addr = listener.local_addr().expect("relay listener address");
         self.serve_relay(listener, &limits);
         addr

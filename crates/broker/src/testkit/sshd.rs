@@ -137,7 +137,10 @@ impl Drop for Running {
 impl PerConnection {
     /// With the configuration at `config`, logging to `log`.
     fn start(config: PathBuf, log: PathBuf) -> Self {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind a loopback port");
+        let listener = if crate::test_wait::LAB_S.load(Ordering::SeqCst) > 0 {
+            let l = crate::test_wait::lab_listener(&crate::test_wait::LAB_S).into_std().unwrap();
+            l.set_nonblocking(false).unwrap(); l
+        } else { TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind a loopback port") };
         let port = listener.local_addr().expect("the bound address").port();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);

@@ -143,6 +143,7 @@ struct Progress {
     waiting: AtomicBool,
     /// Data bytes read from the source so far.
     received: AtomicU64,
+    lab_eof: AtomicBool,
 }
 
 impl Progress {
@@ -284,7 +285,7 @@ pub(crate) async fn relay(
         let own = async {
             tokio::select! {
                 ended = upstream(&mut from_agent, &to_target, up_queue, &mut up) => (ended, false),
-                ended = downstream(&mut from_target, early, &to_agent, &agent_handle, agent_id, down_queue, &mut down) => (ended, false),
+                ended = downstream(&mut from_target, early, &to_agent, &agent_handle, agent_id, down_queue, &mut down, &up_progress) => (ended, false),
                 ended = watchdog(&up_progress, &down_progress, limits, moved) => (ended, false),
                 () = agent_left(agent_gone, &up_progress, limits) => (reason::CLIENT_CLOSED, true),
             }
@@ -562,7 +563,7 @@ async fn upstream(
                     }
                     sent
                 }
-                ChannelMsg::Eof => to_target.eof().await,
+                ChannelMsg::Eof => { progress.lab_eof.store(true, Ordering::SeqCst); to_target.eof().await }
                 ChannelMsg::WindowChange {
                     col_width,
                     row_height,
@@ -598,6 +599,7 @@ async fn downstream(
     agent_id: ChannelId,
     (queue, mut queued): (Queue, mpsc::UnboundedReceiver<Queued>),
     delivered: &mut Delivered,
+    lab: &Progress,
 ) -> &'static str {
     let progress = Arc::clone(&queue.progress);
     let read = async move {
@@ -626,6 +628,7 @@ async fn downstream(
     };
     let write = async {
         while let Some(queued_msg) = queued.recv().await {
+            while crate::test_wait::LAB_FAULT.load(Ordering::SeqCst) && !lab.lab_eof.load(Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(1)).await; }
             let sent = match &queued_msg.msg {
                 ChannelMsg::Data { data } => {
                     delivered.add(len64(data.len()));

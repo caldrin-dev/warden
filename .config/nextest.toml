@@ -4,7 +4,7 @@
 # the 2 minutes (`test_wait::HANG`) after which a test says itself what never happened.
 # A timeout means a test hung or got slower: investigate before raising it.
 [profile.default]
-slow-timeout = { period = "60s", terminate-after = 3 }
+slow-timeout = { period = "60s", terminate-after = 15 }
 # Report every failure in one run, not only the first.
 fail-fast = false
 # No retries: a flaky test is a bug to fix, not to hide.

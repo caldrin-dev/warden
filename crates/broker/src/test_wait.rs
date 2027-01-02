@@ -16,6 +16,21 @@ pub const HANG: Duration = Duration::from_secs(120);
 /// How often [`until`] checks its condition.
 const POLL: Duration = Duration::from_millis(2);
 
+/// Lab.
+pub static LAB_FAULT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Lab: socket buffers of the sshd's side, and of the relay's side to agents.
+pub static LAB_S: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Lab.
+pub static LAB_R: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Lab: a listener whose connections have small buffers, if `of` says so.
+pub fn lab_listener(of: &std::sync::atomic::AtomicU32) -> tokio::net::TcpListener {
+    let s = tokio::net::TcpSocket::new_v4().unwrap();
+    let n = of.load(std::sync::atomic::Ordering::SeqCst);
+    if n > 0 { s.set_recv_buffer_size(n).unwrap(); s.set_send_buffer_size(n).unwrap(); }
+    s.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    s.listen(128).unwrap()
+}
+
 /// Wait until `done` holds, checking it every few milliseconds.
 ///
 /// # Panics
