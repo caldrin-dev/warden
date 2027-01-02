@@ -58,7 +58,7 @@ pub(in crate::launcher) async fn placed<'a>(
         // The ledger takes each nonce once.
         let mut another = asked.clone();
         another.nonce = Id::random();
-        let (_, held, phone) = approved_by_phone(broker, launch, &another).await;
+        let (_, held, phone) = approved_by_phone(broker, &launcher.app, launch, &another).await;
         Some((held, phone))
     } else {
         None
