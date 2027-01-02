@@ -28,6 +28,10 @@ pub(super) const APPEND_WAIT: Duration = Duration::from_secs(2);
 /// first where there is one.
 pub(crate) const GRACE: Duration = Duration::from_secs(2);
 
+/// Longest to wait until the pool has a connection back. What its transaction did is certain
+/// by then, so a database that hangs must not hold up the answer.
+const RETURN_WAIT: Duration = Duration::from_millis(100);
+
 /// Have the database end each later statement of the transaction on `conn` after `wait`,
 /// or, with a `wait` of zero, let it take as long as it needs.
 pub(super) async fn limit_statements(
@@ -77,10 +81,21 @@ impl Checkout {
         })
     }
 
-    /// Return the connection to its pool. Its transaction must have ended, and the database
-    /// have said so.
-    pub(crate) fn give_back(mut self) {
+    /// Return the connection to its pool, and wait a moment until the pool has it: what is
+    /// read next then finds it there, instead of opening another session. Its transaction must
+    /// have ended, and the database have said so.
+    pub(crate) async fn give_back(mut self) {
         self.is_idle = true;
+        if !crate::store::LAB_EAGER.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let Some(mut conn) = self.conn.take() else {
+            return;
+        };
+        // On a task, as when it is dropped: it goes on whatever becomes of the caller.
+        let returning = tokio::spawn(conn.return_to_pool());
+        // However this ends, the pool has the connection, closes it or is about to.
+        tokio::time::timeout(RETURN_WAIT, returning).await.ok();
     }
 }
 

@@ -50,7 +50,7 @@ async fn export_within(
     within(wait, unlimited).await?;
     let end = read_chain(&mut tx, "", out, wait).await?;
     if within(wait, tx.rollback()).await.is_ok() {
-        conn.give_back();
+        conn.give_back().await;
     }
     Ok(end)
 }
@@ -117,9 +117,11 @@ impl AuditLog {
     /// # Errors
     /// The database cannot be read, or [`AuditError::NoFsync`].
     pub async fn open(pool: &PgPool) -> Result<Self, AuditError> {
+        let mut conn = Checkout::new(pool).await?;
         let fsync: String = sqlx::query_scalar("SELECT pg_catalog.current_setting('fsync')")
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await?;
+        conn.give_back().await;
         check_fsync(&fsync)?;
         let log = Self::unverified(pool);
         match log.check().await {
@@ -179,7 +181,7 @@ impl AuditLog {
         within(wait, limit_statements(&mut tx, wait)).await?;
         within(wait, known::last(&mut tx)).await?;
         if within(wait, tx.rollback()).await.is_ok() {
-            conn.give_back();
+            conn.give_back().await;
         }
         Ok(())
     }

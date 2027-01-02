@@ -17,6 +17,7 @@ use warden_broker_proto::{Access, AgentName, Id, ProxyResponse, RequestStatus, W
 mod audit_log;
 mod forwarding;
 mod grants;
+mod lab25;
 mod limits;
 mod policy;
 pub(crate) mod trimmed;

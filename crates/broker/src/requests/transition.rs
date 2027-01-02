@@ -125,7 +125,11 @@ impl WriteTx {
     pub(crate) async fn commit_within(self, wait: Duration) -> Result<(), CommitError> {
         let committing = tokio::time::timeout(wait + GRACE, self.end(COMMIT));
         let late = |_| sqlx::Error::Io(std::io::ErrorKind::TimedOut.into());
-        Ok(committing.await.map_err(late)??)
+        // Outside the limit: the change is made by now.
+        if let Some(conn) = committing.await.map_err(late)?? {
+            conn.give_back().await;
+        }
+        Ok(())
     }
 
     /// Roll back now, and not a little later as when this is dropped.
@@ -133,7 +137,10 @@ impl WriteTx {
     /// # Errors
     /// The database failed. The connection is closed, which rolls back too.
     pub(crate) async fn rollback(self) -> Result<(), sqlx::Error> {
-        self.end("ROLLBACK").await
+        if let Some(conn) = self.end("ROLLBACK").await? {
+            conn.give_back().await;
+        }
+        Ok(())
     }
 
     /// Close the connection. This is all that can be done with one that did not answer.
@@ -141,20 +148,20 @@ impl WriteTx {
         drop(self.conn.take());
     }
 
-    async fn end(mut self, statement: &'static str) -> Result<(), sqlx::Error> {
-        if let Some(conn) = self.conn.take() {
-            finish(conn, statement).await?;
+    /// End the transaction with `statement`. Returns the connection, which is idle.
+    async fn end(mut self, statement: &'static str) -> Result<Option<Checkout>, sqlx::Error> {
+        match self.conn.take() {
+            Some(conn) => finish(conn, statement).await.map(Some),
+            None => Ok(None),
         }
-        Ok(())
     }
 }
 
 /// End the transaction on `conn` with `statement`. A failure, or dropping the returned
 /// future, closes the connection.
-async fn finish(mut conn: Checkout, statement: &'static str) -> Result<(), sqlx::Error> {
+async fn finish(mut conn: Checkout, statement: &'static str) -> Result<Checkout, sqlx::Error> {
     sqlx::raw_sql(statement).execute(&mut *conn).await?;
-    conn.give_back();
-    Ok(())
+    Ok(conn)
 }
 
 impl Deref for WriteTx {
@@ -187,7 +194,7 @@ impl Drop for WriteTx {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 match tokio::time::timeout(LOCK_WAIT, finish(conn, "ROLLBACK")).await {
-                    Ok(Ok(())) => {}
+                    Ok(Ok(conn)) => conn.give_back().await,
                     Ok(Err(e)) => {
                         tracing::warn!(error = %e, "a rollback failed; connection closed");
                     }

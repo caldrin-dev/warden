@@ -1,12 +1,16 @@
-#!/bin/sh
-# Runs a test on the PostgreSQL server of its nextest slot. scripts/postgres-test.sh
-# starts one for each test that runs at a time, and has nextest use this.
+#!/bin/bash
+# Lab only: also notes when the test began and ended.
 set -eu
-# No slot while nextest lists the tests.
 PGHOST=$PGHOST/${NEXTEST_TEST_GLOBAL_SLOT:-0}
 export PGHOST
-if [ ! -d "$PGHOST" ]; then
-    echo "No PostgreSQL server in $PGHOST: set NEXTEST_TEST_THREADS, not --test-threads" >&2
-    exit 1
+if [ -n "${LAB_OUT:-}" ] && [ -n "${NEXTEST_TEST_GLOBAL_SLOT:-}" ]; then
+    t0=$EPOCHREALTIME
+    "$@" &
+    pid=$!
+    code=0; wait $pid || code=$?
+    t1=$EPOCHREALTIME
+    f=$LAB_OUT/cases-$NEXTEST_TEST_GLOBAL_SLOT
+    printf 'CASE %s %s %s\n' "$pid" "$t0" "$t1" >> "$f"; times >> "$f"
+    exit $code
 fi
 exec "$@"

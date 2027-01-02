@@ -163,7 +163,8 @@ pub(crate) async fn fresh_broker(path: &Path) -> Result<PgPool> {
     std::mem::forget(crate::lease::SETTLE_MS.lower(0));
     let deployment = Deployment::random();
     let pool = connect(&deployment, For::Command, true).await?;
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     if standalone::is_standalone(&mut tx).await? {
         return Err(WrongDatabase::Standalone(deployment).into());
     }
@@ -185,6 +186,12 @@ pub(crate) async fn fresh_broker(path: &Path) -> Result<PgPool> {
     // helpers here to avoid a second pool checkout and commit for every broker.
     sqlx::raw_sql(HELPERS).execute(&mut *tx).await?;
     tx.commit().await?;
+    // Back in the pool before the broker's first query, which would open another session.
+    if super::LAB_EAGER.load(std::sync::atomic::Ordering::Relaxed) {
+        conn.return_to_pool().await;
+    } else {
+        drop(conn);
+    }
     tokio::fs::write(path, deployment.to_string()).await?;
     Ok(pool)
 }

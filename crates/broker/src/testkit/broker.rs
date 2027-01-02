@@ -266,6 +266,10 @@ impl TestBroker {
 
     /// The database as an administrator has it, for what an operator does and the broker may not.
     #[must_use]
+    pub fn lab_pool(&self) -> &PgPool {
+        &self.state.app.pool
+    }
+    /// Lab.
     pub fn operator(&self) -> &PgPool {
         self.operator.as_ref().unwrap_or(&self.state.pool)
     }

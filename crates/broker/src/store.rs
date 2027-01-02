@@ -90,6 +90,11 @@ const HAS_IDENTITY: &str = "SELECT EXISTS (SELECT FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = $1 AND c.relname = 'broker_identity')";
 
+/// Lab only.
+pub static LAB_EAGER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Lab only.
+pub static LAB_SESSIONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(8);
+
 /// Connect to `deployment`, whose id every connection finds in the database first, unless it
 /// is `new`.
 async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool> {
@@ -97,7 +102,11 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
     let expected = deployment.clone();
     // SQLx returns a connection asynchronously. Even sequential reads can
     // otherwise start a second connection while the first is being returned.
-    let sessions = if used == For::Reading { 1 } else { 8 };
+    let sessions = if used == For::Reading {
+        1
+    } else {
+        LAB_SESSIONS.load(std::sync::atomic::Ordering::Relaxed)
+    };
     let pool = PgPoolOptions::new().max_connections(sessions)
         .after_connect(move |conn,_|{
             let expected = expected.clone();
