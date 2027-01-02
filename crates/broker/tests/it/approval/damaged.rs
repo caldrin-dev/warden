@@ -365,6 +365,12 @@ async fn only_grant(broker: &TestBroker) -> String {
 /// Removing a rule ends its grant and is on record, whichever of the two is damaged.
 #[tokio::test]
 async fn removing_a_damaged_rule_ends_its_grant() {
+    let broker = TestBroker::new().await;
+    let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+    let request = TestBroker::pi_request("Check backups", Window::M15);
+    let (_, rule) = enable(&broker, &key, &request).await;
+    let grant = only_grant(&broker).await;
+    let mut scenes = broker.into_scenes().await;
     for (sql, revision) in [
         (
             "UPDATE automatic_rules SET revision = 9223372036854775807 WHERE id = $1",
@@ -380,11 +386,7 @@ async fn removing_a_damaged_rule_ends_its_grant() {
             1,
         ),
     ] {
-        let broker = TestBroker::new().await;
-        let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
-        let request = TestBroker::pi_request("Check backups", Window::M15);
-        let (_, rule) = enable(&broker, &key, &request).await;
-        let grant = only_grant(&broker).await;
+        let broker = scenes.next().await;
         damage(&broker, sql, rule.as_str()).await;
         let access = page(&broker, "/grants").await;
         assert_eq!(access.matches("Unreadable").count(), 1, "{sql}: {access}");

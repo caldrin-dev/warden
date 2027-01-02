@@ -144,6 +144,9 @@ async fn enable_review(
 
 #[tokio::test]
 async fn installation_approval_requires_the_whole_request_and_stops_when_paused() {
+    let (broker, upstream, key) = start().await;
+    broker.enroll_default().await;
+    let mut scenes = broker.into_scenes().await;
     for (mode, extras, approved) in [
         ("all", "", true),
         ("selected", "pull_requests:write,issues:read", false),
@@ -153,7 +156,7 @@ async fn installation_approval_requires_the_whole_request_and_stops_when_paused(
             true,
         ),
     ] {
-        let (broker, upstream, key) = start().await;
+        let broker = scenes.next().await;
         let mut form = input();
         form["rule"]["repositories"] = json!([]);
         form["rule"]["installation"] = json!("example-owner");

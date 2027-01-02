@@ -136,15 +136,25 @@ async fn save(broker: &TestBroker, review: &TestResponse, input: &Value) {
 #[tokio::test]
 async fn review_and_enable_clears_a_changed_destination() {
     let (broker, key) = start().await;
-    let (again, other_key) = start().await;
-    // The same destination changes in two ways, each on a broker of its own.
-    for (broker, key, kind) in [
-        (&broker, &key, Kind::SshHost),
-        (&again, &other_key, Kind::SshHostKey),
-        (&broker, &key, Kind::Api),
-        (&again, &other_key, Kind::ApiHeaderAndCa),
-        (&broker, &key, Kind::CommitSigning),
+    broker.enroll_default().await;
+    let host = broker.backend.target("pi");
+    let mut scenes = broker.into_scenes().await;
+    let mut scene = scenes.next().await;
+    for kind in [
+        Kind::SshHost,
+        Kind::Api,
+        Kind::CommitSigning,
+        Kind::SshHostKey,
+        Kind::ApiHeaderAndCa,
     ] {
+        // The same destinations change in another way, from what they were at first.
+        if matches!(kind, Kind::SshHostKey) {
+            drop(scene);
+            scene = scenes.next().await;
+            // Scenes leave the SSH targets as they are.
+            scene.backend.set_target(host.clone());
+        }
+        let (broker, key) = (&scene, &key);
         let (_, rule) = enable(broker, key, &kind.request("First")).await;
         let shown = kind.change(broker);
         stop_rule(broker, key, &kind.request("Stopped")).await;
