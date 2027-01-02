@@ -365,12 +365,7 @@ async fn a_grant_cut_down_does_not_take_over_from_the_everyday_one() {
             .approve_with(&mut asked.passkey, &token, Window::H1)
             .await;
         assert_eq!(done.status, StatusCode::OK, "{}", done.body);
-        quiet(super::super::approved_grant(
-            &asked.broker,
-            &asked.agent,
-            &id,
-        ))
-        .await
+        super::super::approved_grant(&asked.broker, &asked.agent, &id).await
     };
     let kept = choice(
         &[1],

@@ -177,10 +177,7 @@ async fn a_rule_that_cannot_be_cut_does_not_keep_the_next_one() {
         assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{entry}");
         let cut = broker.audit_events(entry).await;
         assert_eq!(cut.len(), 1, "{entry}");
-        assert_eq!(
-            cut[0]["rule_id"],
-            quiet(rule_of(&broker, "other-agent")).await
-        );
+        assert_eq!(cut[0]["rule_id"], rule_of(&broker, "other-agent").await);
     }
 }
 
@@ -198,7 +195,7 @@ async fn the_owner_is_not_told_of_a_stop_that_is_recorded() {
     let refuse = format!(
         "CREATE TRIGGER refuse BEFORE INSERT ON audit_entries FOR EACH ROW \
          WHEN (NEW.line LIKE '%\"automatic_rule_stopped\"%{}%') EXECUTE FUNCTION test_refuse()",
-        quiet(rule_of(&broker, "other-agent")).await
+        rule_of(&broker, "other-agent").await
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(refuse))
         .execute(&broker.state().pool)
@@ -211,8 +208,8 @@ async fn the_owner_is_not_told_of_a_stop_that_is_recorded() {
     assert_eq!(recorded.len(), 1);
     let bell = broker.capture.next().await;
     let (first, second) = (
-        quiet(rule_of(&broker, AGENT)).await,
-        quiet(rule_of(&broker, "other-agent")).await,
+        rule_of(&broker, AGENT).await,
+        rule_of(&broker, "other-agent").await,
     );
     assert_eq!(recorded[0]["rule_id"], first);
     assert!(

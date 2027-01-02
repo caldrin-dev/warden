@@ -122,14 +122,15 @@ impl Ready {
         of_each_time.concat()
     }
 
-    /// The owner has to approve each of `wanted`, and the real request, denied here, waits for
-    /// that.
-    async fn assert_asks_the_owner(&self, wanted: &[(Asker, CreateRequest)], state: &str) {
+    /// The owner has to approve a new request of every kind by the check, and the same request,
+    /// denied here, waits for that.
+    async fn assert_asks_the_owner(&self, state: &str) {
+        let wanted = &self.askers();
         let answers = self.check(wanted, QUARTER).await;
         assert_eq!(answers, NONE, "{KINDS:?}: {state}");
-        for (asker, _) in wanted {
+        for (asker, request) in wanted {
             self.turn_to(asker);
-            let created = create(&self.broker, &self.key, &asker.request(Window::M15)).await;
+            let created = create(&self.broker, &self.key, request).await;
             assert_eq!(created.automatic, None, "{}: {state}", asker.kind);
             let token = CapturingNotifier::token(&self.broker.capture.next().await);
             let denied = self.broker.deny(&token).await;
@@ -285,7 +286,7 @@ async fn check_agrees_with_the_real_request() {
     let to_its_end = ready.check(wanted, QUARTER - 60).await;
     assert_eq!(to_its_end, allowed, "{KINDS:?}");
     broker.clock.advance(60);
-    ready.assert_asks_the_owner(wanted, "ends too soon").await;
+    ready.assert_asks_the_owner("ends too soon").await;
 
     // Another agent learns nothing of the grant, or that its key is taken, as a request
     // with that key does.
@@ -334,9 +335,9 @@ async fn check_agrees_with_what_a_rule_does() {
     for ((asker, _), rule) in wanted.iter().zip(&rules) {
         asker.pause(rule).await;
     }
-    ready.assert_asks_the_owner(wanted, "paused").await;
+    ready.assert_asks_the_owner("paused").await;
     put_rules_in(broker, "needs_review").await;
-    ready.assert_asks_the_owner(wanted, "in review").await;
+    ready.assert_asks_the_owner("in review").await;
 
     // One with an end covers no more than the time until then. A rule for a release in
     // review needs a new request, so this one is only paused.

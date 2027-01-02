@@ -177,8 +177,9 @@ async fn a_changed_or_missing_record_refuses_the_grant() {
     const MISSING: &str = "DELETE FROM trimmed_approvals";
     let part = &["contents:write", "checks:read"][..];
     // Each approval shape is that of another agent. Reuse the same approved
-    // grant for independent changes to its record, never across tests.
-    let asked = quiet(Asked::new()).await;
+    // grant for independent changes to its record, never across tests. `check_changes` holds a
+    // connection, so the broker needs more than two.
+    let asked = Asked::new().await;
     let asked = check_changes(asked, &choice(&[1, 2], part), &[MISSING]).await;
     let asked = asked.by_another("bot-2", PARTIAL).await;
     let asked = check_changes(
