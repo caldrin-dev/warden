@@ -13,11 +13,16 @@ pub(crate) fn need(access: &Value, secs: i64) -> Value {
     json!({"needs": [{"access": access, "secs": secs}]})
 }
 
-/// The one answer of `response`.
-pub(crate) fn answer(response: &TestResponse) -> Answer {
+/// The answers of `response`, in the order of what was asked.
+pub(crate) fn answers(response: &TestResponse) -> Vec<Answer> {
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
     let parsed: CheckResponse = serde_json::from_value(response.json()).unwrap();
-    let [answer] = <[Answer; 1]>::try_from(parsed.answers).unwrap();
+    parsed.answers
+}
+
+/// The one answer of `response`.
+pub(crate) fn answer(response: &TestResponse) -> Answer {
+    let [answer] = <[Answer; 1]>::try_from(answers(response)).unwrap();
     answer
 }
 

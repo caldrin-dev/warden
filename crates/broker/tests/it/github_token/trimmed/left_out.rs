@@ -4,6 +4,7 @@
 
 use super::renewed::{approve_extra, left_out, mint_from, renewed, start_renewing};
 use super::*;
+use crate::common::quiet;
 
 /// What the page says a renewal leaves out, when that is `permission` alone.
 fn leaves_out(permission: &str) -> String {
@@ -14,7 +15,7 @@ fn leaves_out(permission: &str) -> String {
 /// has to know it.
 #[tokio::test]
 async fn an_extra_left_out_stays_out_when_it_joins_the_default_later() {
-    let mut asked = Asked::new().await;
+    let mut asked = quiet(Asked::new()).await;
     let grant = asked
         .approve(&choice(
             &[1],
@@ -44,7 +45,12 @@ async fn an_extra_left_out_stays_out_when_it_joins_the_default_later() {
 #[tokio::test]
 async fn an_extra_left_out_stays_out_when_its_name_returns_to_the_default() {
     const DEFAULT: &str = "contents:write,issues:read";
-    let mut asked = Asked::asking("/v1/requests?partial=1", DEFAULT, "issues:write").await;
+    let mut asked = quiet(Asked::asking(
+        "/v1/requests?partial=1",
+        DEFAULT,
+        "issues:write",
+    ))
+    .await;
     let grant = asked.approve(&choice(&[1], &["contents:write"])).await;
 
     allow(&asked.broker, "contents:write", "actions:read");
@@ -112,7 +118,12 @@ async fn a_mint_naming_nothing_prefers_a_grant_that_kept_a_raised_default() {
         ("issues", "read"),
         ("metadata", "read"),
     ][..];
-    let mut asked = Asked::asking("/v1/requests?partial=1", DEFAULT, "issues:write").await;
+    let mut asked = quiet(Asked::asking(
+        "/v1/requests?partial=1",
+        DEFAULT,
+        "issues:write",
+    ))
+    .await;
     let mut part = asked.approve(&choice(&[1], &["contents:write"])).await;
     assert_eq!(mint_from(&asked, None, contents).await, part["grant_id"]);
     part = renewed(&mut asked, &part).await;
@@ -142,7 +153,7 @@ async fn a_mint_naming_nothing_prefers_a_grant_without_an_extra_left_out() {
         ("metadata", "read"),
         ("pull_requests", "write"),
     ][..];
-    let mut asked = Asked::new().await;
+    let mut asked = quiet(Asked::new()).await;
     let mut part = asked
         .approve(&choice(
             &[1],

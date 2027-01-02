@@ -1,6 +1,7 @@
 //! What agents and the server's own checks do with a damaged row in the database: it gives
 //! no access, and takes nothing down but itself.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PublicKey};
@@ -60,7 +61,7 @@ async fn an_agent_gets_its_other_grants_when_one_is_damaged() {
         "UPDATE grants SET view = 'planted' WHERE id = $1",
         "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = $1",
     ] {
-        let (broker, key, [first, second]) = two_of_one_agent().await;
+        let (broker, key, [first, second]) = quiet(two_of_one_agent()).await;
         let damaged = grant(&broker, &first).await;
         let good = grant(&broker, &second).await;
         damage(&broker, sql, &damaged).await;
@@ -90,7 +91,7 @@ async fn an_agent_gets_its_other_pending_requests_when_one_is_damaged() {
         "UPDATE requests SET fingerprint = 'planted' WHERE id = $1",
         "UPDATE requests SET expires_at = 9223372036854775807 WHERE id = $1",
     ] {
-        let (broker, key, [(damaged, _), (good, _)]) = two_of_one_agent().await;
+        let (broker, key, [(damaged, _), (good, _)]) = quiet(two_of_one_agent()).await;
         damage(&broker, sql, damaged.as_str()).await;
         let requests = listed(&broker, &key, "/v1/requests", "id").await;
         assert_eq!(requests, [json!(good)], "{sql}");
@@ -171,7 +172,7 @@ async fn the_sweep_expires_a_request_with_a_damaged_id_and_the_others() {
 async fn the_start_names_a_damaged_rule_and_the_way_out() {
     let dir = tempfile::tempdir().unwrap();
     let files = [None, Some(dir.path().join("github.toml"))];
-    let mut broker = TestBroker::new().await;
+    let mut broker = quiet(TestBroker::new()).await;
     let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     let request = TestBroker::pi_request("Check backups", Window::M15);
     let (_, rule) = enable(&broker, &key, &request).await;

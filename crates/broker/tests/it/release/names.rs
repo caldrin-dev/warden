@@ -7,6 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
 
 use super::{HEAD, PARENT, REPO, Shape, approved_tag, harness, repo};
+use crate::common::quiet;
 
 const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -22,7 +23,7 @@ const TAGS: [(&str, &str); 6] = [
 
 #[tokio::test]
 async fn every_step_works_for_any_tag_name() {
-    let h = harness(Shape::Everything).await;
+    let h = quiet(harness(Shape::Everything)).await;
     let github = h.upstream.github_release();
     let repository = repo(REPO);
     for (tag, version) in TAGS {

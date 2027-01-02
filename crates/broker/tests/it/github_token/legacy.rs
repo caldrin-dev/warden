@@ -1,6 +1,7 @@
 //! GitHub token grants and requests stored before grants were scoped: they name no
 //! repository, so the broker ends them when it starts and never mints under one.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::github_app::GithubApi;
@@ -104,7 +105,7 @@ async fn startup_names_a_grant_or_request_that_is_not_json_and_ends_nothing() {
             "request",
         ),
     ] {
-        let (broker, _key, grant, pending) = upgraded().await;
+        let (broker, _key, grant, pending) = quiet(upgraded()).await;
         let id = if what == "grant" { &grant } else { &pending };
         let pool = &broker.state().pool;
         sqlx::query(damage).bind(id).execute(pool).await.unwrap();

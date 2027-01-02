@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use crate::common::quiet;
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use secrecy::SecretString;
 use serde_json::Value;
@@ -57,7 +58,7 @@ struct Harness {
 /// A broker that has what each kind of access but a call needs, the key of its agent
 /// `build-agent`, and its GitHub, which answers all but the lookup of a repository's name.
 async fn ready_for_every_kind() -> (TestBroker, String, HttpsUpstream) {
-    let (broker, key, github) = crate::release::ready().await;
+    let (broker, key, github) = quiet(crate::release::ready()).await;
     let github = github.unwrap();
     crate::github_token::also_on(&broker, &github);
     let policy = FakeBackend::example_api_secret();

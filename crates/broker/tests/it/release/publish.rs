@@ -1,5 +1,6 @@
 //! The publish step: `POST /v1/release/publish`.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -132,7 +133,7 @@ async fn publish_step_publishes_without_a_manifest_step() {
 
 #[tokio::test]
 async fn publish_refuses_without_draft_and_keeps_step() {
-    let h = harness(Shape::PublishOnly).await;
+    let h = quiet(harness(Shape::PublishOnly)).await;
     put_tag(&h);
     let release = approved(&h).await;
     let response = call(&h).await;
@@ -261,7 +262,7 @@ async fn publish_refuses_a_missing_signature_file() {
 
 #[tokio::test]
 async fn publish_refuses_missing_digest() {
-    let h = harness(Shape::Everything).await;
+    let h = quiet(harness(Shape::Everything)).await;
     put_tag(&h);
     let release = approved(&h).await;
     let github = h.upstream.github_release();
@@ -388,7 +389,7 @@ async fn publish_that_fails_at_github_after_the_claim_stays_used() {
 
 #[tokio::test]
 async fn grant_ends_after_publish() {
-    let h = harness(Shape::Everything).await;
+    let h = quiet(harness(Shape::Everything)).await;
     let release = approved(&h).await;
     let github = h.upstream.github_release();
     let _id = github.add_release(&repo(REPO), TAG, true);

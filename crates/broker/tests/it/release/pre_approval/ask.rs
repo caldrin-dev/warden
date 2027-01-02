@@ -1,5 +1,6 @@
 //! An agent asks for the next releases of a repository before there is a tag or a commit.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::PrivateKey;
@@ -176,7 +177,7 @@ async fn a_repository_that_cannot_be_released_is_refused_before_the_owner_is_ask
 
 #[tokio::test]
 async fn what_a_rule_allows_already_is_not_asked_again() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let until = NOW + 7 * DAY;
     pre_approve(&h, 2, until).await;
     let before = (count(&h, REQUESTS).await, h.broker.capture.rung().len());
@@ -243,7 +244,7 @@ async fn a_set_goes_by_the_rule_before_a_request_that_waits() {
 #[tokio::test]
 async fn a_set_that_a_rule_allows_gives_its_place_back() {
     const MAX_NEW: u32 = 6;
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     lower_new_requests(&h.broker, MAX_NEW).await;
     pre_approve(&h, 2, NOW + 7 * DAY).await;
     // More often than an agent may ask for something new.
@@ -261,7 +262,7 @@ async fn a_set_that_a_rule_allows_gives_its_place_back() {
 #[tokio::test]
 async fn an_outage_uses_up_the_limits_also_while_a_request_waits() {
     const MAX_NEW: u32 = 6;
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     lower_new_requests(&h.broker, MAX_NEW).await;
     pre_approve(&h, 2, NOW + 7 * DAY).await;
     create(&h.broker, &key, &ahead(3, 7)).await;
@@ -314,7 +315,7 @@ async fn a_set_keeps_its_place_if_one_of_it_needed_the_policy() {
 /// The first release would stop the rule for review, and ask the owner at the last minute.
 #[tokio::test]
 async fn a_rule_of_another_policy_does_not_keep_the_owner_from_being_asked() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let until = NOW + 7 * DAY;
     // A tag gets one grant, whichever rule gives it.
     for (in_set, tag) in [(false, TAG), (true, "v1.2.4")] {
