@@ -54,7 +54,7 @@ pub(super) async fn fetcher<'a>(
     broker: &'a TestBroker,
     name: &str,
 ) -> (TestLauncher<'a>, TestLaunch) {
-    let launcher = TestLauncher::new(broker, name, &may_fetch()).await;
+    let launcher = TestLauncher::stored(broker, name, &may_fetch()).await;
     let launch = launcher.register(&Id::random()).await;
     (launcher, launch)
 }
@@ -203,9 +203,12 @@ async fn a_fetch_streams_and_completes() {
 /// What the app did not take yet can still be cut off, also once git has sent all of it.
 #[tokio::test]
 async fn a_fetch_completes_only_once_its_last_byte_was_handed_over() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = fetcher(&broker, "desk-app").await;
+    let mut scenes = broker.into_scenes().await;
     for is_revoked in [false, true] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = fetcher(&broker, "desk-app").await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let operation = approved(&broker, &launch, ADVERTISE).await;
         let held = Held::new();
         answers(&broker, &upstream, held.answer(1_000, "b"));

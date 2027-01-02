@@ -1,6 +1,6 @@
 //! A device never enables a rule again that was stopped, and what a failure leaves.
 
-use warden_broker::testkit::{break_audit_log, repair_audit_log};
+use warden_broker::testkit::{KeptLauncher, break_audit_log, repair_audit_log};
 
 use super::super::overtaken;
 use super::super::rules::always_until;
@@ -10,18 +10,35 @@ use crate::unconfirmed::confirm_no_commit;
 /// A call that waits, and the rule that covers it and that the owner saved since.
 struct Ruled<'a> {
     app: TestLauncher<'a>,
-    phone: Phone,
-    launch: TestLaunch,
+    phone: &'a Phone,
+    launch: &'a TestLaunch,
     request: Id,
     rule: Id,
 }
 
-async fn ruled<'a>(broker: &'a TestBroker, reach: &str) -> Ruled<'a> {
-    let app = TestLauncher::new(broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+/// The app, the phone and the launch of several [`Ruled`].
+struct Signing {
+    app: KeptLauncher,
+    phone: Phone,
+    launch: TestLaunch,
+}
+
+async fn signing(broker: &TestBroker) -> Signing {
+    let app = TestLauncher::stored(broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let phone = Phone::enrol(broker, &app.app).await;
     let launch = app.register(&Id::random()).await;
-    let (request, _) = waiting(broker, &launch, &a_commit(&launch).0).await;
-    always(broker, &launch, &a_commit(&launch).0, reach).await;
+    Signing {
+        app: app.kept(),
+        phone,
+        launch,
+    }
+}
+
+async fn ruled<'a>(broker: &'a TestBroker, signing: &'a Signing, reach: &str) -> Ruled<'a> {
+    let app = signing.app.on(broker);
+    let (phone, launch) = (&signing.phone, &signing.launch);
+    let (request, _) = waiting(broker, launch, &a_commit(launch).0).await;
+    always(broker, launch, &a_commit(launch).0, reach).await;
     let rule = the_rule(broker).await;
     Ruled {
         app,
@@ -41,16 +58,16 @@ impl Ruled<'_> {
 
     async fn begins(&self, broker: &TestBroker, scope: &str) -> Begun {
         let of = (&self.request, "none", scope);
-        begin_for(broker, &self.app.app, &self.phone, of).await
+        begin_for(broker, &self.app.app, self.phone, of).await
     }
 
     async fn decides(&self, broker: &TestBroker, begun: &Begun) -> TestResponse {
-        decide(broker, &self.app.app, &self.phone, begun).await
+        decide(broker, &self.app.app, self.phone, begun).await
     }
 
     /// The waiting call is offered with no rule, and takes none that is forced on it.
     async fn offers_once_only(&self, broker: &TestBroker) {
-        let by = (&self.app.app, &self.phone);
+        let by = (&self.app.app, self.phone);
         offers(broker, by, &self.request, "once").await;
     }
 }
@@ -59,6 +76,9 @@ impl Ruled<'_> {
 /// device from saving any rule for it. Once the owner removed it, every scope is on offer again.
 #[tokio::test]
 async fn a_stopped_rule_that_would_cover_the_call_leaves_only_once() {
+    let broker = TestBroker::new().await;
+    let signing = signing(&broker).await;
+    let mut scenes = broker.into_scenes().await;
     for (reach, state) in [
         ("session", "paused"),
         ("session", "needs_review"),
@@ -66,8 +86,8 @@ async fn a_stopped_rule_that_would_cover_the_call_leaves_only_once() {
         ("project", "needs_review"),
         ("all_sessions", "paused"),
     ] {
-        let broker = TestBroker::new().await;
-        let ruled = ruled(&broker, reach).await;
+        let broker = scenes.next().await;
+        let ruled = ruled(&broker, &signing, reach).await;
         if state == "paused" {
             stop(&broker, &ruled.rule, "pause").await;
         } else {
@@ -88,9 +108,12 @@ async fn a_stopped_rule_that_would_cover_the_call_leaves_only_once() {
 /// longer keep a device from saving one for the same calls.
 #[tokio::test]
 async fn an_app_takes_no_stopped_rule_out_of_the_way() {
+    let broker = TestBroker::new().await;
+    let signing = signing(&broker).await;
+    let mut scenes = broker.into_scenes().await;
     for by in ["owner", "app", "review"] {
-        let broker = TestBroker::new().await;
-        let ruled = ruled(&broker, "session").await;
+        let broker = scenes.next().await;
+        let ruled = ruled(&broker, &signing, "session").await;
         let path = |change: &str| format!("/v1/launch/rules/{}/{change}", ruled.rule);
         let state = match by {
             "owner" => {
@@ -125,7 +148,7 @@ async fn an_app_takes_no_stopped_rule_out_of_the_way() {
 #[tokio::test]
 async fn a_stopped_rule_that_has_ended_still_leaves_only_once() {
     let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let launch = app.register(&Id::random()).await;
     let (request, _) = waiting(&broker, &launch, &a_commit(&launch).0).await;
@@ -144,9 +167,12 @@ async fn a_stopped_rule_that_has_ended_still_leaves_only_once() {
 /// The rule that is stopped need not be the one that the device saves.
 #[tokio::test]
 async fn a_rule_stopped_right_before_another_scope_is_stored_saves_nothing() {
+    let broker = TestBroker::new().await;
+    let signing = signing(&broker).await;
+    let mut scenes = broker.into_scenes().await;
     for state in ["paused", "needs_review"] {
-        let broker = TestBroker::new().await;
-        let ruled = ruled(&broker, "session").await;
+        let broker = scenes.next().await;
+        let ruled = ruled(&broker, &signing, "session").await;
         let before = saved(&broker).await;
         let begun = ruled.begins(&broker, "repository").await;
         let deciding = ruled.decides(&broker, &begun);
@@ -156,16 +182,19 @@ async fn a_rule_stopped_right_before_another_scope_is_stored_saves_nothing() {
             assert_eq!(stop.await.unwrap().rows_affected(), 1);
         })
         .await;
-        assert_refused_with(&ruled.phone, &begun, &answer, "nothing was saved");
+        assert_refused_with(ruled.phone, &begun, &answer, "nothing was saved");
         assert_eq!(saved(&broker).await, before, "{state}");
     }
 }
 
 #[tokio::test]
 async fn a_device_does_not_bring_back_a_stopped_rule() {
+    let broker = TestBroker::new().await;
+    let signing = signing(&broker).await;
+    let mut scenes = broker.into_scenes().await;
     for state in ["paused", "needs_review"] {
-        let broker = TestBroker::new().await;
-        let ruled = ruled(&broker, "session").await;
+        let broker = scenes.next().await;
+        let ruled = ruled(&broker, &signing, "session").await;
         let app = &ruled.app.app;
         let before = saved(&broker).await;
 
@@ -173,7 +202,7 @@ async fn a_device_does_not_bring_back_a_stopped_rule() {
         let begun = ruled.begins(&broker, "session").await;
         ruled.is(&broker, state).await;
         let answer = ruled.decides(&broker, &begun).await;
-        assert_refused_with(&ruled.phone, &begun, &answer, "reads differently now");
+        assert_refused_with(ruled.phone, &begun, &answer, "reads differently now");
 
         // Right before the rule is stored.
         ruled.is(&broker, "enabled").await;
@@ -185,7 +214,7 @@ async fn a_device_does_not_bring_back_a_stopped_rule() {
             assert_eq!(stop.await.unwrap().rows_affected(), 1);
         })
         .await;
-        assert_refused_with(&ruled.phone, &begun, &answer, "nothing was saved");
+        assert_refused_with(ruled.phone, &begun, &answer, "nothing was saved");
         assert_eq!(saved(&broker).await, before, "{state}");
         assert_eq!(state_of(&broker, &ruled.rule).await, state);
 
@@ -194,7 +223,7 @@ async fn a_device_does_not_bring_back_a_stopped_rule() {
         assert_eq!(saved(&broker).await, before, "{state}");
 
         // The call can be approved all the same, and the rule stays as it was.
-        choose(&broker, (app, &ruled.phone), (&ruled.request, "once")).await;
+        choose(&broker, (app, ruled.phone), (&ruled.request, "once")).await;
         assert_eq!(state_of(&broker, &ruled.rule).await, state);
         assert_eq!(notices(&broker).await, 0);
     }
@@ -204,7 +233,8 @@ async fn a_device_does_not_bring_back_a_stopped_rule() {
 #[tokio::test]
 async fn a_rule_that_is_on_is_replaced_by_the_one_that_was_shown() {
     let broker = TestBroker::new().await;
-    let ruled = ruled(&broker, "session").await;
+    let signing = signing(&broker).await;
+    let ruled = ruled(&broker, &signing, "session").await;
     let (display, scopes) = on_offer(&broker, &ruled.app.app, &ruled.request).await;
     assert_eq!(scopes, "once,session,repository,project");
     let replaces = " This replaces your rule for the same calls, which has no end date. Calls that \
@@ -215,7 +245,7 @@ async fn a_rule_that_is_on_is_replaced_by_the_one_that_was_shown() {
     assert!(!project.contains("replaces"), "{project}");
 
     let chosen = (&ruled.request, "session");
-    let outcome = choose(&broker, (&ruled.app.app, &ruled.phone), chosen).await;
+    let outcome = choose(&broker, (&ruled.app.app, ruled.phone), chosen).await;
     assert_eq!(line(&outcome, "rule"), ruled.rule.as_str(), "{outcome}");
     let by: Vec<(i64, bool)> = sqlx::query_as(
         "SELECT revision, passkey_id IS NULL FROM automatic_rule_versions ORDER BY revision",
@@ -224,7 +254,7 @@ async fn a_rule_that_is_on_is_replaced_by_the_one_that_was_shown() {
     .await
     .unwrap();
     assert_eq!(by, [(1, false), (2, true)]);
-    let (_, rule) = passed(&broker, &ruled.launch, &a_commit(&ruled.launch).0).await;
+    let (_, rule) = passed(&broker, ruled.launch, &a_commit(ruled.launch).0).await;
     assert_eq!(rule, ruled.rule);
 }
 
@@ -232,7 +262,8 @@ async fn a_rule_that_is_on_is_replaced_by_the_one_that_was_shown() {
 #[tokio::test]
 async fn a_stopped_rule_that_cannot_be_read_leaves_only_once() {
     let broker = TestBroker::new().await;
-    let ruled = ruled(&broker, "session").await;
+    let signing = signing(&broker).await;
+    let ruled = ruled(&broker, &signing, "session").await;
     stop(&broker, &ruled.rule, "pause").await;
     let damaged = sqlx::query("UPDATE automatic_rule_versions SET scope = '{}'")
         .execute(broker.operator())
@@ -246,7 +277,8 @@ async fn a_stopped_rule_that_cannot_be_read_leaves_only_once() {
 #[tokio::test]
 async fn a_rule_that_cannot_be_read_takes_only_its_own_scope() {
     let broker = TestBroker::new().await;
-    let ruled = ruled(&broker, "session").await;
+    let signing = signing(&broker).await;
+    let ruled = ruled(&broker, &signing, "session").await;
     let damaged = sqlx::query("UPDATE automatic_rule_versions SET scope = '{}'")
         .execute(broker.operator())
         .await
@@ -255,13 +287,13 @@ async fn a_rule_that_cannot_be_read_takes_only_its_own_scope() {
     let (_, scopes) = on_offer(&broker, &ruled.app.app, &ruled.request).await;
     assert_eq!(scopes, "once,repository,project");
     let chosen = (&ruled.request, "once");
-    choose(&broker, (&ruled.app.app, &ruled.phone), chosen).await;
+    choose(&broker, (&ruled.app.app, ruled.phone), chosen).await;
 }
 
 #[tokio::test]
 async fn a_failed_notice_keeps_the_rule_and_a_failed_audit_keeps_neither() {
     let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let launch = app.register(&Id::random()).await;
     let (request, operation) = waiting(&broker, &launch, &a_commit(&launch).0).await;
@@ -295,7 +327,7 @@ async fn a_failed_notice_keeps_the_rule_and_a_failed_audit_keeps_neither() {
 #[tokio::test]
 async fn the_owner_is_told_of_a_rule_for_calls_whose_commit_was_not_confirmed() {
     let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let launch = app.register(&Id::random()).await;
     let (request, _) = waiting(&broker, &launch, &a_commit(&launch).0).await;

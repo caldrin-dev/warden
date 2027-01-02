@@ -36,15 +36,20 @@ async fn prefixes(broker: &TestBroker) -> Value {
 #[tokio::test]
 async fn the_rule_is_the_one_that_was_displayed() {
     let two = ["topic/", "fix/"];
+    let (broker, _github) = at_github(10).await;
+    let app = TestLauncher::stored(&broker, APP, &may_push(&two)).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
+    let launch = app.register(&Id::random()).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for (what, before, after) in [
         ("a prefix more", &two[..1], &two[..]),
         ("a prefix less", &two[..], &two[..1]),
     ] {
         for scope in ["once", "session", "repository"] {
-            let (broker, _github) = at_github(10).await;
-            let app = TestLauncher::new(&broker, APP, &may_push(before)).await;
-            let phone = Phone::enrol(&broker, &app.app).await;
-            let launch = app.register(&Id::random()).await;
+            let broker = scenes.next().await;
+            let app = app.on(&broker);
+            app.enrol(&may_push(before)).await;
             let (request, _) = waiting(&broker, &launch, &pushing(&launch, &pack())).await;
             let display = hex::encode(hash_of(&broker, &app.app, &request).await);
             let begun = begin_for(&broker, &app.app, &phone, (&request, "none", scope)).await;
@@ -72,16 +77,20 @@ async fn the_rule_is_the_one_that_was_displayed() {
 async fn nothing_is_saved_for_a_call_that_goes_elsewhere_or_is_not_enrolled_any_more() {
     let (upstream, other) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
     let entries = may_call(&[("GET", "/v1/status")]);
+    let broker = TestBroker::new().await;
+    serves(&broker, &upstream);
+    let app = TestLauncher::stored(&broker, APP, &entries).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
+    let launch = app.register(&Id::random()).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for (what, why) in [
         ("destination", "the service that this call goes to"),
         ("withdrawn", "what this project may ask for changed"),
         ("given again", "what this project may ask for changed"),
     ] {
-        let broker = TestBroker::new().await;
-        serves(&broker, &upstream);
-        let app = TestLauncher::new(&broker, APP, &entries).await;
-        let phone = Phone::enrol(&broker, &app.app).await;
-        let launch = app.register(&Id::random()).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         let (request, _) = waiting(&broker, &launch, &reading(&launch).0).await;
         let begun = begin_for(&broker, &app.app, &phone, (&request, "none", "project")).await;
         if what == "destination" {
@@ -103,6 +112,11 @@ async fn nothing_is_saved_for_a_call_that_goes_elsewhere_or_is_not_enrolled_any_
 /// After all checks, while the approval waits to be stored.
 #[tokio::test]
 async fn what_changes_right_before_the_rule_is_stored_is_found() {
+    let (broker, _github) = at_github(10).await;
+    let (app, launch) = pusher(&broker, APP).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for (what, change, why) in [
         (
             "withdrawn",
@@ -125,9 +139,8 @@ async fn what_changes_right_before_the_rule_is_stored_is_found() {
             "approver device was removed",
         ),
     ] {
-        let (broker, _github) = at_github(10).await;
-        let (app, launch) = pusher(&broker, APP).await;
-        let phone = Phone::enrol(&broker, &app.app).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         let (request, _) = waiting(&broker, &launch, &pushing(&launch, &pack())).await;
         let begun = begin_for(&broker, &app.app, &phone, (&request, "none", "session")).await;
         let deciding = decide(&broker, &app.app, &phone, &begun);
@@ -171,7 +184,7 @@ async fn what_is_allowed_right_before_the_rule_is_stored_is_not_in_it() {
 #[tokio::test]
 async fn two_decisions_about_one_call_save_one_rule() {
     let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let launch = app.register(&Id::random()).await;
     let (request, _) = waiting(&broker, &launch, &a_commit(&launch).0).await;

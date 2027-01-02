@@ -56,7 +56,7 @@ async fn a_pass_is_for_the_same_kind_and_session() {
     other[0]["repository"] = json!("example/other");
     let all = entries.as_array_mut().unwrap();
     all.push(other[0].clone());
-    let app = TestLauncher::new(&broker, APP, &entries).await;
+    let app = TestLauncher::stored(&broker, APP, &entries).await;
     let session = Id::random();
     let launch = app.register(&session).await;
     let (asked, _) = reading(&launch);
@@ -156,9 +156,11 @@ async fn a_call_that_was_not_shown_whole_gives_no_pass() {
 #[tokio::test]
 async fn a_give_up_and_an_approval_in_either_order_leave_one_use() {
     let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (_app, launch) = reader(&broker, &upstream).await;
+    let mut scenes = broker.into_scenes().await;
     for leaves_first in [true, false] {
-        let broker = TestBroker::new().await;
-        let (_app, launch) = reader(&broker, &upstream).await;
+        let broker = scenes.next().await;
         let (asked, _) = reading(&launch);
         // So that the passkey is enrolled before.
         let earlier = waits(&broker, &launch, &again(&launch, &asked)).await;
