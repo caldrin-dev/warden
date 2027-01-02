@@ -261,6 +261,24 @@ class GateTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertNotIn(ended, errors)
 
+    def test_a_server_that_does_not_stop_leaves_no_other_running(self) -> None:
+        """Every slot has a server, and the files stay for the one that may still run."""
+        self.tool("bin/initdb", 'call=initdb\nmkdir "$2"\ntouch "$2/postmaster.pid"\n')
+        refuse = '[[ "$call" != "pg_ctl stop data.1" ]] || FAIL_ON=$call\n'
+        self.tool("bin/pg_ctl", PG_CTL + 'call+=" ${2##*/}"\necho "$2" >> dirs\n' + refuse)
+        run = ["bash", "scripts/postgres-test.sh", "cargo", "nextest", "run"]
+        path = f"{self.root}/bin:{os.environ['PATH']}"
+        env = {"PATH": path, "GATE_LOG": "log", "NEXTEST_TEST_THREADS": "3"}
+        status = subprocess.run(run, cwd=self.root, env=env, check=False).returncode
+        kept = Path((self.root / "dirs").read_text().split()[0]).parent
+        self.addCleanup(shutil.rmtree, kept)
+        calls = (self.root / "log").read_text().splitlines()
+        self.assertEqual(status, 1)
+        self.assertEqual(calls[-4], "cargo nextest run")
+        self.assertEqual(calls[-3:], [f"pg_ctl stop data{slot}" for slot in ("", ".1", ".2")])
+        starts = [call for call in calls if "for a slot" in call]
+        self.assertEqual(len(starts), 3)
+
     def test_refuses_what_it_does_not_know(self) -> None:
         """A mistyped check, or a missing base, runs nothing."""
         for args in (("lint", "clipy"), ("--base",), ("--base", ""), ("",)):
