@@ -393,7 +393,7 @@ async fn an_edit_of_a_rule_that_changed_meanwhile_is_about_the_rule() {
             let stall = broker
                 .state()
                 .audit
-                .stall_appends(|event| matches!(event, AuditEvent::AutomaticRuleEnabled { .. }));
+                .stall_appends(|event| matches!(event, AuditEvent::AutomaticRuleEnabled(_)));
             let finishing = broker.post_json("/automatic/finish", &finish);
             let (refused, ()) = tokio::join!(finishing, async {
                 stall.until_holding(1).await;

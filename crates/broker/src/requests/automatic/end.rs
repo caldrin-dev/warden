@@ -4,7 +4,7 @@ use sqlx::PgConnection;
 use warden_broker_proto::Id;
 
 use super::{ENABLED, NEEDS_REVIEW, Revoked, end_rule_grants};
-use crate::audit::AuditEvent;
+use crate::audit::{AuditEvent, AutomaticRuleStopped};
 use crate::requests::{ActingApp, RequestError};
 
 /// Set the rule `id` to `state` and end what it gave, in `conn`, which holds the write lock.
@@ -50,14 +50,14 @@ pub(in crate::requests) async fn end_rule(
         }
         return Err(RequestError::NotFound);
     };
-    let mut events = vec![AuditEvent::AutomaticRuleStopped {
+    let mut events = vec![AuditEvent::AutomaticRuleStopped(AutomaticRuleStopped {
         rule_id: id.clone(),
         revision,
         deleted: state == "deleted",
         needs_review: state == NEEDS_REVIEW,
         app_id: app.map(|app| app.id.clone()),
         app: app.map(|app| app.name.clone()),
-    }];
+    })];
     let affected = end_rule_grants(conn, id, now, &mut events).await?;
     Ok((events, affected))
 }

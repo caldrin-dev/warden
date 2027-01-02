@@ -1,16 +1,17 @@
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
-use warden_broker_proto::{AgentName, AppName, AppRole, DelegateName, Fingerprint, Id, TargetName};
-
-use crate::proxy::CallEnd;
+use warden_broker_proto::{AgentName, AppName, DelegateName, Fingerprint, Id, TargetName};
 
 mod commit_signing;
 mod daily_limit;
 mod github_token;
 mod launcher;
 mod operation;
+mod proxy;
 mod relay;
+mod rule;
 mod standalone;
+mod trust;
 
 pub use self::commit_signing::{CommitSigned, CommitSigningRefusalsHeld, CommitSigningRefused};
 pub use self::daily_limit::{
@@ -27,11 +28,19 @@ pub use self::launcher::{
 pub use self::operation::{
     NativeClosed, NativeCommitSigned, NativeOperation, NativeRefusalsHeld, ProxyOperation,
 };
+pub use self::proxy::{ProxyCall, ProxyCallStarted};
 pub use self::relay::{
     RelayLoginRefused, RelayLoginsRefusedHeld, RelaySessionEnded, RelaySessionRefused,
     RelaySessionStarted,
 };
+pub use self::rule::{
+    AutomaticRuleEnabled, AutomaticRuleStopped, AutomaticallyApproved, GithubRuleReduced,
+    PermissionApproved,
+};
 pub use self::standalone::{FormerSecretsRemoving, ServiceKeysMade, StartRefused, StartedOver};
+pub use self::trust::{
+    ApproverDeviceEnrolled, ApproverDeviceRemoved, TrustedAppEnabled, TrustedAppRemoved,
+};
 
 /// Something worth recording in the audit trail.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,131 +126,23 @@ pub enum AuditEvent {
     /// The owner approved a request for a permission that an agent asked for before any call
     /// needed it. That gives no grant: it saves the version of a rule that the next
     /// `automatic_rule_enabled` describes.
-    PermissionApproved {
-        /// Request id.
-        id: Id,
-        /// Rule id.
-        rule_id: Id,
-        /// Rule version that this saved.
-        revision: i64,
-        /// When the rule ends, unix seconds. Absent for one without an end.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        until: Option<i64>,
-        /// Passkey that signed the approval.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        passkey_id: Option<String>,
-        /// Approver device that signed it, in place of a passkey.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        approver_device_id: Option<Id>,
-    },
+    PermissionApproved(PermissionApproved),
     /// The owner approved a request to trust an app for a role. That gives no grant.
-    TrustedAppEnabled {
-        /// Request id.
-        id: Id,
-        /// App id, the same for every role of the app.
-        app_id: Id,
-        /// App name.
-        app: AppName,
-        /// The role that it got.
-        role: AppRole,
-        /// The `SHA256:…` fingerprint of its key.
-        key_fingerprint: String,
-        /// When the role ends, unix seconds.
-        ends_at: i64,
-        /// Passkey that signed the approval.
-        passkey_id: String,
-    },
+    TrustedAppEnabled(TrustedAppEnabled),
     /// The owner removed a trusted app, or one of its roles.
-    TrustedAppRemoved {
-        /// App id.
-        app_id: Id,
-        /// App name.
-        app: AppName,
-        /// The role that it lost, or null for the app with all of them.
-        role: Option<AppRole>,
-    },
+    TrustedAppRemoved(TrustedAppRemoved),
     /// The owner confirmed the key of an approver device.
-    ApproverDeviceEnrolled {
-        /// Approver device id.
-        device_id: Id,
-        /// What the app calls it.
-        label: String,
-        /// Lowercase hex SHA-256 of its public key.
-        key_sha256: String,
-        /// The app that carried the enrolment.
-        app: AppName,
-        /// Passkey that signed the confirmation.
-        passkey_id: String,
-    },
+    ApproverDeviceEnrolled(ApproverDeviceEnrolled),
     /// An approver device was removed.
-    ApproverDeviceRemoved {
-        /// Approver device id.
-        device_id: Id,
-        /// The app that removed it. Absent for the owner.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        app: Option<AppName>,
-    },
+    ApproverDeviceRemoved(ApproverDeviceRemoved),
     /// The owner authorized a version of an automatic approval rule.
-    AutomaticRuleEnabled {
-        /// Rule id.
-        rule_id: Id,
-        /// Immutable version of the reviewed scope.
-        revision: i64,
-        /// Passkey that authorized this scope.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        passkey_id: Option<String>,
-        /// Approver device that signed it, in place of a passkey.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        approver_device_id: Option<Id>,
-        /// Reviewed agent key, destination, access scope and time limits.
-        scope: String,
-    },
+    AutomaticRuleEnabled(AutomaticRuleEnabled),
     /// A broker file narrowed an existing approval without a new signature.
-    GithubRuleReduced {
-        /// Affected rule.
-        rule_id: Id,
-        /// Original passkey-approved revision.
-        revision: i64,
-        /// Remaining permission set.
-        permissions: String,
-    },
+    GithubRuleReduced(GithubRuleReduced),
     /// A rule was paused or deleted, or needs review, and what it gave ended.
-    AutomaticRuleStopped {
-        /// Rule id.
-        rule_id: Id,
-        /// Version that was stopped, or 0 if the database no longer tells.
-        revision: i64,
-        /// Whether the rule was deleted.
-        deleted: bool,
-        /// Whether a verified change made the rule need owner review.
-        needs_review: bool,
-        /// The ID of the app that paused or removed a rule of its own, which no later app with its
-        /// name has. Left out for any other stop, as its name.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        app_id: Option<Id>,
-        /// Its name.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        app: Option<AppName>,
-    },
+    AutomaticRuleStopped(AutomaticRuleStopped),
     /// An eligible request was answered by an owner's automatic approval rule.
-    AutomaticallyApproved {
-        /// Request id.
-        id: Id,
-        /// New grant or the equivalent grant already live.
-        grant_id: Id,
-        /// Rule id.
-        rule_id: Id,
-        /// Rule version at the decision.
-        revision: i64,
-        /// Window requested in seconds.
-        requested_secs: u64,
-        /// Duration of the grant in seconds.
-        granted_secs: u64,
-        /// Effective GitHub permissions or the verified subject of another access kind.
-        permissions: String,
-        /// Whether this answer reused a live grant.
-        reused: bool,
-    },
+    AutomaticallyApproved(AutomaticallyApproved),
     /// The owner denied a request.
     Denied {
         /// Request id.
@@ -334,41 +235,11 @@ pub enum AuditEvent {
     /// A proxied HTTP call is about to be sent with an API secret. Written
     /// before anything leaves the broker; the call is not made if this
     /// entry cannot be written.
-    ProxyCallStarted {
-        /// Grant id.
-        grant_id: Id,
-        /// Request method.
-        method: String,
-        /// Origin and path of the URL (no query).
-        url: String,
-    },
+    ProxyCallStarted(ProxyCallStarted),
     /// An agent asked the broker to make an HTTP call with an API secret.
     /// Recorded for every call on a usable grant, whether it was refused,
     /// failed or answered. Never holds the secret or the query string.
-    ProxyCall {
-        /// Grant id.
-        grant_id: Id,
-        /// Request method, or `invalid`.
-        method: String,
-        /// Origin and path of the URL (no query), or `invalid`.
-        url: String,
-        /// Upstream status, if a response arrived.
-        status: Option<u16>,
-        /// Upstream body length, before redaction.
-        response_bytes: u64,
-        /// Secret occurrences removed from the response.
-        redactions: u32,
-        /// `ok`, or the message the agent was given.
-        outcome: String,
-        /// Why the broker stopped the upstream call before it finished, if it
-        /// did. Absent for a call that ran to its end, including one whose
-        /// response was then withheld. `status` and `response_bytes` then say
-        /// how far the answer had come. If `outcome` ends in `during the call`,
-        /// the upstream may have acted on the call all the same; otherwise it
-        /// was stopped before it was sent.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        aborted: Option<CallEnd>,
-    },
+    ProxyCall(ProxyCall),
     /// A relayed SSH session is about to reach its target. Written before
     /// the relay opens any connection to the target; the session does not
     /// start if this entry cannot be written.
