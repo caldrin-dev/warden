@@ -1,0 +1,32 @@
+name: lab-wvll16e
+on:
+  push:
+    branches: ["lab/wvll16e"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-wvll16e
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [time, profile]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
+      - run: bash "lab/$WHAT.sh"
+        env:
+          WHAT: ${{ matrix.what }}
