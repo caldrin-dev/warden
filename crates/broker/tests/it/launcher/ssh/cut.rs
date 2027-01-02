@@ -109,8 +109,8 @@ async fn each_is_uncertain(cuts: &[Cut]) {
         let by_clock = matches!(cut, Cut::Ended(Cause::LaunchLapsed) | Cut::TimeOver);
         by_clock || *cut == Cut::AppGone
     });
-    let checks = |wave: &'_ [(Cut, Cell<'_>)]| {
-        let checks = wave.iter().map(|(cut, cell)| {
+    let checks = |wave: usize| {
+        let checks = waves[wave].iter().map(|(cut, cell)| {
             let (named, leaves_as) = (cell.asked.named(), cut.leaves_as());
             let broker = &broker;
             let of = async move {
@@ -125,13 +125,11 @@ async fn each_is_uncertain(cuts: &[Cut]) {
     let mut failed = Failed::default();
     // What a wave left is looked at while the host starts the commands of the next.
     are_cut(&broker, &on, &waves[0]).await;
-    for two in waves.windows(2) {
-        let looks = failed.look_at(checks(&two[0]));
-        tokio::join!(are_cut(&broker, &on, &two[1]), looks);
+    for next in 1..waves.len() {
+        let looks = failed.look_at(checks(next - 1));
+        tokio::join!(are_cut(&broker, &on, &waves[next]), looks);
     }
-    if let Some(last) = waves.last() {
-        failed.look_at(checks(last)).await;
-    }
+    failed.look_at(checks(waves.len() - 1)).await;
     let operations = waves
         .iter()
         .flatten()
