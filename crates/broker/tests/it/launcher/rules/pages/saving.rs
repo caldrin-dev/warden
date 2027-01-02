@@ -150,13 +150,11 @@ async fn an_end_that_has_passed_is_asked_for_again() {
 async fn a_stopped_rule_comes_back_by_its_own_reach_only() {
     let broker = TestBroker::new().await;
     let (_app, launch) = command_asker(&broker).await;
-    let mut scenes = broker.into_scenes().await;
     for (reach, place) in [
         ("repository", " (from the launcher) on example/service</p>"),
         ("project", " (from the launcher)</p>"),
         ("all_sessions", "<p>Any session of any project</p>"),
     ] {
-        let broker = scenes.next().await;
         always(&broker, &launch, &a_command(&launch).0, reach).await;
         let wide = the_rule(&broker).await;
         let label: String = sqlx::query_scalar("SELECT project_label FROM proxy_launches")
@@ -174,7 +172,8 @@ async fn a_stopped_rule_comes_back_by_its_own_reach_only() {
         assert_eq!(state_of(&broker, &wide).await, "paused", "{reach}");
         assert!(broker.get("/automatic").await.body.contains(AGAIN));
 
-        let narrow: String = sqlx::query_scalar("SELECT id FROM automatic_rules WHERE id != $1")
+        let narrow = "SELECT id FROM automatic_rules WHERE id != $1 AND state <> 'deleted'";
+        let narrow: String = sqlx::query_scalar(narrow)
             .bind(wide.as_str())
             .fetch_one(&broker.state().pool)
             .await
@@ -183,5 +182,7 @@ async fn a_stopped_rule_comes_back_by_its_own_reach_only() {
         always(&broker, &launch, &a_command(&launch).0, reach).await;
         assert_eq!(state_of(&broker, &wide).await, "enabled", "{reach}");
         assert!(!broker.get("/automatic").await.body.contains(AGAIN));
+        // Removed, it is for no call of the next one.
+        stop(&broker, &wide, "delete").await;
     }
 }
