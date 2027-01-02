@@ -131,12 +131,18 @@ pub(crate) async fn execute(
     // The login compared it before it read the secret, and could keep no proof of that.
     let compared = check(grant, &target, name, user)?;
     grant.before_checked_send(Step::Before, &compared).await?;
-    let connection = relay::connect_with(&target, user, credential, TIMEOUT)
-        .await
-        .map_err(|error| {
-            grant.login_failed(&error);
-            Failure::Unavailable
-        })?;
+    let connection = relay::connect_with(
+        &target,
+        user,
+        credential,
+        TIMEOUT,
+        relay::TARGET_WINDOW_BYTES,
+    )
+    .await
+    .map_err(|error| {
+        grant.login_failed(&error);
+        Failure::Unavailable
+    })?;
     let _cutoff = connection.on_cancel();
     let current = grant.state().backend.ssh_target(name).await?;
     let compared = check(grant, &current, name, user)?;

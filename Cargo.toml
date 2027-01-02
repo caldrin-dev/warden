@@ -58,6 +58,13 @@ opt-level = 2
 [profile.test.package.p256]
 opt-level = 2
 
+# The relay's tests carry megabytes over SSH, which these encrypt.
+[profile.test.package.russh]
+opt-level = 2
+
+[profile.test.package.aes]
+opt-level = 2
+
 # Every audit entry and launched call is hashed, and a body is encoded for its way.
 [profile.test.package.sha2]
 opt-level = 2

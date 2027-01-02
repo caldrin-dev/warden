@@ -3,9 +3,9 @@
 use sqlx::PgPool;
 
 use super::{
-    APP_LAUNCHES, BrokerLease, ENROLMENT, GIVING, LAUNCH_CALL_USES, LAUNCH_CALLS, LAUNCHER_RULES,
-    LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server, undo_app_launches, undo_enrolment,
-    undo_launch_call_uses, undo_launch_calls, undo_launcher_rules, undo_left_calls, with_database,
+    APP_LAUNCHES, BrokerLease, ENROLMENT, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server,
+    undo_app_launches, undo_enrolment, undo_launch_call_uses, undo_launch_calls,
+    undo_launcher_rules, undo_left_calls,
 };
 use crate::native::nomad::exchange::launch::Fixture;
 use crate::native::nomad::exchange::launch::rules::{always, asked, call, proposal};
@@ -21,37 +21,29 @@ const UNDO_ENROLMENT: &str = concat!(
 #[test]
 fn without_0018_a_change_that_gives_access_names_it_and_the_others_work() {
     let server = Server::new(&[UNDO_ENROLMENT]);
-    for args in GIVING {
-        server.names(args, "0018_launcher_enrolment.sql");
-    }
+    server.all_name(&GIVING, "0018_launcher_enrolment.sql");
     // What it would read is in the columns that 0018 adds.
     server.names(
         &["launcher", "show", "desk-app"],
         "0018_launcher_enrolment.sql",
     );
-    server.succeeds(&["launcher", "from-delegate", "controller"]);
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(&["app", "list"]);
-    server.succeeds(&["approver-device", "list"]);
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
-    server.change(ENROLMENT);
-    server.change(APP_LAUNCHES);
-    server.change(LAUNCH_CALLS);
-    server.change(LAUNCH_CALL_USES);
-    server.change(LAUNCHER_RULES);
-    server.change(LEFT_CALLS);
+    server.all_succeed(&[
+        &["launcher", "from-delegate", "controller"],
+        &["audit", "verify"],
+        &["app", "list"],
+        &["approver-device", "list"],
+    ]);
+    server.all_succeed(&[REMOVE_PASSKEY, &["agent", "revoke", "bot"]]);
+    server.upgrade(ENROLMENT);
     server.succeeds(&["agent", "add", "other"]);
 }
 
 #[test]
 fn the_database_refuses_0018_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::refuses_wrong_versions(ENROLMENT, "lacks migration 0017");
-
     let server = Server::new(&[UNDO_ENROLMENT]);
     // An earlier broker would serve on beside it until it loses its connections.
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses(ENROLMENT, "a broker");
         drop(running);
@@ -63,6 +55,8 @@ fn the_database_refuses_0018_where_it_does_not_belong() {
     let added = "SELECT count(*) FROM pg_attribute WHERE attname = 'launcher_app'
                  AND attrelid = 'proxy_launcher_policy'::regclass AND NOT attisdropped";
     assert_eq!(server.count(added), 0);
+
+    server.refuses_wrong_versions(ENROLMENT, "lacks migration 0017");
 }
 
 /// A database made by 0001 to 0017 and one made with 0018 have the same.
@@ -70,12 +64,7 @@ fn the_database_refuses_0018_where_it_does_not_belong() {
 fn applying_0018_leaves_what_a_new_database_has() {
     let (new, earlier) = Server::downgraded(&[UNDO_ENROLMENT]);
     assert_ne!(earlier.schema(), new);
-    earlier.change(ENROLMENT);
-    earlier.change(APP_LAUNCHES);
-    earlier.change(LAUNCH_CALLS);
-    earlier.change(LAUNCH_CALL_USES);
-    earlier.change(LAUNCHER_RULES);
-    earlier.change(LEFT_CALLS);
+    earlier.upgrade(ENROLMENT);
     assert_eq!(earlier.schema(), new);
     for line in [
         "proxy_launcher_policy_launcher_app_fkey FOREIGN KEY",
@@ -140,7 +129,7 @@ fn a_row_has_one_launcher_and_what_that_one_needs() {
                VALUES ('app', 'desk-app', 'key', 'SHA256:one', 1)";
     let server = Server::new(&[UNDO_ENROLMENT, app, ENROLMENT]);
     let limit = Some("proxy_launcher_policy_one_launcher".to_owned());
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let stored = async |of_agent: [bool; 4], app: Option<&str>, id: Option<i64>, may: bool| {
             let filled = |is_set: bool, value: &'static str| is_set.then_some(value);
             let [agent, fingerprint, target, origin] = of_agent;

@@ -19,7 +19,7 @@ use crate::relay::read_ahead::{AgentGone, read_ahead};
 use crate::relay::session::{Admission, PreAuthPermit, Waiting, with_cutoff};
 
 use super::handler::RelayHandler;
-use super::{GOODBYE_WAIT, LOGIN_TIMEOUT, NOT_STARTED, SESSION_OVER, SHUTTING_DOWN, Shared};
+use super::{LOGIN_TIMEOUT, NOT_STARTED, SESSION_OVER, SHUTTING_DOWN, Shared};
 
 /// Refused login attempts on one connection.
 #[derive(Debug, Default)]
@@ -218,8 +218,9 @@ pub(super) async fn connection(
         () = stopping(&mut stop) => Some(SHUTTING_DOWN),
     };
     if let Some(message) = hang_up {
-        goodbye(&handle, message).await;
-        if tokio::time::timeout(GOODBYE_WAIT, &mut session)
+        let goodbye_wait = shared.limits.goodbye_wait;
+        goodbye(&handle, message, goodbye_wait).await;
+        if tokio::time::timeout(goodbye_wait, &mut session)
             .await
             .is_err()
         {
@@ -227,7 +228,7 @@ pub(super) async fn connection(
             // goodbye can be sent): cut the connection, which ends the SSH
             // session and frees what it holds.
             cut.now();
-            let _ = tokio::time::timeout(GOODBYE_WAIT, &mut session).await;
+            let _ = tokio::time::timeout(goodbye_wait, &mut session).await;
         }
     }
 
@@ -393,12 +394,12 @@ async fn became_true(flag: &mut watch::Receiver<bool>) -> bool {
     flag.wait_for(|set| *set).await.is_ok()
 }
 
-async fn goodbye(handle: &server::Handle, message: &str) {
+async fn goodbye(handle: &server::Handle, message: &str, within: Duration) {
     // A connection already gone needs no goodbye, and one whose event loop
     // is held up (its queue full, so even sending this waits) is cut by the
     // caller instead.
     let _ = tokio::time::timeout(
-        GOODBYE_WAIT,
+        within,
         handle.disconnect(
             Disconnect::ByApplication,
             message.to_owned(),

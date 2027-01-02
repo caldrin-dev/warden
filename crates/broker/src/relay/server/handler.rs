@@ -261,12 +261,15 @@ impl RelayHandler {
                     idle: shared.limits.idle_timeout,
                     left: shared.limits.agent_left_grace,
                     forced_close: shared.limits.forced_close_wait,
+                    close: shared.limits.close_wait,
+                    every: shared.limits.watch_every,
                 };
                 let outcome = session::relay(
                     ends,
                     &mut live,
                     stop,
                     watch,
+                    shared.limits.buffers,
                     shared.requests.clock().as_ref(),
                 )
                 .await;
