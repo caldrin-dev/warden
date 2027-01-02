@@ -1,7 +1,9 @@
 //! Checks that a change that gives access and its audit entries exist together or not at
 //! all: whichever of its entries the log refuses, or if the database refuses the commit.
 
-use sqlx::{AssertSqlSafe, PgPool};
+use std::fmt::Write as _;
+
+use sqlx::{AssertSqlSafe, PgPool, Row as _};
 use warden_broker::testkit::{TestBroker, TestResponse};
 
 /// One change that gives access.
@@ -35,26 +37,20 @@ pub(crate) fn told(answer: &TestResponse) -> Result<(), String> {
 /// What a flow stored, and which of its entries there are, written or waiting: the place
 /// of each in [`Flow::entries`].
 async fn found(pool: &PgPool, flow: &Flow<'_>) -> (Vec<Vec<String>>, Vec<usize>) {
-    let mut rows = Vec::new();
+    // One statement, as each attempt asks twice.
+    let mut all = String::from(
+        "SELECT ARRAY(SELECT line FROM audit_entries ORDER BY seq) \
+             || ARRAY(SELECT event FROM unwritten_audit ORDER BY id)",
+    );
     for stored in flow.stored {
-        let all = format!("SELECT t::text FROM {stored} t ORDER BY 1");
-        rows.push(
-            sqlx::query_scalar(AssertSqlSafe(all))
-                .fetch_all(pool)
-                .await
-                .unwrap(),
-        );
+        write!(all, ", ARRAY(SELECT t::text FROM {stored} t ORDER BY 1)").unwrap();
     }
-    let mut entries: Vec<String> =
-        sqlx::query_scalar("SELECT line FROM audit_entries ORDER BY seq")
-            .fetch_all(pool)
-            .await
-            .unwrap();
-    let waiting: Vec<String> = sqlx::query_scalar("SELECT event FROM unwritten_audit ORDER BY id")
-        .fetch_all(pool)
+    let all = sqlx::query(AssertSqlSafe(all))
+        .fetch_one(pool)
         .await
         .unwrap();
-    entries.extend(waiting);
+    let entries: Vec<String> = all.get(0);
+    let rows = (1..=flow.stored.len()).map(|n| all.get(n)).collect();
     let places = entries
         .iter()
         .filter_map(|entry| flow.entries.iter().position(|part| entry.contains(part)))

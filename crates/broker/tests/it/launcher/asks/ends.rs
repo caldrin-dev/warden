@@ -107,7 +107,12 @@ async fn an_end_says_how_far_the_rule_reaches() {
         // The next stream begins with the next end, and no rule is for that call.
         let request: Id = end.data["request"].as_str().unwrap().parse().unwrap();
         let answer = app.app.ack(&broker, &request, "ended").await;
+<<<<<<< HEAD
         assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
+=======
+        let said = &answer.body;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT, "{reach}: {said}");
+>>>>>>> origin/main
         stop(&broker, &rule, "delete").await;
     }
 }
