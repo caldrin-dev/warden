@@ -30,6 +30,7 @@ root=$(cd "$root" && pwd -P)
 export PGHOST="$root" PGDATABASE=postgres PGUSER=warden_test PGPORT=5432
 unset PGSERVICE PGSERVICEFILE PGHOSTADDR PGOPTIONS PGPASSWORD PGPASSFILE
 data="$root/data"
+in_memory=false
 cleanup() {
     local cluster failed=0
     for cluster in "$data" "$data".[0-9]*; do
@@ -50,7 +51,9 @@ cleanup() {
         local volume_device root_device
         volume_device=$(stat -f %d "$root/volume") || return 1
         root_device=$(stat -f %d "$root") || return 1
-        if [[ $volume_device != "$root_device" ]]; then
+        if [[ $in_memory == true ]]; then
+            sudo -n /sbin/umount "$root/volume" || return 1
+        elif [[ $volume_device != "$root_device" ]]; then
             /usr/sbin/diskutil eject "$root/volume" >/dev/null || return 1
         fi
         rmdir "$root/volume" || return 1
@@ -65,6 +68,29 @@ show_ended_connections() {
     grep -E ' (FATAL|PANIC): |terminated by signal' "$root/log" | tail -n 100 >&2 || true
 }
 trap '(( $? == 0 )) || show_ended_connections; cleanup || exit 1' EXIT
+# On macOS the servers wait for each other to make files, some 230 for a schema, and the longer
+# the run the more: 125 ms for a schema at first and 400 ms after a few hundred on each server. In
+# memory it is 65 to 100 ms throughout. That takes root, so only a virtual machine is asked, as a
+# worker is one: nobody is to give a test root on a machine of their own. A password given earlier
+# does not count, as it can run out before the filesystem is unmounted.
+keep_in_memory() {
+    [[ $(sysctl -n kern.hv_vmm_present 2>/dev/null) == 1 ]] && sudo -k -n true 2>/dev/null || return 1
+    mkdir "$root/volume"
+    # No filesystem in memory can be larger than half of it. Unless it is hidden from the Finder,
+    # Spotlight follows every file there, which takes a whole processor.
+    if ! sudo -n /sbin/mount_tmpfs -o nobrowse -s "$(($(sysctl -n hw.memsize) / 2))" "$root/volume"; then
+        rmdir "$root/volume"
+        return 1
+    fi
+    in_memory=true
+    if ! sudo -n /usr/sbin/chown "$(id -u)" "$root/volume" || ! chmod 700 "$root/volume"; then
+        exit 1
+    fi
+    data="$root/volume/data"
+    # A full run makes several times as much as fits. Each test drops what the ones before it left.
+    export TESTKIT_DROP_LEFT_SCHEMAS=1
+}
+unset TESTKIT_DROP_LEFT_SCHEMAS
 # A full run leaves hundreds of thousands of relations to unlink on macOS.
 # Keep those files in one sparse image under our private directory. Package
 # runs, the demo and older Macs use the regular temporary directory.
@@ -81,7 +107,9 @@ if [[ $OSTYPE == darwin* && ${1:-} == cargo && ${2:-} == nextest ]]; then
     # after a start, which takes over half a second of whichever tests first run git.
     /usr/bin/env -i /usr/bin/git --version >/dev/null
 fi
-if [[ $workspace == true ]] && /usr/sbin/diskutil image create blank --help >/dev/null 2>&1; then
+if [[ $OSTYPE == darwin* && ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run ]] && keep_in_memory; then
+    :
+elif [[ $workspace == true ]] && /usr/sbin/diskutil image create blank --help >/dev/null 2>&1; then
     mkdir "$root/volume"
     # About 5,100 tests use 11 GiB across their schemas and WAL. The sparse
     # image grows with actual use, so leave room for the full run and cleanup.
@@ -242,7 +270,10 @@ prepare_snapshot() {
             END IF;
             EXECUTE replace(\$snapshot\$$made\$snapshot\$, '$seed', destination);
         END;
-        \$factory\$;" | "${db[@]}" -1 -f -
+        \$factory\$;
+        -- Which test made which schema, for the tests that drop what earlier ones left.
+        CREATE TABLE testkit_snapshot.made (schema text PRIMARY KEY, attempt text NOT NULL);" |
+        "${db[@]}" -1 -f -
     # Compare the complete generated SQL, including grants, trigger paths,
     # identity sequences and initial rows. Refuse drift before running any test.
     "${db[@]}" -c "SELECT testkit_snapshot.make_state('$clone')"
@@ -267,7 +298,7 @@ fi
 # catalog changes of all others. Tests that run at once therefore share no server.
 # Each is a copy of the one prepared above, with the same settings.
 start_cluster_per_slot() {
-    local slots=${NEXTEST_TEST_THREADS:-} slot triple wal starting=()
+    local slots=${NEXTEST_TEST_THREADS:-} slot triple wal vacuum= starting=()
     [[ $slots =~ ^[1-9][0-9]{0,2}$ ]] || slots=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)
     export NEXTEST_TEST_THREADS=$slots
     # Each server has one test, so a quarter of the default cache will do. All the logs
@@ -278,10 +309,13 @@ start_cluster_per_slot() {
     for ((slot = 1; slot < slots; slot++)); do
         cp -R "$data" "$data.$slot"
     done
+    # What dropped schemas took in the catalog is used again only once it is vacuumed: without
+    # that a full run would not fit in memory. More often than by default costs more than it gives.
+    [[ $in_memory == false ]] || vacuum="-c autovacuum=on"
     for ((slot = 0; slot < slots; slot++)); do
         mkdir "$root/$slot"
         start_cluster "$data$( ((slot == 0)) || echo ".$slot")" "$root/$slot" \
-            "-c shared_buffers=32MB -c min_wal_size=32MB -c max_wal_size=${wal}MB" &
+            "-c shared_buffers=32MB -c min_wal_size=32MB -c max_wal_size=${wal}MB $vacuum" &
         starting+=($!)
     done
     for slot in "${starting[@]}"; do

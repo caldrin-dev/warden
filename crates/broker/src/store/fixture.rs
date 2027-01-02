@@ -171,7 +171,57 @@ const HELPERS: &str = "CREATE FUNCTION json_set(body text, path text, replacemen
 pub(crate) async fn initialize_with_helpers(path: &Path) -> Result<PgPool> {
     let pool = initialize(path).await?;
     sqlx::raw_sql(HELPERS).execute(&pool).await?;
+    if chosen().is_none() {
+        drop_left_schemas(&pool, &deployment(path)).await?;
+    }
     Ok(pool)
+}
+
+/// Where the servers of `scripts/postgres-test.sh` are in memory, drop what earlier tests on this
+/// one left, so that a full run fits. `made` is of this test. A server has one test at a time,
+/// and nextest gives each a name of its own, which the programs that it starts have too.
+#[cfg(feature = "testkit")]
+async fn drop_left_schemas(pool: &PgPool, made: &Deployment) -> Result<()> {
+    /// More than the one that most tests make, so that those of a test with many go too.
+    const AT_ONCE: i64 = 2;
+
+    if std::env::var_os("TESTKIT_DROP_LEFT_SCHEMAS").is_none() {
+        return Ok(());
+    }
+    let attempt = std::env::var("NEXTEST_ATTEMPT_ID")?;
+    let mut db = pool.acquire().await?;
+    sqlx::query("INSERT INTO testkit_snapshot.made (schema, attempt) VALUES ($1, $2)")
+        .bind(made.schema())
+        .bind(&attempt)
+        .execute(&mut *db)
+        .await?;
+    let left: Vec<String> = sqlx::query_scalar(
+        "DELETE FROM testkit_snapshot.made WHERE schema IN \
+             (SELECT schema FROM testkit_snapshot.made WHERE attempt <> $1 LIMIT $2) \
+         RETURNING schema",
+    )
+    .bind(&attempt)
+    .bind(AT_ONCE)
+    .fetch_all(&mut *db)
+    .await?;
+    for schema in left {
+        // A session of a program that was killed may still hold a lock there. That schema stays.
+        let sql = format!(
+            "BEGIN; SET LOCAL lock_timeout = '100ms'; SET LOCAL client_min_messages = warning; \
+             DROP SCHEMA IF EXISTS {schema} CASCADE; COMMIT"
+        );
+        let dropped = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *db)
+            .await;
+        if let Err(why) = dropped {
+            let locked = why
+                .as_database_error()
+                .and_then(sqlx::error::DatabaseError::code);
+            anyhow::ensure!(locked.as_deref() == Some("55P03"), why);
+            sqlx::raw_sql("ROLLBACK").execute(&mut *db).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Only for an in-process test broker on the private cluster. Explicit connections,
@@ -215,6 +265,7 @@ pub(crate) async fn fresh_broker(path: &Path) -> Result<PgPool> {
     // helpers here to avoid a second pool checkout and commit for every broker.
     sqlx::raw_sql(HELPERS).execute(&mut *tx).await?;
     tx.commit().await?;
+    drop_left_schemas(&pool, &deployment).await?;
     tokio::fs::write(path, deployment.to_string()).await?;
     Ok(pool)
 }
