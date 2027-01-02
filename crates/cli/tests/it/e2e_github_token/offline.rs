@@ -134,11 +134,8 @@ fn setup_github_writes_helper_and_wrapper() {
 #[test]
 fn setup_github_warns_when_the_wrapper_is_not_first_on_path() {
     let machine = offline();
-    let path = format!(
-        "{}:{}:/usr/bin:/bin",
-        machine.root.path().join("bin").display(),
-        machine.home().join(".local/bin").display()
-    );
+    let [own, fake] = machine.own_dirs();
+    let path = Machine::path_of([fake, own]);
     let out = machine
         .warden()
         .args(["setup", "github"])

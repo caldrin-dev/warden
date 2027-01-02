@@ -408,8 +408,10 @@ fn values_are_removed_alike() {
 #[test]
 fn a_locked_file_is_not_changed() {
     let home = Home::new();
+    // From 2.56 on, git looks again for a second before it gives up, unless it is told not to.
+    let config = "[core]\n\tconfigLockTimeout = 0\n[user]\n\tname = x\n";
     for git in BOTH {
-        home.write(".gitconfig", "[user]\n\tname = x\n");
+        home.write(".gitconfig", config);
         home.write(".gitconfig.lock", "");
         let out = run(
             &home.machine(git),
@@ -417,8 +419,8 @@ fn a_locked_file_is_not_changed() {
             None,
         );
         assert_eq!(kind(&out), 2, "{git:?}");
-        let config = fs::read_to_string(home.file(".gitconfig")).unwrap();
-        assert_eq!(config, "[user]\n\tname = x\n", "{git:?}");
+        let kept = fs::read_to_string(home.file(".gitconfig")).unwrap();
+        assert_eq!(kept, config, "{git:?}");
         assert!(home.file(".gitconfig.lock").exists(), "{git:?}");
     }
 }

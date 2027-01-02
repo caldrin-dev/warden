@@ -11,10 +11,13 @@ use tempfile::TempDir;
 use warden_broker::audit::AuditLog;
 use warden_broker::lease::BrokerLease;
 use warden_broker::requests::{self, Clock, StoredEntries, SystemClock};
-use warden_broker::testkit::{audit_text, break_audit_log, create_database, with_database};
+use warden_broker::testkit::{
+    audit_text, break_audit_log, create_migrated_database, with_database,
+};
+use warden_broker::{agents, delegate};
 
 use crate::audit_cutover::UNDO_CUTOVER;
-use crate::common::own_database::OwnDatabase;
+use crate::common::own_database::at_once;
 
 /// Undo 0028 and later changes except the version.
 macro_rules! undo_agent_credentials {
@@ -326,12 +329,17 @@ const GIVING: [&[&str]; 7] = [
 const REMOVE_PASSKEY: &[&str] = &["passkey", "remove", "passkey-1"];
 
 /// Only for isolated upgrade fixtures. No broker can outlive a lost lease here.
-/// Keep the lookup of `broker_identity` and every lock and version check. The
-/// statement timeout test runs the unmodified 0010, including its real wait.
+/// Keep the lookup of `broker_identity` and every lock and version check.
 pub(crate) fn without_broker_wait(sql: &'static str) -> String {
+    with_broker_wait_of(sql, "0")
+}
+
+/// A migration that waits `seconds` for a broker to end, in place of the 5 that it has.
+fn with_broker_wait_of(sql: &'static str, seconds: &str) -> String {
     const WAIT: &str = "PERFORM pg_sleep(5) FROM broker_identity;";
     assert_eq!(sql.matches(WAIT).count(), 1, "expected one broker wait");
-    sql.replace(WAIT, "PERFORM pg_sleep(0) FROM broker_identity;")
+    let wait = format!("PERFORM pg_sleep({seconds}) FROM broker_identity;");
+    sql.replace(WAIT, &wait)
 }
 
 async fn apply(pool: &PgPool, migration: &'static str) {
@@ -341,9 +349,18 @@ async fn apply(pool: &PgPool, migration: &'static str) {
         .unwrap();
 }
 
-/// Bring an older launcher fixture up to date, starting with its first missing migration.
+/// Bring an older database up to date, starting with its first missing migration.
 async fn upgrade_from(pool: &PgPool, first: &'static str) {
     let migrations = [
+        CUTOVER,
+        ONE_PATH,
+        SETS,
+        UNSENT,
+        APPROVERS,
+        CHILDREN,
+        DEVICES,
+        BY_DEVICE,
+        ENROLMENT,
         APP_LAUNCHES,
         LAUNCH_CALLS,
         LAUNCH_CALL_USES,
@@ -357,7 +374,12 @@ async fn upgrade_from(pool: &PgPool, first: &'static str) {
     ];
     let start = migrations.iter().position(|&sql| sql == first).unwrap();
     for &sql in &migrations[start..] {
-        apply(pool, sql).await;
+        if sql == CUTOVER {
+            // The one of these that waits for no broker.
+            sqlx::raw_sql(sql).execute(pool).await.unwrap();
+        } else {
+            apply(pool, sql).await;
+        }
     }
 }
 
@@ -370,9 +392,15 @@ impl Server {
     fn new(sql: &[&'static str]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let server = Self { dir };
-        create_database(&server.db());
-        server.succeeds(&["agent", "add", "bot"]);
-        server.succeeds(&["delegate", "add", "controller"]);
+        create_migrated_database(&server.db());
+        server.on(async |pool| {
+            let audit = AuditLog::open(pool).await.unwrap();
+            let (bot, controller) = ("bot".parse().unwrap(), "controller".parse().unwrap());
+            agents::add_audited(pool, &audit, &bot).await.unwrap();
+            delegate::add_audited(pool, &audit, &controller, DIGEST, SystemClock.now())
+                .await
+                .unwrap();
+        });
         let passkey = "INSERT INTO passkeys (id, label, credential, created_at) \
              VALUES ('passkey-1', 'phone', '{}', 1)";
         server.changes(std::iter::once(passkey).chain(sql.iter().copied()));
@@ -388,15 +416,15 @@ impl Server {
         (new, server)
     }
 
-    /// Refusals leave the database intact. Step back through versions 7 and 6
-    /// in the same fixture, still trying each migration in its own session.
-    fn refuses_wrong_versions(migration: &'static str, reason: &str) {
-        let server = Self::new(&[]);
-        server.refuses(migration, "already applied");
+    /// Refusals leave the database intact. Apply the missing `migration` and what came after it,
+    /// then step back through versions 7 and 6, still trying it in a session of its own.
+    fn refuses_wrong_versions(&self, migration: &'static str, reason: &str) {
+        self.upgrade(migration);
+        self.refuses(migration, "already applied");
         for (undo, left) in [(UNDO_DEVICES, 7), (undo_children!(), 6)] {
-            server.change(undo);
-            server.refuses(migration, reason);
-            assert_eq!(server.count("SELECT version FROM broker_identity"), left);
+            self.change(undo);
+            self.refuses(migration, reason);
+            assert_eq!(self.count("SELECT version FROM broker_identity"), left);
         }
     }
 
@@ -404,13 +432,23 @@ impl Server {
         self.dir.path().join("warden.db")
     }
 
+    /// Do `work` on the database, also during another work on it.
+    fn on<T: Send>(&self, work: impl AsyncFnOnce(&PgPool) -> T + Send) -> T {
+        with_database(&self.db(), work)
+    }
+
     fn change(&self, sql: &'static str) {
         self.changes([sql]);
     }
 
-    /// Reuse a pool for consecutive changes, still committing each separately.
+    /// Apply the migration `first` and all that came after it.
+    fn upgrade(&self, first: &'static str) {
+        self.on(async |pool| upgrade_from(pool, first).await);
+    }
+
+    /// Each is committed by itself.
     fn changes(&self, statements: impl IntoIterator<Item = &'static str> + Send) {
-        with_database(&self.db(), async |pool| {
+        self.on(async |pool| {
             for sql in statements {
                 match sql {
                     // Earlier upgrade tests go on with 0025, which needs 0023.
@@ -500,11 +538,13 @@ impl Server {
     /// `psql -f` goes on after an error, and would run whatever else there was.
     fn refuses_after(&self, before: &'static str, migration: &'static str, reason: &str) {
         let (limit, block) = migration.split_at(migration.find("DO $migration$").unwrap());
-        let refused = with_database(&self.db(), async |pool| {
+        let refused = self.on(async |pool| {
             let mut session = pool.acquire().await.unwrap();
             for sql in [before, limit, block] {
                 if let Err(refused) = sqlx::query(sql).execute(&mut *session).await {
                     assert_eq!(sql, block, "{refused}");
+                    // What `before` set stays with this session.
+                    session.close().await.unwrap();
                     return refused;
                 }
             }
@@ -538,6 +578,16 @@ impl Server {
         assert!(said.contains(reason), "{said}");
     }
 
+    /// [`Self::names`] for each of `commands`, all at the same time: none changes anything.
+    fn all_name(&self, commands: &[&[&str]], file: &str) {
+        at_once(commands.iter().map(|args| move || self.names(args, file)));
+    }
+
+    /// Each of `commands` succeeds, all at the same time.
+    fn all_succeed(&self, commands: &[&[&str]]) {
+        at_once(commands.iter().map(|args| move || self.succeeds(args)));
+    }
+
     fn succeeds(&self, args: &[&str]) -> String {
         let output = self.run(args);
         assert!(output.status.success(), "{args:?}: {output:?}");
@@ -545,9 +595,7 @@ impl Server {
     }
 
     fn count(&self, sql: &'static str) -> i64 {
-        with_database(&self.db(), async |pool| {
-            sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
-        })
+        self.on(async |pool| sqlx::query_scalar(sql).fetch_one(pool).await.unwrap())
     }
 
     fn waiting(&self) -> i64 {
@@ -556,13 +604,13 @@ impl Server {
 
     /// How many entries of `kind` the log has.
     fn logged(&self, kind: &str) -> usize {
-        let log = with_database(&self.db(), async |pool| audit_text(pool).await);
+        let log = self.on(async |pool| audit_text(pool).await);
         log.matches(&format!("\"type\":\"{kind}\"")).count()
     }
 
     /// As a sweep of a running server does.
     fn move_waiting(&self) {
-        with_database(&self.db(), async |pool| {
+        self.on(async |pool| {
             let audit = Arc::new(AuditLog::open(pool).await.unwrap());
             let clock: Arc<dyn Clock> = Arc::new(SystemClock);
             requests::write_entries(pool, &audit, &StoredEntries::default(), &clock).await;
@@ -591,10 +639,14 @@ fn whatever_migration_is_missing_access_can_be_ended() {
             "delegate_revoked",
         ),
     ];
-    for (missing, undo, apply) in MISSING {
-        for (args, ended, kind) in ending {
+    // One after another in the same database, which each leaves complete.
+    let server = Server::new(&[]);
+    for (round, (missing, undo, apply)) in MISSING.into_iter().enumerate() {
+        server.on(async |pool| activate_again(pool, round).await);
+        server.changes(undo.iter().copied());
+        for (waiting, (args, ended, _)) in (1..).zip(ending) {
             let case = format!("{args:?} without {missing}");
-            let server = Server::new(undo);
+            assert_eq!(server.count(ended), 0, "{case}");
             let output = server.run(args);
             let said = String::from_utf8(output.stderr).unwrap();
             // As for a log that is refused.
@@ -604,17 +656,30 @@ fn whatever_migration_is_missing_access_can_be_ended() {
                 "{case}: {said}"
             );
             assert_eq!(server.count(ended), 1, "{case}");
-            assert_eq!(server.waiting(), 1, "{case}");
-
-            for sql in apply {
-                server.change(sql);
-            }
-            assert_eq!(server.logged(kind), 0, "{case}");
-            server.move_waiting();
-            server.move_waiting();
-            assert_eq!(server.logged(kind), 1, "{case}");
-            assert_eq!(server.waiting(), 0, "{case}");
+            assert_eq!(server.waiting(), waiting, "{case}");
         }
+
+        server.changes(apply.iter().copied());
+        for (_, _, kind) in ending {
+            assert_eq!(server.logged(kind), round, "{kind} without {missing}");
+        }
+        server.move_waiting();
+        server.move_waiting();
+        for (_, _, kind) in ending {
+            assert_eq!(server.logged(kind), round + 1, "{kind} without {missing}");
+        }
+        assert_eq!(server.waiting(), 0, "without {missing}");
+    }
+}
+
+/// Undo how the commands ended access in an earlier round.
+async fn activate_again(pool: &PgPool, round: usize) {
+    for again in [
+        "UPDATE agents SET revoked_at = NULL WHERE name = 'bot'",
+        "UPDATE delegates SET revoked = NULL WHERE name = 'controller'",
+    ] {
+        let changed = sqlx::query(again).execute(pool).await.unwrap();
+        assert_eq!(changed.rows_affected(), 1, "round {round}");
     }
 }
 
@@ -625,16 +690,22 @@ fn whatever_migration_is_missing_access_can_be_listed() {
         (&["delegate", "list"], "controller\t"),
         (&["passkey", "list"], "passkey-1\t"),
     ];
-    for (missing, undo, _) in MISSING {
-        let server = Server::new(undo);
-        for (args, shown) in listing {
-            let listed = server.succeeds(args);
-            assert!(
-                listed.contains(shown),
-                "{args:?} without {missing}: {listed}"
-            );
-        }
+    // One after another in the same database, which each leaves complete.
+    let server = Server::new(&[]);
+    for (missing, undo, apply) in MISSING {
+        server.changes(undo.iter().copied());
+        at_once(listing.map(|(args, shown)| {
+            let server = &server;
+            move || {
+                let listed = server.succeeds(args);
+                assert!(
+                    listed.contains(shown),
+                    "{args:?} without {missing}: {listed}"
+                );
+            }
+        }));
         assert_eq!(server.waiting(), 0, "without {missing}");
+        server.changes(apply.iter().copied());
     }
 }
 
@@ -649,23 +720,8 @@ fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied
         PROXY_RULES,
         UNDO_CUTOVER,
     ]);
-    for args in GIVING {
-        server.names(args, "0009_audit_cutover.sql");
-    }
-    server.change(CUTOVER);
-    server.change(ONE_PATH);
-    server.change(SETS);
-    server.change(UNSENT);
-    server.change(APPROVERS);
-    server.change(CHILDREN);
-    server.change(DEVICES);
-    server.change(BY_DEVICE);
-    server.change(ENROLMENT);
-    server.change(APP_LAUNCHES);
-    server.change(LAUNCH_CALLS);
-    server.change(LAUNCH_CALL_USES);
-    server.change(LAUNCHER_RULES);
-    server.change(LEFT_CALLS);
+    server.all_name(&GIVING, "0009_audit_cutover.sql");
+    server.upgrade(CUTOVER);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -681,14 +737,15 @@ fn without_0009_a_passkey_can_be_removed() {
 #[test]
 fn without_0009_the_commands_on_the_log_work() {
     let server = Server::new(&[UNDO_CUTOVER]);
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(&["audit", "export"]);
-    with_database(&server.db(), async |pool| break_audit_log(pool).await);
+    server.all_succeed(&[&["audit", "verify"], &["audit", "export"]]);
+    server.on(async |pool| break_audit_log(pool).await);
     server.succeeds(&["audit", "accept", "--last-entry", "3"]);
     server.change(CUTOVER);
 
-    let server = Server::new(&[UNDO_CUTOVER]);
-    server.change("DELETE FROM audit_entries; DELETE FROM audit_head");
+    server.changes([
+        UNDO_CUTOVER,
+        "DELETE FROM audit_entries; DELETE FROM audit_head",
+    ]);
     let file = server.dir.path().join("audit.jsonl");
     std::fs::write(&file, OLD_LOG).unwrap();
     server.succeeds(&["audit", "import", file.to_str().unwrap()]);
@@ -706,7 +763,7 @@ const NOT_FIRST: [&str; 3] = [
 impl Server {
     /// Every column, constraint, index, view and function of its database.
     fn schema(&self) -> Vec<String> {
-        with_database(&self.db(), async |pool| {
+        self.on(async |pool| {
             // Each test database is a schema of its own, whose name an index and a view may hold.
             sqlx::query_scalar::<_, String>(
                 "SELECT replace(line, current_schema() || '.', '') FROM (
@@ -742,8 +799,8 @@ fn without_0008_every_command_that_needs_the_log_names_it() {
         &["audit", "accept"],
         &["audit", "import", "missing.jsonl"],
     ];
-    for args in GIVING.into_iter().chain([REMOVE_PASSKEY]).chain(on_the_log) {
-        server.names(args, "0008_audit_entries.sql");
-    }
+    server.all_name(&GIVING, "0008_audit_entries.sql");
+    server.all_name(&[REMOVE_PASSKEY], "0008_audit_entries.sql");
+    server.all_name(&on_the_log, "0008_audit_entries.sql");
     assert_eq!(server.count("SELECT count(*) FROM passkeys"), 1);
 }
