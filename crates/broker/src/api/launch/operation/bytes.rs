@@ -153,6 +153,20 @@ impl Shown {
     }
 }
 
+/// The most bytes that a large body is shown escaped with.
+const MAX_ESCAPED: usize = 8 * 1024 * 1024;
+
+/// Whether `body` takes more than `limit` bytes once escaped. It reads no further than the byte
+/// that says so.
+fn is_longer_escaped(body: &[u8], limit: usize) -> bool {
+    let mut left = limit;
+    body.iter().any(|byte| {
+        let rest = left.checked_sub(std::ascii::escape_default(*byte).len());
+        left = rest.unwrap_or_default();
+        rest.is_none()
+    })
+}
+
 /// The headers and the body of `request`, or what `upload` says of contents that are not in it.
 fn details(request: Request<'_>, upload: Option<&Manifest>) -> Zeroizing<String> {
     let mut details = Zeroizing::new(String::new());
@@ -174,14 +188,7 @@ fn details(request: Request<'_>, upload: Option<&Manifest>) -> Zeroizing<String>
     if upload.is_some() {
         return details;
     }
-    if request.body.len() > 1024 * 1024
-        && request
-            .body
-            .escape_ascii()
-            .take(8 * 1024 * 1024 + 1)
-            .count()
-            > 8 * 1024 * 1024
-    {
+    if request.body.len() > 1024 * 1024 && is_longer_escaped(request.body, MAX_ESCAPED) {
         // An escaped binary upload can expand fourfold, beyond the review budget.
         // Preserve all bytes and distinguish the encoding from literal body text.
         details.push_str("Body (base64): ");
@@ -192,3 +199,6 @@ fn details(request: Request<'_>, upload: Option<&Manifest>) -> Zeroizing<String>
     }
     details
 }
+
+#[cfg(test)]
+mod tests;

@@ -159,10 +159,24 @@ pub(crate) fn choose(
         .ok_or(Undetermined)
 }
 
+/// The git that the `PATH` names.
+#[cfg(not(test))]
+fn git() -> Command {
+    Command::new("git")
+}
+
+/// The same git, without the lookup that `/usr/bin/git` makes on macOS.
+#[cfg(test)]
+fn git() -> Command {
+    let mut git = Command::new("git");
+    git.env("PATH", warden_broker::testkit::git::path());
+    git
+}
+
 /// The `origin` remote URL of the repository at `dir`, or `None` if there is none or
 /// `git` fails.
 pub(crate) fn origin_url(dir: &Path) -> Option<String> {
-    let output = Command::new("git")
+    let output = git()
         .arg("-C")
         .arg(dir)
         .args(["config", "--get", "remote.origin.url"])
