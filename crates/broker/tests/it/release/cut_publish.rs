@@ -11,7 +11,8 @@ use warden_broker::testkit::upstream::Scripted;
 use warden_broker::testkit::wait::{HANG, within_hang};
 
 use super::publish_outcome::{KEEP_NO_ENTRY, UNCONFIRMED, execute, notice, ready, recorded, step};
-use super::{Harness, NOW, PARENT, REPO, Shape, TAG, approved, harness, repo};
+use super::untold::{TAGS, damage_one, told_of};
+use super::{Harness, NOW, PARENT, REPO, Shape, TAG, approved, approved_tag, harness, repo};
 
 pub(super) const NOTIFIED: &str = "release_publish_unconfirmed_notified";
 
@@ -69,51 +70,57 @@ async fn a_cut_publish_is_recorded_and_the_owner_told_once() {
 /// kept until a channel takes it, and not sent again after that.
 #[tokio::test]
 async fn a_cut_publish_whose_grant_cannot_be_read_is_reported_without_its_text() {
-    for damage in [
+    const DAMAGES: [&str; 4] = [
         // The broker does not start while a grant that has not ended has no JSON here.
-        "UPDATE grants SET view = 'planted', revoked_at = not_before",
-        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted')",
-        "UPDATE grants SET view = json_set(view, '$.access.repository', 'planted')",
+        "UPDATE grants SET view = 'planted', revoked_at = not_before WHERE id = $1",
+        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = $1",
+        "UPDATE grants SET view = json_set(view, '$.access.repository', 'planted') WHERE id = $1",
         "UPDATE grants SET view = \
-         json_set(view, '$.grant_id', '00000000000000000000000000000000')",
-    ] {
-        let h = harness(Shape::PublishOnly).await;
-        let release = approved(&h).await;
+         json_set(view, '$.grant_id', '00000000000000000000000000000000') WHERE id = $1",
+    ];
+    let h = harness(Shape::PublishOnly).await;
+    let mut grants = Vec::new();
+    for tag in TAGS {
+        let release = approved_tag(&h, tag).await;
         let requests = &h.broker.state().requests;
         let claimed = requests.claim_step(&release, ReleaseStep::Publish, NOW);
         assert!(claimed.await.unwrap());
-        execute(&h, damage).await;
-
-        let h = restarted(h).await;
-        h.broker.capture.set_outage(true);
-        report(&h).await;
-        assert_eq!(recorded(&h, NOTIFIED).await, 0, "{damage}");
-        let errors = h.broker.audit_events("error").await;
-        let cut: Vec<_> = errors
-            .iter()
-            .filter(|entry| entry["context"] == "cut release publish")
-            .collect();
-        assert_eq!(cut.len(), 1, "{damage}: {errors:?}");
-        let said = cut[0]["message"].as_str().unwrap();
-        assert!(said.contains(release.grant_id().as_str()), "{said}");
-        assert!(!said.contains("planted"), "{said}");
-
-        let h = restarted(h).await;
-        report(&h).await;
-        let rung = h.broker.capture.rung();
-        assert_eq!(rung.len(), 1, "{damage}");
-        assert_eq!(rung[0].title, "warden: a release may need checking");
-        let message = &rung[0].message;
-        assert!(message.contains(release.grant_id().as_str()), "{message}");
-        assert!(message.contains("on GitHub"), "{message}");
-        assert!(!message.contains("planted"), "{message}");
-        assert_eq!(recorded(&h, NOTIFIED).await, 1, "{damage}");
-
-        let h = restarted(h).await;
-        report(&h).await;
-        assert_eq!(h.broker.capture.rung().len(), 0, "{damage}");
-        assert_eq!(recorded(&h, UNCONFIRMED).await, 0, "{damage}");
+        grants.push(release.grant_id().as_str().to_owned());
     }
+    for (grant, damage) in grants.iter().zip(DAMAGES) {
+        damage_one(&h, damage, grant).await;
+    }
+
+    let h = restarted(h).await;
+    h.broker.capture.set_outage(true);
+    report(&h).await;
+    assert_eq!(recorded(&h, NOTIFIED).await, 0);
+    let errors = h.broker.audit_events("error").await;
+    let cut: Vec<_> = errors
+        .iter()
+        .filter(|entry| entry["context"] == "cut release publish")
+        .map(|entry| entry["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(cut.len(), DAMAGES.len(), "{errors:?}");
+    for (grant, damage) in grants.iter().zip(DAMAGES) {
+        let said = cut.iter().filter(|said| said.contains(&**grant)).count();
+        assert_eq!(said, 1, "{damage}: {cut:?}");
+    }
+    assert!(!cut.iter().any(|said| said.contains("planted")), "{cut:?}");
+
+    let h = restarted(h).await;
+    report(&h).await;
+    assert_eq!(h.broker.capture.rung().len(), DAMAGES.len());
+    for (grant, damage) in grants.iter().zip(DAMAGES) {
+        let message = told_of(&h, grant);
+        assert!(!message.contains("planted"), "{damage}: {message}");
+    }
+    assert_eq!(recorded(&h, NOTIFIED).await, DAMAGES.len());
+
+    let h = restarted(h).await;
+    report(&h).await;
+    assert_eq!(h.broker.capture.rung().len(), 0);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
 }
 
 /// The outcome matters after the grant was revoked too.

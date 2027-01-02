@@ -131,23 +131,27 @@ async fn an_answer_that_cannot_be_passed_on_whole_is_withheld() {
     let short = json!({"devices":[]});
     let long = json!({"devices":"a".repeat(1024 * 1024)});
     let twice = [("etag", "\"a\""), ("etag", "\"b\"")];
+    let calls = Calls::new(SCOPES).await;
+    let told = async || {
+        let history = calls.history().await;
+        history.matches("Call started, no answer yet").count()
+    };
     for (what, headers, body) in [
         ("too long", &[][..], &long),
         ("encoded", &[("content-encoding", "gzip")], &short),
         ("a header twice", &twice, &short),
         ("the token in a header", &[("etag", "\"<token>\"")], &short),
     ] {
-        let calls = Calls::new(SCOPES).await;
+        let (sent_before, told_before) = (calls.sent(DEVICES).len(), told().await);
         calls
             .fake
             .answer_next_with_headers("/devices", headers, body);
         let sent = calls.run(&devices()).await;
         assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE, "{what}");
         assert!(!sent.body.contains(TOKEN_PREFIX), "{what}");
-        assert_eq!(calls.sent(DEVICES).len(), 1, "{what}");
+        assert_eq!(calls.sent(DEVICES).len(), sent_before + 1, "{what}");
         calls.childless().await;
-        let history = calls.history().await;
-        assert!(history.contains("Call started, no answer yet"), "{what}");
+        assert!(told().await > told_before, "{what}");
     }
 }
 

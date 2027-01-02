@@ -212,6 +212,19 @@ fn assertion(passkey: &StoredPasskey, options: &Value, how: Assertion<'_>) -> Va
 async fn broker_holding(rows: &[StoredPasskey]) -> TestBroker {
     let broker = TestBroker::new().await;
     broker.add_agent("bot").await;
+    hold(&broker, rows).await;
+    broker
+}
+
+/// Have `broker` hold these passkeys and no other.
+async fn hold(broker: &TestBroker, rows: &[StoredPasskey]) {
+    // Also one that approved something, without what refers to it.
+    sqlx::raw_sql(
+        "BEGIN; SET LOCAL session_replication_role = replica; DELETE FROM passkeys; COMMIT",
+    )
+    .execute(&broker.state().pool)
+    .await
+    .unwrap();
     for row in rows {
         sqlx::query(
             "INSERT INTO passkeys (id, label, credential, created_at, counter) \
@@ -226,7 +239,6 @@ async fn broker_holding(rows: &[StoredPasskey]) -> TestBroker {
         .await
         .unwrap();
     }
-    broker
 }
 
 async fn request(broker: &TestBroker) -> (Id, String) {
@@ -337,8 +349,10 @@ fn counter_stays_where_the_counter_column_reads_it() {
 
 #[tokio::test]
 async fn every_stored_credential_completes_real_approvals() {
+    let broker = broker_holding(&[]).await;
     for stored in fixture().passkeys {
-        let broker = broker_holding(std::slice::from_ref(&stored)).await;
+        hold(&broker, std::slice::from_ref(&stored)).await;
+        let granted_before = grant_count(&broker).await;
         let (id, token) = request(&broker).await;
 
         let begin = broker.begin_approval(&token, Window::M30).await;
@@ -376,7 +390,12 @@ async fn every_stored_credential_completes_real_approvals() {
             "{}",
             stored.shape
         );
-        assert_eq!(grant_count(&broker).await, 1, "{}", stored.shape);
+        assert_eq!(
+            grant_count(&broker).await,
+            granted_before + 1,
+            "{}",
+            stored.shape
+        );
 
         // The approval rewrote the row with the current library. It must
         // still load and approve, with the counter raised.
@@ -514,14 +533,17 @@ async fn stored_credentials_refuse_bad_assertions() {
 
 #[tokio::test]
 async fn stored_credentials_refuse_counter_rollback() {
+    let broker = broker_holding(&[]).await;
+    // It waits through all of them.
+    let (id, token) = request(&broker).await;
+    let mut regressed = 0;
     for stored in [
         by_shape("es256-hardware-used"),
         by_shape("rs256-windows-hello"),
     ] {
         assert!(stored.counts(), "{}", stored.shape);
         for counter in [stored.counter, stored.counter - 1, 0] {
-            let broker = broker_holding(std::slice::from_ref(&stored)).await;
-            let (id, token) = request(&broker).await;
+            hold(&broker, std::slice::from_ref(&stored)).await;
             let how = Assertion {
                 counter: Some(u32::try_from(counter).unwrap()),
                 ..Assertion::default()
@@ -534,14 +556,9 @@ async fn stored_credentials_refuse_counter_rollback() {
                 row(&broker, &stored.id).await,
                 (stored.credential.clone(), stored.counter)
             );
-            assert!(
-                broker
-                    .audit_types()
-                    .await
-                    .contains(&"passkey_counter_regressed".to_owned()),
-                "{}: {counter}",
-                stored.shape
-            );
+            regressed += 1;
+            let entries = broker.audit_events("passkey_counter_regressed").await;
+            assert_eq!(entries.len(), regressed, "{}: {counter}", stored.shape);
         }
     }
 }
