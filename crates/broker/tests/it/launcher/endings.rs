@@ -8,7 +8,6 @@ use futures_util::future::join_all;
 use futures_util::{FutureExt as _, StreamExt as _, stream};
 use serde_json::json;
 use sqlx::Row as _;
-use warden_broker::load::LOOKUPS_PER_APP;
 use warden_broker::requests::{Clock as _, remove_app};
 use warden_broker::testkit::upstream::Gate;
 use warden_broker::testkit::wait::within_hang;
@@ -27,7 +26,7 @@ use super::{StatusCode, overtaken};
 
 use super::github::{
     approve, at_github, calls, hand_over, is_call, issue, launcher, may, told, use_call,
-    wait_for_owner,
+    wait_for_owner, waiting_call,
 };
 use super::launches::{LEASE, REGISTER, refused};
 
@@ -635,17 +634,22 @@ async fn stored(broker: &TestBroker, operation: &Id) -> (String, Option<String>)
 /// with it, and gave back no more than its own.
 async fn has_every_place(broker: &TestBroker, launch: &TestLaunch) {
     // The payload and launch stay the same. Describe them once and give each
-    // independent capacity check its own nonce.
+    // independent capacity check its own nonce. The calls between the first and the last that fit
+    // are copies of the first.
     let asked = json!(launch.asking(broker, &issue("another one")).await);
     let ask = async || {
         let mut asked = asked.clone();
         asked["nonce"] = json!(Id::random());
         launch.post(broker, "/v1/launch/create", &asked).await
     };
-    let allowed = stream::iter((0..WAITING).map(|_| ask())).buffered(LOOKUPS_PER_APP);
-    for answer in allowed.collect::<Vec<_>>().await {
+    let waits = async || {
+        let answer = ask().await;
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
         assert_eq!(answer.json()["status"], "waiting", "{}", answer.body);
-    }
+        serde_json::from_value::<Id>(answer.json()["operation"].clone()).unwrap()
+    };
+    let first = waiting_call(broker, launch, &waits().await).await;
+    broker.more_of_call(&first, launch, WAITING - 2).await;
+    waits().await;
     refused(&ask().await, StatusCode::TOO_MANY_REQUESTS, "busy");
 }

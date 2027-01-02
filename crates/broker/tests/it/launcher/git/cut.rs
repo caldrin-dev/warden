@@ -3,10 +3,11 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use futures_util::future::join_all;
 
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::github_app::token_answer;
-use warden_broker::testkit::look_at_calls_sooner;
+use warden_broker::testkit::look_at_calls_every;
 use warden_broker_proto::launch::LIVE_SECS;
 
 use super::super::endings::board::{
@@ -75,7 +76,7 @@ const fn after(cut: Cut) -> (StatusCode, &'static str) {
 #[tokio::test]
 async fn a_cut_fetch_never_looks_complete() {
     let (broker, upstream) = at_github(100).await;
-    let _sooner = look_at_calls_sooner();
+    let _sooner = look_at_calls_every(50);
     let (launcher, launch) = fetcher(&broker, APP).await;
     let wanted = CUTS.map(|cut| (State::Approved, cut.cause()));
     let asked = fetching(&launch, ADVERTISE);
@@ -107,10 +108,23 @@ async fn a_cut_fetch_never_looks_complete() {
 
 /// Cut the fetches of `wave`, each once the start of it reached its app.
 async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[(Cut, Cell<'_>)]) {
-    let mut streams = Vec::new();
-    for (cut, cell) in wave {
-        let (held, body) = streaming(*cut, broker, upstream, &cell.asked).await;
-        streams.push((*cut, held, body));
+    // What git is to say differs for some, and the end of their time is told from that of the others, so
+    // those begin one after the other.
+    let (alike, others): (Vec<_>, Vec<_>) = wave
+        .iter()
+        .partition(|(cut, _)| matches!(cut, Cut::Ended(_) | Cut::AppGone));
+    let held: Vec<_> = alike
+        .iter()
+        .map(|(cut, _)| git_answers(*cut, broker, upstream))
+        .collect();
+    let bodies = join_all(alike.iter().map(|(_, cell)| streaming(broker, &cell.asked))).await;
+    let alike = alike.iter().zip(held).zip(bodies);
+    let mut streams: Vec<_> = alike
+        .map(|(((cut, _), held), body)| (*cut, held, body))
+        .collect();
+    for (cut, cell) in others {
+        let held = git_answers(*cut, broker, upstream);
+        streams.push((*cut, held, streaming(broker, &cell.asked).await));
     }
     let ended = wave.iter().filter_map(|(cut, cell)| match cut {
         Cut::Ended(cause) => Some((*cause, cell)),
@@ -125,29 +139,30 @@ async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[(Cut, Ce
         if is_timed && !streams.is_empty() {
             broker.clock.advance(LIVE_SECS);
         }
-        for (cut, held, mut body) in streams {
-            match cut {
-                Cut::AppGone => body = Body::empty(),
-                Cut::UpstreamGone | Cut::Credential | Cut::EncodedCredential => held.gate.open(),
-                Cut::Ended(_) | Cut::TimeOver => {}
+        let mut connections = Vec::new();
+        for (cut, held, body) in streams {
+            if matches!(
+                cut,
+                Cut::UpstreamGone | Cut::Credential | Cut::EncodedCredential
+            ) {
+                held.gate.open();
             }
-            let what = format!("the end of the connection to git: {cut:?}");
-            within_hang(&what, held.done.opened()).await;
-            if cut != Cut::AppGone {
+            if cut == Cut::AppGone {
+                drop(body);
+            } else {
                 let what = format!("the end of the stream: {cut:?}");
                 within_hang(&what, ends_in_error(body)).await;
             }
+            connections.push(held);
         }
+        // Any of those that began together can have any of their connections.
+        let closed = join_all(connections.iter().map(|held| held.done.opened()));
+        within_hang("the end of each connection to git", closed).await;
     }
 }
 
-/// Begin the fetch `asked`, which `cut` is to end.
-async fn streaming(
-    cut: Cut,
-    broker: &TestBroker,
-    upstream: &HttpsUpstream,
-    asked: &Asked,
-) -> (Held, Body) {
+/// Have git answer one more fetch as far as `cut` needs it to.
+fn git_answers(cut: Cut, broker: &TestBroker, upstream: &HttpsUpstream) -> Held {
     // Whatever git still sends, only the broker closes the connection.
     let held = Held::endless();
     // What follows a credential fills the part in which the broker looks for one.
@@ -165,9 +180,13 @@ async fn streaming(
         answer = answer.cut();
     }
     answers(broker, upstream, answer);
+    held
+}
+
+/// Begin the fetch `asked`.
+async fn streaming(broker: &TestBroker, asked: &Asked) -> Body {
     let (launch, operation) = asked.named();
-    let body = started(limits::fetch_soon(broker, launch, operation).await).await;
-    (held, body)
+    started(limits::fetch_soon(broker, launch, operation).await).await
 }
 
 /// That nobody is told that the fetch `asked`, which `cut` ended, was completed, and nothing sends it

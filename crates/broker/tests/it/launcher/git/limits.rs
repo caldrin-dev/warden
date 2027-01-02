@@ -1,8 +1,10 @@
 //! What a fetch holds while it streams, and that it gives it back once, however it ends.
 
+use futures_util::future::join_all;
 use warden_broker::testkit::hold_write_lock;
 
 use super::super::github::busy::NO_ROOM;
+use super::super::github::{approve, wait_for_owner, waiting_call};
 use super::*;
 
 /// The uses of one app at once, of fetches and of calls of GitHub together.
@@ -45,15 +47,14 @@ async fn streaming(
     (operation, held, started(response).await)
 }
 
-/// That a fetch and a call of GitHub by `launch` find no place, and lose no approval by that.
-async fn finds_no_place(broker: &TestBroker, launch: &TestLaunch) {
-    let operation = approved(broker, launch, ADVERTISE).await;
-    let answer = fetch(broker, launch, &operation, ADVERTISE).await;
+/// That the approved fetch `operation` and a call of GitHub by `launch` find no place, and lose no approval by that.
+async fn finds_no_place(broker: &TestBroker, launch: &TestLaunch, operation: &Id) {
+    let answer = fetch(broker, launch, operation, ADVERTISE).await;
     assert_eq!(answer.status(), StatusCode::TOO_MANY_REQUESTS);
     let said = answer.into_body().collect().await.unwrap().to_bytes();
     let said: Value = serde_json::from_slice(&said).unwrap();
     assert_eq!(said["error"], NO_ROOM);
-    let status = told(broker, launch, &operation).await;
+    let status = told(broker, launch, operation).await;
     assert_eq!(status["status"], "approved");
     let payload = issue("a new one");
     let asked = launch.asking(broker, &payload).await;
@@ -70,11 +71,21 @@ pub(in crate::launcher) async fn every_place_is_free(
     upstream: &HttpsUpstream,
     launch: &TestLaunch,
 ) {
-    let mut streams = Vec::new();
-    for _ in 0..AT_ONCE {
-        streams.push(streaming(broker, upstream, launch).await);
+    let asked = fetching(launch, ADVERTISE);
+    let (operation, link) = wait_for_owner(broker, launch, &asked).await;
+    let original = waiting_call(broker, launch, &operation).await;
+    approve(broker, &link).await;
+    let more = broker.more_of_call(&original, launch, AT_ONCE + 1).await;
+    let (last, fetches) = more.split_last().unwrap();
+    let gates: Vec<_> = fetches.iter().map(|_| Held::new()).collect();
+    for held in &gates {
+        answers(broker, upstream, held.answer(START, "b"));
     }
-    finds_no_place(broker, launch).await;
+    let streams = fetches
+        .iter()
+        .map(async |of| started(fetch_soon(broker, launch, &of.operation).await).await);
+    let _streams = join_all(streams).await;
+    finds_no_place(broker, launch, &last.operation).await;
 }
 
 #[tokio::test]
@@ -85,7 +96,8 @@ async fn a_fetch_holds_its_place_until_it_ends_and_gives_it_back_once() {
     for _ in 0..AT_ONCE {
         streams.push(streaming(&broker, &upstream, &launch).await);
     }
-    finds_no_place(&broker, &launch).await;
+    let waiting = approved(&broker, &launch, ADVERTISE).await;
+    finds_no_place(&broker, &launch, &waiting).await;
 
     // One is completed, the app leaves one, and the owner ends one.
     let (completed, held, body) = streams.remove(0);
@@ -127,7 +139,8 @@ async fn all_apps_together_send_eight_at_once() {
             streams.push(streaming(&broker, &upstream, launch).await);
         }
     }
-    finds_no_place(&broker, &third).await;
+    let waiting = approved(&broker, &third, ADVERTISE).await;
+    finds_no_place(&broker, &third, &waiting).await;
     streams.pop();
     let (_, _held, body) = streaming(&broker, &upstream, &third).await;
     drop(body);

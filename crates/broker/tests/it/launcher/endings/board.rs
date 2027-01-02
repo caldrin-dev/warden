@@ -56,8 +56,7 @@ pub(in crate::launcher) async fn placed<'a>(
     let approvers = approvers(broker, launcher, wanted).await;
 
     let (original, link) = wait_for_owner(broker, launch, asked).await;
-    let request = told(broker, launch, &original).await["request"].clone();
-    let held = broker.held_call(&serde_json::from_value(request).unwrap());
+    let held = waiting_call(broker, launch, &original).await;
 
     let causes = wanted.iter().map(|(_, cause)| *cause);
     let (launchers, begun) = apps(broker, (launcher, launch), causes).await;

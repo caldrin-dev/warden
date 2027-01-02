@@ -4,7 +4,7 @@
 use futures_util::FutureExt as _;
 use futures_util::future::{LocalBoxFuture, join_all};
 use warden_broker::load::COMMANDS;
-use warden_broker::testkit::{TestResponse, look_at_calls_sooner};
+use warden_broker::testkit::{TestResponse, look_at_calls_every};
 use warden_broker_proto::launch::LIVE_SECS;
 
 use super::super::endings::board::{Cell, happen_to, in_waves, none_is_completed, placed};
@@ -85,7 +85,7 @@ impl Counting {
 /// That a command that each of `cuts` ended is uncertain, and nothing runs it again.
 async fn each_is_uncertain(cuts: &[Cut]) {
     let broker = TestBroker::new().await;
-    let _sooner = look_at_calls_sooner();
+    let _sooner = look_at_calls_every(20);
     let host = Host::start();
     let between = Between::before(&host).await;
     host.logs_in(&broker, host.at(between.port()));

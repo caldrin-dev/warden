@@ -5,10 +5,11 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use futures_util::future::join_all;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgConnection};
 use warden_broker_proto::operation::{Operation, Principal};
-use warden_broker_proto::{Access, CreateRequest, Id, fingerprint};
+use warden_broker_proto::{Access, AgentName, AppName, CreateRequest, Id, fingerprint};
 
 use super::{TestBroker, TestLaunch, TestLauncher, TrustedAppKey};
 use crate::agents::{AgentPublicKey, key_hash, random_token};
@@ -98,6 +99,14 @@ async fn copy(conn: &mut PgConnection, table: &str, (key, of): (&str, &str), cha
     );
 }
 
+/// Who has a copy of a call: as in [`CopiedCall`], with what the rows have of the app.
+struct Owner<'a> {
+    app: Id,
+    signer: AgentName,
+    launch: &'a TestLaunch,
+    approver: Option<CopiedApprover<'a>>,
+}
+
 /// What a copy of a call has of its own in the rows of the original.
 struct Rows {
     id: Id,
@@ -116,10 +125,10 @@ impl Rows {
     fn of(
         of: &HeldCall,
         (request, expires_at): (&CreateRequest, i64),
-        (app, enrolled): (Id, &Enrolment),
-        copied: &CopiedCall<'_>,
+        enrolled: &Enrolment,
+        owner: &Owner<'_>,
     ) -> Self {
-        let (launch, mut request) = (copied.launch, request.clone());
+        let (app, launch, mut request) = (owner.app.clone(), owner.launch, request.clone());
         let Access::Call(access) = &mut request.access else {
             panic!("the request is for no call");
         };
@@ -144,11 +153,10 @@ impl Rows {
         let principal = format!("launcher:{app}");
         // Nobody waits for it once its launch is over.
         let expires_at = expires_at.min(launch.end_before);
-        let signer = copied.launcher.app.app.signer();
         Self {
             request: json!({
                 "id": id, "agent": principal, "launcher_app": app,
-                "fingerprint": fingerprint(&signer, &request),
+                "fingerprint": fingerprint(&owner.signer, &request),
                 "dedupe_key": format!("{principal}|operation|{}", scope.operation),
                 "body": serde_json::to_string(&request).expect("a request"),
                 "approval_token_hash": sha256_hex(Id::random().as_str()),
@@ -174,7 +182,7 @@ impl Rows {
 async fn approve(
     conn: &mut PgConnection,
     of: &HeldCall,
-    to: &[CopiedCall<'_>],
+    to: &[Owner<'_>],
     rows: &mut [Rows],
 ) -> Vec<AuditEvent> {
     let original = sqlx::query(
@@ -184,8 +192,8 @@ async fn approve(
     let original = original.await.expect("the call in the ledger");
     let original = Approver::stored(&original).expect("what approved the call");
     let mut approvals = Vec::new();
-    for (row, copied) in rows.iter_mut().zip(to) {
-        let approver = copied.approver.map(Approver::from);
+    for (row, owner) in rows.iter_mut().zip(to) {
+        let approver = owner.approver.map(Approver::from);
         let approver = approver.unwrap_or_else(|| original.clone());
         // The request names a device alone.
         row.request["approver_device_id"] = json!(approver.device_id());
@@ -258,24 +266,63 @@ impl TestBroker {
     /// # Panics
     /// If the call is in another state, or the broker has no room for one of them.
     pub async fn copies_of_call(&self, of: &HeldCall, to: &[CopiedCall<'_>]) -> Vec<Copied> {
+        let owners = join_all(to.iter().map(async |copied| Owner {
+            app: copied.launcher.id().await,
+            signer: copied.launcher.name().signer(),
+            launch: copied.launch,
+            approver: copied.approver,
+        }));
+        self.copies_for(of, &owners.await).await
+    }
+
+    /// As [`TestBroker::copies_of_call`], `count` times for the app and the `launch` that asked for
+    /// `of`.
+    ///
+    /// # Panics
+    /// As that does, or if no launcher asked for it.
+    pub async fn more_of_call(
+        &self,
+        of: &HeldCall,
+        launch: &TestLaunch,
+        count: usize,
+    ) -> Vec<Copied> {
+        let Principal::Launcher(app) = &of.held.op.scope().principal else {
+            panic!("no launcher asked for the call");
+        };
+        assert_eq!(of.held.op.scope().generation, launch.generation);
+        let name: String = sqlx::query_scalar("SELECT name FROM trusted_apps WHERE id = $1")
+            .bind(app.as_str())
+            .fetch_one(self.operator())
+            .await
+            .expect("the app of the call");
+        let name: AppName = name.parse().expect("the name of an app");
+        let owners = (0..count).map(|_| Owner {
+            app: app.clone(),
+            signer: name.signer(),
+            launch,
+            approver: None,
+        });
+        self.copies_for(of, &owners.collect::<Vec<_>>()).await
+    }
+
+    async fn copies_for(&self, of: &HeldCall, to: &[Owner<'_>]) -> Vec<Copied> {
         let (body, status, expires_at): (String, String, i64) =
             sqlx::query_as("SELECT body, status, expires_at FROM requests WHERE id = $1")
                 .bind(of.request.as_str())
                 .fetch_one(self.operator())
                 .await
                 .expect("the request for the call");
-        let original = serde_json::from_str(&body).expect("the request");
-        let mut rows = Vec::new();
-        let mut conn = self.operator().acquire().await.expect("a connection");
-        for copied in to {
-            let app = copied.launcher.id().await;
+        let original: CreateRequest = serde_json::from_str(&body).expect("the request");
+        let rows = to.iter().map(async |owner| {
+            let mut conn = self.operator().acquire().await.expect("a connection");
             let project = &of.held.op.scope().project;
-            let enrolled = enrolment::read(&mut conn, &app, project).await;
+            let enrolled = enrolment::read(&mut conn, &owner.app, project).await;
+            drop(conn);
             let enrolled = enrolled.expect("read the enrolment");
-            let of_app = (app, &enrolled.expect("an enrolment"));
-            rows.push(Rows::of(of, (&original, expires_at), of_app, copied));
-        }
-        drop(conn);
+            let enrolled = enrolled.expect("an enrolment");
+            Rows::of(of, (&original, expires_at), &enrolled, owner)
+        });
+        let mut rows = join_all(rows).await;
         let request = of.request.as_str();
         let mut tx = begin(self.operator()).await.expect("a transaction");
         let approvals = match status.as_str() {

@@ -1,7 +1,7 @@
 //! The matrix of what ends a call, for one kind of call. Each cell has an app of its own on one broker,
 //! where everything happens to all of them before anything is asked about one.
 
-use warden_broker::testkit::look_at_calls_sooner;
+use warden_broker::testkit::look_at_calls_every;
 
 use super::board::{Asked, Cell, SENT_AT_ONCE, has_its_places};
 use super::*;
@@ -46,7 +46,7 @@ pub(super) async fn ends_every_way(kind: Kind) {
     let rows = rows(kind);
     let sent = rows.iter().filter(|row| row.is_sent()).count();
     let (broker, upstream) = at_github(100).await;
-    let _sooner = look_at_calls_sooner();
+    let _sooner = look_at_calls_every(50);
     let (launcher, launch) = asker(kind, &broker, &upstream).await;
     let asked = asking(kind, &broker, &launch).await;
     let wanted: Vec<_> = rows

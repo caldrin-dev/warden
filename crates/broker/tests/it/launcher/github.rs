@@ -11,7 +11,7 @@ use warden_broker::testkit::github_app::token_answer;
 use warden_broker::testkit::upstream::{Received, Scripted};
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{
-    CapturingNotifier, HttpsUpstream, TestBroker, TestLaunch, TestLauncher, TestResponse,
+    CapturingNotifier, HeldCall, HttpsUpstream, TestBroker, TestLaunch, TestLauncher, TestResponse,
     github_app_key, github_payload,
 };
 use warden_broker_proto::launch::LIVE_SECS;
@@ -137,6 +137,16 @@ pub(super) async fn told(broker: &TestBroker, launch: &TestLaunch, operation: &I
     let answer = launch.post(broker, "/v1/launch/status", &named).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     answer.json()
+}
+
+/// The call `operation` of `launch`, which waits for the owner, for copies of it.
+pub(super) async fn waiting_call(
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    operation: &Id,
+) -> HeldCall {
+    let request = told(broker, launch, operation).await["request"].clone();
+    broker.held_call(&serde_json::from_value(request).unwrap())
 }
 
 /// Hand over exactly `bytes` as those of `operation`, by `launch`.

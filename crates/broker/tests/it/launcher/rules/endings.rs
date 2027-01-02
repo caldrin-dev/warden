@@ -3,7 +3,7 @@
 //! `rules`.
 
 use futures_util::future::join_all;
-use warden_broker::testkit::look_at_calls_sooner;
+use warden_broker::testkit::look_at_calls_every;
 
 use super::super::endings::board::{Asked, Cell, SENT_AT_ONCE, apps, happen_to, in_waves};
 use super::super::endings::{
@@ -90,7 +90,7 @@ async fn all_that_ends_a_call_ends_one_that_a_rule_approved() {
 #[tokio::test]
 async fn all_that_cuts_a_fetch_cuts_one_that_a_rule_approved() {
     let (broker, upstream) = at_github(100).await;
-    let _sooner = look_at_calls_sooner();
+    let _sooner = look_at_calls_every(50);
     let (launcher, launch) = fetcher(&broker, LAUNCHER).await;
     let cells = fetches_by_rule(&broker, (&launcher, &launch), &CAUSES).await;
     let waves = in_waves(cells, SENT_AT_ONCE, |(cause, _)| {

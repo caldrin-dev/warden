@@ -3,8 +3,8 @@
 
 use axum::http::Request;
 use futures_util::FutureExt as _;
-use futures_util::future::LocalBoxFuture;
-use warden_broker::testkit::look_at_calls_sooner;
+use futures_util::future::{LocalBoxFuture, join_all, select_all};
+use warden_broker::testkit::look_at_calls_every;
 use warden_broker::testkit::upstream::{Gate, Received};
 use warden_broker::testkit::wait::within_hang;
 use warden_broker_proto::launch::LIVE_SECS;
@@ -76,7 +76,8 @@ enum At {
 #[tokio::test]
 async fn a_push_cut_in_the_middle_is_uncertain() {
     let (broker, upstream) = at_github(100).await;
-    let _sooner = look_at_calls_sooner();
+    upstream.answer_in_any_order();
+    let _sooner = look_at_calls_every(50);
     let (launcher, launch) = pusher(&broker, APP).await;
     let each = [At::Unanswered, At::Answering].map(|at| CUTS.map(|cut| (cut, at)));
     let each = each.as_flattened();
@@ -125,85 +126,123 @@ fn of_known_length(asked: &Asked) -> Request<Body> {
     request
 }
 
-/// A push that git has.
-enum Sent<'a> {
-    /// What its app waits for, and what holds the answer of git back.
-    Unanswered(LocalBoxFuture<'a, TestResponse>, Gate),
-    Answering(Body, Held),
+/// A push, what ends it, and how far git is with it then.
+type Sending<'a> = ((Cut, At), Cell<'a>);
+
+/// Pushes that git has, each with what ends it.
+#[derive(Default)]
+struct Sent<'a> {
+    /// What the app of each waits for.
+    unanswered: Vec<(Cut, LocalBoxFuture<'a, TestResponse>)>,
+    /// The answer of each, which began.
+    answering: Vec<(Cut, Body)>,
+    /// What git holds of those that it answers. Any of them can have any of these.
+    held: Vec<Held>,
 }
 
 impl<'a> Sent<'a> {
-    /// The push `asked`, once git is as far `at` it.
-    async fn to(
-        at: At,
+    /// Send those of `cells` that are to be unanswered, all at once. Git answers them once `gate` opens.
+    async fn leave_unanswered(
+        &mut self,
         broker: &'a TestBroker,
         upstream: &HttpsUpstream,
-        asked: &'a Asked,
-    ) -> Self {
-        match at {
-            At::Unanswered => {
-                let (gate, before) = (Gate::new(), packs(upstream));
-                let answer = Scripted::with_body(200, "0000").held_by(&gate);
-                takes(broker, upstream, answer);
-                let using = async move {
-                    loop {
-                        let answer = broker.api_send(of_known_length(asked)).await;
-                        // What ended before can have its place for a moment still.
-                        if answer.status != StatusCode::TOO_MANY_REQUESTS {
-                            return answer;
-                        }
-                        tokio::task::yield_now().await;
-                    }
-                };
-                let mut using = using.boxed_local();
-                let is_pack = |call: &Received| is_call(call) && call.path_and_query == RECEIVE;
-                let sent = upstream.wait_for_requests(before + 1, is_pack);
-                tokio::select! {
-                    answer = &mut using => panic!("answered: {}", answer.body),
-                    () = within_hang("the pack", sent) => {}
-                }
-                Self::Unanswered(using, gate)
-            }
-            At::Answering => {
-                // Whatever git still sends, only the broker closes the connection.
-                let held = Held::endless();
-                takes(broker, upstream, held.answer(START, "b"));
-                let using = async || broker.api_stream(of_known_length(asked)).await;
-                let body = started(soon(using).await).await;
-                Self::Answering(body, held)
-            }
+        cells: &[&'a Sending<'a>],
+        gate: &Gate,
+    ) {
+        let of = cells
+            .iter()
+            .copied()
+            .filter(|((_, at), _)| *at == At::Unanswered);
+        let of: Vec<&'a Sending<'a>> = of.collect();
+        if of.is_empty() {
+            return;
         }
+        let count = packs(upstream) + of.len();
+        for _ in &of {
+            let answer = Scripted::with_body(200, "0000").held_by(gate);
+            takes(broker, upstream, answer);
+        }
+        let using = of.into_iter().map(|((cut, _), cell)| {
+            let using = async move {
+                loop {
+                    let answer = broker.api_send(of_known_length(&cell.asked)).await;
+                    // What ended before can have its place for a moment still.
+                    if answer.status != StatusCode::TOO_MANY_REQUESTS {
+                        return answer;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            };
+            (*cut, using.boxed_local())
+        });
+        let mut using: Vec<_> = using.collect();
+        let is_pack = |call: &Received| is_call(call) && call.path_and_query == RECEIVE;
+        let sent = upstream.wait_for_requests(count, is_pack);
+        tokio::select! {
+            (answer, ..) = select_all(using.iter_mut().map(|(_, using)| using)) => {
+                panic!("answered: {}", answer.body)
+            }
+            () = within_hang("the packs", sent) => {}
+        }
+        self.unanswered.extend(using);
     }
 
-    /// That it ends by the broker alone, which closes the connection to git, unless its app left it.
-    async fn ends(self, is_left: bool) {
-        match self {
-            Self::Unanswered(using, gate) => {
-                if is_left {
-                    drop(using);
-                } else {
-                    let answer = within_hang("the answer", using).await;
-                    refused(&answer, StatusCode::BAD_GATEWAY, "uncertain");
-                }
-                gate.open();
+    /// Send those of `cells` that git is to begin to answer, all at once.
+    async fn have_answered(
+        &mut self,
+        broker: &TestBroker,
+        upstream: &HttpsUpstream,
+        cells: &[&Sending<'_>],
+    ) {
+        let of = cells.iter().filter(|((_, at), _)| *at == At::Answering);
+        let beginning = of.map(|((cut, _), cell)| {
+            // Whatever git still sends, only the broker closes the connection.
+            let held = Held::endless();
+            takes(broker, upstream, held.answer(START, "b"));
+            self.held.push(held);
+            async move {
+                let using = async || broker.api_stream(of_known_length(&cell.asked)).await;
+                (*cut, started(soon(using).await).await)
             }
-            Self::Answering(body, held) => {
-                if is_left {
-                    drop(body);
-                } else {
-                    within_hang("the end of the stream", ends_in_error(body)).await;
-                }
-                within_hang("the end of the connection to git", held.done.opened()).await;
+        });
+        let beginning: Vec<_> = beginning.collect();
+        self.answering.extend(join_all(beginning).await);
+    }
+
+    /// That each ends by the broker alone, which closes the connection to git, unless its app leaves it.
+    async fn end(self) {
+        for (cut, using) in self.unanswered {
+            if cut == Cut::AppGone {
+                drop(using);
+            } else {
+                let answer = within_hang(&format!("the answer: {cut:?}"), using).await;
+                assert_eq!(answer.status, StatusCode::BAD_GATEWAY, "{cut:?}");
+                refused(&answer, StatusCode::BAD_GATEWAY, "uncertain");
             }
         }
+        for (cut, body) in self.answering {
+            if cut == Cut::AppGone {
+                drop(body);
+            } else {
+                let what = format!("the end of the stream: {cut:?}");
+                within_hang(&what, ends_in_error(body)).await;
+            }
+        }
+        let closed = join_all(self.held.iter().map(|held| held.done.opened()));
+        within_hang("the end of each connection to git", closed).await;
     }
 }
 
 /// Cut the pushes of `wave` once git has them.
-async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[((Cut, At), Cell<'_>)]) {
-    let mut sent = Vec::new();
-    for ((cut, at), cell) in wave {
-        sent.push((*cut, Sent::to(*at, broker, upstream, &cell.asked).await));
+async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[Sending<'_>]) {
+    // The end of their time would cut the others too, so that comes once the others are cut.
+    let (timed, others): (Vec<_>, Vec<_>) =
+        wave.iter().partition(|((cut, _), _)| *cut == Cut::TimeOver);
+    let gate = Gate::new();
+    let mut sent = [Sent::default(), Sent::default()];
+    for (sent, cells) in sent.iter_mut().zip([&others, &timed]) {
+        sent.leave_unanswered(broker, upstream, cells, &gate).await;
+        sent.have_answered(broker, upstream, cells).await;
     }
     let ended = wave.iter().filter_map(|((cut, _), cell)| match cut {
         Cut::Ended(cause) => Some((*cause, cell)),
@@ -215,18 +254,13 @@ async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[((Cut, A
             cell.launcher.enrol(&may_push(&["other/"])).await;
         }
     }
-    // The end of their time would cut the others too, so those wait for it until the others are cut.
-    let (timed, others): (Vec<_>, Vec<_>) =
-        sent.into_iter().partition(|(cut, _)| *cut == Cut::TimeOver);
-    for (cut, sent) in others {
-        sent.ends(cut == Cut::AppGone).await;
-    }
+    let [others, by_time] = sent;
+    others.end().await;
     if !timed.is_empty() {
         broker.clock.advance(LIVE_SECS);
     }
-    for (_, sent) in timed {
-        sent.ends(false).await;
-    }
+    by_time.end().await;
+    gate.open();
 }
 
 /// The list changes nothing, and is still given for one use alone.

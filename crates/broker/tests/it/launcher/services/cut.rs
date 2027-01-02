@@ -3,7 +3,7 @@
 
 use futures_util::future::join_all;
 use warden_broker::proxy::ProxyLimits;
-use warden_broker::testkit::look_at_calls_sooner;
+use warden_broker::testkit::look_at_calls_every;
 use warden_broker::testkit::upstream::Gate;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker_proto::launch::LIVE_SECS;
@@ -62,7 +62,7 @@ impl Cut {
 async fn a_service_call_cut_in_the_middle_is_uncertain() {
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
-    let _sooner = look_at_calls_sooner();
+    let _sooner = look_at_calls_every(50);
     serves(&broker, &upstream);
     let (launcher, launch) = reader(&broker).await;
     let wanted = CUTS.map(|cut| (State::Approved, cut.cause()));
