@@ -183,28 +183,33 @@ pub(super) fn to_own_database(
     }
 }
 
-/// A new database for `deployment`: a copy of the one in which `scripts/postgres-test.sh`
-/// applied the migration files, and named for the deployment. `server` is a session on the same
-/// server, in another database.
+/// A new database for `deployment`, which has it to itself: a copy of `ready`, in which
+/// `scripts/postgres-test.sh` made the state schema.
 #[cfg(feature = "testkit")]
-async fn copy_ready_database(
-    server: &mut PgConnection,
-    ready: &str,
-    deployment: &Deployment,
-) -> Result<()> {
+async fn on_own_database(ready: &str, deployment: &Deployment) -> Result<PgPool> {
+    use super::{For, connect, connection_options};
+
+    anyhow::ensure!(ready == "testkit_ready", "not the prepared database");
     let schema = deployment.schema();
+    let mut server = connection_options().await?.connect().await?;
     OWN_DATABASES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(schema.to_owned());
-    // Copying the files is the faster way while few pages wait to be written. Both names
-    // consist only of lowercase letters, digits and underscores.
+    // The names consist only of lowercase letters, digits and underscores.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE DATABASE {schema} TEMPLATE {ready} STRATEGY FILE_COPY"
     )))
-    .execute(server)
+    .execute(&mut server)
     .await?;
-    Ok(())
+    let filled = async {
+        let pool = connect(deployment, For::Command, true).await?;
+        fill_snapshot(&pool, deployment, "SELECT testkit_snapshot.name_state($1)").await?;
+        anyhow::Ok(pool)
+    };
+    let (pool, ()) = tokio::try_join!(filled, drop_left_databases(&mut server))?;
+    server.close().await?;
+    Ok(pool)
 }
 
 /// Delete the databases that the tests before this one left on `server`, which runs one test at
@@ -235,46 +240,52 @@ async fn drop_left_databases(server: &mut PgConnection) -> Result<()> {
 /// migration tests and the real initializer continue to apply the migration files.
 #[cfg(feature = "testkit")]
 pub(crate) async fn fresh_broker(path: &Path) -> Result<PgPool> {
-    use super::{For, connect, connection_options};
+    use super::{For, connect};
 
-    let Some(ready) = std::env::var_os("TESTKIT_READY_DATABASE").filter(|_| chosen().is_none())
-    else {
+    if chosen().is_some() || std::env::var_os("TESTKIT_SCHEMA_SNAPSHOT").is_none() {
         return initialize_with_helpers(path).await;
-    };
+    }
     anyhow::ensure!(
-        ready == "testkit_ready"
+        std::env::var("TESTKIT_SCHEMA_SNAPSHOT")? == "1"
             && Path::new(&std::env::var("PGHOST")?).is_absolute()
             && std::env::var("PGUSER")? == "warden_test"
             && std::env::var("PGDATABASE")? == "postgres",
-        "a copy of the prepared database requires the private test cluster"
+        "schema snapshot requires the private test cluster"
     );
     std::mem::forget(crate::lease::SETTLE_MS.lower(0));
     let deployment = Deployment::random();
-    let mut server = connection_options().await?.connect().await?;
-    copy_ready_database(&mut server, "testkit_ready", &deployment).await?;
-    let filled = async {
-        let pool = connect(&deployment, For::Command, true).await?;
-        fill_copy(&pool, &deployment).await?;
-        anyhow::Ok(pool)
+    let pool = match std::env::var("TESTKIT_READY_DATABASE") {
+        Ok(ready) => on_own_database(&ready, &deployment).await?,
+        Err(_) => {
+            let pool = connect(&deployment, For::Command, true).await?;
+            fill_snapshot(&pool, &deployment, "SELECT testkit_snapshot.make_state($1)").await?;
+            pool
+        }
     };
-    let (pool, ()) = tokio::try_join!(filled, drop_left_databases(&mut server))?;
-    server.close().await?;
     tokio::fs::write(path, deployment.to_string()).await?;
     Ok(pool)
 }
 
-/// What [`make_state`](super::migrations::make_state) does for each deployment, on a copy of a
-/// database in which it was done but for that.
+/// Make the state schema of `deployment` with `snapshot`, which takes its name, and add what
+/// [`make_state`](super::migrations::make_state) gives each deployment.
 #[cfg(feature = "testkit")]
-async fn fill_copy(pool: &PgPool, deployment: &Deployment) -> Result<()> {
+async fn fill_snapshot(
+    pool: &PgPool,
+    deployment: &Deployment,
+    snapshot: &'static str,
+) -> Result<()> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT testkit_snapshot.name_state($1)")
+    if super::standalone::is_standalone(&mut tx).await? {
+        return Err(super::WrongDatabase::Standalone(deployment.clone()).into());
+    }
+    sqlx::query(snapshot)
         .bind(deployment.schema())
         .execute(&mut *tx)
         .await?;
     super::migrations::use_schema(&mut tx, deployment).await?;
     super::migrations::insert_identity(&mut tx, deployment, STATE_VERSION).await?;
-    // Here they need neither another session nor another commit.
+    // The transaction already targets this broker's private schema. Install the
+    // helpers here to avoid a second pool checkout and commit for every broker.
     sqlx::raw_sql(HELPERS).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
