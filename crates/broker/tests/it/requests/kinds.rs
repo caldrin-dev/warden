@@ -285,7 +285,7 @@ impl Askers<'_> {
 
 #[tokio::test]
 async fn every_kind_is_an_ordinary_request() {
-    for_every_kind(async |askers: &Askers<'_'>| {
+    for_every_kind(async |askers: &Askers<'_>| {
         askers.are_denied().await;
         askers.are_withdrawn().await;
         askers.run_out().await;
@@ -295,7 +295,7 @@ async fn every_kind_is_an_ordinary_request() {
 
 #[tokio::test]
 async fn every_kind_ends_as_a_caller_timeout() {
-    for_every_kind(async |askers: &Askers<'_'>| {
+    for_every_kind(async |askers: &Askers<'_>| {
         let mut ids = Vec::new();
         for (kind, asker) in &askers.each {
             let (id, _) = asker.ask().await;
