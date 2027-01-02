@@ -166,6 +166,10 @@ program that reads 1Password.
   `OP_CONNECT_TOKEN`, `OP_SERVICE_ACCOUNT_TOKEN` and settings of a proxy are not in it. The account is given by
   its ID, which the owner chose on the screen, and the configuration folder by its path.
 - The service account gets one vault with `read_items` and never `--can-create-vaults`.
+- **The owner chooses when the token ends,** at each new token. The app offers what trial 1 of the secrets design found
+  1Password to take, no end among it, passes the choice to `--expires-in`, and gives the service the same end. It says what the
+  choice means in the [secrets design's words](../specs/2026-12-31-secrets-design.md#linking-the-vault): with an end, from when
+  warden reminds; without one, that there is nothing to remind of. It refuses no choice.
 - The tool's output goes through a pipe to the app's root helper, and from there to the control socket. It is
   never in a file, an argument, an environment, a log, the clipboard or on the screen. Each wipes its copy.
 - The helper takes `link_store` and `replace_token` only from the app that it was installed with, by its
@@ -183,10 +187,13 @@ program that reads 1Password.
 
 **What it says:** the table [What the app can truthfully say](../specs/2026-12-31-secrets-design.md#what-the-app-can-truthfully-say),
 in both of its columns. Among them: that nobody outside the service guards the list of what warden can hand out,
-that the words make a false vault harder and prove nothing, that the stored token is not encrypted, and that
-removing the service account ends further reading while what was read stays known. When it says that only the warden
-vault can be read follows the owner's answer to
-[decision 8](../specs/2026-12-31-secrets-design.md#decisions). It says whether FileVault is on, and what it means if not.
+that the words make a false vault harder and prove nothing, how the stored token is protected and that it is not
+encrypted if it is still the plain file, and that
+removing the service account ends further reading while what was read stays known. "Warden can only read the warden
+vault" appears only after the service has checked that the token reaches exactly one vault
+([decision 8](../specs/2026-12-31-secrets-design.md#decisions)). The screens before it say what the app is making, a vault
+named for warden and a token limited to reading it, as what it is doing and not as what was verified. It says
+whether FileVault is on, and what it means if not.
 
 **Backups:** the installer leaves the service's state directory out of Time Machine and checks that it is out. The
 app says that other backup programs may not honour that.
@@ -197,9 +204,12 @@ app says that other backup programs may not honour that.
   design, before that part is built): nobody logged in, after a restart, asleep and awake, and with the
   entitlement under a Developer ID signature and notarization.
 - As the reader's user: the state directory, the database's socket and the control socket are each refused.
-- Wrapping the token with a key in the Secure Enclave that needs nobody present, from a launch daemon with
-  nobody logged in. If it works, the app does not ship without it. If not, the plain file stays, and the
-  result goes to the owner before the release.
+- Two ways to protect the stored token, each from the service's launch daemon and its own user, after a restart, with the
+  Mac locked and nobody logged in: the system keychain, and wrapping with a key in the Secure Enclave that needs nobody
+  present. The [secrets design](../specs/2026-12-31-secrets-design.md#linking-the-vault) lists what each has to show,
+  among it who else can read the keychain's item and whether a full backup opens it on another Mac. The app ships with the
+  strongest that works, and the keychain is the least that the owner asked for. If neither works, or the keychain
+  protects less than the plain file, the file stays and the result goes to the owner before the release.
 - A sandbox profile for the reader that refuses writes, other programs and the users' folders. It is an
   addition: if it does not work, nothing above changes.
 - The launch requirement and the built environment on 1Password's tool, from its package and from Homebrew.

@@ -20,8 +20,8 @@ The owner wants a first-time setup for people less willing to get their hands di
 2. After a short introduction the app shows a QR code. They scan it with warden's iPhone app
    and finish on the phone. Warden trusts that phone as the first owner.
 3. The Mac app then sets up 1Password, saying at each step what happens, what warden can and
-   cannot do, and that only the warden vault is readable. From which step on it can say the last is
-   [asked again](2026-12-31-secrets-design.md#decisions): it is not checked before the token is.
+   cannot do, and that only the warden vault is readable. It says the last
+   [once the service has checked the token](2026-12-31-secrets-design.md#decisions), and until then what it is making.
 4. They connect an agent and approve a first request on the phone.
 
 People who know what they are doing run the same service wherever they want and drive it
@@ -326,16 +326,19 @@ the app.
 - **Revoking the token happens on 1Password's website.** The tool cannot do it, so the app sends the
   user to the page and says what to press there. To replace the token the app makes a new service
   account for the same vault, and the old one is then removed on the website.
+- **The owner chooses when the token ends,** or that it does not, each time the app makes one. Warden
+  reminds by [the end that was chosen](2026-12-31-secrets-design.md#linking-the-vault).
 - **The app is for 1Password users.** It requires a 1Password account and the 1Password app
   on the Mac, and says so, and that the tool is needed, before anything is installed. There
   is no path that pastes a token by hand.
-- **What the screens say**, in this order: warden gets one vault; what you put in that vault is
+- **What the screens say**, in this order: warden is creating a vault named for it, and a token limited
+  to reading that one vault; what you put in that vault is
   what warden may hand out on your approval; nothing is handed out before you approve it on your
   phone. The service then lists the vaults the token reaches and refuses a token that reaches
-  more than one. Only after that does a screen say that warden sees no other vault, as recommended
-  in a decision that [awaits the owner](2026-12-31-secrets-design.md#decisions). No screen
-  says that warden can only read: the app asks for a read-only token, and the service cannot
-  prove that it got one. The [secrets design](2026-12-31-secrets-design.md#what-the-app-can-truthfully-say)
+  more than one. Only after that does a screen say "Warden can only read the warden vault", as
+  [the owner decided](2026-12-31-secrets-design.md#decisions). No screen
+  says that warden checked that it cannot write: the app asks for a read-only token, and the
+  service cannot prove that it got one. The [secrets design](2026-12-31-secrets-design.md#what-the-app-can-truthfully-say)
   has the sentences, with what must not be said.
 - **Limits.** A personal 1Password plan allows 1,000 requests a day across the account, and
   1,000 reads an hour per token. A secret is still read fresh each time a grant uses it, as
@@ -351,8 +354,9 @@ the app.
   returned the new value. Reads use IDs, because a read by names costs 2. Listing the vault's items
   cost nothing and was fresh, but the list has no version numbers: the service gets those from the
   items, at 1 request each.
-- **Where the SDK runs is for the design of this part to decide.** 1Password has no official Rust
-  library. There are three ways, the last of which gives up the SDK:
+- **The SDK runs in a small helper program** with a system user of its own, as
+  [the owner decided](2026-12-31-secrets-design.md#decisions) on 2027-01-01. 1Password has no official Rust
+  library. Three ways were weighed, the last of which gives up the SDK:
 
   | Way | What it costs |
   |---|---|
@@ -360,10 +364,10 @@ the app.
   | The SDK's core, a WebAssembly file, inside the Rust service | An interface that 1Password does not document for other hosts, about 104 more crates, and about 430 MB of memory while it loads. The service itself carries the entitlement, or runs the core in an interpreter that was never tried with a real token. |
   | The command-line tool that the user installed, its signature checked | 403 requests on the ordinary day, over the mark, and a new process for each read. Homebrew's copy can be changed by the owner's user, and the service runs only programs that root owns. |
 
-  The prototype recommends the first: it meets the mark through the SDK's public functions, and
+  The prototype recommended the first: it meets the mark through the SDK's public functions, and
   keeps the entitlement and 1Password's closed core in a process that holds only the token. The
-  [secrets design](2026-12-31-secrets-design.md#the-reader) builds on it, with one change that the
-  owner has still to confirm: the helper gets a system user of its own. Started by the service, as
+  [secrets design](2026-12-31-secrets-design.md#the-reader) builds on it, with one change: the
+  helper gets a system user of its own. Started by the service, as
   the service's user, it could read the service's keys and enter its database.
 - **The memory entitlement.** Under the hardened runtime, which notarization requires, macOS killed
   both the Go and the Rust program unless they were signed with
@@ -380,8 +384,8 @@ the app.
   it loads. Today the approved digest is kept outside the database, where the service
   cannot write it. Here the service keeps it, so a service process that was taken over
   could alter it. The [secrets design](2026-12-31-secrets-design.md#where-the-approved-catalog-lives)
-  found no place for it that the service cannot write, and says what is given up. Whether that is
-  accepted is the owner's to say.
+  found no place for it that the service cannot write, and says what is given up. The owner
+  accepted that to start with, for the first version.
 
 ### Notifications
 
@@ -484,13 +488,11 @@ Before the Mac app part relies on them:
   [plan](../plans/2026-12-31-first-time-setup.md#what-earlier-parts-require-of-the-mac-app), with what
   that part must do before a release.
 
-Before the 1Password part relies on them: the nine trials of the
+Before the 1Password part relies on them: the eight trials of the
 [secrets design](2026-12-31-secrets-design.md#to-be-tried-before-building). Among them are a program that
-hosts the SDK in a real launch daemon with no user logged in, a client kept open for a day and, if the
-owner agrees to it, the request limit.
-
-If the SDK's core is to run in the Rust service without the entitlement: the interpreter with a real
-token, and its speed.
+hosts the SDK in a real launch daemon with no user logged in, and a client kept open for a day. The
+request limit is not reached on purpose, by the owner's decision, so warden has to hold at it without
+anybody having seen its error.
 
 ## Open risks
 
