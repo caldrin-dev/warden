@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// Where a client that accepts a part sends its request.
+const PARTIAL: &str = "/v1/requests?partial=1";
+
 /// Every permission but the extra.
 const DEFAULT: &[&str] = &["contents:write", "issues:write", "pull_requests:write"];
 
@@ -19,7 +22,7 @@ async fn plain_grant(asked: &mut Asked) -> String {
         .approve_with(&mut asked.passkey, &token, Window::H1)
         .await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
-    super::super::approved_grant(&asked.broker, "bot", &id).await
+    super::super::approved_grant(&asked.broker, &asked.agent, &id).await
 }
 
 async fn is_revoked(broker: &TestBroker, grant: &str) -> bool {
@@ -55,7 +58,7 @@ async fn an_extra_disallowed_before_the_passkey_is_refused_only_if_kept() {
     assert_eq!(done.status, StatusCode::CONFLICT, "{}", done.body);
     kept.assert_nothing_granted().await;
 
-    let mut left_out = Asked::new().await;
+    let mut left_out = kept.by_another("bot-2", PARTIAL).await;
     let begun = left_out.begin(&choice(&[1], &["contents:write"])).await;
     allow(&left_out.broker, LEGACY, "actions:read");
     let done = left_out.finish(&begun).await;
@@ -66,8 +69,11 @@ async fn an_extra_disallowed_before_the_passkey_is_refused_only_if_kept() {
 /// the owner no longer allows the extra or the installation does not hold it.
 #[tokio::test]
 async fn leaving_out_a_blocked_extra_makes_a_request_approvable() {
+    let mut asked = Asked::new().await;
     for allowed in [true, false] {
-        let mut asked = Asked::new().await;
+        if !allowed {
+            asked = asked.by_another("bot-2", PARTIAL).await;
+        }
         if allowed {
             asked
                 .upstream
@@ -86,17 +92,17 @@ async fn leaving_out_a_blocked_extra_makes_a_request_approvable() {
 /// Which grants an approval ends depends on the extras that are left.
 #[tokio::test]
 async fn the_grants_ended_are_those_of_what_is_left() {
-    for (permissions, ends) in [
-        (&["contents:write", "checks:read"][..], false),
-        (DEFAULT, true),
+    let mut asked = Asked::new().await;
+    for (permissions, ends, next) in [
+        (&["contents:write", "checks:read"][..], false, "bot-2"),
+        (DEFAULT, true, "bot-3"),
     ] {
-        let mut asked = Asked::new().await;
         let plain = plain_grant(&mut asked).await;
         asked.approve(&choice(&[1], permissions)).await;
         assert_eq!(is_revoked(&asked.broker, &plain).await, ends);
+        asked = asked.by_another(next, PARTIAL).await;
     }
     // Not a grant for a repository that is left out.
-    let mut asked = Asked::new().await;
     let plain = plain_grant(&mut asked).await;
     asked.approve(&choice(&[2], DEFAULT)).await;
     assert!(!is_revoked(&asked.broker, &plain).await);
@@ -128,26 +134,30 @@ async fn a_grant_that_appears_or_ends_before_the_passkey_refuses() {
 /// changed is not approved as the owner saw it.
 #[tokio::test]
 async fn stored_rows_changed_before_the_passkey_refuse() {
-    for (what, change) in [
+    let mut asked = Asked::new().await;
+    for (next, what, change) in [
         (
+            "bot-2",
             "permissions",
             "UPDATE github_permissions SET permissions = 'contents:write,metadata:read'",
         ),
         (
+            "bot-3",
             "the other repository",
             "UPDATE github_repositories SET resolution = replace(resolution, '\"id\":2', '\"id\":3')",
         ),
         (
+            "bot-4",
             "what the client accepts",
             "UPDATE requests SET accepts_partial = 0",
         ),
     ] {
-        let mut asked = Asked::new().await;
         let begun = asked.begin(&choice(&[1], &["contents:write"])).await;
         change_rows(&asked.broker, change).await;
         let done = asked.finish(&begun).await;
         assert!(!done.status.is_success(), "{what}: {}", done.body);
         assert_eq!(rows(&asked.broker, "grants").await, 0, "{what}");
+        asked = asked.by_another(next, PARTIAL).await;
     }
 }
 
@@ -165,10 +175,13 @@ async fn change_rows(broker: &TestBroker, sql: &'static str) {
 async fn a_changed_or_missing_record_refuses_the_grant() {
     const MISSING: &str = "DELETE FROM trimmed_approvals";
     let part = &["contents:write", "checks:read"][..];
-    // Each approval shape has its own deployment. Reuse the same approved
+    // Each approval shape is that of another agent. Reuse the same approved
     // grant for independent changes to its record, never across tests.
-    check_changes(&choice(&[1, 2], part), &[MISSING]).await;
-    check_changes(
+    let asked = Asked::new().await;
+    let asked = check_changes(asked, &choice(&[1, 2], part), &[MISSING]).await;
+    let asked = asked.by_another("bot-2", PARTIAL).await;
+    let asked = check_changes(
+        asked,
         &choice(&[1], ALL),
         &[
             MISSING,
@@ -176,7 +189,9 @@ async fn a_changed_or_missing_record_refuses_the_grant() {
         ],
     )
     .await;
+    let asked = asked.by_another("bot-3", PARTIAL).await;
     check_changes(
+        asked,
         &choice(&[1], part),
         &[
             MISSING,
@@ -202,8 +217,8 @@ async fn a_changed_or_missing_record_refuses_the_grant() {
     ).await;
 }
 
-async fn check_changes(kept: &Choice, changes: &[&'static str]) {
-    let mut asked = Asked::new().await;
+/// Returns the broker with no row of the grant left.
+async fn check_changes(mut asked: Asked, kept: &Choice, changes: &[&'static str]) -> Asked {
     let approved = asked.approve(kept).await;
     let grant = approved["grant_id"].as_str().unwrap();
     let mut conn = asked.broker.state().pool.acquire().await.unwrap();
@@ -253,6 +268,21 @@ async fn check_changes(kept: &Choice, changes: &[&'static str]) {
         .unwrap();
         assert_eq!(asked.status().await, approved, "{change}");
     }
+    sqlx::raw_sql(
+        "DROP TABLE original_record, original_repos, original_permissions, original_view;
+         BEGIN;
+         SET LOCAL session_replication_role = replica;
+         DELETE FROM trimmed_approvals;
+         DELETE FROM github_repositories;
+         DELETE FROM github_permissions;
+         DELETE FROM grants;
+         COMMIT",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    drop(conn);
+    asked
 }
 
 /// The owner is told which grant it is, wherever the agent's grants are read for them,
