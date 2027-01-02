@@ -128,9 +128,12 @@ pub(super) struct Pages {
 
 impl Pages {
     pub(super) async fn of(broker: &TestBroker) -> Self {
-        let mut pages = Self::of_calls(broker).await;
-        pages.revoked = broker.get("/history?outcome=revoked").await.body;
-        pages
+        let revoked = broker.get("/history?outcome=revoked");
+        let (pages, revoked) = tokio::join!(Self::of_calls(broker), revoked);
+        Self {
+            revoked: revoked.body,
+            ..pages
+        }
     }
 
     /// For [`Pages::entry`] alone.

@@ -58,12 +58,12 @@ impl Cut {
 
 #[tokio::test]
 async fn a_closed_launch_cuts_a_running_command() {
-    each_is_uncertain(&[Cut::Ended(Cause::LaunchClosed)]).await;
+    Box::pin(each_is_uncertain(&[Cut::Ended(Cause::LaunchClosed)])).await;
 }
 
 #[tokio::test]
 async fn a_command_cut_in_the_middle_is_uncertain() {
-    each_is_uncertain(&CUTS).await;
+    Box::pin(each_is_uncertain(&CUTS)).await;
 }
 
 /// A host on which every command says that it started in a line of its own.
@@ -109,24 +109,32 @@ async fn each_is_uncertain(cuts: &[Cut]) {
         let by_clock = matches!(cut, Cut::Ended(Cause::LaunchLapsed) | Cut::TimeOver);
         by_clock || *cut == Cut::AppGone
     });
-    for wave in &waves {
-        are_cut(&broker, &on, wave).await;
-    }
-    let cells: Vec<_> = waves.iter().flatten().collect();
-    let checks = cells.iter().map(|(cut, cell)| {
-        let named = cell.asked.named();
-        let broker = &broker;
-        let of = async move {
-            is_left_sent(Kind::Ssh, broker, named, cut.leaves_as()).await;
-            let consumed = ("consumed".to_owned(), None);
-            assert_eq!(kept_of(broker, named.1).await, consumed);
-        };
-        (format!("{cut:?}"), of)
-    });
+    let checks = |wave: &'_ [(Cut, Cell<'_>)]| {
+        let checks = wave.iter().map(|(cut, cell)| {
+            let (named, leaves_as) = (cell.asked.named(), cut.leaves_as());
+            let broker = &broker;
+            let of = async move {
+                is_left_sent(Kind::Ssh, broker, named, leaves_as).await;
+                let consumed = ("consumed".to_owned(), None);
+                assert_eq!(kept_of(broker, named.1).await, consumed);
+            };
+            (format!("{cut:?}"), of.boxed_local())
+        });
+        checks.collect::<Vec<_>>()
+    };
     let mut failed = Failed::default();
-    failed.look_at(checks.collect()).await;
-    let operations = cells
+    // What a wave left is looked at while the host starts the commands of the next.
+    are_cut(&broker, &on, &waves[0]).await;
+    for two in waves.windows(2) {
+        let looks = failed.look_at(checks(&two[0]));
+        tokio::join!(are_cut(&broker, &on, &two[1]), looks);
+    }
+    if let Some(last) = waves.last() {
+        failed.look_at(checks(last)).await;
+    }
+    let operations = waves
         .iter()
+        .flatten()
         .map(|(cut, cell)| (format!("{cut:?}"), &cell.asked.operation));
     let audited = none_is_completed(&broker, operations);
     failed.look_at_one("the audit log", audited).await;

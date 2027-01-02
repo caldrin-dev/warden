@@ -348,7 +348,7 @@ a_test_for_each_kind! {
 /// that it was not. The other kinds have a test of their own for that too: see [`Kind`].
 #[tokio::test]
 async fn everything_that_ends_a_github_call_that_was_sent_leaves_it_uncertain() {
-    ends_every_way(Kind::Issue, &[State::Sent]).await;
+    Box::pin(ends_every_way(Kind::Issue, &[State::Sent])).await;
 }
 
 /// Which call it happens to.
