@@ -214,10 +214,10 @@ df -T "$data"; grep -m1 'model name' /proc/cpuinfo; "$bindir/postgres" --version
 labbench 1; labbench 4
 lab start
 status=0
-(while sleep 2; do
+(set +e; while sleep 2; do
   pss=0; for p in $(pgrep -x postgres); do v=$(awk '/^Pss:/{print $2}' /proc/$p/smaps_rollup 2>/dev/null); pss=$((pss+${v:-0})); done
   echo "$pss $(awk '/MemAvailable/{print $2}' /proc/meminfo)"; done) > "$root/mem" & sampler=$!
 "$@" || status=$?
-kill $sampler; awk '{if($1>m)m=$1; s+=$1; if(!a||$2<a)a=$2} END{printf "LAB memory postgres peak %d MB mean %d MB, least available %d MB\n", m/1024, s/NR/1024, a/1024}' "$root/mem"
+kill $sampler || true; awk '{if($1>m)m=$1; s+=$1; if(!a||$2<a)a=$2} END{printf "LAB memory postgres peak %d MB mean %d MB, least available %d MB\n", m/1024, s/NR/1024, a/1024}' "$root/mem"
 lab end; echo "LAB times"; times
 exit 0
