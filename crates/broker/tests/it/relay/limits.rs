@@ -86,8 +86,8 @@ async fn concurrency_limits_enforced() {
     let b = approved_agent(&s.broker, "b").await;
 
     // 4 sessions per grant.
-    let hold = || hold_session(&s, &a.key);
-    let (first, second, third, fourth) = tokio::join!(hold(), hold(), hold(), hold());
+    let session = || hold_session(&s, &a.key);
+    let (first, second, third, fourth) = tokio::join!(session(), session(), session(), session());
     let mut held = vec![first, second, third, fourth];
     let ssh_a = OpenSsh::new(&s.broker, s.relay, &a.key);
     too_many(
