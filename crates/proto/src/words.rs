@@ -157,6 +157,12 @@ mod tests {
         row[b.len()]
     }
 
+    /// The letters of `word`, a bit for each. The hyphen counts as an `m`.
+    fn letters(word: &str) -> u32 {
+        word.bytes()
+            .fold(0, |letters, byte| letters | 1 << (byte & 31))
+    }
+
     /// Why this list: one misread or misheard letter never makes another of its
     /// words, as it would in EFF's list 1 (`bash`, `bath`). The measured minimum
     /// over all pairs is 3 edits.
@@ -165,7 +171,14 @@ mod tests {
         let mut closest = usize::MAX;
         for (i, a) in WORDS.iter().enumerate() {
             for b in &WORDS[i + 1..] {
-                closest = closest.min(edit_distance(a, b));
+                // An edit brings in one letter at most, so these pairs are no closer.
+                let (a_has, b_has) = (letters(a), letters(b));
+                let missing = (a_has & !b_has)
+                    .count_ones()
+                    .max((b_has & !a_has).count_ones());
+                if usize::try_from(missing).unwrap() < closest {
+                    closest = closest.min(edit_distance(a, b));
+                }
             }
         }
         assert_eq!(closest, 3);

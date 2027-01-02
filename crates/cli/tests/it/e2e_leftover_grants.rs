@@ -18,6 +18,8 @@ use warden_broker_proto::{
     CreateRequest, CreatedResponse, GrantAccess, GrantView, Id, RequestStatus, fingerprint,
 };
 
+use crate::common::hasten;
+
 const AGENT: &str = "e2e";
 
 /// How the stub answers a request, and what happens on the machine meanwhile.
@@ -231,6 +233,7 @@ fn warden(root: &Path) -> Command {
         .env("XDG_STATE_HOME", root.join("state"))
         .env("WARDEN_AGENT_KEY", format!("wdn_{}", "S".repeat(43)))
         .stdin(Stdio::null());
+    hasten(&mut command, root);
     command
 }
 

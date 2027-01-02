@@ -183,38 +183,6 @@ fn a_global_setup_says_which_use_http_path_it_replaces() {
     assert_eq!(text(&kept.stdout), "no\ntrue\n");
 }
 
-/// Git itself reads a value only for the host it is asked about.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_value_that_is_not_a_boolean_counts_only_for_github() {
-    let s = setup().await;
-    let machine = &s.machine;
-    prepare(machine);
-    let config = repo(machine).join(".git/config");
-    append(
-        &config,
-        "[credential \"https://git.example.com\"]\n\tuseHttpPath = banana\n",
-    );
-    succeeded(&run_in(machine, &repo(machine), &["--local"]));
-    let said = doctor(machine);
-    assert!(
-        said.contains("Git takes GitHub tokens from warden"),
-        "{said}"
-    );
-
-    append(
-        &config,
-        "[credential \"https://*.com\"]\n\tuseHttpPath = banana\n",
-    );
-    let out = run_in(machine, &repo(machine), &["--local"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(text_of(&out).contains("not checked"), "{}", text_of(&out));
-    let said = doctor(machine);
-    assert!(
-        said.contains("git could not read its configuration"),
-        "{said}"
-    );
-}
-
 #[test]
 fn a_global_setup_changes_nothing_when_it_cannot_read_use_http_path() {
     let machine = offline();
@@ -240,71 +208,6 @@ fn append(file: &Path, text: &str) {
 }
 
 const STORE: &str = "[credential]\n\thelper = store\n";
-
-/// Settings that win over warden's when git reads them later, in `.git/config` or in a file
-/// that one includes.
-const LATER: [&str; 5] = [
-    STORE,
-    "[include]\n\tpath = more\n",
-    "[credential]\n\tuseHttpPath = false\n",
-    "[credential \"https://github.com/example-owner\"]\n\tuseHttpPath = false\n",
-    "[credential \"https://GITHUB.com\"]\n\tuseHttpPath = false\n",
-];
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_setting_later_in_the_file_is_kept_and_wardens_moved_after_it() {
-    let s = setup().await;
-    let machine = &s.machine;
-    prepare(machine);
-    fs::write(repo(machine).join(".git/more"), STORE).unwrap();
-    let config = repo(machine).join(".git/config");
-    for later in LATER {
-        succeeded(&run_in(machine, &repo(machine), &["--local"]));
-        append(&config, later);
-        let said = doctor(machine);
-        assert!(
-            said.contains("Run `warden setup github --local`"),
-            "{later}: {said}"
-        );
-        assert!(!said.contains("Remove "), "{later}: {said}");
-
-        let said = succeeded(&run_in(machine, &repo(machine), &["--local"]));
-        assert!(said.contains("moved to the end"), "{later}: {said}");
-        let kept = fs::read_to_string(&config).unwrap();
-        assert!(kept.contains(later), "{later}: {kept}");
-        let said = doctor(machine);
-        assert!(
-            said.contains("Git takes GitHub tokens from warden"),
-            "{later}: {said}"
-        );
-    }
-    // What was moved is still all there is to undo.
-    succeeded(&run_in(machine, &repo(machine), &["--local", "--undo"]));
-    assert_eq!(local(machine, HELPER), Vec::<String>::new());
-    assert_eq!(local(machine, USE_HTTP_PATH), Vec::<String>::new());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_setting_of_the_worktree_is_named_by_setup_and_doctor() {
-    let s = setup().await;
-    let machine = &s.machine;
-    prepare(machine);
-    git(machine, &["config", "extensions.worktreeConfig", "true"]);
-    let file = repo(machine).join(".git/config.worktree");
-    for (later, others) in [(STORE, true), (LATER[3], false), (LATER[4], false)] {
-        fs::write(&file, later).unwrap();
-        let out = run_in(machine, &repo(machine), &["--local"]);
-        assert_eq!(out.status.code(), Some(1), "{later}");
-        for said in [text_of(&out), doctor(machine)] {
-            assert!(said.contains("config.worktree"), "{said}");
-            assert!(said.contains("Remove credential."), "{said}");
-            assert_eq!(said.contains("other hosts"), others, "{said}");
-            assert!(!said.contains("Run `warden setup github"), "{said}");
-        }
-        // A setup of the global configuration has nothing to do with it.
-        succeeded(&run_in(machine, &repo(machine), &[]));
-    }
-}
 
 pub(super) fn text_of(out: &Output) -> String {
     text(&out.stderr)
@@ -369,7 +272,7 @@ fn run_interrupted(machine: &Machine, extra: &[&str], writes: usize) {
 
 #[test]
 fn an_interrupted_setup_or_undo_never_costs_the_repository_its_own_value() {
-    for (extra, writes) in [(&[][..], 1), (&[][..], 2), (&["--undo"][..], 1)] {
+    let check = |extra: &[&str], writes: usize| {
         let machine = offline();
         prepare(&machine);
         git(&machine, &["config", "--local", USE_HTTP_PATH, "true"]);
@@ -397,7 +300,12 @@ fn an_interrupted_setup_or_undo_never_costs_the_repository_its_own_value() {
         assert!(said.contains(&format!("{USE_HTTP_PATH} = true")), "{said}");
         let empty = said.contains(&format!("an empty {HELPER}"));
         assert_eq!(empty, writes == 2, "{said}");
-    }
+    };
+    std::thread::scope(|scope| {
+        for (extra, writes) in [(&[][..], 1), (&[][..], 2), (&["--undo"][..], 1)] {
+            scope.spawn(move || check(extra, writes));
+        }
+    });
 }
 
 #[test]

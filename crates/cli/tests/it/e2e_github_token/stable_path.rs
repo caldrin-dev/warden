@@ -38,7 +38,10 @@ fn installed() -> Prefix {
     let bin = dir.path().join("bin");
     fs::create_dir_all(versioned.parent().unwrap()).unwrap();
     fs::create_dir(&bin).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_warden"), &versioned).unwrap();
+    // The system checks a program it has not run before, which takes long for one of this size.
+    if fs::hard_link(env!("CARGO_BIN_EXE_warden"), &versioned).is_err() {
+        fs::copy(env!("CARGO_BIN_EXE_warden"), &versioned).unwrap();
+    }
     let link = bin.join("warden");
     symlink("../Cellar/warden/9.9.9/bin/warden", &link).unwrap();
     for shared in [&cellar, &bin] {

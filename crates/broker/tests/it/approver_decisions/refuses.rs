@@ -13,10 +13,10 @@ use super::{
     decide, entries, given, json, line, ready, receipt, screen, show, shown, some_hex, status,
     text, waiting,
 };
-use crate::approver_display::{challenge_after, github_waiting, resolve_github};
+use crate::approver_display::{ask_github, challenge_after, resolve_github};
 use crate::native::nomad::exchange::launch::Fixture;
 use crate::native::nomad::exchange::launch::by_device::ask_to_deploy;
-use crate::release;
+use crate::{github_token, release};
 
 /// What happened since the challenge: `change` is given the request and its token.
 async fn after(
@@ -304,7 +304,9 @@ async fn a_device_cannot_approve_what_keeps_the_passkey() {
         .unwrap();
     assert_eq!(apps, 1);
 
-    let (broker, _key, _upstream) = release::ready().await;
+    let (broker, _key, upstream) = release::ready().await;
+    let upstream = upstream.unwrap();
+    github_token::also_on(&broker, &upstream);
     let app = screen(&broker, SETUP).await;
     let phone = Phone::enrol(&broker, &app).await;
     let (created, _) = broker
@@ -320,8 +322,7 @@ async fn a_device_cannot_approve_what_keeps_the_passkey() {
     assert_eq!(left.unwrap(), RequestStatus::Pending);
 
     for extra in ["administration:write", "secrets:read"] {
-        let (broker, app, upstream, id) = github_waiting(extra).await;
-        let phone = Phone::enrol(&broker, &app).await;
+        let (id, token) = ask_github(&broker, &upstream, SETUP, extra).await;
         let (given_before, mut expected) = (given(&broker).await, entries(&broker).await);
         let look = || resolve_github(&broker, &upstream);
         let (begun, answer) = forced(&broker, &app, &phone, (&id, Window::M30), look).await;
@@ -330,7 +331,10 @@ async fn a_device_cannot_approve_what_keeps_the_passkey() {
         expected.push("github_repositories_resolved".to_owned());
         assert_eq!(entries(&broker).await, expected);
         assert_eq!(given(&broker).await, given_before);
-        assert_eq!(status(&broker, &id).await, RequestStatus::Pending);
+        let left = requests.status(&agent, &id, Duration::ZERO).await;
+        assert_eq!(left.unwrap(), RequestStatus::Pending);
+        // An agent can only have a few requests that wait.
+        assert_eq!(broker.deny(&token).await.status, StatusCode::OK);
     }
 }
 

@@ -196,11 +196,17 @@ fn best(
 
 /// How `template` matches each of `parts`, or `None` if it does not.
 fn matched(template: &'static str, parts: &[Vec<u8>], counted: Parts) -> Option<Vec<Part>> {
-    let template: Vec<_> = template
+    let template = template
         .strip_prefix('/')?
         .split('/')
-        .filter(|part| counted == Parts::All || !part.is_empty())
-        .collect();
+        .filter(|part| counted == Parts::All || !part.is_empty());
+    // Most templates of a service differ in a literal, so they are not taken apart.
+    let literals = template.clone().zip(parts);
+    let mut literals = literals.take_while(|(text, _)| !text.ends_with("+}"));
+    if literals.any(|(text, part)| !text.starts_with('{') && text.as_bytes() != part.as_slice()) {
+        return None;
+    }
+    let template: Vec<_> = template.collect();
     let Some(greedy) = template.iter().position(|part| part.ends_with("+}")) else {
         return exact(&template, parts);
     };

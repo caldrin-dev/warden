@@ -7,6 +7,7 @@ use warden_broker::testkit::CapturingNotifier;
 use warden_broker_proto::Window;
 
 use super::{AGENT, REPO, REPO_ID, TOKEN, approve_for, get_grant, setup, text, wait};
+use crate::common::all_at_once;
 
 const NOTICE: &str = "ended because it went unused, so asking the owner for a new one";
 
@@ -14,7 +15,7 @@ const NOTICE: &str = "ended because it went unused, so asking the owner for a ne
 /// one that did and one that the owner revoked: it asks for a new one either way.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_cli_says_that_the_earlier_grant_went_unused_and_asks_again() {
-    for is_unused in [true, false] {
+    all_at_once([true, false], |is_unused| async move {
         let s = setup().await;
         get_grant(&s).await;
         let requests = &s.broker.state().requests;
@@ -56,5 +57,6 @@ async fn the_cli_says_that_the_earlier_grant_went_unused_and_asks_again() {
             let (notice, asking) = (said.find(NOTICE), said.find("waiting for approval"));
             assert!(notice < asking, "said before it asks: {said}");
         }
-    }
+    })
+    .await;
 }

@@ -37,7 +37,7 @@ async fn registrations_at_once_read_the_backend_at_most_twice() {
         let broker = TestBroker::new().await;
         store_service(&broker, "monitor");
         let entries = json!([service(PROJECT, "monitor", "GET")]);
-        let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+        let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
         let one = launcher.registration(&Id::random());
         let bodies: Vec<Value> = (0..8)
             .map(|_| {
@@ -81,7 +81,7 @@ async fn all_apps_together_read_the_backend_at_most_four_times() {
     let entries = json!([service(PROJECT, "monitor", "GET")]);
     let mut launchers = Vec::new();
     for name in ["desk-app", "other-app", "third-app"] {
-        launchers.push(TestLauncher::new(&broker, name, &entries).await);
+        launchers.push(TestLauncher::stored(&broker, name, &entries).await);
     }
     let held = broker.backend.hold_policy_reads();
     let mut answers: FuturesUnordered<_> = launchers
@@ -106,7 +106,7 @@ async fn failed_and_abandoned_registrations_count_for_the_time_of_a_lease() {
     let broker = TestBroker::new().await;
     store_service(&broker, "monitor");
     let entries = json!([service(PROJECT, "monitor", "GET")]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
     let app = the_app(&broker).await;
     let lookups = &broker.api_load().lookups;
     for _ in 2..RECENT_LOOKUPS {
@@ -136,7 +136,7 @@ async fn failed_and_abandoned_registrations_count_for_the_time_of_a_lease() {
     nothing_is_registered(&broker).await;
 
     // Another app has its own count.
-    let other = TestLauncher::new(&broker, "other-app", &entries).await;
+    let other = TestLauncher::stored(&broker, "other-app", &entries).await;
     reachable(&register(&other).await);
     broker.clock.advance(1);
     reachable(&register(&launcher).await);
@@ -154,7 +154,7 @@ async fn the_kinds_are_looked_up_side_by_side() {
         service(PROJECT, "monitor", "GET"),
         ssh(PROJECT, "build", "backup"),
     ]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
     let held = broker.backend.hold_policy_reads();
     let signer = broker.backend.hold_next_commit_signing_read();
     let (answer, ()) = tokio::join!(register(&launcher), async {
@@ -196,7 +196,7 @@ async fn lookups_that_take_20_seconds_are_given_up() {
     let broker = TestBroker::new().await;
     store_service(&broker, "monitor");
     let entries = json!([service(PROJECT, "monitor", "GET")]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
     let held = broker.backend.hold_policy_reads();
     let (second, rounding) = (Duration::from_secs(1), Duration::from_millis(2));
     let limit = 20 * second;

@@ -109,7 +109,6 @@ async fn a_fetch_holds_its_place_until_it_ends_and_gives_it_back_once() {
 #[tokio::test]
 async fn all_apps_together_send_eight_at_once() {
     let (broker, upstream) = at_github(100).await;
-    // All before the first call: how an app is trusted reads the oldest notification.
     let (_, one) = fetcher(&broker, "desk-app").await;
     let (_, other) = fetcher(&broker, "other-app").await;
     let (_, third) = fetcher(&broker, "third-app").await;

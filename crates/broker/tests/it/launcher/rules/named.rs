@@ -15,8 +15,8 @@ async fn listed(broker: &TestBroker) -> String {
 async fn the_card_of_a_rule_takes_no_name_from_another_app() {
     let broker = TestBroker::new().await;
     let entries = signs_in(&[(PROJECT, REPOSITORY)]);
-    let app = TestLauncher::new(&broker, APP, &entries).await;
-    let other = TestLauncher::new(&broker, "other-app", &entries).await;
+    let app = TestLauncher::stored(&broker, APP, &entries).await;
+    let other = TestLauncher::stored(&broker, "other-app", &entries).await;
     let launch = app.register(&Id::random()).await;
     always(&broker, &launch, &a_commit(&launch).0, "repository").await;
     let named = listed(&broker).await;

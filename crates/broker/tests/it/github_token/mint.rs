@@ -11,7 +11,7 @@ use warden_broker::requests::Clock as _;
 use warden_broker::testkit::github_app::{APP_ID, INSTALLATION_ID, RSA2048_PKCS8, minted_answer};
 use warden_broker::testkit::upstream::{Gate, HttpsUpstream, Received, Scripted};
 use warden_broker::testkit::wait::HANG;
-use warden_broker::testkit::{TestBroker, TestResponse};
+use warden_broker::testkit::{TestBroker, TestResponse, allow_fewer_token_calls};
 use warden_broker_proto::Window;
 use warden_broker_proto::github_token::{
     AMBIGUOUS_GRANT, HOURLY_LIMIT, INSTALLATION_LOST, NO_ACTIVE_GRANT, OLD_CLIENT,
@@ -724,7 +724,8 @@ async fn mints_over_the_hourly_limit_read_no_app() {
 /// hour's tokens, only the calls of the minute, which are counted before the read.
 #[tokio::test]
 async fn an_outage_costs_calls_that_name_no_permissions_a_minute_at_most() {
-    const PER_MINUTE: usize = 600;
+    const PER_MINUTE: u64 = 20;
+    let _fewer = allow_fewer_token_calls(PER_MINUTE);
     let upstream = fake_github().await;
     let (broker, key) = configured(TestBroker::with_github(api_of(&upstream), 1).await).await;
     approve(&broker, &upstream, "bot", Window::D30).await;

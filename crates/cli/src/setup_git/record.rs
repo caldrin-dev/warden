@@ -58,7 +58,7 @@ use serde::{Deserialize, Serialize};
 use super::included::target;
 use super::state::NAMES;
 use super::{FORMAT, KEY, PROGRAM, SIGN_COMMITS, command};
-use crate::git_settings::{Scope, add_value, quoted, set_values};
+use crate::git_settings::{At, add_value, quoted, set_values};
 use crate::setup_github::paste_quote;
 
 /// The start of every key warden ever wrote.
@@ -141,41 +141,41 @@ impl Found {
 pub(super) struct Damaged(String);
 
 impl Damaged {
-    /// Why nothing is done in the file of `scope`, and what to do.
-    pub(super) fn refusal(&self, scope: Scope) -> Error {
+    /// Why nothing is done in the file of `at`, and what to do.
+    pub(super) fn refusal(&self, at: At<'_>) -> Error {
         let Self(key) = self;
-        let file = file_of(scope);
+        let file = file_of(at);
         anyhow!(
             "nothing was changed: {key} in {file} is damaged. `{}` keeps there what it wrote and \
              replaced, and this is not as it wrote it. Correct it with an editor, or remove it \
              with `git config {} --unset-all {key}`, and run this again. If you remove it, warden \
              no longer knows what it said and may not put back everything as it was: check {} \
              after an undo",
-            command(scope),
-            scope.flag(),
+            command(at.scope),
+            at.scope.flag(),
             NAMES.join(", ")
         )
     }
 }
 
-/// The file of `scope`, to print.
-fn file_of(scope: Scope) -> String {
-    match target(scope) {
+/// The file of `at`, to print.
+fn file_of(at: At<'_>) -> String {
+    match target(at) {
         Ok(Some(path)) => path.display().to_string().escape_debug().to_string(),
-        Ok(None) | Err(_) => scope.name().to_owned(),
+        Ok(None) | Err(_) => at.scope.name().to_owned(),
     }
 }
 
-/// Why nothing is done in the file of `scope` where a setup is recorded, but not which of
+/// Why nothing is done in the file of `at` where a setup is recorded, but not which of
 /// `programs`, the values there, it wrote, and what to do. It can be one of `candidates`.
 pub(super) fn unrecorded_refusal(
-    scope: Scope,
+    at: At<'_>,
     programs: &[String],
     candidates: &BTreeSet<&String>,
 ) -> Error {
-    let git = format!("git config {}", scope.flag());
-    let setup = command(scope);
-    let file = file_of(scope);
+    let git = format!("git config {}", at.scope.flag());
+    let setup = command(at.scope);
+    let file = file_of(at);
     let wrote = wrote_key(PROGRAM);
     let commands: String = candidates
         .iter()
@@ -297,10 +297,10 @@ pub(crate) fn finished_key(name: &str) -> String {
 }
 
 /// Set `key`, there or not as `is_there` says, to the one value `wanted`, or remove it.
-fn set_one(scope: Scope, key: &str, is_there: bool, wanted: Option<String>) -> Result<()> {
+fn set_one(at: At<'_>, key: &str, is_there: bool, wanted: Option<String>) -> Result<()> {
     match wanted {
-        Some(wanted) => set_values(scope, key, &[], &[wanted]),
-        None if is_there => set_values(scope, key, &[String::new()], &[]),
+        Some(wanted) => set_values(at, key, &[], &[wanted]),
+        None if is_there => set_values(at, key, &[String::new()], &[]),
         None => Ok(()),
     }
 }
@@ -346,7 +346,7 @@ impl Record {
     /// in its place.
     pub(super) fn before_writing(
         &mut self,
-        scope: Scope,
+        at: At<'_>,
         name: &str,
         value: &str,
         replaced: Replaced,
@@ -357,69 +357,69 @@ impl Record {
             } else {
                 Some(serde_json::to_string(&replaced)?)
             };
-            set_one(scope, &replaced_key(name), true, wanted)?;
+            set_one(at, &replaced_key(name), true, wanted)?;
             self.replaced = replaced;
         }
         if !self.wrote.iter().any(|wrote| wrote == value) {
-            add_value(scope, &wrote_key(name), value)?;
+            add_value(at, &wrote_key(name), value)?;
             self.wrote.push(value.to_owned());
         }
         Ok(())
     }
 
     /// Record that `value` is written, and is all that is warden's.
-    pub(super) fn written(&self, scope: Scope, name: &str, value: &str) -> Result<()> {
-        set_values(scope, &wrote_key(name), &self.wrote, &[value.to_owned()])
+    pub(super) fn written(&self, at: At<'_>, name: &str, value: &str) -> Result<()> {
+        set_values(at, &wrote_key(name), &self.wrote, &[value.to_owned()])
     }
 
     /// Record what got to its end.
-    pub(super) fn set_finished(&self, scope: Scope, name: &str, finished: Finished) -> Result<()> {
+    pub(super) fn set_finished(&self, at: At<'_>, name: &str, finished: Finished) -> Result<()> {
         if self.finished == Some(finished) {
             return Ok(());
         }
         let recorded = finished.recorded().to_owned();
-        set_one(scope, &finished_key(name), false, Some(recorded))
+        set_one(at, &finished_key(name), false, Some(recorded))
     }
 
     /// Put `wanted` in the place of `old`, all the values of `name`.
     pub(super) fn put_back(
         &mut self,
-        scope: Scope,
+        at: At<'_>,
         name: &str,
         old: &[String],
         wanted: &[String],
     ) -> Result<()> {
         if old != wanted && wanted.len() > 1 {
             let undoing = serde_json::to_string(wanted)?;
-            set_one(scope, &undoing_key(name), false, Some(undoing))?;
+            set_one(at, &undoing_key(name), false, Some(undoing))?;
             self.undoing = Some(wanted.to_vec());
         }
-        set_values(scope, name, old, wanted)
+        set_values(at, name, old, wanted)
     }
 
     /// Record that nothing in the setting is warden's any more.
-    pub(super) fn set_undone(&mut self, scope: Scope, name: &str) -> Result<()> {
+    pub(super) fn set_undone(&mut self, at: At<'_>, name: &str) -> Result<()> {
         if !self.is_none() && self.finished.is_some() {
-            self.set_finished(scope, name, Finished::Undone)?;
+            self.set_finished(at, name, Finished::Undone)?;
             self.finished = Some(Finished::Undone);
         }
-        set_values(scope, &wrote_key(name), &self.wrote, &[])?;
+        set_values(at, &wrote_key(name), &self.wrote, &[])?;
         self.wrote.clear();
         Ok(())
     }
 
-    pub(super) fn clear_undoing(&mut self, scope: Scope, name: &str) -> Result<()> {
-        set_one(scope, &undoing_key(name), self.undoing.is_some(), None)?;
+    pub(super) fn clear_undoing(&mut self, at: At<'_>, name: &str) -> Result<()> {
+        set_one(at, &undoing_key(name), self.undoing.is_some(), None)?;
         self.undoing = None;
         Ok(())
     }
 
     /// Remove the record.
-    pub(super) fn remove(&mut self, scope: Scope, name: &str) -> Result<()> {
-        self.set_undone(scope, name)?;
-        self.clear_undoing(scope, name)?;
+    pub(super) fn remove(&mut self, at: At<'_>, name: &str) -> Result<()> {
+        self.set_undone(at, name)?;
+        self.clear_undoing(at, name)?;
         let is_recorded = !self.replaced.is_nothing();
-        set_one(scope, &replaced_key(name), is_recorded, None)?;
-        set_one(scope, &finished_key(name), self.finished.is_some(), None)
+        set_one(at, &replaced_key(name), is_recorded, None)?;
+        set_one(at, &finished_key(name), self.finished.is_some(), None)
     }
 }

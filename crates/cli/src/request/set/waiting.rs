@@ -11,11 +11,12 @@ use warden_broker_proto::{Id, StatusAnswer};
 
 use super::Asking;
 use crate::client::MAX_WAIT_SECS;
+use crate::pause::Pause;
 use crate::request::wait::{GaveUp, wait_for_decision};
-use crate::request::{first_retry_delay, terminal_exit_code};
+use crate::request::{FIRST_RETRY_DELAY, terminal_exit_code};
 
 /// How often the requests that no wait is for are asked about.
-const LOOK_EVERY: Duration = Duration::from_secs(5);
+const LOOK_EVERY: Pause = Pause::new(Duration::from_secs(5));
 
 /// A request whose decision is waited for.
 pub(super) struct Wait {
@@ -34,7 +35,7 @@ impl Asking<'_> {
     /// Wait for the decision on one request.
     pub(super) async fn decision<'w>(&self, wait: &'w Wait) -> Decided<'w> {
         let poll = || self.client.status(&wait.id, MAX_WAIT_SECS);
-        let decision = wait_for_decision(poll, wait.deadline, first_retry_delay()).await;
+        let decision = wait_for_decision(poll, wait.deadline, FIRST_RETRY_DELAY.length()).await;
         (wait, decision)
     }
 
@@ -59,7 +60,7 @@ impl Asking<'_> {
     /// among them. A failure is left to the wait beside this, which reports it.
     async fn look_at(&self, waits: &[&Wait]) -> (usize, StatusAnswer) {
         loop {
-            tokio::time::sleep(LOOK_EVERY).await;
+            tokio::time::sleep(LOOK_EVERY.length()).await;
             for (at, wait) in waits.iter().enumerate() {
                 if let Ok(answer) = self.client.status(&wait.id, 0).await
                     && terminal_exit_code(&answer.status).is_some()

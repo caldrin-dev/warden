@@ -12,8 +12,8 @@ name = "warden"
 path = "src/main.rs"
 
 [features]
-# Shortens, for the tests of the real binary, a pause that they would wait for. Adds no
-# dependency, and nothing that ships enables it.
+# For the tests, which run with every feature. No release enables it: the variable that
+# shortens the pauses between two looks at something (src/pause.rs).
 testkit = []
 
 [lints]
@@ -67,6 +67,7 @@ tempfile.workspace = true
 tokio-rustls.workspace = true
 
 [dev-dependencies]
+regex.workspace = true
 rcgen.workspace = true
 warden-broker = { workspace = true, features = ["testkit"] }
 # The documented demo flow, driven with this CLI (tests/it/e2e_demo.rs). A test

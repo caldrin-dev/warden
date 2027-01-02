@@ -166,7 +166,7 @@ async fn slot_released_after_error_and_disconnect() {
         }
         assert_eq!(resp.status, StatusCode::TOO_MANY_REQUESTS, "{}", resp.body);
         assert!(Instant::now() < deadline, "slot never released");
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 

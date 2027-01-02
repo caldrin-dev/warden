@@ -60,7 +60,7 @@ pub(super) async fn launcher<'a>(
     name: &str,
     rights: &[&str],
 ) -> (TestLauncher<'a>, TestLaunch) {
-    let launcher = TestLauncher::new(broker, name, &may(rights)).await;
+    let launcher = TestLauncher::stored(broker, name, &may(rights)).await;
     let launch = launcher.register(&Id::random()).await;
     (launcher, launch)
 }
