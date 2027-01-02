@@ -2,6 +2,7 @@
 //! removed: whoever stole it may have approved it.
 
 use warden_broker::approval::passkeys;
+use warden_broker::testkit::TrustedAppKey;
 use warden_broker::testkit::upstream::Gate;
 use warden_broker_proto::launch::call::Call;
 
@@ -59,25 +60,26 @@ pub(in crate::launcher) async fn approved_call_on(
         return (operation, Approver::Passkey(enrolled.remove(0).id));
     }
 
-    let (operation, _, phone) = approved_by_phone(broker, launch, asked).await;
+    let screen = screen(broker, AGENT).await;
+    let (operation, _, phone) = approved_by_phone(broker, &screen, launch, asked).await;
     (operation, Approver::Device(phone))
 }
 
-/// The operation of `asked`, which the owner approved on a new phone, by what it shows, signs and is
-/// told. With the call as it waited, for copies of it, and the device that the phone is.
+/// The operation of `asked`, which the owner approved on a new phone, by what it shows by `screen`,
+/// signs and is told. With the call as it waited, for copies of it, and the device that the phone is.
 pub(in crate::launcher) async fn approved_by_phone(
     broker: &TestBroker,
+    screen: &TrustedAppKey,
     launch: &TestLaunch,
     asked: &CreateCall,
 ) -> (Id, HeldCall, Id) {
-    let screen = screen(broker, AGENT).await;
-    let phone = Phone::enrol(broker, &screen).await;
+    let phone = Phone::enrol(broker, screen).await;
     let (operation, _) = wait_for_owner(broker, launch, asked).await;
     let status = told(broker, launch, &operation).await;
     let request: Id = serde_json::from_value(status["request"].clone()).unwrap();
     let held = broker.held_call(&request);
-    let begun = begin(broker, &screen, &phone, (&request, "none")).await;
-    let answer = decide(broker, &screen, &phone, &begun).await;
+    let begun = begin(broker, screen, &phone, (&request, "none")).await;
+    let answer = decide(broker, screen, &phone, &begun).await;
     let once = match asked.call {
         Call::Ssh { .. } => "Approved for one command.",
         Call::Commit { .. } => "Approved for one signature.",

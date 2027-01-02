@@ -283,8 +283,10 @@ async fn a_release_that_is_still_a_draft_was_not_published() {
         assert_eq!(error(&again), STEP_USED);
     }
     // Of none of them, as the log only grows.
-    assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
-    assert_eq!(recorded(&h, "release_published").await, 0);
+    for kind in [UNCONFIRMED, "release_published"] {
+        let entries = h.broker.audit_events(kind).await;
+        assert!(entries.is_empty(), "{entries:?}");
+    }
 }
 
 fn limits(before_claim: Duration, after_claim: Duration) -> StepLimits {

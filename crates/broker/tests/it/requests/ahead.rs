@@ -617,7 +617,7 @@ async fn check_unnoticed(
     at: &Ready,
     wanted: &[(Asker, CreateRequest)],
     state: &str,
-) -> Vec<Answer> {
+) -> Vec<(&'static str, Answer)> {
     let backend = &at.broker.backend;
     let fail = |detail| {
         backend.set_api_outage(detail);
@@ -629,11 +629,16 @@ async fn check_unnoticed(
     };
     let before = traces(at).await;
     fail(Some("the check must not read this"));
-    let times = [QUARTER, DAY];
-    let mut answers = at.check_as((AGENT, &at.key), wanted, &times).await;
+    let mut answers = Vec::new();
+    for one in wanted {
+        let kind = one.0.kind;
+        let of_one = std::slice::from_ref(one);
+        let times = at.check_as((AGENT, &at.key), of_one, &[QUARTER, DAY]);
+        answers.push((kind, times.await.concat().remove(0)));
+        assert_eq!(traces(at).await, before, "{kind}: {state}");
+    }
     fail(None);
-    assert_eq!(traces(at).await, before, "{state}");
-    answers.swap_remove(0)
+    answers
 }
 
 #[tokio::test]
@@ -641,20 +646,21 @@ async fn check_changes_nothing() {
     let ready = Box::pin(Ready::new()).await;
     let broker = &ready.broker;
     let wanted = ready.askers();
-    assert_eq!(check_unnoticed(&ready, &wanted, "nothing").await, NONE);
+    let none = KINDS.map(|kind| (kind, Answer::NeedsApproval));
+    assert_eq!(check_unnoticed(&ready, &wanted, "nothing").await, none);
 
     let mut pending = Vec::new();
     for (asker, request) in &wanted {
         ready.turn_to(asker);
         let id = create(broker, &asker.key, request).await.id;
         drop(broker.capture.next().await);
-        pending.push(Answer::Pending { id });
+        pending.push((asker.kind, Answer::Pending { id }));
     }
     assert_eq!(check_unnoticed(&ready, &wanted, "pending").await, pending);
 
     // The check does not end a request that nobody answered in time.
     broker.clock.advance(1800);
-    assert_eq!(check_unnoticed(&ready, &wanted, "overdue").await, NONE);
+    assert_eq!(check_unnoticed(&ready, &wanted, "overdue").await, none);
 
     broker.state().requests.sweep_expired().await.unwrap();
     for (asker, request) in &wanted {
@@ -662,7 +668,7 @@ async fn check_changes_nothing() {
         Box::pin(enable(broker, &asker.key, request)).await;
     }
     let answers = check_unnoticed(&ready, &wanted, "grant and rule").await;
-    for (kind, answer) in KINDS.iter().zip(answers) {
+    for (kind, answer) in answers {
         assert!(matches!(answer, Answer::Allowed { .. }), "{kind}");
     }
 }

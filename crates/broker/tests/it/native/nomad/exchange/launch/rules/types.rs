@@ -136,6 +136,10 @@ async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
     join_all(rows.iter().map(async |(f, says, _, rule, version)| {
         assert_eq!(access.matches(version).count(), 2, "{says}: {access}");
         assert_eq!(history.matches(version).count(), 1, "{says}");
+        // It is in the row of its own agent.
+        let row = history.split("<tr>").find(|row| row.contains(version));
+        let agent = format!("<bdi>{}</bdi>", f.launcher());
+        assert!(row.unwrap().contains(&agent), "{says}: {row:?}");
         let by_rule = approved.iter().filter(|e| e["rule_id"] == json!(rule));
         assert_eq!(by_rule.count(), 1, "{says}");
         stop(f, rule, "pause").await;
