@@ -16,4 +16,9 @@ if [ ! -d "$PGHOST" ]; then
     echo "No PostgreSQL server in $PGHOST: set NEXTEST_TEST_THREADS, not --test-threads" >&2
     exit 1
 fi
+if [ -n "${LAB_TMP:-}" ]; then
+    TMPDIR=$root/t
+    mkdir -p "$TMPDIR"
+    export TMPDIR
+fi
 exec "$@"
