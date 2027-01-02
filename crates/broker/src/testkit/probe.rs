@@ -104,7 +104,14 @@ impl tracing::Subscriber for Statements {
         event.record(&mut read);
         let words: Vec<&str> = read.0.split_whitespace().collect();
         let text: String = words.join(" ").chars().take(150).collect();
+        let first = !SUMS.lock().unwrap().contains_key(&format!("Q {text}"));
         add(format!("Q {text}"), read.1, 0.0);
+        if first {
+            add("1 first".to_owned(), read.1, 0.0);
+        }
+        if read.1 > 8.0 {
+            add(format!("X {text}"), read.1, 0.0);
+        }
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}

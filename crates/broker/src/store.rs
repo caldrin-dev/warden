@@ -65,7 +65,7 @@ pub(crate) async fn connection_options() -> Result<PgConnectOptions> {
             && std::env::var_os("PGSERVICE").is_none(),
         "set one explicit PGHOST without PGHOSTADDR or PGSERVICE"
     );
-    let options = PgConnectOptions::new().disable_statement_logging();
+    let options = PgConnectOptions::new();
     if Path::new(&host).is_absolute() {
         return Ok(options.socket(host).ssl_mode(PgSslMode::Disable));
     }

@@ -631,6 +631,13 @@ impl TestBroker {
         relay: Option<String>,
     ) -> Self {
         let _t = crate::testkit::probe::timed("BUILD");
+        let jit: (String, String) =
+            sqlx::query_as("SELECT current_setting('jit'), pg_jit_available()::text || version()")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| eprintln!("@@J {jit:?}"));
         let PolicySources {
             fake: backend,
             asked: policy_source,
