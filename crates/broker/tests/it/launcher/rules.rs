@@ -259,17 +259,23 @@ async fn a_rule_reaches_what_it_says_and_no_further() {
         (PROJECT, other),
         (OTHER_PROJECT, REPOSITORY),
     ];
+    let broker = TestBroker::new().await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
+    let another = TestLauncher::stored(&broker, "other-app", &signs_in(&places)).await;
+    let session = Id::random();
+    let first = app.register(&session).await;
+    let app = app.kept();
+    let another = another.kept();
+    let mut scenes = broker.into_scenes().await;
     for (reach, reached) in [
         ("session", [true, false, false, false, false, false]),
         ("repository", [true, true, false, false, false, false]),
         ("project", [true, true, true, true, false, false]),
         ("all_sessions", [true, true, true, true, true, false]),
     ] {
-        let broker = TestBroker::new().await;
-        let app = TestLauncher::new(&broker, APP, &signs_in(&places)).await;
-        let another = TestLauncher::new(&broker, "other-app", &signs_in(&places)).await;
-        let session = Id::random();
-        let first = app.register(&session).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
+        let another = another.on(&broker);
         always(&broker, &first, &a_commit(&first).0, reach).await;
 
         let resumed = app.register(&session).await;
@@ -304,10 +310,12 @@ async fn a_right_is_covered_at_exactly_its_level() {
     let reads = github_payload("GET", pulls, "", "");
     let body = json!({"title": "Fix it", "head": "topic/a", "base": "main"}).to_string();
     let writes = github_payload("POST", pulls, "", &body);
+    let (broker, _upstream) = at_github(10).await;
+    let rights = ["pull_requests:read", "pull_requests:write"];
+    let (_launcher, launch) = launcher(&broker, APP, &rights).await;
+    let mut scenes = broker.into_scenes().await;
     for (saved, other) in [(&reads, &writes), (&writes, &reads)] {
-        let (broker, _upstream) = at_github(10).await;
-        let rights = ["pull_requests:read", "pull_requests:write"];
-        let (_launcher, launch) = launcher(&broker, APP, &rights).await;
+        let broker = scenes.next().await;
         let asked = launch.asking(&broker, saved).await;
         always(&broker, &launch, &asked, "session").await;
         let same = launch.asking(&broker, saved).await;
@@ -323,7 +331,7 @@ async fn a_service_call_is_covered_by_its_method_and_whole_path() {
     let broker = TestBroker::new().await;
     serves(&broker, &upstream);
     let entries = may_call(&[("GET", "/v1/status"), ("POST", "/v1/status")]);
-    let app = TestLauncher::new(&broker, APP, &entries).await;
+    let app = TestLauncher::stored(&broker, APP, &entries).await;
     let launch = app.register(&Id::random()).await;
     let (asked, _) = reading(&launch);
     always(&broker, &launch, &asked, "session").await;
@@ -461,11 +469,14 @@ async fn an_app_with_an_old_name_gets_nothing_of_the_old_one() {
 
 #[tokio::test]
 async fn a_rule_that_is_stopped_ends_what_it_approved() {
+    let (broker, upstream) = at_github(10).await;
+    let (_app, launch) = fetcher(&broker, APP).await;
+    let asked = fetching(&launch, ADVERTISE);
+    always(&broker, &launch, &asked, "session").await;
+    let mut scenes = broker.into_scenes().await;
     for how in ["pause", "delete"] {
-        let (broker, upstream) = at_github(10).await;
-        let (_app, launch) = fetcher(&broker, APP).await;
-        let asked = fetching(&launch, ADVERTISE);
-        always(&broker, &launch, &asked, "session").await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let unsent = passed(&broker, &launch, &fetching(&launch, ADVERTISE)).await;
         let (running, rule) = passed(&broker, &launch, &fetching(&launch, ADVERTISE)).await;
         assert_eq!(unsent.1, rule);
@@ -490,7 +501,7 @@ async fn a_changed_destination_stops_the_rule_for_review() {
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     serves(&broker, &upstream);
-    let app = TestLauncher::new(&broker, APP, &may_call(&[("GET", "/v1/status")])).await;
+    let app = TestLauncher::stored(&broker, APP, &may_call(&[("GET", "/v1/status")])).await;
     let launch = app.register(&Id::random()).await;
     let (asked, _) = reading(&launch);
     always(&broker, &launch, &asked, "session").await;
@@ -546,7 +557,7 @@ async fn a_rule_has_its_calls_of_a_day() {
 #[tokio::test]
 async fn the_next_day_has_its_own_calls() {
     let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let launch = app.register(&Id::random()).await;
     always(&broker, &launch, &a_commit(&launch).0, "project").await;
     sqlx::query("UPDATE automatic_rules SET use_count = $1, use_day = $2")
@@ -561,7 +572,7 @@ async fn the_next_day_has_its_own_calls() {
 #[tokio::test]
 async fn an_agent_cannot_use_or_ask_for_such_a_rule() {
     let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let launch = app.register(&Id::random()).await;
     let (asked, _) = a_commit(&launch);
     always(&broker, &launch, &asked, "all_sessions").await;
@@ -600,7 +611,7 @@ async fn an_agent_cannot_use_or_ask_for_such_a_rule() {
 #[tokio::test]
 async fn an_ordinary_approval_covers_no_other_call() {
     let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let launch = app.register(&Id::random()).await;
     assert!(!passes(&broker, &launch, &a_commit(&launch).0).await);
     let link = CapturingNotifier::token(broker.capture.rung().last().unwrap());

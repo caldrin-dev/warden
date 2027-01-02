@@ -5,6 +5,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::policy::{ReleaseAppKey, ReleaseSigningKey};
+use warden_broker::requests::Clock as _;
 use warden_broker::testkit::github_app::RSA2048_PKCS8;
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::{Id, RequestStatus, Window};
@@ -200,6 +201,12 @@ enum Meanwhile {
     AgentKey,
 }
 
+/// The release App with this `id`.
+fn release_app(id: &str) -> ReleaseAppKey {
+    let pem = std::str::from_utf8(RSA2048_PKCS8).unwrap();
+    ReleaseAppKey::new(id.to_owned(), pem).unwrap()
+}
+
 impl Meanwhile {
     async fn happens(self, h: &Harness, rule: &Id) {
         let backend = &h.broker.backend;
@@ -215,11 +222,7 @@ impl Meanwhile {
                 let same = signing(h.key.clone());
                 backend.replace_release_keys(same.with_tagger_email("other@example.com"));
             }
-            Self::App => {
-                let pem = std::str::from_utf8(RSA2048_PKCS8).unwrap();
-                let app = ReleaseAppKey::new("987655".to_owned(), pem).unwrap();
-                backend.set_release_app(Some(app));
-            }
+            Self::App => backend.set_release_app(Some(release_app("987655"))),
             Self::RuleEdited => drop(save_edit(h, rule, 4).await),
             Self::RulePaused => on_rule("pause").await,
             Self::RuleRemoved => on_rule("delete").await,
@@ -231,18 +234,28 @@ impl Meanwhile {
 
 #[tokio::test]
 async fn what_changes_during_the_approval_refuses_it() {
+    let (h, key) = ready().await;
+    let backend = &h.broker.backend;
     for change in [
         Meanwhile::SigningKey,
         Meanwhile::Tagger,
         Meanwhile::App,
         Meanwhile::RuleEdited,
         Meanwhile::RulePaused,
-        Meanwhile::RuleRemoved,
         Meanwhile::RuleMade,
+        Meanwhile::RuleRemoved,
+        // The agent asks with its first key until then.
         Meanwhile::AgentKey,
     ] {
-        let (h, key) = ready().await;
-        let rule = pre_approve(&h, 3, NOW + 7 * DAY).await;
+        // As it was before the change of the round before.
+        let same = ReleaseSigningKey::for_tests(REPO, h.key.clone(), Some(MANIFEST), true);
+        backend.replace_release_keys(same);
+        backend.set_release_app(Some(release_app("987654")));
+        // The limits count what was asked lately.
+        h.broker.clock.advance(600);
+        let github = h.upstream.github_release();
+        github.end_tokens_at(h.broker.clock.now() + 3600);
+        let rule = pre_approve(&h, 3, h.broker.clock.now() + 7 * DAY).await;
         // A new key also stops a rule that is there, which would refuse the approval by itself.
         if matches!(change, Meanwhile::RuleMade | Meanwhile::AgentKey) {
             put_rules_in(&h.broker, "deleted").await;
@@ -270,6 +283,7 @@ async fn what_changes_during_the_approval_refuses_it() {
             matches!(status, RequestStatus::Pending),
             "{change:?}: {status:?}"
         );
+        assert_eq!(h.broker.deny(&token).await.status, StatusCode::OK);
     }
 }
 

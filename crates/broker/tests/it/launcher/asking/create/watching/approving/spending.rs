@@ -108,9 +108,13 @@ async fn an_approval_is_spent_once() {
 /// What is spent goes through the same steps as the call of an agent.
 #[tokio::test]
 async fn a_spent_call_is_sent_while_its_project_may_ask_for_it() {
+    let broker = TestBroker::new().await;
+    let (launcher, launch) = with_calls(&broker, "desk-app").await;
+    let launcher = launcher.kept();
+    let mut scenes = broker.into_scenes().await;
     for is_withdrawn in [false, true] {
-        let broker = TestBroker::new().await;
-        let (launcher, launch) = with_calls(&broker, "desk-app").await;
+        let broker = scenes.next().await;
+        let launcher = launcher.on(&broker);
         let handed = approved(&broker, &launcher, &launch).await;
         let dispatch = handed.spend(&broker).await.unwrap();
         if is_withdrawn {
@@ -142,6 +146,10 @@ async fn a_spent_call_is_sent_while_its_project_may_ask_for_it() {
 #[tokio::test]
 async fn a_call_is_not_spent_once_its_approval_does_not_hold() {
     use Unspent::{Ended, Late, LaunchOver, NotEnrolled};
+    let broker = TestBroker::new().await;
+    let (launcher, launch) = with_calls(&broker, "desk-app").await;
+    let launcher = launcher.kept();
+    let mut scenes = broker.into_scenes().await;
     for (what, expected, is_kept) in [
         ("withdrawn", NotEnrolled, true),
         ("given again", NotEnrolled, true),
@@ -154,8 +162,8 @@ async fn a_call_is_not_spent_once_its_approval_does_not_hold() {
         ("cancelled", Ended, false),
         ("revoked", Ended, false),
     ] {
-        let broker = TestBroker::new().await;
-        let (launcher, launch) = with_calls(&broker, "desk-app").await;
+        let broker = scenes.next().await;
+        let launcher = launcher.on(&broker);
         if what == "lapsed" {
             broker.clock.advance(LEASE - 1);
         }
@@ -195,14 +203,18 @@ async fn a_call_is_not_spent_once_its_approval_does_not_hold() {
 /// revision with any of them, so these are written past it.
 #[tokio::test]
 async fn each_part_of_an_enrolment_is_compared() {
+    let broker = TestBroker::new().await;
+    let (launcher, launch) = with_calls(&broker, "desk-app").await;
+    let launcher = launcher.kept();
+    let mut scenes = broker.into_scenes().await;
     for change in [
         "UPDATE proxy_launcher_policy SET repository_id = 2002",
         "UPDATE proxy_launcher_policy
          SET permission = replace(permission, 'issues:write', 'issues:read')",
         "UPDATE proxy_operations SET revision = revision + 1",
     ] {
-        let broker = TestBroker::new().await;
-        let (launcher, launch) = with_calls(&broker, "desk-app").await;
+        let broker = scenes.next().await;
+        let launcher = launcher.on(&broker);
         let handed = approved(&broker, &launcher, &launch).await;
         let changed = sqlx::query(change).execute(broker.operator()).await;
         assert_eq!(changed.unwrap().rows_affected(), 1, "{change}");
@@ -325,9 +337,13 @@ async fn one_of_two_uses_at_once_wins() {
 /// What changes while the call waits for the write lock counts.
 #[tokio::test]
 async fn an_approval_is_judged_when_it_is_spent() {
+    let broker = TestBroker::new().await;
+    let (launcher, launch) = with_calls(&broker, "desk-app").await;
+    let launcher = launcher.kept();
+    let mut scenes = broker.into_scenes().await;
     for (what, expected) in [("withdrawn", Unspent::NotEnrolled), ("late", Unspent::Late)] {
-        let broker = TestBroker::new().await;
-        let (launcher, launch) = with_calls(&broker, "desk-app").await;
+        let broker = scenes.next().await;
+        let launcher = launcher.on(&broker);
         let handed = approved(&broker, &launcher, &launch).await;
         let spent = overtaken(&broker, handed.spend(&broker), async |conn| {
             if what == "late" {

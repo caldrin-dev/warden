@@ -262,8 +262,10 @@ async fn logs_forward_only_bounded_data_and_reject_split_credentials() {
     assert!(
         matches!(frames.as_slice(),[Frame::Head{status:200,..},Frame::Data(data),Frame::End] if data==b"{\"Data\":\"aGk=\"}\n")
     );
+    // A whole record still takes several chunks, and the largest body many.
+    let chunks = |body: String| Scripted::with_body(200, body).in_chunks_of(16 * 1024);
     let full = "x".repeat(65536);
-    let (ok, frames) = send(LOGS, Scripted::with_body(200, encoded(&full)).chunked(), "").await;
+    let (ok, frames) = send(LOGS, chunks(encoded(&full)), "").await;
     assert!(ok);
     let [
         Frame::Head { .. },
@@ -289,7 +291,7 @@ async fn logs_forward_only_bounded_data_and_reject_split_credentials() {
         (&plain, TOKEN.to_owned()),
         (&plain, "x".repeat(1024 * 1024 + 1)),
     ] {
-        let (ok, frames) = send(path, Scripted::with_body(200, body).chunked(), "").await;
+        let (ok, frames) = send(path, chunks(body), "").await;
         assert!(!ok);
         assert!(!matches!(frames.last(), Some(Frame::End)));
     }

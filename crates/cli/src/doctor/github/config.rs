@@ -2,8 +2,11 @@
 //! entries apply, in what order, and which file each is in.
 
 use std::collections::{BTreeMap, btree_map};
-use std::io::Write as _;
-use std::process::{Command, Stdio};
+
+use crate::git_settings::{GitCall, Host, already_bools};
+
+/// Why nothing is known where there is no git.
+const NOT_RUN: &str = "git could not be run";
 
 /// The host git asks about.
 const GITHUB_HOST: &str = "github.com";
@@ -83,32 +86,6 @@ impl Entry {
     }
 }
 
-/// Run `git` with `args`, set up by `configure`, with `stdin` as its input. `None`
-/// if it could not run.
-fn git(
-    configure: &impl Fn(&mut Command),
-    args: &[&str],
-    stdin: Option<&[u8]>,
-) -> Option<std::process::Output> {
-    let mut cmd = Command::new("git");
-    configure(&mut cmd);
-    let mut child = cmd
-        .args(args)
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    if let Some(input) = stdin {
-        child.stdin.take()?.write_all(input).ok()?;
-    }
-    child.wait_with_output().ok()
-}
-
 /// The fixed reason for git failing to read its configuration.
 fn unreadable(code: Option<i32>) -> String {
     match code {
@@ -120,15 +97,26 @@ fn unreadable(code: Option<i32>) -> String {
 /// Every entry of git's configuration whose key matches `pattern`, in the order git reads
 /// them, included files and `config.worktree` too, with `kind` options on how to print the
 /// values. Only git's "nothing matches" (exit 1) means none.
-fn entries(
-    configure: &impl Fn(&mut Command),
+fn entries(on: &dyn Host, kind: &[&str], pattern: &str) -> Result<Vec<Entry>, String> {
+    entries_in(on, false, kind, pattern)
+}
+
+/// [`entries`], with git in the C locale if `in_c_locale`.
+fn entries_in(
+    on: &dyn Host,
+    in_c_locale: bool,
     kind: &[&str],
     pattern: &str,
 ) -> Result<Vec<Entry>, String> {
     let mut args = vec!["config", "--show-scope", "--show-origin", "--null"];
     args.extend(kind);
     args.extend(["--get-regexp", pattern]);
-    let out = git(configure, &args, None).ok_or_else(|| "git could not be run".to_owned())?;
+    let call = GitCall {
+        args: &args,
+        in_c_locale,
+        ..GitCall::default()
+    };
+    let out = on.git(call).map_err(|_| NOT_RUN.to_owned())?;
     match out.status.code() {
         Some(0) => {}
         Some(1) => return Ok(Vec::new()),
@@ -174,8 +162,12 @@ pub(super) fn probe(pattern: &str) -> (String, String) {
 
 /// Whether git applies `credential.<pattern>.*` to some `https://github.com` URL,
 /// as git's own URL matching says.
-fn pattern_matches(pattern: &str, configure: &impl Fn(&mut Command)) -> Result<bool, String> {
+fn pattern_matches(pattern: &str, on: &dyn Host) -> Result<bool, String> {
     let (section, url) = probe(pattern);
+    // Most are this one, which setup writes, and every URL matches itself.
+    if section == url && url == format!("https://{GITHUB_HOST}") {
+        return Ok(true);
+    }
     let section = section.replace('\\', r"\\").replace('"', "\\\"");
     let config = format!("[credential \"{section}\"]\n\thelper = x\n");
     let args = [
@@ -186,8 +178,12 @@ fn pattern_matches(pattern: &str, configure: &impl Fn(&mut Command)) -> Result<b
         "credential.helper",
         &url,
     ];
-    let out = git(configure, &args, Some(config.as_bytes()))
-        .ok_or_else(|| "git could not be run".to_owned())?;
+    let call = GitCall {
+        args: &args,
+        input: Some(config.as_bytes()),
+        ..GitCall::default()
+    };
+    let out = on.git(call).map_err(|_| NOT_RUN.to_owned())?;
     match out.status.code() {
         Some(0) => Ok(out.stdout == b"x\n"),
         Some(1) => Ok(false),
@@ -211,18 +207,19 @@ pub(super) fn for_github(
 }
 
 /// The credential helpers git asks for some `https://github.com` URL, in order.
-pub(super) fn helpers(configure: &impl Fn(&mut Command)) -> Result<Vec<Entry>, String> {
-    let entries = entries(configure, &[], r"^credential\.(.*\.)?helper$")?;
-    for_github(entries, |pattern| pattern_matches(pattern, configure))
+pub(super) fn helpers(on: &dyn Host) -> Result<Vec<Entry>, String> {
+    let entries = entries(on, &[], r"^credential\.(.*\.)?helper$")?;
+    for_github(entries, |pattern| pattern_matches(pattern, on))
 }
 
 /// The values of `useHttpPath` that git applies to some `https://github.com` URL, each
 /// `true` or `false`, in the order git reads them.
-pub(super) fn use_http_path_entries(
-    configure: &impl Fn(&mut Command),
-) -> Result<Vec<Entry>, String> {
-    let entries = entries(configure, &[], r"^credential\.(.*\.)?usehttppath$")?;
-    let mut applying = for_github(entries, |pattern| pattern_matches(pattern, configure))?;
+pub(super) fn use_http_path_entries(on: &dyn Host) -> Result<Vec<Entry>, String> {
+    let entries = entries(on, &[], r"^credential\.(.*\.)?usehttppath$")?;
+    let mut applying = for_github(entries, |pattern| pattern_matches(pattern, on))?;
+    if already_bools(applying.iter().map(|entry| entry.value.as_str())).is_some() {
+        return Ok(applying);
+    }
     // Only now as booleans: git refuses one that is none, and those of other hosts are
     // nobody's concern here. A key's values come in the order they were listed in.
     let mut read: BTreeMap<String, std::vec::IntoIter<String>> = BTreeMap::new();
@@ -230,7 +227,7 @@ pub(super) fn use_http_path_entries(
         let values = match read.entry(entry.key.clone()) {
             btree_map::Entry::Occupied(values) => values.into_mut(),
             btree_map::Entry::Vacant(place) => {
-                place.insert(bool_values(configure, &entry.key)?.into_iter())
+                place.insert(bool_values(on, &entry.key)?.into_iter())
             }
         };
         entry.value = values
@@ -241,9 +238,13 @@ pub(super) fn use_http_path_entries(
 }
 
 /// The values of exactly `key`, each `true` or `false`, in the order git reads them.
-fn bool_values(configure: &impl Fn(&mut Command), key: &str) -> Result<Vec<String>, String> {
+fn bool_values(on: &dyn Host, key: &str) -> Result<Vec<String>, String> {
     let args = ["config", "--type=bool", "--null", "--get-all", key];
-    let out = git(configure, &args, None).ok_or_else(|| "git could not be run".to_owned())?;
+    let call = GitCall {
+        args: &args,
+        ..GitCall::default()
+    };
+    let out = on.git(call).map_err(|_| NOT_RUN.to_owned())?;
     match out.status.code() {
         Some(0) => Ok(String::from_utf8_lossy(&out.stdout)
             .split_terminator('\0')
@@ -258,23 +259,29 @@ fn bool_values(configure: &impl Fn(&mut Command), key: &str) -> Result<Vec<Strin
 /// `kind` being further options of `git config`. `commit.gpgsign` is `true` or `false`.
 /// With them comes warden's record of the program it wrote and of a finished setup, which
 /// are no settings of git's.
-pub(crate) fn signing_entries(kind: &[&str]) -> Result<Vec<Entry>, String> {
-    let configure = |_: &mut Command| {};
-    let mut found = entries(
-        &configure,
+pub(crate) fn signing_entries(on: &dyn Host, kind: &[&str]) -> Result<Vec<Entry>, String> {
+    const SIGN_COMMITS: &str = "commit.gpgsign";
+    let (sign_commits, mut found): (Vec<Entry>, Vec<Entry>) = entries(
+        on,
         kind,
-        r"^(gpg\.format|gpg\.ssh\.program|user\.signingkey|warden\.gpg\.ssh\.program\.(wrote|finished))$",
-    )?;
-    let kind = [kind, &["--type=bool"]].concat();
-    found.extend(entries(&configure, &kind, r"^commit\.gpgsign$")?);
+        r"^(gpg\.format|gpg\.ssh\.program|user\.signingkey|commit\.gpgsign|warden\.gpg\.ssh\.program\.(wrote|finished))$",
+    )?
+    .into_iter()
+    .partition(|entry| entry.key == SIGN_COMMITS);
+    if already_bools(sign_commits.iter().map(|entry| entry.value.as_str())).is_some() {
+        found.extend(sign_commits);
+    } else {
+        let kind = [kind, &["--type=bool"]].concat();
+        found.extend(entries(on, &kind, r"^commit\.gpgsign$")?);
+    }
     Ok(found)
 }
 
 /// The settings of `file` that say what git signs with, in any format, and whether. None of
 /// a file that it includes.
-pub(crate) fn signer_entries(file: &str) -> Result<Vec<Entry>, String> {
+pub(crate) fn signer_entries(on: &dyn Host, file: &str) -> Result<Vec<Entry>, String> {
     entries(
-        &|_: &mut Command| {},
+        on,
         &["--no-includes", "--file", file],
         r"^(gpg\.format|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|user\.signingkey|commit\.gpgsign)$",
     )
@@ -293,19 +300,21 @@ pub(crate) struct Include {
 ///
 /// Git runs in the C locale: in another, a key whose condition is not valid text there
 /// matches no pattern.
-pub(crate) fn includes(file: &str) -> Result<Vec<Include>, String> {
-    let configure = |cmd: &mut Command| {
-        cmd.env("LC_ALL", "C");
-    };
+pub(crate) fn includes(on: &dyn Host, file: &str) -> Result<Vec<Include>, String> {
     let kind = ["--no-includes", "--file", file];
-    let paths = entries(
-        &configure,
+    let paths = entries_in(
+        on,
+        true,
         &[&kind[..], &["--type=path"]].concat(),
         r"^include(if\..*)?\.path$",
     )?;
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
     // Not as paths, which the others are not.
-    let all = entries(
-        &configure,
+    let all = entries_in(
+        on,
+        true,
         &kind,
         r"^(include(if\..*)?\.path|gpg\.format|commit\.gpgsign)$",
     )?;

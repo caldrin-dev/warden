@@ -36,7 +36,7 @@ async fn status_of(broker: &TestBroker, call: &TestCall) -> String {
 async fn a_call_of_an_app_is_listed_as_a_request() {
     let broker = TestBroker::new().await;
     let project = Id::random().to_string();
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[&project])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[&project])).await;
     let lapsed = launcher.register(&Id::random()).await;
     let expired = ask(&launcher, &lapsed, "expired").await;
     broker.clock.advance(3_600);
@@ -129,7 +129,7 @@ async fn a_call_of_an_app_is_no_agents() {
         .add_signing_agent("other-agent", Algorithm::Ed25519)
         .await;
     let project = Id::random().to_string();
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[&project])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[&project])).await;
     let launch = launcher.register(&Id::random()).await;
     let call = ask(&launcher, &launch, "issues").await;
     let one = format!("/v1/requests/{}", call.request);
@@ -161,7 +161,7 @@ async fn a_call_of_an_app_is_no_agents() {
 async fn a_call_that_the_broker_does_not_hold_cannot_be_approved() {
     let broker = TestBroker::new().await;
     let project = Id::random().to_string();
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[&project])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[&project])).await;
     let launch = launcher.register(&Id::random()).await;
     let call = ask(&launcher, &launch, "issues").await;
     let page = broker.get(&format!("/approve/{}", call.link)).await;
@@ -197,7 +197,7 @@ async fn a_call_of_a_removed_app_is_of_no_agent_with_its_name() {
         .add_signing_agent("other-agent", Algorithm::Ed25519)
         .await;
     let project = Id::random().to_string();
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[&project])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[&project])).await;
     let launch = launcher.register(&Id::random()).await;
     let approved = ask(&launcher, &launch, "approved").await;
     launcher.approve_call(&approved).await;
@@ -250,7 +250,7 @@ async fn a_call_of_a_removed_app_is_of_no_agent_with_its_name() {
 async fn no_agent_can_be_named_as_the_rows_name_an_app() {
     let broker = TestBroker::new().await;
     let project = Id::random().to_string();
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[&project])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[&project])).await;
     let launch = launcher.register(&Id::random()).await;
     let call = ask(&launcher, &launch, "issues").await;
     let stored: String = sqlx::query_scalar("SELECT agent FROM requests WHERE id = $1")
@@ -272,7 +272,7 @@ async fn nobody_asks_for_such_a_call_at_the_ordinary_route() {
         .add_signing_agent("other-agent", Algorithm::Ed25519)
         .await;
     let project = Id::random().to_string();
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[&project])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[&project])).await;
     let launch = launcher.register(&Id::random()).await;
     let call = ask(&launcher, &launch, "issues").await;
     let mut access = serde_json::to_value(&call.access).unwrap();
@@ -349,7 +349,7 @@ async fn nobody_asks_for_such_a_call_at_the_ordinary_route() {
 async fn the_views_and_statistics_count_it() {
     let broker = TestBroker::new().await;
     let project = Id::random().to_string();
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[&project])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[&project])).await;
     let launch = launcher.register(&Id::random()).await;
     let call = ask(&launcher, &launch, "issues").await;
     let pool = &broker.state().pool;

@@ -16,15 +16,18 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
-- `warden-server serve`, `stage-catalog` and `issuer files` refuse to run if `WARDEN_MODE`, `WARDEN_CONTROL_SOCKET` or
-  `WARDEN_DATABASE_UID` is set, unless it is blank, and `doctor` reports it as a failure. With `WARDEN_MODE` set, every
-  other command is refused too. They were unknown names that gave a warning at the start, and are now reserved for a mode
-  that no release has yet: unset them.
+- `warden-server serve`, `stage-catalog` and `issuer files` refuse to run if `WARDEN_MODE`, `WARDEN_STATE_DIR`,
+  `WARDEN_CONTROL_SOCKET` or `WARDEN_DATABASE_UID` is set, unless it is blank, and `doctor` reports it as a failure. With
+  `WARDEN_MODE` set, every other command is refused too. They were unknown names that gave a warning at the start, and
+  are now reserved for a mode that no release has yet: unset them.
 
 ### Fixed
 
 - `warden-server` no longer says that migration 0013 is missing if it starts, or runs a command, at the moment that
   migration 0024 is applied.
+- `warden-server` checks that it is on the right database with one session again. Since 0.47.0 it opened a second one, so
+  `stage-catalog` failed for a login limited to two sessions: after 30 seconds it said "catalog database operation failed",
+  and the PostgreSQL log said "too many connections for role".
 
 ## [0.49.0] - 2027-01-01
 

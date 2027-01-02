@@ -30,12 +30,12 @@ pub mod upstream;
 pub use crate::test_wait as wait;
 pub use approver::{TrustedAppKey, proof_by};
 pub use audit::{
-    Lowered, audit_entries, audit_events, audit_text, break_audit_log, give_up_on_the_lock_soon,
-    hold_write_lock, let_fewer_entries_wait, look_at_calls_sooner, repair_audit_log,
-    wait_for_audit, wait_for_audit_kind,
+    Lowered, allow_fewer_token_calls, audit_entries, audit_events, audit_text, break_audit_log,
+    give_up_on_the_lock_soon, hold_write_lock, let_fewer_entries_wait, look_at_calls_sooner,
+    repair_audit_log, wait_for_audit, wait_for_audit_kind,
 };
 pub use backend::{CaState, FakeBackend, ItemFault};
-pub use broker::{BaseUrls, LiveHold, TestBroker, TestResponse, request_signature};
+pub use broker::{BaseUrls, LiveHold, TestBroker, TestResponse, TestScenes, request_signature};
 pub use clock::ManualClock;
 pub use closed_port::ClosedPort;
 pub use database::{
@@ -46,8 +46,8 @@ pub use hung::HungCommits;
 pub use identity::OwnerWithoutDevices;
 pub use keyed_server::{AUDIENCE, Keyed, KeyedServer};
 pub use launcher::{
-    AskEvent, Copied, CopiedApprover, CopiedCall, HandedOver, HeldCall, Places, TestAsks, TestCall,
-    TestLaunch, TestLauncher, github_payload,
+    AskEvent, Copied, CopiedApprover, CopiedCall, HandedOver, HeldCall, KeptLauncher, Places,
+    TestAsks, TestCall, TestLaunch, TestLauncher, github_payload, read_asks_again_soon,
 };
 
 /// What tells a server built with this feature to call [`settle_sooner`].

@@ -57,16 +57,7 @@ impl Asked {
         );
         broker.backend.set_api_secret(policy, SECRET);
         let key = broker.add_agent("bot").await;
-        let mut request = TestBroker::api_request("svc", "tidy up", Window::M30);
-        if let Access::Api {
-            methods: asked,
-            path_prefix,
-            ..
-        } = &mut request.access
-        {
-            *asked = methods.map(|list| list.iter().map(|m| (*m).to_owned()).collect());
-            *path_prefix = prefix.map(str::to_owned);
-        }
+        let request = Self::asking(prefix, methods);
         let (created, token) = broker.create_request("bot", request.clone()).await;
         let passkey = broker.enroll_soft_passkey().await;
         Self {
@@ -78,6 +69,41 @@ impl Asked {
             id: created.id,
             token,
         }
+    }
+
+    /// The same request of another agent of the same broker, which has nothing left of the grants
+    /// that there were.
+    async fn by_another(self, agent: &str) -> Self {
+        sqlx::raw_sql(
+            "BEGIN; SET LOCAL session_replication_role = replica;
+             DELETE FROM trimmed_approvals; DELETE FROM grants; COMMIT",
+        )
+        .execute(&self.broker.state().pool)
+        .await
+        .unwrap();
+        let key = self.broker.add_agent(agent).await;
+        let asked = self.broker.create_request(agent, self.request.clone());
+        let (created, token) = asked.await;
+        Self {
+            key,
+            id: created.id,
+            token,
+            ..self
+        }
+    }
+
+    fn asking(prefix: Option<&str>, methods: Option<&[&str]>) -> CreateRequest {
+        let mut request = TestBroker::api_request("svc", "tidy up", Window::M30);
+        if let Access::Api {
+            methods: asked,
+            path_prefix,
+            ..
+        } = &mut request.access
+        {
+            *asked = methods.map(|list| list.iter().map(|m| (*m).to_owned()).collect());
+            *path_prefix = prefix.map(str::to_owned);
+        }
+        request
     }
 
     async fn get(&self, rest: &str) -> TestResponse {
@@ -462,15 +488,18 @@ async fn a_damaged_or_missing_record_refuses_every_call() {
 /// owner can still end it.
 #[tokio::test]
 async fn a_grant_that_does_not_fit_its_record_is_unreadable() {
-    for damage in [
+    let mut asked = Asked::new(Some(ALL)).await;
+    for (n, damage) in [
         "DELETE FROM trimmed_approvals",
         r#"UPDATE trimmed_approvals SET withheld = '{"methods":["DELETE"]}'"#,
         r#"UPDATE trimmed_approvals SET withheld = '{"methods":["DELETE","GET","POST"]}'"#,
         r#"UPDATE trimmed_approvals SET withheld = '{"permissions":"contents:write"}'"#,
         "UPDATE trimmed_approvals SET withheld = 'x'",
         r#"UPDATE grants SET view = json_set(view, '$.access.methods', json('["GET","POST"]'))"#,
-    ] {
-        let mut asked = Asked::new(Some(ALL)).await;
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let status = asked.approve(&["GET"]).await;
         let sound = asked.broker.get("/grants").await.body;
         assert!(!sound.contains("Unreadable"), "{sound}");
@@ -492,6 +521,7 @@ async fn a_grant_that_does_not_fit_its_record_is_unreadable() {
             .post_json(&format!("/grants/{grant}/revoke"), &json!({}))
             .await;
         assert_eq!(ended.status, StatusCode::OK, "{damage}: {}", ended.body);
+        asked = asked.by_another(&format!("bot-{n}")).await;
     }
 }
 

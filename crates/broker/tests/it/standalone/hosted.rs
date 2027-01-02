@@ -102,6 +102,7 @@ const READERS: [&[&str]; 3] = [
 #[test]
 fn a_setting_of_the_mode_alone_is_refused() {
     for setting in [
+        ("WARDEN_STATE_DIR", "/var/lib/warden"),
         ("WARDEN_CONTROL_SOCKET", "/run/warden/control.sock"),
         ("WARDEN_DATABASE_UID", "70"),
     ] {
@@ -122,11 +123,13 @@ fn a_setting_of_the_mode_that_is_not_text_is_refused() {
     let bytes = || OsString::from_vec(b"/nowhere/\xff/control.sock".to_vec());
     let of_the_mode = [
         ("WARDEN_MODE", "standalone"),
+        ("WARDEN_STATE_DIR", "/nowhere"),
         ("WARDEN_CONTROL_SOCKET", "/nowhere/control.sock"),
         ("WARDEN_DATABASE_UID", "70"),
     ];
     for name in [
         "WARDEN_MODE",
+        "WARDEN_STATE_DIR",
         "WARDEN_CONTROL_SOCKET",
         "WARDEN_DATABASE_UID",
     ] {

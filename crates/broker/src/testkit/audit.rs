@@ -135,6 +135,12 @@ pub fn look_at_calls_sooner() -> Lowered {
     crate::operation::LOOK_AGAIN_MS.lower(20)
 }
 
+/// Let an agent make `most` token calls a minute that the device cache may answer or that name no
+/// permissions, instead of 600, until the result is dropped. Call this before the broker is made.
+pub fn allow_fewer_token_calls(most: u64) -> Lowered {
+    crate::requests::TOKEN_CALLS.lower(most)
+}
+
 /// Hold the write lock of the database, as another writer does, until the result is
 /// dropped: an append waits for it, and gives up after 5 s.
 ///

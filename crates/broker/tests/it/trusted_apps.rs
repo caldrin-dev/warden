@@ -22,6 +22,7 @@ use warden_broker_proto::{
 
 mod both_roles;
 mod removal;
+mod stored;
 
 const AGENT: &str = "build-agent";
 

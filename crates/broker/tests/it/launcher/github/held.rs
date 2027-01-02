@@ -53,9 +53,12 @@ pub(in crate::launcher) async fn owner_revokes(
 
 #[tokio::test]
 async fn an_owner_who_revokes_a_call_under_way_is_not_told_that_it_was_not_sent() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+    let mut scenes = broker.into_scenes().await;
     for (held, sent) in [("the mint", 0), ("the call", 1)] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let payload = issue("a new one");
         let operation = approved(&broker, &launch, &payload).await;
         let gate = if held == "the mint" {
@@ -115,9 +118,12 @@ async fn a_launch_that_lapses_during_the_mint_stops_its_call() {
 /// again.
 #[tokio::test]
 async fn a_call_whose_app_or_broker_goes_away_is_uncertain() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+    let mut scenes = broker.into_scenes().await;
     for is_restarted in [false, true] {
-        let (mut broker, upstream) = at_github(10).await;
-        let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+        let mut broker = scenes.next().await;
+        upstream.forget();
         let payload = issue("a new one");
         let operation = approved(&broker, &launch, &payload).await;
         let gate = holds_the_call(&broker, &upstream);
