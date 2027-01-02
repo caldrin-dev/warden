@@ -45,8 +45,7 @@ async fn a_release_is_allowed_while_an_approved_step_is_left() {
             &[ReleaseStep::Tag, ReleaseStep::Publish],
         ),
     ] {
-        let signing = shape.signing_with(h.key.clone());
-        h.broker.backend.replace_release_keys(signing);
+        h.reshape(shape);
         let release = approved_tag(&h, tag).await;
         for step in steps {
             let answer = check_tag(&h, &h.agent_key, tag).await;

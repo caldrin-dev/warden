@@ -3,6 +3,7 @@
 
 use http::StatusCode;
 use serde_json::{Value, json};
+use warden_broker::requests::RequestError;
 use warden_broker::testkit::{CapturingNotifier, TestResponse};
 use warden_broker_proto::offers::Offers;
 use warden_broker_proto::permissions::{Answer, CheckResponse};
@@ -10,7 +11,7 @@ use warden_broker_proto::{Window, fingerprint};
 
 use super::WHOLE_ROLE;
 use super::calls::{Calls, EC2, ec2, instances, request, users};
-use crate::common::ahead::{PATH, need};
+use crate::common::ahead::{PATH, need, put_rules_in};
 
 const HOUR: i64 = 3600;
 const TWO_REGIONS: (&str, &str) = ("regions", "eu-west-1 eu-central-1");
@@ -49,16 +50,44 @@ async fn ask(calls: &Calls, access: &Value) -> TestResponse {
     post(calls, "/v1/requests", &body).await
 }
 
+/// The token of the next link that the owner got and that still works: not that of a request from
+/// before [`start_over`].
+async fn next_token(calls: &Calls) -> String {
+    loop {
+        let token = CapturingNotifier::token(&calls.broker.capture.next().await);
+        let requests = &calls.broker.state().requests;
+        match requests.pending_for_token(&token).await {
+            Ok(_) => return token,
+            Err(RequestError::NotFound) => {}
+            Err(other) => panic!("{other}"),
+        }
+    }
+}
+
 /// Ask the owner for `access`, who approves it for an hour. Returns the page that they saw.
 async fn approved(calls: &Calls, access: &Value) -> String {
     let asked = ask(calls, access).await;
     assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
-    let token = CapturingNotifier::token(&calls.broker.capture.next().await);
+    let token = next_token(calls).await;
     let page = calls.broker.get(&format!("/approve/{token}")).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let done = calls.broker.approve(&token, Window::H1).await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
     page.body
+}
+
+/// Go on at the same broker as if nothing had been asked for yet, with `fields` of the target.
+async fn start_over(calls: &Calls, fields: &[(&str, &str)]) {
+    put_rules_in(&calls.broker, "deleted").await;
+    // Longer than a request waits and than a grant here lasts.
+    calls.broker.clock.advance(HOUR);
+    let requests = &calls.broker.state().requests;
+    requests.sweep_expired().await.unwrap();
+    let waiting = "SELECT count(*) FROM requests WHERE status = 'pending'";
+    let waiting = sqlx::query_scalar(waiting).fetch_one(&calls.broker.state().pool);
+    let waiting: i64 = waiting.await.unwrap();
+    assert_eq!(waiting, 0);
+    calls.change(fields);
 }
 
 async fn comes_to(calls: &Calls, raw: &Value) -> String {
@@ -71,9 +100,9 @@ async fn comes_to(calls: &Calls, raw: &Value) -> String {
 /// The agent names the target alone, which its owner can have hidden: the broker knows the role.
 #[tokio::test]
 async fn the_name_of_the_target_is_enough() {
+    let calls = Box::pin(Calls::new(&[])).await;
     for listed in ["full", "name", "hidden"] {
-        let fields = [("list", listed), TWO_REGIONS];
-        let calls = Box::pin(Calls::new(&fields)).await;
+        start_over(&calls, &[("list", listed), TWO_REGIONS]).await;
         let offers = calls
             .broker
             .api_signed(&calls.key, "launcher", "GET", "/v1/offers", &[])
@@ -96,7 +125,7 @@ async fn the_name_of_the_target_is_enough() {
         let of = fingerprint(&"launcher".parse().unwrap(), &sent);
         assert_eq!(asked.json()["fingerprint"], of.as_str());
 
-        let token = CapturingNotifier::token(&calls.broker.capture.next().await);
+        let token = next_token(&calls).await;
         let page = calls.broker.get(&format!("/approve/{token}")).await.body;
         for said in ["123456789012", "warden-build", "eu-west-1"] {
             assert!(page.contains(said), "{said}: {page}");
@@ -205,9 +234,11 @@ fn elsewhere() -> Value {
 
 #[tokio::test]
 async fn a_real_call_matches_what_was_approved_ahead_and_no_other_does() {
+    let calls = Box::pin(Calls::new(&[])).await;
     for fields in [&[TWO_REGIONS][..], &[TWO_REGIONS, WHOLE_ROLE[0]]] {
         let is_whole = fields.len() > 1;
-        let calls = Box::pin(Calls::new(fields)).await;
+        start_over(&calls, fields).await;
+        let (logins_before, services_before) = calls.seen();
         let access = describe(&calls);
         let (answer, note) = check(&calls, &access).await;
         assert_eq!(answer, Answer::NeedsApproval);
@@ -228,11 +259,12 @@ async fn a_real_call_matches_what_was_approved_ahead_and_no_other_does() {
             assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
         }
         let (logins, services) = calls.seen();
-        assert_eq!(services.len(), 2);
+        assert_eq!(services.len() - services_before.len(), 2);
         // The credential is the one that the page named.
         assert!(
             logins
                 .iter()
+                .skip(logins_before.len())
                 .all(|l| l.form("Policy").is_none() == is_whole)
         );
 
@@ -265,6 +297,7 @@ async fn a_service_without_regions_is_asked_for_in_any_of_the_target() {
 /// what the call sends does not matter.
 #[tokio::test]
 async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
+    let calls = Box::pin(Calls::new(&[])).await;
     for (operation, fields, said) in [
         (
             "DescribeInstances",
@@ -283,7 +316,7 @@ async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
              in whole_role.",
         ),
     ] {
-        let calls = Box::pin(Calls::new(fields)).await;
+        start_over(&calls, fields).await;
         let (_, token) = calls
             .propose(&ec2(&format!("Action={operation}&Version=2016-11-15")))
             .await;

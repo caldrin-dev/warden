@@ -256,20 +256,29 @@ async fn a_role_that_expired_stays_expired_when_it_or_its_app_is_removed() {
 async fn a_role_that_expired_reads_revoked_when_removed_by_a_wrong_clock() {
     let broker = TestBroker::new().await;
     broker.add_agent(AGENT).await;
-    // The one whose app is removed comes first, so `app_id` always has one app to find.
+    let end = broker.clock.now() + 86_400;
+    let mut apps = Vec::new();
     for (role, name) in [(None, "app"), (Some(AppRole::Launcher), "launcher")] {
         let (_, launcher, _) = trust_in_both_roles(&broker, name).await;
-        let id = app_id(&broker).await;
-        let end = broker.clock.now() + 86_400;
-        broker.clock.advance(86_400 + 60);
-        let now = broker.clock.now();
-        assert_expired(&broker, &launcher, end).await;
+        let id = sqlx::query_scalar("SELECT id FROM trusted_apps WHERE name = $1").bind(name);
+        let id: String = id.fetch_one(&broker.state().pool).await.unwrap();
+        apps.push((role, launcher, id));
+    }
+    broker.clock.advance(86_400 + 60);
+    let now = broker.clock.now();
+    for (_, launcher, _) in &apps {
+        assert_expired(&broker, launcher, end).await;
+    }
 
-        broker.clock.set(FAR_FUTURE);
-        let removed = remove(&broker, &id, role).await;
+    // Once for both: what the broker does by that clock in the background is then over.
+    broker.clock.set(FAR_FUTURE);
+    for (role, _, id) in &apps {
+        let removed = remove(&broker, id, *role).await;
         assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
-        broker.clock.set(now);
+    }
+    broker.clock.set(now);
 
+    for (_, launcher, _) in apps {
         assert_eq!(status(&broker, &launcher).await, RequestStatus::Revoked);
         let shown = listed(&broker, &launcher, "revoked").await.unwrap();
         let unknown = "Revoked while the server's clock was wrong";
