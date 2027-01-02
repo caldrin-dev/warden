@@ -47,30 +47,137 @@ unused_workspace_dependencies = "warn"
 [profile.dev]
 debug = "line-tables-only"
 
-# Test brokers and their clients sign and verify on nearly every request.
-# Optimize the shared arithmetic while keeping workspace assertions and checks.
-[profile.test.package.curve25519-dalek]
+# Test brokers and their clients sign, hash, encrypt, parse and query on nearly every
+# request. Optimize the crates where the tests spend their processor time, and keep the
+# assertions and overflow checks in all of them. The list comes from a sampling profile
+# of the tests: the crates whose compiled code got the most faster when optimized. A list
+# of three times the length took longer to build and gained nothing measurable, and the
+# broker and the CLI themselves take too long to build optimized.
+# The arithmetic is at level 2, with russh and aes: the relay's tests carry megabytes over
+# SSH. aws-lc-sys compiles its C code at that level too.
+[profile.test.package.aes]
+opt-level = 2
+
+[profile.test.package.aws-lc-sys]
+opt-level = 2
+
+[profile.test.package.base64]
 opt-level = 2
 
 [profile.test.package.crypto-bigint]
 opt-level = 2
 
+[profile.test.package.curve25519-dalek]
+opt-level = 2
+
 [profile.test.package.p256]
 opt-level = 2
 
-# The relay's tests carry megabytes over SSH, which these encrypt.
 [profile.test.package.russh]
 opt-level = 2
 
-[profile.test.package.aes]
-opt-level = 2
-
-# Every audit entry and launched call is hashed, and a body is encoded for its way.
 [profile.test.package.sha2]
 opt-level = 2
 
-[profile.test.package.base64]
-opt-level = 2
+# The rest is at level 1.
+[profile.test.package.axum]
+opt-level = 1
+
+[profile.test.package.bytes]
+opt-level = 1
+
+[profile.test.package.crossbeam-utils]
+opt-level = 1
+
+[profile.test.package.crypto-common]
+opt-level = 1
+
+[profile.test.package.ctr]
+opt-level = 1
+
+[profile.test.package.http]
+opt-level = 1
+
+[profile.test.package.icu_locale_core]
+opt-level = 1
+
+[profile.test.package.idna]
+opt-level = 1
+
+[profile.test.package.jiff]
+opt-level = 1
+
+[profile.test.package.matchit]
+opt-level = 1
+
+[profile.test.package.memchr]
+opt-level = 1
+
+[profile.test.package.mio]
+opt-level = 1
+
+[profile.test.package.pem-rfc7468]
+opt-level = 1
+
+[profile.test.package.percent-encoding]
+opt-level = 1
+
+[profile.test.package.reqwest]
+opt-level = 1
+
+[profile.test.package.rustls]
+opt-level = 1
+
+[profile.test.package.rustls-native-certs]
+opt-level = 1
+
+[profile.test.package.rustls-pki-types]
+opt-level = 1
+
+[profile.test.package.rustls-webpki]
+opt-level = 1
+
+[profile.test.package.serde_core]
+opt-level = 1
+
+[profile.test.package.serde_json]
+opt-level = 1
+
+[profile.test.package.signal-hook-registry]
+opt-level = 1
+
+[profile.test.package.socket2]
+opt-level = 1
+
+[profile.test.package.sqlx-core]
+opt-level = 1
+
+[profile.test.package.sqlx-postgres]
+opt-level = 1
+
+[profile.test.package.ssh-encoding]
+opt-level = 1
+
+[profile.test.package.ssh-key]
+opt-level = 1
+
+[profile.test.package.tokio]
+opt-level = 1
+
+[profile.test.package.tungstenite]
+opt-level = 1
+
+[profile.test.package.unicode-properties]
+opt-level = 1
+
+[profile.test.package.url]
+opt-level = 1
+
+[profile.test.package.zerotrie]
+opt-level = 1
+
+[profile.test.package.zerovec]
+opt-level = 1
 
 # The table of character categories, which every free text is checked against. A test goes
 # through all of Unicode.
