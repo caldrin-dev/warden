@@ -542,22 +542,26 @@ async fn a_right_on_the_stored_choice_from_another_role_stops_every_command() {
             assert!(said.contains(layout), "{said}");
             assert!(said.contains("Take that"), "{said}");
         }
-        // Now as a member of the one that has it.
         database
-            .change(format!(
-                "REVOKE {right} ON {layout} FROM {third} CASCADE; \
-                 GRANT {right} ON {layout} TO {third}; GRANT {third} TO {role}"
-            ))
-            .await;
-        for said in refused_for_the_choice(&database, &role, &deployment).await {
-            assert!(said.contains("a member of another role"), "{said}");
-        }
-        database
-            .change(format!(
-                "REVOKE {third} FROM {role}; REVOKE {right} ON {layout} FROM {third}"
-            ))
+            .change(format!("REVOKE {right} ON {layout} FROM {third} CASCADE"))
             .await;
     }
+    // Now as a member of the one that has them. It is refused for that, whatever that one may do.
+    database
+        .change(format!(
+            "GRANT INSERT, UPDATE (administrator), DELETE, TRUNCATE ON {layout} TO {third}; \
+             GRANT {third} TO {role}"
+        ))
+        .await;
+    for said in refused_for_the_choice(&database, &role, &deployment).await {
+        assert!(said.contains("a member of another role"), "{said}");
+    }
+    database
+        .change(format!(
+            "REVOKE {third} FROM {role}; \
+             REVOKE INSERT, UPDATE (administrator), DELETE, TRUNCATE ON {layout} FROM {third}"
+        ))
+        .await;
     updates(&database, &role, &deployment).await;
 }
 

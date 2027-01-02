@@ -7,7 +7,7 @@ use warden_broker::store::{self, Deployment, fixture};
 
 use super::update::prepared;
 use super::{ROOT, prepare_args, run_prepare, snapshot, socket_directory};
-use crate::common::own_database::{OwnDatabase, at_once, run_server};
+use crate::common::own_database::{OwnDatabase, run_server};
 
 /// The deployment that the service role finds in `database`.
 async fn found(database: &OwnDatabase, role: &RoleName) -> Deployment {
@@ -298,20 +298,15 @@ async fn starting_over_refuses_a_socket_directory_that_others_can_write() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
 
-/// That `database` is what the snapshot `before` has, and that the service refuses it.
-async fn is_as_it_was_and_refused(case: &str, database: &OwnDatabase, before: &[String]) {
-    assert_eq!(snapshot(&database.pool).await, before, "{case}");
-    fixture::connect_with(database.options(None));
-    assert!(matches!(look().await.unwrap(), Found::Refused(_)), "{case}");
-}
-
 #[tokio::test]
 async fn a_database_that_is_not_this_modes_is_refused() {
     let refused = async |case: &str, database: &OwnDatabase, role: &RoleName| {
         let before = snapshot(&database.pool).await;
         let (code, said) = run_prepare(database, &role.to_string());
         assert_eq!(code, Some(1), "{case}: {said}");
-        is_as_it_was_and_refused(case, database, &before).await;
+        assert_eq!(snapshot(&database.pool).await, before, "{case}");
+        fixture::connect_with(database.options(None));
+        assert!(matches!(look().await.unwrap(), Found::Refused(_)), "{case}");
     };
     let hosted = OwnDatabase::new().await;
     let role = hosted.service_role().await;
@@ -329,41 +324,39 @@ async fn a_database_that_is_not_this_modes_is_refused() {
     let (code, said) = run_prepare(&database, &role.to_string());
     assert_eq!(code, Some(0), "{said}");
     let deployment = found(&database, &role).await;
-    let mut all = Vec::new();
-    for (case, damage) in [
+    let state = deployment.schema();
+    // What is missing has another name for as long. A schema of that kind is no reason to refuse.
+    database
+        .change("CREATE SCHEMA aside; CREATE TABLE aside.theirs (x INTEGER)")
+        .await;
+    for (case, damage, undo) in [
         (
             "no deployment",
-            "UPDATE warden_standalone.deployments SET started_over_at = 1".to_owned(),
+            "UPDATE warden_standalone.deployments SET started_over_at = 1",
+            "UPDATE warden_standalone.deployments SET started_over_at = NULL",
         ),
         (
             "no schema",
-            format!("DROP SCHEMA {} CASCADE", deployment.schema()),
+            &format!("ALTER SCHEMA {state} RENAME TO aside_too"),
+            &format!("ALTER SCHEMA aside_too RENAME TO {state}"),
         ),
         (
             "no catalog",
-            "DROP SCHEMA warden_catalog CASCADE".to_owned(),
+            "ALTER SCHEMA warden_catalog RENAME TO aside_too",
+            "ALTER SCHEMA aside_too RENAME TO warden_catalog",
         ),
         (
             "no keys",
-            "DROP TABLE warden_standalone.service_keys".to_owned(),
+            "ALTER TABLE warden_standalone.service_keys SET SCHEMA aside",
+            "ALTER TABLE aside.service_keys SET SCHEMA warden_standalone",
         ),
     ] {
-        let damaged = database.copied().await;
-        fixture::connect_with(damaged.options(None));
+        fixture::connect_with(database.options(None));
         let whole = look().await.unwrap();
         assert_eq!(whole, Found::Current(deployment.clone()), "{case}");
-        damaged.change(damage).await;
-        let before = snapshot(&damaged.pool).await;
-        all.push((case, damaged, before));
-    }
-    let name = &role.to_string();
-    let runs = at_once(
-        all.iter()
-            .map(|(_, damaged, _)| move || run_prepare(damaged, name)),
-    );
-    for ((case, damaged, before), (code, said)) in all.iter().zip(runs) {
-        assert_eq!(code, Some(1), "{case}: {said}");
-        is_as_it_was_and_refused(case, damaged, before).await;
+        database.change(damage).await;
+        refused(case, &database, &role).await;
+        database.change(undo).await;
     }
 }
 
@@ -461,12 +454,15 @@ async fn default_rights_of_public_give_the_role_nothing() {
 /// What another role than the owner gave, the owner's `REVOKE` leaves in place.
 #[tokio::test]
 async fn a_right_that_cannot_be_taken_back_is_refused() {
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await;
+    let (code, said) = run_prepare(&database, &role.to_string());
+    assert_eq!(code, Some(0), "{said}");
+    let state = found(&database, &role).await.schema().to_owned();
+    let whole = snapshot(&database.pool).await;
     for to_public in [true, false] {
-        let database = OwnDatabase::new().await;
-        let role = database.service_role().await;
-        let (code, said) = run_prepare(&database, &role.to_string());
-        assert_eq!(code, Some(0), "{said}");
-        let state = found(&database, &role).await.schema().to_owned();
+        // Nothing is left of the one before.
+        assert_eq!(snapshot(&database.pool).await, whole);
         let other = database.service_role().await;
         let holder = if to_public {
             "PUBLIC".to_owned()
@@ -490,6 +486,14 @@ async fn a_right_that_cannot_be_taken_back_is_refused() {
         assert_eq!(code, Some(1), "{holder}: {said}");
         assert!(said.contains("audit_entries"), "{holder}: {said}");
         assert_eq!(snapshot(&database.pool).await, before, "{holder}");
+        run_sql(
+            &database,
+            format!(
+                "REVOKE ALL ON {state}.audit_entries FROM {other} CASCADE;
+                 REVOKE ALL ON SCHEMA {state} FROM {other};"
+            ),
+        )
+        .await;
     }
 }
 
@@ -497,18 +501,19 @@ async fn a_right_that_cannot_be_taken_back_is_refused() {
 /// `REVOKE` only warns, and what the table's owner granted stays.
 #[tokio::test]
 async fn a_right_on_a_table_of_another_role_is_refused() {
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await;
+    let owner = database.service_role().await.to_string();
+    let other = database.service_role().await;
+    let name: String = sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    run_sql(&database, format!("ALTER DATABASE {name} OWNER TO {owner}")).await;
+    let service = role.to_string();
+    let args = prepare_args(&service);
     for table in ["audit_entries", "broker_identity"] {
-        let database = OwnDatabase::new().await;
-        let role = database.service_role().await;
-        let owner = database.service_role().await.to_string();
-        let other = database.service_role().await;
-        let name: String = sqlx::query_scalar("SELECT current_database()::text")
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-        run_sql(&database, format!("ALTER DATABASE {name} OWNER TO {owner}")).await;
-        let service = role.to_string();
-        let args = prepare_args(&service);
+        // The second time this sees that nothing is left of the first table's.
         let output = database.run_as(&owner, &args);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         let state = found(&database, &role).await.schema().to_owned();
@@ -528,6 +533,11 @@ async fn a_right_on_a_table_of_another_role_is_refused() {
         let said = String::from_utf8_lossy(&output.stderr);
         assert!(said.contains(table), "{table}: {said}");
         assert_eq!(snapshot(&database.pool).await, before, "{table}");
+        run_sql(
+            &database,
+            format!("ALTER TABLE {state}.{table} OWNER TO {owner}"),
+        )
+        .await;
     }
 }
 

@@ -163,16 +163,27 @@ async fn a_transaction_that_the_role_left_open_stops_an_update() {
 /// The role can connect until its rights are gone. So the update looks again after that.
 #[tokio::test]
 async fn a_session_that_comes_before_the_rights_are_gone_stops_the_update() {
+    let (database, role, deployment) = prepared().await;
+    let whole = snapshot(&database.pool).await;
     for stays in [true, false] {
-        comes_before_the_rights_are_gone(stays).await;
+        comes_before_the_rights_are_gone(&database, &role, &deployment, stays).await;
+        // All is as it was, for the next one.
+        let function = format!("{}.pg_sleep(integer)", deployment.schema());
+        database.change(format!("DROP FUNCTION {function}")).await;
+        assert_eq!(prepare(&role, ROOT).await.unwrap(), Prepared::UpToDate);
+        assert_eq!(snapshot(&database.pool).await, whole);
     }
 }
 
 /// The session is there when the update looks again, or what it made is.
-async fn comes_before_the_rights_are_gone(stays: bool) {
-    let (database, role, deployment) = prepared().await;
+async fn comes_before_the_rights_are_gone(
+    database: &OwnDatabase,
+    role: &RoleName,
+    deployment: &Deployment,
+    stays: bool,
+) {
     let schema = deployment.schema();
-    let from = version(&database, &deployment).await;
+    let from = version(database, deployment).await;
     database
         .change(format!("GRANT CREATE ON SCHEMA {schema} TO {role}"))
         .await;
@@ -187,19 +198,19 @@ async fn comes_before_the_rights_are_gone(stays: bool) {
     let at_once = stays.then(fixture::wait_for_no_session);
     let come = async {
         database.until_one_waits_for(&mut holder).await;
-        let mut conn = log_in(&database, &role).await;
+        let mut conn = log_in(database, role).await;
         let function = trap(&format!("{schema}.pg_sleep"), "integer", "void");
         run(&mut conn, format!("BEGIN; {function}")).await;
         run(&mut holder, "ROLLBACK").await;
         if stays {
             return Some(conn);
         }
-        the_role_is_kept_out(&database, &role).await;
+        the_role_is_kept_out(database, role).await;
         run(&mut conn, "COMMIT").await;
         conn.close().await.unwrap();
         None
     };
-    let (done, conn) = tokio::join!(fixture::prepare_with_next(&role, ROOT, NEXT), come);
+    let (done, conn) = tokio::join!(fixture::prepare_with_next(role, ROOT, NEXT), come);
     drop(at_once);
     let said = format!("{:#}", done.unwrap_err());
     let what = if stays {
@@ -209,13 +220,13 @@ async fn comes_before_the_rights_are_gone(stays: bool) {
     };
     assert!(said.contains(&what), "{said}");
     assert!(said.contains("is kept out"), "{said}");
-    assert_eq!(version(&database, &deployment).await, from);
+    assert_eq!(version(database, deployment).await, from);
 
     if let Some(mut conn) = conn {
         run(&mut conn, "COMMIT").await;
         conn.close().await.unwrap();
     }
-    let error = fixture::prepare_with_next(&role, ROOT, NEXT)
+    let error = fixture::prepare_with_next(role, ROOT, NEXT)
         .await
         .unwrap_err();
     assert!(format!("{error:#}").contains("pg_sleep("), "{error:#}");

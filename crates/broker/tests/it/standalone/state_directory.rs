@@ -12,6 +12,7 @@ use warden_broker_proto::Id;
 
 use super::keys::{chmod, contents, events, opened, put_directory};
 use super::serve::Service;
+use super::start_over::add_a_former_one;
 use super::update::prepared;
 use crate::common::own_database::OwnDatabase;
 
@@ -88,18 +89,24 @@ async fn what_is_said_of_the_keys_fits_the_cause() {
     }
     assert!(!line.contains("--also-forget"), "{line}");
 
-    // A former deployment's directory that the service does not delete.
-    fs::create_dir(own.join("notes")).unwrap();
+    // A former deployment's directory that the service does not delete. The one in use has no keys
+    // yet, as after a start-over.
+    fs::remove_dir_all(&own).unwrap();
+    database
+        .change("DELETE FROM warden_standalone.service_keys")
+        .await;
+    let former = add_a_former_one(&database).await;
+    let former = put_directory(&state, former.as_str());
+    fs::create_dir(former.join("notes")).unwrap();
     let before = contents(&state);
-    let (second, _) = start_over(first.id(), &role, None, None).await.unwrap();
     let said = refused_for_its_keys(&database, &name, &state).await;
     is_to_be_corrected(&said, "has a directory in it");
     assert_eq!(contents(&state), before);
-    let removing = events(&database, &second, "former_secrets_removing").await;
+    let removing = events(&database, &first, "former_secrets_removing").await;
     assert_eq!(removing, [] as [Value; 0]);
 
     // Another warden may have these keys in use.
-    fs::remove_dir(own.join("notes")).unwrap();
+    fs::remove_dir(former.join("notes")).unwrap();
     let unknown = Id::random();
     put_directory(&state, unknown.as_str());
     let [says, line] = refused_for_its_keys(&database, &name, &state).await;
@@ -111,7 +118,7 @@ async fn what_is_said_of_the_keys_fits_the_cause() {
     ] {
         assert!(line.contains(part), "{line}");
     }
-    assert!(own.exists());
+    assert!(former.exists());
 }
 
 /// A name that is too long stands for a disk that fails: neither is a fault of the directory.
@@ -171,17 +178,16 @@ async fn a_deletion_that_was_cut_short_is_finished() {
 /// A service that waits begins the deletion again at each try, which comes every few seconds.
 #[tokio::test]
 async fn a_running_process_adds_one_entry_for_each_former_deployment() {
-    let _sooner = fixture::wait_for_no_service();
-    let (database, role, first) = prepared().await;
+    let (database, role, deployment) = prepared().await;
     let state = database.state_dir();
-    let former = state.join(first.id().as_str());
-    let (second, _) = start_over(first.id(), &role, None, None).await.unwrap();
+    let first = add_a_former_one(&database).await;
+    let former = state.join(first.as_str());
     // It comes after the deletion, and keeps the service waiting.
     let table = "warden_standalone.service_keys";
     database
         .change(format!("REVOKE SELECT ON {table} FROM {role}"))
         .await;
-    put_directory(&state, first.id().as_str());
+    put_directory(&state, first.as_str());
     let service = Service::start(&database, &role.to_string()).await;
     for _ in 0..2 {
         until("the deletion", || !former.exists()).await;
@@ -190,7 +196,7 @@ async fn a_running_process_adds_one_entry_for_each_former_deployment() {
     }
     until("the last deletion", || !former.exists()).await;
     service.until("waiting", Some("database_unreachable")).await;
-    let removing = events(&database, &second, "former_secrets_removing").await;
+    let removing = events(&database, &deployment, "former_secrets_removing").await;
     assert_eq!(removing.len(), 1, "{removing:?}");
 }
 
