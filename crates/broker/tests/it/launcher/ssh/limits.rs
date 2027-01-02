@@ -8,7 +8,7 @@ use futures_util::future::join_all;
 use warden_broker::relay::RelayLimits;
 use warden_broker::testkit::upstream::Gate;
 
-use super::super::git::limits::every_place_is_free;
+use super::super::git::limits::every_place_of_each_is_free;
 use super::super::git::may_fetch;
 use super::super::github::{approved_at_once, approved_for_each, at_github};
 use super::*;
@@ -20,6 +20,11 @@ const MOST: usize = 4 * 1024 * 1024;
 /// What an app is told whose command would be one too many.
 const NO_PLACE: &str = "as many commands of this launcher, or of all, are running as there may be: \
                         this one did not start, and the approval can still be used while it lasts";
+
+/// What it is told while its calls that are sent have all the room for bytes.
+const NO_ROOM: &str = "as many calls of this launcher, or of all, are being read or sent as there \
+                       may be: nothing was run, and the approval can still be used while it lasts. \
+                       Try again in a moment";
 
 /// The operation of `command`, which the owner approved, and its bytes.
 async fn approved(
@@ -50,14 +55,24 @@ async fn all_approved(
 }
 
 /// That `launch` finds no place for the command `approved`, because of `why`, and can still use it.
+/// The room for its bytes can be taken for a moment still, by a call that just ended.
 async fn finds_no_place(
     broker: &TestBroker,
     launch: &TestLaunch,
     (operation, bytes): &(Id, Vec<u8>),
     why: &str,
 ) {
-    let answer = hand_over(broker, launch, operation.as_str(), bytes.clone()).await;
-    refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
+    let answer = within_hang("the room for its bytes", async {
+        loop {
+            let answer = hand_over(broker, launch, operation.as_str(), bytes.clone()).await;
+            refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
+            if answer.json()["error"] != NO_ROOM {
+                return answer;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     assert_eq!(answer.json()["error"], why);
     let said = told(broker, launch, operation).await;
     assert_eq!(said["status"], "approved", "{said}");
@@ -176,14 +191,8 @@ async fn running_commands_leave_every_app_the_room_for_its_other_calls() {
         commander_as("third-app", &broker, &user, may_fetch()),
     );
     let (of_app, of_other) = ((&app, &one), (&other_app, &other));
-    let by = [
-        of_app,
-        of_app,
-        of_other,
-        of_other,
-        of_app,
-        (&third_app, &third),
-    ];
+    let of_third_app = (&third_app, &third);
+    let by = [of_app, of_app, of_other, of_other, of_app, of_third_app];
     let mut held = Gated::new();
     let (asked, bytes) = running(&one, &user, &held.command, "");
     let operations = approved_for_each(&broker, &by, &asked).await;
@@ -194,8 +203,7 @@ async fn running_commands_leave_every_app_the_room_for_its_other_calls() {
 
     let meanwhile = async {
         held.started(4).await;
-        every_place_is_free(&broker, &upstream, &one).await;
-        every_place_is_free(&broker, &upstream, &third).await;
+        every_place_of_each_is_free(&broker, &upstream, &[of_app, of_third_app]).await;
         tokio::join!(
             finds_no_place(&broker, &one, &of_one, NO_PLACE),
             finds_no_place(&broker, &third, &of_third, NO_PLACE),

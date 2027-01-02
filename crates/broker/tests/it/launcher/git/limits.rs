@@ -54,6 +54,15 @@ async fn streaming(
 
 /// That the approved fetch `operation` and a call of GitHub by `launch` find no place, and lose no approval by that.
 async fn finds_no_place(broker: &TestBroker, launch: &TestLaunch, operation: &Id) {
+    fetch_finds_no_place(broker, launch, operation).await;
+    let payload = issue("a new one");
+    let asked = launch.asking(broker, &payload).await;
+    let operation = approved_as(broker, launch, &asked).await;
+    call_finds_no_place(broker, launch, &operation, &payload).await;
+}
+
+/// That the approved fetch `operation` finds no place and loses no approval by that.
+async fn fetch_finds_no_place(broker: &TestBroker, launch: &TestLaunch, operation: &Id) {
     let answer = fetch(broker, launch, operation, ADVERTISE).await;
     assert_eq!(answer.status(), StatusCode::TOO_MANY_REQUESTS);
     let said = answer.into_body().collect().await.unwrap().to_bytes();
@@ -61,12 +70,38 @@ async fn finds_no_place(broker: &TestBroker, launch: &TestLaunch, operation: &Id
     assert_eq!(said["error"], NO_ROOM);
     let status = told(broker, launch, operation).await;
     assert_eq!(status["status"], "approved");
-    let payload = issue("a new one");
-    let asked = launch.asking(broker, &payload).await;
-    let operation = approved_as(broker, launch, &asked).await;
-    let answer = use_call(broker, launch, &operation, &payload).await;
+}
+
+/// That the approved call `operation` of GitHub, whose payload is `payload`, finds no place.
+async fn call_finds_no_place(
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    operation: &Id,
+    payload: &Value,
+) {
+    let answer = use_call(broker, launch, operation, payload).await;
     refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
     assert_eq!(answer.json()["error"], NO_ROOM);
+}
+
+/// Take every place of the app of `launch` with the approved `fetches`. It has them as long as it
+/// keeps what this returns.
+async fn takes_every_place(
+    broker: &TestBroker,
+    upstream: &HttpsUpstream,
+    launch: &TestLaunch,
+    fetches: &[Id],
+) -> Vec<(Held, Body)> {
+    assert_eq!(fetches.len(), AT_ONCE);
+    let gates: Vec<_> = fetches.iter().map(|_| Held::new()).collect();
+    for held in &gates {
+        answers(broker, upstream, held.answer(START, "b"));
+    }
+    let streams = fetches
+        .iter()
+        .map(async |of| started(fetch_soon(broker, launch, of).await).await);
+    let streams = join_all(streams).await;
+    gates.into_iter().zip(streams).collect()
 }
 
 /// That the app of `launch` can send as many calls at once as if there never was another, and no
@@ -81,16 +116,30 @@ pub(in crate::launcher) async fn every_place_is_free(
     let original = waiting_call(broker, launch, &operation).await;
     approve(broker, &link).await;
     let more = broker.more_of_call(&original, launch, AT_ONCE + 1).await;
+    let more: Vec<_> = more.into_iter().map(|of| of.operation).collect();
     let (last, fetches) = more.split_last().unwrap();
-    let gates: Vec<_> = fetches.iter().map(|_| Held::new()).collect();
-    for held in &gates {
-        answers(broker, upstream, held.answer(START, "b"));
+    let _streams = takes_every_place(broker, upstream, launch, fetches).await;
+    finds_no_place(broker, launch, last).await;
+}
+
+/// As [`every_place_is_free`], for each app of `by`, one after another. They all ask for the same,
+/// and the owner is asked once.
+pub(in crate::launcher) async fn every_place_of_each_is_free(
+    broker: &TestBroker,
+    upstream: &HttpsUpstream,
+    by: &[(&TestLauncher<'_>, &TestLaunch)],
+) {
+    let of_each: Vec<_> = by.iter().flat_map(|of| [*of; AT_ONCE + 1]).collect();
+    let fetches = approved_for_each(broker, &of_each, &fetching(by[0].1, ADVERTISE)).await;
+    let payload = issue("a new one");
+    let asked = by[0].1.asking(broker, &payload).await;
+    let calls = approved_for_each(broker, by, &asked).await;
+    for (((_, launch), fetches), call) in by.iter().zip(fetches.chunks(AT_ONCE + 1)).zip(calls) {
+        let (last, fetches) = fetches.split_last().unwrap();
+        let _streams = takes_every_place(broker, upstream, launch, fetches).await;
+        fetch_finds_no_place(broker, launch, last).await;
+        call_finds_no_place(broker, launch, &call, &payload).await;
     }
-    let streams = fetches
-        .iter()
-        .map(async |of| started(fetch_soon(broker, launch, &of.operation).await).await);
-    let _streams = join_all(streams).await;
-    finds_no_place(broker, launch, &last.operation).await;
 }
 
 #[tokio::test]
