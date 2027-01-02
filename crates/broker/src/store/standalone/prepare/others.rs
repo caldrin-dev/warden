@@ -135,7 +135,7 @@ const RIGHTS_TO_ADD: &str = "WITH rights(what, acl) AS (
     SELECT format('%I.%I', n.nspname, c.relname), a.attacl
         FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = ANY($1) AND NOT a.attisdropped
+        WHERE n.nspname = ANY($1) AND NOT a.attisdropped AND a.attacl IS NOT NULL
 )
 SELECT DISTINCT format('%s on %s, which %s holds', a.privilege_type, p.what,
     CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE format('the role %I', r.rolname) END)

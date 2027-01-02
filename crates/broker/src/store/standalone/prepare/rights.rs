@@ -75,7 +75,7 @@ const GAVE: &str = "WITH places(columns, what, acl) AS (
     SELECT format(' (%I)', a.attname), format('TABLE %I.%I', n.nspname, c.relname), a.attacl
         FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = ANY($1) AND NOT a.attisdropped
+        WHERE n.nspname = ANY($1) AND NOT a.attisdropped AND a.attacl IS NOT NULL
     UNION ALL
     SELECT '', format('ROUTINE %s', p.oid::regprocedure), p.proacl
         FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
@@ -225,7 +225,7 @@ const BEYOND_GRANTS: &str = "WITH places(name, owner, acl) AS (
     SELECT format('%I.%I', n.nspname, c.relname), c.relowner, a.attacl
         FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = ANY($1) AND NOT a.attisdropped
+        WHERE n.nspname = ANY($1) AND NOT a.attisdropped AND a.attacl IS NOT NULL
     UNION ALL
     SELECT format('the function %I.%I', n.nspname, p.proname), p.proowner,
             coalesce(p.proacl, acldefault('f', p.proowner))

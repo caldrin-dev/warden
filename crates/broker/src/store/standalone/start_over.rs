@@ -10,6 +10,7 @@ use std::fmt;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection as _, PgConnection};
 use warden_broker_proto::Id;
 
@@ -26,7 +27,7 @@ use crate::audit::{Appended, AuditError, AuditEvent, StartedOver, check_log, mov
 use crate::requests::{Clock, SystemClock, lock_writes};
 use crate::standalone::administrator::{Administrator, Operation, Word};
 use crate::store::migrations::{CATALOG, MIGRATIONS, STATE_VERSION, make_state, use_schema};
-use crate::store::{Deployment, claim_stopped, open_existing};
+use crate::store::{Deployment, claim_stopped};
 
 /// What a deployment holds that starting over forgets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,10 +371,12 @@ async fn replace(
         by_helper: matches!(administrator, Administrator::Helper(_)),
         also_forgotten: also_forget.cloned(),
     });
-    let pool = open_existing(old).await?;
-    let moved = move_log(&pool, &mut *conn, old, &new, &event).await;
-    pool.close().await;
-    let appended = moved.context("moving the audit log")?;
+    // The log is moved on `conn` alone. This pool never connected, and refuses whatever asks it to.
+    let closed = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new_without_pgpass());
+    closed.close().await;
+    let appended = move_log(&closed, &mut *conn, old, &new, &event)
+        .await
+        .context("moving the audit log")?;
 
     search_no_schema_of_users(&mut *conn).await?;
     let now = SystemClock.now();
