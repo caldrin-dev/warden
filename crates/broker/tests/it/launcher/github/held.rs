@@ -13,11 +13,16 @@ pub(in crate::launcher) async fn until_called(upstream: &HttpsUpstream) {
 }
 
 /// Have GitHub hold its answer to the call that creates an issue until the gate opens.
-pub(in crate::launcher) fn holds_the_call(broker: &TestBroker, upstream: &HttpsUpstream) -> Gate {
+fn holds_the_call(broker: &TestBroker, upstream: &HttpsUpstream) -> Gate {
     let gate = Gate::new();
-    mints(broker, upstream, &[("issues", "write")]);
-    upstream.script_route(ISSUES, Scripted::with_body(201, "{}").held_by(&gate));
+    holds_by(&gate, broker, upstream);
     gate
+}
+
+/// As [`holds_the_call`], for one more call, until `gate` opens.
+pub(in crate::launcher) fn holds_by(gate: &Gate, broker: &TestBroker, upstream: &HttpsUpstream) {
+    mints(broker, upstream, &[("issues", "write")]);
+    upstream.script_route(ISSUES, Scripted::with_body(201, "{}").held_by(gate));
 }
 
 /// That nobody knows what became of the spent call `operation`, and nothing sends it again.

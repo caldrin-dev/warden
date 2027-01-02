@@ -59,11 +59,23 @@ pub(in crate::launcher) async fn approved_call_on(
         return (operation, Approver::Passkey(enrolled.remove(0).id));
     }
 
+    let (operation, _, phone) = approved_by_phone(broker, launch, asked).await;
+    (operation, Approver::Device(phone))
+}
+
+/// The operation of `asked`, which the owner approved on a new phone, by what it shows, signs and is
+/// told. With the call as it waited, for copies of it, and the device that the phone is.
+pub(in crate::launcher) async fn approved_by_phone(
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    asked: &CreateCall,
+) -> (Id, HeldCall, Id) {
     let screen = screen(broker, AGENT).await;
     let phone = Phone::enrol(broker, &screen).await;
     let (operation, _) = wait_for_owner(broker, launch, asked).await;
     let status = told(broker, launch, &operation).await;
     let request: Id = serde_json::from_value(status["request"].clone()).unwrap();
+    let held = broker.held_call(&request);
     let begun = begin(broker, &screen, &phone, (&request, "none")).await;
     let answer = decide(broker, &screen, &phone, &begun).await;
     let once = match asked.call {
@@ -77,7 +89,7 @@ pub(in crate::launcher) async fn approved_call_on(
     };
     assert_eq!(receipt(&phone, &begun, &answer).1, once);
     assert_eq!(told(broker, launch, &operation).await["status"], "approved");
-    (operation, Approver::Device(phone.id.clone()))
+    (operation, held, phone.id)
 }
 
 /// The phase of the one call.
