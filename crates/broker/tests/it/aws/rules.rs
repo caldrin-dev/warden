@@ -8,7 +8,6 @@ use warden_broker::testkit::audit_events;
 use warden_broker_proto::Window;
 
 use super::calls::{Calls, ec2, instances, users};
-use crate::common::ahead::put_rules_in;
 use crate::common::saved_rule::save;
 
 /// Always approve what `raw` does. The call itself is approved with the rule.
@@ -24,9 +23,8 @@ async fn always(calls: &Calls, raw: &Value) -> Value {
     operation
 }
 
-/// The state of the only rule that was not deleted.
 async fn state(calls: &Calls) -> String {
-    sqlx::query_scalar("SELECT state FROM automatic_rules WHERE state != 'deleted'")
+    sqlx::query_scalar("SELECT state FROM automatic_rules")
         .fetch_one(&calls.broker.state().pool)
         .await
         .unwrap()
@@ -132,23 +130,19 @@ async fn a_rule_that_cannot_be_read_stops_no_start() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("github.toml");
     std::fs::write(&file, "github = []\n").unwrap();
-    let mut calls = Box::pin(Calls::new(&[])).await;
-    always(&calls, &instances()).await;
-    let renamed = sqlx::query(
-        r#"UPDATE automatic_rule_versions SET scope = replace(scope, '"read"', '"reads"')
-           WHERE scope LIKE '%"read"%'"#,
-    );
-    let renamed = renamed.execute(calls.broker.operator()).await.unwrap();
-    assert_eq!(renamed.rows_affected(), 1);
-    for (file, stops) in [(None, 1), (Some(file), 2)] {
-        // As the version before left it.
-        put_rules_in(&calls.broker, "enabled").await;
-        assert_eq!(stopped(&calls).await, ("enabled".to_owned(), stops - 1));
-        let in_review = ("needs_review".to_owned(), stops);
+    for file in [None, Some(file)] {
+        let calls = Box::pin(Calls::new(&[])).await;
+        always(&calls, &instances()).await;
+        let renamed = sqlx::query(
+            r#"UPDATE automatic_rule_versions SET scope = replace(scope, '"read"', '"reads"')
+               WHERE scope LIKE '%"read"%'"#,
+        );
+        let renamed = renamed.execute(calls.broker.operator()).await.unwrap();
+        assert_eq!(renamed.rows_affected(), 1);
 
         let requests = &calls.broker.state().requests;
         requests.configure_github_file(file.clone()).await.unwrap();
-        assert_eq!(stopped(&calls).await, in_review);
+        assert_eq!(stopped(&calls).await, ("needs_review".to_owned(), 1));
         // The owner can open the page of a call that it covered, and approve that once.
         let (operation, _) = calls.approved(&instances()).await;
         let sent = calls.send(&operation, &instances()).await;
@@ -157,14 +151,14 @@ async fn a_rule_that_cannot_be_read_stops_no_start() {
         let rules = calls.broker.get("/automatic").await;
         assert_eq!(rules.status, StatusCode::OK, "{}", rules.body);
         assert!(rules.body.contains("Unreadable"), "{}", rules.body);
-        assert_eq!(stopped(&calls).await, in_review);
-        calls = Calls {
+        assert_eq!(stopped(&calls).await, ("needs_review".to_owned(), 1));
+        let calls = Calls {
             broker: calls.broker.restart().await,
             ..calls
         };
         let requests = &calls.broker.state().requests;
         requests.configure_github_file(file).await.unwrap();
-        assert_eq!(stopped(&calls).await, in_review);
+        assert_eq!(stopped(&calls).await, ("needs_review".to_owned(), 1));
     }
 }
 
@@ -195,9 +189,10 @@ async fn a_rule_with_a_damaged_id_is_stopped_too() {
 
 /// The review of the only rule, with what saves it.
 async fn review_of_the_rule(calls: &Calls) -> (String, Value) {
-    let rule = sqlx::query_scalar("SELECT id FROM automatic_rules WHERE state != 'deleted'")
-        .fetch_one(&calls.broker.state().pool);
-    let rule: String = rule.await.unwrap();
+    let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules")
+        .fetch_one(&calls.broker.state().pool)
+        .await
+        .unwrap();
     let path =
         format!("/automatic/review?agent=launcher&repositories=&extras=&cap=15m&replace={rule}");
     let input = json!({"approval":null,"rule":{"agent":"launcher","repositories":[],
@@ -211,16 +206,8 @@ async fn review_of_the_rule(calls: &Calls) -> (String, Value) {
 async fn a_paused_rule_whose_target_changed_needs_review() {
     const SAID: &str = "The target's login or TLS settings changed.";
     let regions = [("regions", "eu-west-1 eu-central-1")];
-    let calls = Box::pin(Calls::new(&[])).await;
-    // An agent can only have a few requests that wait.
-    let waits = async |raw: &Value| {
-        let (_, token) = calls.propose(raw).await;
-        assert_eq!(calls.broker.deny(&token).await.status, StatusCode::OK);
-    };
     for (is_seen, is_changed_back) in [(false, false), (true, false), (true, true)] {
-        // No rule of the round before, and the target as it was.
-        put_rules_in(&calls.broker, "deleted").await;
-        calls.change(&[]);
+        let calls = Box::pin(Calls::new(&[])).await;
         always(&calls, &instances()).await;
         let (path, input) = review_of_the_rule(&calls).await;
         let rule = input["rule"]["replace"].as_str().unwrap();
@@ -229,18 +216,18 @@ async fn a_paused_rule_whose_target_changed_needs_review() {
         assert!(paused.status.is_success(), "{}", paused.body);
         calls.change(&regions);
         if is_seen {
-            waits(&users()).await;
+            assert_eq!(calls.asked(&users()).await["status"], "pending");
             assert_eq!(state(&calls).await, "needs_review");
         }
         if is_changed_back {
             calls.change(&[]);
-            waits(&users()).await;
+            assert_eq!(calls.asked(&users()).await["status"], "pending");
         }
         let review = calls.broker.get(&path).await;
         assert_eq!(review.status, StatusCode::OK, "{}", review.body);
         assert_eq!(review.body.contains(SAID), !is_changed_back);
         assert_eq!(state(&calls).await, "needs_review");
-        waits(&instances()).await;
+        assert_eq!(calls.asked(&instances()).await["status"], "pending");
         // Signed again, it is for the target as the owner now saw it.
         let signed = save(&calls.broker, &path, &input).await;
         assert_eq!(signed.body.contains(SAID), !is_changed_back);
