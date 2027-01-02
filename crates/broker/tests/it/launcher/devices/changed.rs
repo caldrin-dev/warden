@@ -187,7 +187,10 @@ async fn what_is_allowed_right_before_the_rule_is_stored_is_not_in_it() {
     .await;
     let (outcome, _) = receipt(&phone, &begun, &answer);
     assert_eq!(line(&outcome, "outcome"), "approved", "{outcome}");
-    assert_eq!(prefixes(&broker).await, json!(["topic/"]));
+    assert_eq!(
+        prefixes(&broker, the_rule(&broker).await.as_str()).await,
+        json!(["topic/"])
+    );
     let fix = but(&pushing(&launch, &pack()), &json!({"branch": "fix/a"}));
     assert!(!passes(&broker, &launch, &fix).await);
 }

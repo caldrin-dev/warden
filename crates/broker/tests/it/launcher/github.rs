@@ -3,6 +3,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, header};
+use futures_util::future::join_all;
 use serde_json::{Value, json};
 use sqlx::Row as _;
 
@@ -122,6 +123,40 @@ pub(super) async fn approved_as(
     approve(broker, &link).await;
     assert_eq!(told(broker, launch, &operation).await["status"], "approved");
     operation
+}
+
+/// As [`approved_as`], for calls that wait together. Returns their operations in the same order.
+pub(super) async fn approved_at_once(
+    broker: &TestBroker,
+    calls: &[(&TestLaunch, CreateCall)],
+) -> Vec<Id> {
+    let before = broker.capture.rung().len();
+    let asked = calls.iter().map(async |(launch, asked)| {
+        let answer = launch
+            .post(broker, "/v1/launch/create", &json!(asked))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        match serde_json::from_value(answer.json()) {
+            Ok(Decided::Waiting { operation, .. }) => operation,
+            _ => panic!("it does not wait: {}", answer.body),
+        }
+    });
+    let asked = join_all(asked).await;
+    let rings = broker.capture.wait_for_rings(before + calls.len());
+    within_hang("the phone of the owner", rings).await;
+    for bell in &broker.capture.rung()[before..] {
+        let link = CapturingNotifier::token(bell);
+        approve(broker, &link).await;
+    }
+    let told = calls
+        .iter()
+        .zip(asked)
+        .map(async |((launch, _), operation)| {
+            let status = told(broker, launch, &operation).await;
+            assert_eq!(status["status"], "approved", "{status}");
+            operation
+        });
+    join_all(told).await
 }
 
 /// The operation of the call that `payload` makes, which its app described truly and the owner
