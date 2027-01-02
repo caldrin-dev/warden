@@ -223,7 +223,9 @@ async fn logins_do_not_count_towards_the_pace() {
 /// the wait.
 #[tokio::test]
 async fn a_login_that_waited_for_its_turn_is_not_timed_out() {
-    let every = Duration::from_secs(4);
+    let nearly = Duration::from_millis(3500);
+    let rest = Duration::from_millis(500);
+    let every = nearly + rest;
     let s = key_target_with(&RelayLimits {
         auth_timeout: Duration::from_secs(3),
         grant_check_every: Duration::from_hours(1),
@@ -239,14 +241,14 @@ async fn a_login_that_waited_for_its_turn_is_not_timed_out() {
     let moment = Duration::from_millis(10);
     let waiting = async {
         tokio::time::sleep(moment).await;
-        wait::pass(every - Duration::from_millis(500)).await;
+        wait::pass(nearly).await;
         tokio::time::sleep(moment).await;
     };
     tokio::select! {
         _ = &mut logging_in => panic!("had its turn after {:?}", began.elapsed()),
         () = waiting => {}
     }
-    wait::pass(Duration::from_millis(500)).await;
+    wait::pass(rest).await;
     logging_in.await;
     assert!(began.elapsed() >= every);
 }

@@ -428,7 +428,11 @@ async fn connect(broker: &TestBroker, relay: SocketAddr) -> Connected {
         nodelay: true,
         ..client::Config::default()
     };
-    let connecting = client::connect(Arc::new(config), relay, Client { host_key });
+    let connecting = Box::pin(client::connect(
+        Arc::new(config),
+        relay,
+        Client { host_key },
+    ));
     let handle = wait::within_hang("connecting to the relay", connecting).await;
     Connected {
         handle: handle.unwrap(),
@@ -438,7 +442,7 @@ async fn connect(broker: &TestBroker, relay: SocketAddr) -> Connected {
 /// Connect and log in to target `user` with `key`.
 async fn login(broker: &TestBroker, relay: SocketAddr, user: &str, key: &PrivateKey) -> Connected {
     let mut c = connect(broker, relay).await;
-    let logging_in = c.handle.authenticate_publickey(user, russh_key(key));
+    let logging_in = Box::pin(c.handle.authenticate_publickey(user, russh_key(key)));
     let auth = wait::within_hang("logging in to the relay", logging_in).await;
     assert!(matches!(auth, Ok(AuthResult::Success)), "{auth:?}");
     c
