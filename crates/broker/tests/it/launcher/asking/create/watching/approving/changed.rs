@@ -124,17 +124,24 @@ async fn a_call_that_changed_since_it_was_shown_is_not_approved() {
 #[tokio::test]
 async fn a_call_that_ended_since_it_was_shown_is_not_approved() {
     let broker = TestBroker::new().await;
-    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let (launcher, _) = with_calls(&broker, "desk-app").await;
+    let launcher = launcher.kept();
     let mut scenes = broker.into_scenes().await;
+    let mut broker = scenes.next().await;
     for (what, why) in [
         ("closed", "launch"),
-        ("without the role", "launch"),
-        ("removed", "launch"),
         ("lapsed", "expired before it was approved"),
         ("withdrawn", "Cancelled by the launcher."),
+        ("without the role", "launch"),
+        ("removed", "launch"),
         ("restarted", "restarted"),
     ] {
-        let mut broker = scenes.next().await;
+        if ["removed", "restarted"].contains(&what) {
+            // Nothing else gives the app its role back.
+            drop(broker);
+            broker = scenes.next().await;
+        }
+        let launch = launcher.on(&broker).register(&Id::random()).await;
         let mut signed = signed(&broker, &launch).await;
         match what {
             "closed" => close(&broker, &launch).await,
@@ -329,7 +336,6 @@ async fn another_request_right_before_the_commit_is_not_approved() {
     let broker = TestBroker::new().await;
     with_calls(&broker, "other-app").await;
     let (_, launch) = with_calls(&broker, "desk-app").await;
-    let mut scenes = broker.into_scenes().await;
     for (what, change, status, why) in [
         (
             "cancelled",
@@ -381,7 +387,6 @@ async fn another_request_right_before_the_commit_is_not_approved() {
             internal,
         ),
     ] {
-        let broker = scenes.next().await;
         let signed = signed(&broker, &launch).await;
         let answer = overtaken(&broker, signed.finish(&broker), async |lock| {
             let change = format!("UPDATE requests SET {change} WHERE id = $1");
@@ -397,6 +402,11 @@ async fn another_request_right_before_the_commit_is_not_approved() {
         assert!(answer.body.contains(why), "{what}: {}", answer.body);
         nothing_approved(&broker, what).await;
         assert_ne!(status_of(&broker, &signed.request).await, "approved");
+        // The next one waits alone.
+        let end = "UPDATE requests SET status = 'cancelled', ended_by = 'agent', decided_at = 1
+                   WHERE id = $1 AND status = 'pending'";
+        let end = sqlx::query(end).bind(signed.request.as_str());
+        end.execute(broker.operator()).await.unwrap();
     }
 }
 

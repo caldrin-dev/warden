@@ -12,14 +12,19 @@ use super::*;
 const SAID: &str = "Not sent: one of warden's checks refused the call, or warden could not \
                     prepare it. Nothing was changed";
 
-/// What ended the one call by the ledger, the audit log and the status that the app reads.
+/// What ended the call of `operation` by the ledger, the audit log and the status that the app reads.
 async fn ended_by(broker: &TestBroker, launch: &TestLaunch, operation: &Id) -> [String; 3] {
-    let stored = sqlx::query_scalar("SELECT ended_by FROM proxy_operations")
+    let stored = "SELECT ended_by FROM proxy_operations WHERE operation = $1";
+    let stored = sqlx::query_scalar(stored)
+        .bind(operation.as_str())
         .fetch_one(&broker.state().pool)
         .await
         .unwrap();
     let entries = broker.audit_events("proxy_operation").await;
-    let last = entries.last().unwrap();
+    let mut of_it = entries
+        .iter()
+        .filter(|entry| entry["operation"] == json!(operation));
+    let last = of_it.next_back().unwrap();
     assert_eq!(last["outcome"], "never-sent");
     let text = |value: &Value| value["by"].as_str().unwrap().to_owned();
     let status = told(broker, launch, operation).await;
@@ -32,15 +37,15 @@ async fn a_check_that_refuses_a_spent_call_is_not_told_as_a_refused_login() {
     let (broker, upstream) = at_github(10).await;
     let rights = ["issues:write", "pull_requests:read"];
     let (_, launch) = launcher(&broker, "desk-app", &rights).await;
-    let mut scenes = broker.into_scenes().await;
-    for what in [
+    for (earlier, what) in (0..).zip([
         "a node of another repository",
         "one permission less",
         "another repository",
         "another GitHub App",
         "an outage of the backend",
-    ] {
-        let broker = scenes.next().await;
+    ]) {
+        broker.backend.set_github_app_outage(None);
+        broker.backend.set_github_app(Some(github_app_key().0));
         upstream.forget();
         let payload = comments();
         let operation = approved(&broker, &launch, &payload).await;
@@ -81,7 +86,8 @@ async fn a_check_that_refuses_a_spent_call_is_not_told_as_a_refused_login() {
         let history = broker.get("/history").await.body;
         // Only the app can ask again.
         let to_owner = format!("<span>{SAID}.</span>");
-        assert!(history.contains(&to_owner), "{what}: {history}");
+        let told = history.matches(&to_owner).count();
+        assert_eq!(told, earlier + 1, "{what}: {history}");
         let revoked = broker.get("/history?outcome=revoked").await.body;
         assert!(!revoked.contains(SAID), "{what}: {revoked}");
 

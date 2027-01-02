@@ -14,7 +14,7 @@ use super::{
 };
 use crate::approver::display::new_rule_in_words;
 use crate::approver::proof::{Approver, Enrolled, Proof};
-use crate::audit::{AuditError, AuditEvent};
+use crate::audit::{AuditError, AuditEvent, PermissionApproved};
 use crate::notify::Doorbell;
 use crate::operation::permission::Permission;
 use crate::requests::ahead::must_last_until;
@@ -172,13 +172,15 @@ impl<'a> PreparedPermission<'a> {
     /// rule that this saved.
     pub(in crate::requests) fn entries(&self, approver: &Approver) -> Vec<AuditEvent> {
         let writes = self.rules.writes.iter();
-        let permissions = writes.map(|write| AuditEvent::PermissionApproved {
-            id: self.id.clone(),
-            rule_id: write.id.clone(),
-            revision: write.revision,
-            until: self.until,
-            passkey_id: approver.passkey_id().map(str::to_owned),
-            approver_device_id: approver.device_id().cloned(),
+        let permissions = writes.map(|write| {
+            AuditEvent::PermissionApproved(PermissionApproved {
+                id: self.id.clone(),
+                rule_id: write.id.clone(),
+                revision: write.revision,
+                until: self.until,
+                passkey_id: approver.passkey_id().map(str::to_owned),
+                approver_device_id: approver.device_id().cloned(),
+            })
         });
         permissions.chain(self.rules.events(approver)).collect()
     }

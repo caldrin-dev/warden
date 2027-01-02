@@ -7,7 +7,7 @@ use warden_broker::testkit::upstream::Gate;
 
 use super::super::git::limits::every_place_is_free;
 use super::super::git::may_fetch;
-use super::super::github::at_github;
+use super::super::github::{approved_at_once, at_github};
 use super::*;
 use crate::relay::{approved_agent, hold_session, key_target};
 
@@ -27,6 +27,23 @@ async fn approved(
 ) -> (Id, Vec<u8>) {
     let (asked, bytes) = running(launch, user, command, "");
     (approved_as(broker, launch, &asked).await, bytes)
+}
+
+/// As [`approved`], for the commands of several launches at once.
+async fn all_approved(
+    broker: &TestBroker,
+    user: &str,
+    commands: &[(&TestLaunch, &str)],
+) -> Vec<(Id, Vec<u8>)> {
+    let (calls, bytes): (Vec<_>, Vec<_>) = commands
+        .iter()
+        .map(|(launch, command)| {
+            let (asked, bytes) = running(launch, user, command, "");
+            ((*launch, asked), bytes)
+        })
+        .unzip();
+    let operations = approved_at_once(broker, &calls).await;
+    operations.into_iter().zip(bytes).collect()
 }
 
 /// That `launch` finds no place for the command `approved`, because of `why`, and can still use it.
@@ -110,12 +127,14 @@ async fn running_commands_leave_every_app_the_room_for_its_other_calls() {
     let (_, third) = commander_as("third-app", &broker, &user, may_fetch()).await;
     let by = [&one, &one, &other, &other];
     let held = ["a", "b", "c", "d"].map(|name| Held::named(&host, name));
-    let mut commands = Vec::new();
-    for (launch, held) in by.into_iter().zip(&held) {
-        commands.push(approved(&broker, launch, &user, &held.command).await);
-    }
-    let of_one = approved(&broker, &one, &user, "exit 0").await;
-    let of_third = approved(&broker, &third, &user, "exit 0").await;
+    let of_held = by.into_iter().zip(&held);
+    let mut asked: Vec<_> = of_held
+        .map(|(launch, held)| (launch, held.command.as_str()))
+        .collect();
+    asked.extend([(&one, "exit 0"), (&third, "exit 0")]);
+    let mut commands = all_approved(&broker, &user, &asked).await;
+    let of_third = commands.pop().unwrap();
+    let of_one = commands.pop().unwrap();
 
     let meanwhile = async {
         join_all(held.iter().map(Held::started)).await;
@@ -144,17 +163,20 @@ async fn running_commands_leave_every_app_the_room_for_its_other_calls() {
 /// One that ends and one that the owner cuts each leave one place.
 #[tokio::test]
 async fn a_command_gives_its_place_back_once() {
+    let _sooner = warden_broker::testkit::look_at_calls_every(50);
     let broker = TestBroker::new().await;
     let host = Host::start();
     host.logs_in(&broker, host.here());
     let user = current_user();
     let (_launcher, launch) = commander(&broker, &user).await;
     let held = ["a", "b", "c", "d"].map(|name| Held::named(&host, name));
-    let mut commands = Vec::new();
-    for held in &held {
-        commands.push(approved(&broker, &launch, &user, &held.command).await);
-    }
-    let one_more = approved(&broker, &launch, &user, "exit 0").await;
+    let of_held = held.iter().map(|held| held.command.as_str());
+    let asked: Vec<_> = of_held
+        .chain(["exit 0"])
+        .map(|command| (&launch, command))
+        .collect();
+    let mut commands = all_approved(&broker, &user, &asked).await;
+    let one_more = commands.pop().unwrap();
     let is_full = || finds_no_place(&broker, &launch, &one_more, NO_PLACE);
     let answered = [(); 4].map(|()| Gate::new());
     let run = async |nth: usize| {
