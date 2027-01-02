@@ -440,6 +440,24 @@ impl TestBroker {
         .await
     }
 
+    /// Like [`TestBroker::new`], with a grant of every kind that is counted good for `per_day`
+    /// uses a day.
+    ///
+    /// # Panics
+    /// If any part of the setup fails.
+    pub async fn with_uses_per_day(per_day: u32) -> Self {
+        Self::fresh(
+            Limits {
+                commit_signing_per_day: per_day,
+                proxy_calls_per_day: per_day,
+                relay_sessions_per_day: per_day,
+                ..Limits::default()
+            },
+            Some(format!("{RELAY_PUBLIC_HOST}:{RELAY_PUBLIC_PORT}")),
+        )
+        .await
+    }
+
     /// Like [`TestBroker::new`], with `WARDEN_RELAY_MAX_SESSIONS` at this.
     ///
     /// # Panics

@@ -76,6 +76,9 @@ fn assert_refused(answer: &TestResponse, why: &str) {
 
 #[tokio::test]
 async fn a_grant_of_0_28_0_still_works() {
+    let (broker, upstream, digest) = start().await;
+    let key = broker.add_agent("bot").await;
+    let mut grants = Vec::new();
     for (asked, methods, prefix) in [
         // Without `--methods`: the reading ones of the item.
         (json!({}), &["GET", "HEAD"][..], "/"),
@@ -93,8 +96,6 @@ async fn a_grant_of_0_28_0_still_works() {
         ),
     ] {
         for automatic in [false, true] {
-            let (broker, upstream, digest) = start().await;
-            let key = broker.add_agent("bot").await;
             let mut access = json!({"kind": "api", "secret": "svc"});
             for (field, value) in asked.as_object().unwrap() {
                 access[field] = value.clone();
@@ -105,6 +106,7 @@ async fn a_grant_of_0_28_0_still_works() {
                 "path_prefix": prefix, "header": "authorization", "digest": digest,
             });
             let grant = insert(&broker, &access, &granted, automatic).await;
+            let earlier = upstream.received().len();
 
             for method in ["GET", "HEAD", "POST"] {
                 let url = upstream.url("/v1/items");
@@ -115,7 +117,11 @@ async fn a_grant_of_0_28_0_still_works() {
                     assert_refused(&answer, "method is not allowed");
                 }
             }
-            assert_eq!(upstream.received().len(), methods.len(), "{asked}");
+            assert_eq!(
+                upstream.received().len() - earlier,
+                methods.len(),
+                "{asked}"
+            );
             if prefix != "/" {
                 let url = upstream.url("/v1/other");
                 let answer = call_as(&broker, &key, &grant, methods[0], &url, None).await;
@@ -124,14 +130,23 @@ async fn a_grant_of_0_28_0_still_works() {
 
             let listed = broker.api_get(&key, "/v1/grants").await;
             assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
-            assert_eq!(listed.json()[0]["access"], granted, "{}", listed.body);
-            assert_eq!(listed.json()[0].get("withheld"), None, "{}", listed.body);
-            let page = broker.get("/grants").await.body;
-            assert!(page.contains("read the items"), "{page}");
-            assert!(!page.contains("Unreadable"), "{page}");
-            assert!(!page.contains("Approved in part"), "{page}");
+            let all = listed.json();
+            let mut all = all.as_array().unwrap().iter();
+            let this = all.find(|listed| listed["grant_id"] == json!(grant));
+            let this = this.unwrap_or_else(|| panic!("{asked}: {}", listed.body));
+            assert_eq!(this["access"], granted, "{}", listed.body);
+            assert_eq!(this.get("withheld"), None, "{}", listed.body);
+            grants.push(grant);
         }
     }
+
+    let page = broker.get("/grants").await.body;
+    for grant in &grants {
+        assert!(page.contains(grant.as_str()), "{grant}: {page}");
+    }
+    assert!(page.contains("read the items"), "{page}");
+    assert!(!page.contains("Unreadable"), "{page}");
+    assert!(!page.contains("Approved in part"), "{page}");
 }
 
 /// The grants that a rule gives have no record either, and are written as 0.28.0 did.

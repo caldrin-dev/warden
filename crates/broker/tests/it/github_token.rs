@@ -35,6 +35,12 @@ async fn configured(broker: TestBroker) -> (TestBroker, String) {
     (broker, key)
 }
 
+/// Let `broker`, whose GitHub is `upstream`, hold the GitHub App of [`configured_on_fake`] too.
+pub(crate) fn also_on(broker: &TestBroker, upstream: &HttpsUpstream) {
+    broker.backend.set_github_app(Some(github_app_key().0));
+    upstream.answer_github_installation(Some(installation(INSTALLATION)));
+}
+
 /// The GitHub API that is `upstream`, a local server.
 fn api_of(upstream: &HttpsUpstream) -> GithubApi {
     GithubApi::pinned(

@@ -1,6 +1,8 @@
 //! What the check of permissions answers is what the real request then gets, for each kind that
 //! is requested here, and it changes nothing.
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
@@ -27,9 +29,43 @@ const DAY: i64 = 86_400;
 /// An agent with a signing key that needs one kind of access.
 struct Asker {
     kind: &'static str,
-    broker: TestBroker,
+    broker: Arc<TestBroker>,
     key: PrivateKey,
-    github: Option<HttpsUpstream>,
+    github: Option<Arc<HttpsUpstream>>,
+}
+
+/// One broker and the key of one agent, for an [`Asker`] of every kind.
+struct Ready {
+    broker: Arc<TestBroker>,
+    key: PrivateKey,
+    github: Arc<HttpsUpstream>,
+}
+
+impl Ready {
+    async fn new() -> Self {
+        let (broker, _, github) = super::ready_for_every_kind().await;
+        let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+        Self {
+            broker: Arc::new(broker),
+            key,
+            github: Arc::new(github),
+        }
+    }
+
+    fn asker(&self, kind: &'static str) -> Asker {
+        // What was for the kind before is not for this one.
+        self.github.clear_github_tokens();
+        let now = self.broker.clock.now();
+        self.github.github_release().end_tokens_at(now + 3600);
+        let asker = Asker {
+            kind,
+            broker: self.broker.clone(),
+            key: self.key.clone(),
+            github: Some(self.github.clone()),
+        };
+        asker.let_github_answer();
+        asker
+    }
 }
 
 impl Asker {
@@ -38,10 +74,6 @@ impl Asker {
             "github_token" => {
                 let (broker, _, github) = crate::github_token::configured_on_fake().await;
                 (broker, Some(github))
-            }
-            "release" => {
-                let (broker, _, github) = crate::release::ready().await;
-                (broker, github)
             }
             _ => {
                 let broker = TestBroker::new().await;
@@ -58,9 +90,9 @@ impl Asker {
         };
         let asker = Self {
             kind,
-            broker,
+            broker: Arc::new(broker),
             key,
-            github,
+            github: github.map(Arc::new),
         };
         asker.let_github_answer();
         asker
@@ -104,10 +136,11 @@ impl Asker {
     /// What the check says to an agent that has nothing, about the same.
     async fn check_as_another(&self, access: &Access, secs: i64) -> Answer {
         let broker = &self.broker;
-        let other = broker.add_signing_agent("other", Algorithm::Ed25519).await;
+        let name = format!("other-{}", self.kind.replace('_', "-"));
+        let other = broker.add_signing_agent(&name, Algorithm::Ed25519).await;
         let body = need(&serde_json::to_value(access).unwrap(), secs).to_string();
         let response = broker
-            .api_signed(&other, "other", "POST", PATH, body.as_bytes())
+            .api_signed(&other, &name, "POST", PATH, body.as_bytes())
             .await;
         answer(&response)
     }
@@ -168,8 +201,9 @@ impl Asker {
 
 #[tokio::test]
 async fn check_agrees_with_the_real_request() {
+    let ready = Box::pin(Ready::new()).await;
     for kind in KINDS {
-        let asker = Box::pin(Asker::of(kind)).await;
+        let asker = ready.asker(kind);
         let broker = &asker.broker;
         let request = asker.request(Window::M15);
         let access = &request.access;
@@ -221,8 +255,9 @@ async fn check_agrees_with_the_real_request() {
 
 #[tokio::test]
 async fn check_agrees_with_what_a_rule_does() {
+    let ready = Box::pin(Ready::new()).await;
     for kind in KINDS {
-        let asker = Box::pin(Asker::of(kind)).await;
+        let asker = ready.asker(kind);
         let broker = &asker.broker;
         let (_, rule) = Box::pin(enable(broker, &asker.key, &asker.request(Window::M15))).await;
 
@@ -253,13 +288,13 @@ async fn check_agrees_with_what_a_rule_does() {
 
 #[tokio::test]
 async fn a_grant_may_end_a_tenth_of_the_time_early_and_at_most_five_minutes() {
+    let asker = Asker::of("api").await;
+    let broker = &asker.broker;
     // Around a quarter of an hour a tenth of the time may be missing, around an hour 300 s.
     for (window, granted, covered, refused) in [
         (Window::M15, QUARTER, 960, 1020),
         (Window::H1, 3600, 3900, 3960),
     ] {
-        let asker = Asker::of("api").await;
-        let broker = &asker.broker;
         let request = asker.request(window);
         create(broker, &asker.key, &request).await;
         let token = CapturingNotifier::token(&broker.capture.next().await);
@@ -271,28 +306,26 @@ async fn a_grant_may_end_a_tenth_of_the_time_early_and_at_most_five_minutes() {
         assert_eq!(asker.check(&request.access, covered).await, allowed);
         let longer = asker.check(&request.access, refused).await;
         assert_eq!(longer, Answer::NeedsApproval, "{refused}");
+        broker.clock.advance(granted);
     }
 }
 
 #[tokio::test]
 async fn a_grant_with_no_use_left_today_needs_approval() {
+    let broker = TestBroker::with_uses_per_day(2).await;
+    let policy = FakeBackend::example_api_secret();
+    broker.backend.set_api_secret(policy, "not-a-real-secret");
+    let credential = RelayCredential::Password("not-a-real-password".to_owned().into());
+    broker
+        .backend
+        .set_relay_target(FakeBackend::relay_target(), credential);
+    let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+    let broker = Arc::new(broker);
     for (kind, day, count) in [
         ("api", "use_day", "use_count"),
         ("relay", "use_day", "use_count"),
         ("commit_signing", "signing_day", "signing_count"),
     ] {
-        let broker = match kind {
-            "api" => TestBroker::with_proxy_calls_per_day(2).await,
-            "relay" => TestBroker::with_relay_sessions_per_day(2).await,
-            _ => TestBroker::with_commit_signing_per_day(2).await,
-        };
-        let policy = FakeBackend::example_api_secret();
-        broker.backend.set_api_secret(policy, "not-a-real-secret");
-        let credential = RelayCredential::Password("not-a-real-password".to_owned().into());
-        broker
-            .backend
-            .set_relay_target(FakeBackend::relay_target(), credential);
-        let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
         let request = match kind {
             "api" => TestBroker::api_request("github", "Read the status", Window::M15),
             "commit_signing" => TestBroker::commit_signing_request("Sign", Window::M15),
@@ -307,12 +340,11 @@ async fn a_grant_with_no_use_left_today_needs_approval() {
         };
         let asker = Asker {
             kind,
-            broker,
-            key,
+            broker: broker.clone(),
+            key: key.clone(),
             github: None,
         };
-        let broker = &asker.broker;
-        create(broker, &asker.key, &request).await;
+        let created = create(&broker, &asker.key, &request).await;
         let token = CapturingNotifier::token(&broker.capture.next().await);
         let approved = broker.approve(&token, Window::M15).await;
         assert_eq!(approved.status, StatusCode::OK, "{kind}: {}", approved.body);
@@ -326,10 +358,12 @@ async fn a_grant_with_no_use_left_today_needs_approval() {
             (today, 2, Answer::NeedsApproval),
             (today - 1, 2, allowed),
         ] {
-            let update = format!("UPDATE grants SET {day} = $1, {count} = $2");
+            let update =
+                format!("UPDATE grants SET {day} = $1, {count} = $2 WHERE request_id = $3");
             let updated = sqlx::query(AssertSqlSafe(update))
                 .bind(used_on)
                 .bind(used)
+                .bind(created.id.as_str())
                 .execute(&broker.state().pool)
                 .await
                 .unwrap();
@@ -373,7 +407,7 @@ async fn a_rule_hands_out_the_same_used_up_signing_grant() {
     let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     let asker = Asker {
         kind: "commit_signing",
-        broker,
+        broker: Arc::new(broker),
         key,
         github: None,
     };
@@ -532,8 +566,9 @@ async fn check_unnoticed(asker: &Asker, access: &Access, state: &str) -> Answer 
 
 #[tokio::test]
 async fn check_changes_nothing() {
+    let ready = Box::pin(Ready::new()).await;
     for kind in KINDS {
-        let asker = Box::pin(Asker::of(kind)).await;
+        let asker = ready.asker(kind);
         let broker = &asker.broker;
         let request = asker.request(Window::M15);
         let access = &request.access;
