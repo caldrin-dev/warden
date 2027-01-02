@@ -37,10 +37,23 @@ impl TestBroker {
         &self,
         fields: std::collections::HashMap<String, zeroize::Zeroizing<String>>,
     ) -> PrivateKey {
-        let key = self
-            .add_signing_agent("build-agent", Algorithm::Ed25519)
-            .await;
-        self.nomad_policy(fields).await;
+        self.enroll_nomad_launcher_as("build-agent", "cluster", fields)
+            .await
+    }
+
+    /// [`Self::enroll_nomad_launcher`], for a launcher called `agent` and a fixture called
+    /// `target`, beside others.
+    ///
+    /// # Panics
+    /// If test setup fails.
+    pub async fn enroll_nomad_launcher_as(
+        &self,
+        agent: &str,
+        target: &str,
+        fields: std::collections::HashMap<String, zeroize::Zeroizing<String>>,
+    ) -> PrivateKey {
+        let key = self.add_signing_agent(agent, Algorithm::Ed25519).await;
+        self.nomad_policy(agent, target, fields).await;
         key
     }
 
@@ -56,7 +69,7 @@ impl TestBroker {
         agents::add_device(&self.state.pool, &self.state.audit, &agent)
             .await
             .unwrap();
-        self.nomad_policy(fields).await;
+        self.nomad_policy(agent.as_str(), "cluster", fields).await;
         agent
     }
 
@@ -69,7 +82,8 @@ impl TestBroker {
         let key = self
             .add_signing_agent("build-agent", Algorithm::Ed25519)
             .await;
-        self.launcher_policy("tailnet-01", &target.origin.origin().ascii_serialization())
+        let origin = target.origin.origin().ascii_serialization();
+        self.launcher_policy("build-agent", "tailnet-01", &origin)
             .await;
         self.backend.set_issuer(true);
         self.backend.set_tailscale("tailnet-01", Some(target));
@@ -78,46 +92,50 @@ impl TestBroker {
         key
     }
 
-    /// [`Self::enroll_nomad_launcher`], for the AWS target `build`.
+    /// Bind a disposable launcher called `agent` to the AWS target `target` alone, as `name`.
     ///
     /// # Panics
     /// If test setup fails.
-    pub async fn enroll_aws_launcher(&self, target: crate::policy::AwsTarget) -> PrivateKey {
-        let key = self
-            .add_signing_agent("build-agent", Algorithm::Ed25519)
-            .await;
-        self.launcher_policy("build", warden_broker_proto::aws::ORIGIN)
+    pub async fn enroll_aws_launcher(
+        &self,
+        agent: &str,
+        name: &str,
+        target: crate::policy::AwsTarget,
+    ) -> PrivateKey {
+        let key = self.add_signing_agent(agent, Algorithm::Ed25519).await;
+        self.launcher_policy(agent, name, warden_broker_proto::aws::ORIGIN)
             .await;
         self.backend.set_issuer(true);
-        self.backend.set_aws("build", Some(target));
+        self.backend.set_aws(name, Some(target));
         key
     }
 
-    /// Bind the test checkout to a Cloudflare launcher.
+    /// Bind a disposable launcher called `agent` to the Cloudflare target `target`.
     ///
     /// # Panics
     /// If the disposable agent or launch policy cannot be created.
-    pub async fn enroll_cloudflare_launcher(&self) -> PrivateKey {
-        let key = self
-            .add_signing_agent("build-agent", Algorithm::Ed25519)
-            .await;
-        self.launcher_policy("cloud", crate::policy::cloudflare::ORIGIN)
+    pub async fn enroll_cloudflare_launcher(&self, agent: &str, target: &str) -> PrivateKey {
+        let key = self.add_signing_agent(agent, Algorithm::Ed25519).await;
+        self.launcher_policy(agent, target, crate::policy::cloudflare::ORIGIN)
             .await;
         key
     }
 
     async fn nomad_policy(
         &self,
+        agent: &str,
+        target: &str,
         fields: std::collections::HashMap<String, zeroize::Zeroizing<String>>,
     ) {
-        self.launcher_policy("cluster", &fields["origin"]).await;
-        self.backend.set_nomad(fields);
+        self.launcher_policy(agent, target, &fields["origin"]).await;
+        self.backend.set_nomad(target, fields);
     }
 
-    async fn launcher_policy(&self, target: &str, origin: &str) {
-        sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
-            SELECT name,key_fingerprint,'33333333333333333333333333333333','example/service',$1,$2 FROM agent_identities WHERE name='build-agent'")
-            .bind(target).bind(origin).execute(&self.state.pool).await.unwrap();
+    async fn launcher_policy(&self, agent: &str, target: &str, origin: &str) {
+        let made = sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+            SELECT name,key_fingerprint,'33333333333333333333333333333333','example/service',$1,$2 FROM agent_identities WHERE name=$3")
+            .bind(target).bind(origin).bind(agent).execute(&self.state.pool).await.unwrap();
+        assert_eq!(made.rows_affected(), 1, "{agent} is enrolled");
     }
 
     /// Add an agent and return its key.

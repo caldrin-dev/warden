@@ -131,8 +131,14 @@ pub(super) fn command(cli: &SignedCli, checkout: &Path) -> Command {
 pub(super) fn command_as(program: &Path, cli: &SignedCli, checkout: &Path) -> Command {
     // The in-process test broker may open inherited OS descriptors
     // during DNS resolution. Give the CLI only standard descriptors.
+    const ONLY_STANDARD: &str = r#"
+        for fd in /dev/fd/*; do
+            fd=${fd##*/}
+            if [ "$fd" -gt 2 ]; then eval "exec $fd>&-"; fi
+        done
+        exec "$@""#;
     let template = cli.command();
-    let mut command = Command::new("python3");
+    let mut command = Command::new("/bin/sh");
     for (key, value) in template.get_envs() {
         if let Some(value) = value {
             command.env(key, value);
@@ -140,8 +146,11 @@ pub(super) fn command_as(program: &Path, cli: &SignedCli, checkout: &Path) -> Co
             command.env_remove(key);
         }
     }
-    command.args(["-I","-c","import os,sys; os.closerange(3,os.sysconf('SC_OPEN_MAX')); os.execv(sys.argv[1],sys.argv[1:])"])
-        .arg(program).args(template.get_args())
-        .current_dir(checkout).kill_on_drop(true);
+    command
+        .args(["-c", ONLY_STANDARD, "sh"])
+        .arg(program)
+        .args(template.get_args())
+        .current_dir(checkout)
+        .kill_on_drop(true);
     command
 }
