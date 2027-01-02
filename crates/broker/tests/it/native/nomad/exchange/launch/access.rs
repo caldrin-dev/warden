@@ -56,8 +56,10 @@ async fn revoke_only(f: &Fixture) {
     assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
 }
 
+/// What History says of this launcher.
 pub(super) async fn history(f: &Fixture) -> String {
-    f.broker.get("/history").await.body
+    let path = format!("/history?agent={}", f.launcher());
+    f.broker.get(&path).await.body
 }
 
 /// An approved call that was not sent, and what sends it.
@@ -174,7 +176,7 @@ async fn revoking_a_deployment_stops_the_steps_it_has_left() {
     assert!(history(&f).await.contains("Planned, job never registered"));
 
     // Between that and the moment it is sent.
-    let f = Fixture::new().await;
+    let f = f.another("registering").await;
     let run = planned(&f).await;
     let registration = child(&f, &run).await;
     revoke_only(&f).await;
@@ -185,7 +187,8 @@ async fn revoking_a_deployment_stops_the_steps_it_has_left() {
     assert!(history(&f).await.contains("Planned, job never registered"));
 
     // After it, when only reads are left.
-    let f = Fixture::new().await;
+    f.upstream.clear_routes();
+    let f = f.another("registered").await;
     let run = planned(&f).await;
     let answer = json!({"JobModifyIndex":9,"EvalID":EVAL});
     assert_eq!(step(&f, &run, answer).await, StatusCode::OK);
@@ -223,7 +226,7 @@ async fn a_call_leaves_access_when_its_time_or_its_launch_ends() {
     f.broker.clock.advance(1);
     assert_none_listed(&f).await;
 
-    let f = Fixture::new().await;
+    let f = f.another("closing").await;
     planned(&f).await;
     only_call(&f).await;
     close(&f).await;

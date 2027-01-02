@@ -21,6 +21,8 @@ use warden_broker::testkit::wait::HANG;
 use warden_broker::testkit::{CapturingNotifier, HttpsUpstream, TestBroker};
 use warden_broker_proto::{TargetName, UnixUser, Window};
 
+use crate::common::hasten;
+
 #[cfg(target_os = "macos")]
 mod launch;
 mod operations;
@@ -75,7 +77,7 @@ impl TestAgent {
         let deadline = Instant::now() + HANG;
         while std::os::unix::net::UnixStream::connect(&socket).is_err() {
             assert!(Instant::now() < deadline, "ssh-agent did not start");
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(2));
         }
         Self { child, socket }
     }
@@ -124,7 +126,8 @@ impl SignedCli {
     /// global or system git configuration: doctor reads only what a test sets up.
     fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_warden"));
-        cmd.env("XDG_CONFIG_HOME", self.root.path().join("config"))
+        hasten(&mut cmd, self.root.path())
+            .env("XDG_CONFIG_HOME", self.root.path().join("config"))
             .env("XDG_STATE_HOME", self.root.path().join("state"))
             .env("TMPDIR", self.root.path().join("tmp"))
             .env_remove("XDG_RUNTIME_DIR")
