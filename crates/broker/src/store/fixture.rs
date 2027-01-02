@@ -214,7 +214,9 @@ async fn drop_left_schemas(pool: &PgPool, made: &Deployment) -> Result<()> {
             .execute(&mut *db)
             .await;
         if let Err(why) = dropped {
-            let locked = why.as_database_error().and_then(|e| e.code());
+            let locked = why
+                .as_database_error()
+                .and_then(sqlx::error::DatabaseError::code);
             anyhow::ensure!(locked.as_deref() == Some("55P03"), why);
             sqlx::raw_sql("ROLLBACK").execute(&mut *db).await?;
         }
