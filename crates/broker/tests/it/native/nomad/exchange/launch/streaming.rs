@@ -142,6 +142,7 @@ async fn a_stream_ends_5_minutes_after_approval() {
 }
 
 async fn stalled_stream_ends_with(end: End) {
+    let _often = warden_broker::testkit::look_at_calls_sooner();
     let f = Fixture::new().await;
     let (addr, listener) = listener(&f).await;
     let (_, execute) = approved(&f, "http", LOGS).await;

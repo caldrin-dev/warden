@@ -2,6 +2,7 @@
 //! finds in History what became of it.
 
 use warden_broker::requests::{Clock as _, FAR_FUTURE};
+use warden_broker::testkit::look_at_calls_sooner;
 use warden_broker::testkit::upstream::Gate;
 use warden_broker::testkit::wait::until;
 
@@ -127,6 +128,7 @@ async fn the_calls_of_a_revoked_agent_leave_access() {
 
 #[tokio::test]
 async fn revoking_a_running_call_stops_it() {
+    let _often = look_at_calls_sooner();
     let f = Fixture::new().await;
     let call = approved(&f).await;
     f.upstream.script_route(

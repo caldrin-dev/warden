@@ -94,6 +94,7 @@ async fn sender(initial: &str) -> impl AsyncFnMut(&str, Scripted, &str) -> (bool
 
 #[tokio::test]
 async fn revocation_stops_stalled_log_stream() {
+    let _often = warden_broker::testkit::look_at_calls_sooner();
     let mut send = sender(LOGS).await;
     let mut response = Scripted::status(200);
     response.stall_body = true;
