@@ -54,16 +54,20 @@ async fn measure() {
         "prepare again",
         prepare(&role, super::standalone::ROOT).await.unwrap()
     );
+    s.change(format!(
+        "ALTER ROLE {role} SET log_min_duration_statement = 0"
+    ))
+    .await;
     let mut service = t!(o, "service", {
         let service =
-            super::standalone::serve::Service::start_with(&s, &role.to_string(), &[OPTIONS]).await;
+            super::standalone::serve::Service::start_with(&s, &role.to_string(), &[]).await;
         service.until("running", None).await;
         service
     });
     service.stop().await;
     let mut service = t!(o, "service", {
         let service =
-            super::standalone::serve::Service::start_with(&s, &role.to_string(), &[OPTIONS]).await;
+            super::standalone::serve::Service::start_with(&s, &role.to_string(), &[]).await;
         service.until("running", None).await;
         service
     });
