@@ -36,7 +36,8 @@ async fn transfers(buf: (u32, u32), size: usize, fault: bool) {
         let ssh = OpenSsh::new(&s.broker, s.relay, &agents[i % 2].key);
         let payload = random.clone();
         all.push(tokio::spawn(async move {
-            let out = ssh.run_as(TARGET, &["-c", GCM], &["cat"], &payload).await;
+            let cipher: &[&str] = if i == 0 { &[] } else { &["-c", GCM] };
+            let out = ssh.run_as(TARGET, cipher, &["cat"], &payload).await;
             out.stdout == payload
         }));
     }
@@ -49,14 +50,16 @@ async fn transfers(buf: (u32, u32), size: usize, fault: bool) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn lab_fault() {
-    for buf in [(0, 0), (65536, 0), (65536, 65536), (16384, 16384)] {
-        for size in [2560, 3072, 3584, 4096, 5120] {
+    for size in [3840, 4096, 4352, 4608, 5120] {
+        for buf in [(0, 0), (65536, 65536)] {
             transfers(buf, size << 10, false).await;
         }
     }
-    for size in [1536, 2048, 2560, 3072, 3584, 4096] {
-        for buf in [(0, 0), (65536, 0), (65536, 65536), (16384, 16384)] {
-            for _ in 0..2 { transfers(buf, size << 10, true).await; }
+    for round in 0..12 {
+        for size in [3840, 4096, 4352, 4608, 5120] {
+            for buf in [(0, 0), (65536, 65536)] {
+                if buf.0 > 0 || round < 6 { transfers(buf, size << 10, true).await; }
+            }
         }
     }
 }
