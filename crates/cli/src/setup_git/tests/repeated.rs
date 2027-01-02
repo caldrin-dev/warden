@@ -3,11 +3,10 @@
 //! before warden is right, and complete.
 
 use std::fs;
-use std::process::Command;
 
 use super::interrupted::stages;
-use super::undo::{OLDER, all_in, append, file, run, run_on, succeeded, with_grant};
-use super::{Machine, text};
+use super::machine::{Machine, all_in, append, file, run, run_on, succeeded, text};
+use super::undo::OLDER;
 
 const NAME: &str = "[user]\n\tname = someone\n";
 const OWN_FORMAT: &str = "[commit]\n\tgpgsign = false\n[gpg]\n\tformat = openpgp\n";
@@ -27,17 +26,14 @@ fn get(machine: &Machine, name: &str) -> String {
 fn reset(machine: &Machine, said: &str) {
     let line = said.lines().find(|line| line.starts_with(RESET));
     let (_, commands) = line.expect(said).split_once(": ").unwrap();
-    let mut shell = Command::new("sh");
-    machine.env(&mut shell);
-    assert!(shell.args(["-c", commands]).status().unwrap().success());
+    machine.paste(&file(machine, "--global"), commands);
 }
 
 /// The format and `commit.gpgsign` stay for the signer, and what they were before the first
 /// setup is not lost by the second.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_second_setup_keeps_what_the_first_one_replaced() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_second_setup_keeps_what_the_first_one_replaced() {
+    let machine = &Machine::new();
     for signer in ["gpg.program", "gpg.openpgp.program", "gpg.x509.program"] {
         let all_times: &[usize] = if signer == "gpg.program" {
             &[1, 2, 3]
@@ -70,10 +66,9 @@ async fn a_second_setup_keeps_what_the_first_one_replaced() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_second_setup_over_an_older_versions_keeps_the_resets() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_second_setup_over_an_older_versions_keeps_the_resets() {
+    let machine = &Machine::new();
     for times in [0, 1, 2] {
         fs::write(file(machine, "--global"), OLDER).unwrap();
         append(
@@ -95,10 +90,9 @@ async fn a_second_setup_over_an_older_versions_keeps_the_resets() {
 
 /// Without the signer, nothing needs warden's format and `commit.gpgsign`, and every commit
 /// would fail with them.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_signer_that_is_gone_again_keeps_nothing() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_signer_that_is_gone_again_keeps_nothing() {
+    let machine = &Machine::new();
     let config = file(machine, "--global");
     for signer in ["gpg.program", "user.signingkey"] {
         fs::write(&config, OWN_FORMAT).unwrap();
@@ -114,10 +108,9 @@ async fn a_signer_that_is_gone_again_keeps_nothing() {
 }
 
 /// A format of someone's own that a second setup replaced is put back, not left as warden's.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_format_set_between_two_setups_comes_back() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_format_set_between_two_setups_comes_back() {
+    let machine = &Machine::new();
     for own in [NAME, OWN_FORMAT] {
         fs::write(file(machine, "--global"), own).unwrap();
         succeeded(&run(machine, &[]));
@@ -133,10 +126,9 @@ async fn a_format_set_between_two_setups_comes_back() {
 }
 
 /// An undo that was killed says, when run again, what the first one had no time to say.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_undo_run_again_still_gives_the_resets_and_names_the_included_signers() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn an_undo_run_again_still_gives_the_resets_and_names_the_included_signers() {
+    let machine = &Machine::new();
     let config = file(machine, "--global");
     let work = machine.root.path().join("home/work.inc");
     fs::write(&work, "[user]\n\tsigningkey = WORKKEY\n").unwrap();
@@ -179,15 +171,13 @@ async fn an_undo_run_again_still_gives_the_resets_and_names_the_included_signers
             }
         }
         assert!(unfinished >= 3, "{stages:?}");
-        fs::remove_dir_all(machine.root.path().join("shim")).unwrap();
     }
 }
 
 /// Another git command, or one that was killed, holds the file.
-#[tokio::test(flavor = "multi_thread")]
-async fn undo_says_nothing_was_removed_that_is_still_there() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn undo_says_nothing_was_removed_that_is_still_there() {
+    let machine = &Machine::new();
     let config = file(machine, "--global");
     let lock = config.with_file_name("gitconfig.lock");
     for older in [false, true] {
@@ -213,10 +203,9 @@ async fn undo_says_nothing_was_removed_that_is_still_there() {
 
 /// What someone had there goes back as it was, whatever a shell makes of it, and a command
 /// that is not safe to paste is not given.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_reset_commands_are_quoted_for_the_shell() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn the_reset_commands_are_quoted_for_the_shell() {
+    let machine = &Machine::new();
     for (format, is_offered) in [
         ("a'b\"c\\d $(touch pwned)", true),
         ("a\u{1b}[31m", false),
@@ -237,10 +226,9 @@ async fn the_reset_commands_are_quoted_for_the_shell() {
 
 /// The commands for an included file name it so that they can be pasted, and undo says where
 /// they would do nothing.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_commands_for_an_included_file_work_or_are_said_not_to() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn the_commands_for_an_included_file_work_or_are_said_not_to() {
+    let machine = &Machine::new();
     let config = file(machine, "--global");
     let home = config.parent().unwrap();
     let signs = |file: &str| {
@@ -282,10 +270,7 @@ async fn the_commands_for_an_included_file_work_or_are_said_not_to() {
                 assert!(said.contains("not safe to paste"), "{said}");
                 continue;
             };
-            let mut shell = Command::new("sh");
-            machine.env(&mut shell);
-            shell.current_dir(home).args(["-c", command]);
-            assert!(shell.status().unwrap().success(), "{said}");
+            machine.paste(&config, command);
             assert!(!home.join("pwned").exists());
             assert_eq!(signs(config.to_str().unwrap()), wins, "{said}");
         }

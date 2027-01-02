@@ -2,6 +2,9 @@
 //! against an in-process broker holding a key generated for the test. Git runs in a
 //! throwaway `HOME`, with its global configuration in that directory and the system
 //! one off, so nothing here reads or changes the configuration of whoever runs it.
+//!
+//! What setup and its undo decide, whatever is there before them and wherever they are
+//! killed, is tested in `src/setup_git/tests`, on a git that is held to the real one.
 
 use std::fs;
 use std::io::Write as _;
@@ -15,12 +18,7 @@ use tempfile::TempDir;
 use warden_broker::testkit::{CapturingNotifier, ClosedPort, TestBroker};
 use warden_broker_proto::Window;
 
-mod damaged;
-mod interrupted;
-mod other_signers;
-mod repeated;
-mod restored;
-mod undo;
+use crate::common::hasten;
 
 const AGENT: &str = "build-agent";
 const EMAIL: &str = "build-agent@example.com";
@@ -81,7 +79,7 @@ impl Machine {
 
     fn warden(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_warden"));
-        self.env(&mut cmd);
+        self.env(hasten(&mut cmd, self.root.path()));
         cmd
     }
 
@@ -99,6 +97,18 @@ impl Machine {
 
     fn setup(&self) -> Output {
         self.warden().args(["setup", "git"]).output().unwrap()
+    }
+
+    /// The configuration that `setup` writes, without running it: for a test of what comes
+    /// after it. `public` is the broker's key.
+    fn set_up_as_setup_does(&self, public: &ssh_key::PublicKey) {
+        let config = format!(
+            "[gpg]\n\tformat = ssh\n[commit]\n\tgpgsign = true\n[user]\n\tsigningkey = key::{}\n\
+             [gpg \"ssh\"]\n\tprogram = {}\n",
+            public.to_openssh().unwrap(),
+            env!("CARGO_BIN_EXE_warden")
+        );
+        fs::write(self.root.path().join("home/gitconfig"), config).unwrap();
     }
 
     fn commit(&self, message: &str) -> Output {
@@ -163,6 +173,15 @@ async fn get_grant(s: &Setup) -> Output {
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     out
+}
+
+/// A machine with a grant, and git set up to sign by it.
+async fn ready_to_sign() -> Setup {
+    let s = setup().await;
+    get_grant(&s).await;
+    let public = s.broker.backend.commit_signing_public_key();
+    s.machine.set_up_as_setup_does(&public);
+    s
 }
 
 async fn audit_entries(s: &Setup, kind: &str) -> Vec<serde_json::Value> {
@@ -280,9 +299,7 @@ async fn a_real_git_commit_is_signed_through_the_broker_and_verifies() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sha256_repository_gets_the_right_header_and_id() {
-    let s = setup().await;
-    get_grant(&s).await;
-    assert_eq!(s.machine.setup().status.code(), Some(0));
+    let s = ready_to_sign().await;
     fs::remove_dir_all(s.machine.repo().join(".git")).unwrap();
     s.machine.git_ok(&["init", "-q", "--object-format=sha256"]);
     let out = s.machine.commit("sha-256");
@@ -314,9 +331,7 @@ fn assert_commit_failed(s: &Setup, out: &Output, says: &str) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn no_grant_fails_the_commit_and_says_how_to_ask() {
-    let s = setup().await;
-    get_grant(&s).await;
-    assert_eq!(s.machine.setup().status.code(), Some(0));
+    let s = ready_to_sign().await;
     s.broker.clock.advance(30 * 86_400);
     let out = s.machine.commit("not signed");
     assert_commit_failed(&s, &out, "warden request signing");
@@ -327,7 +342,8 @@ async fn no_grant_fails_the_commit_and_says_how_to_ask() {
 async fn a_revoked_grant_fails_the_next_commit() {
     let s = setup().await;
     let granted = text(&get_grant(&s).await.stdout);
-    assert_eq!(s.machine.setup().status.code(), Some(0));
+    let public = s.broker.backend.commit_signing_public_key();
+    s.machine.set_up_as_setup_does(&public);
     let grant = granted
         .strip_prefix("approved: grant ")
         .and_then(|r| r.split_once(" until "))
@@ -350,9 +366,7 @@ async fn a_revoked_grant_fails_the_next_commit() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreachable_broker_fails_the_commit_and_says_so() {
-    let s = setup().await;
-    get_grant(&s).await;
-    assert_eq!(s.machine.setup().status.code(), Some(0));
+    let s = ready_to_sign().await;
     // Nothing listens there, so the connection is refused at once.
     let closed = ClosedPort::hold();
     fs::write(
@@ -366,9 +380,7 @@ async fn an_unreachable_broker_fails_the_commit_and_says_so() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rotated_key_fails_the_commit_until_setup_runs_again() {
-    let s = setup().await;
-    get_grant(&s).await;
-    assert_eq!(s.machine.setup().status.code(), Some(0));
+    let s = ready_to_sign().await;
     s.broker.backend.set_commit_signing_key(Some(
         ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), ssh_key::Algorithm::Ed25519).unwrap(),
     ));
@@ -378,9 +390,7 @@ async fn a_rotated_key_fails_the_commit_until_setup_runs_again() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_signing_program_refuses_a_tag_object_and_another_namespace() {
-    let s = setup().await;
-    get_grant(&s).await;
-    assert_eq!(s.machine.setup().status.code(), Some(0));
+    let s = ready_to_sign().await;
     let key_file = s.machine.root.path().join("signing.pub");
     let public = s.broker.backend.commit_signing_public_key();
     fs::write(&key_file, public.to_openssh().unwrap()).unwrap();
@@ -478,6 +488,41 @@ async fn setup_changes_only_the_throwaway_config_and_doctor_reads_it() {
         no_grant.contains("no active commit signing grant"),
         "{no_grant}"
     );
+}
+
+/// What the binary does with what undo says and how it ends. The broker is not asked.
+#[test]
+fn undo_gives_the_configuration_back_and_refuses_a_damaged_record() {
+    const OWN: &str = "[user]\n\tname = someone\n[gpg]\n\tformat = openpgp\n";
+    let wrote = |program: &str| {
+        format!(
+            "{OWN}[warden \"signers\"]\n\tfound = {{}}\n\
+             [warden \"gpg.ssh.program\"]\n\twrote = {program}\n\tfinished = true\n\
+             [gpg \"ssh\"]\n\tprogram = {program}\n"
+        )
+    };
+    let server = "http://127.0.0.1:1".parse().unwrap();
+    let machine = Machine::new(&server, String::new());
+    let config = machine.root.path().join("home/gitconfig");
+    let undo = || {
+        let mut cmd = machine.warden();
+        cmd.args(["setup", "git", "--undo"]).output().unwrap()
+    };
+    fs::write(&config, wrote("/opt/bin/warden")).unwrap();
+    let undone = undo();
+    assert_eq!(undone.status.code(), Some(0), "{}", text(&undone.stderr));
+    let said = text(&undone.stdout);
+    assert!(said.contains("gpg.ssh.program: removed"), "{said}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), OWN);
+
+    let damaged = wrote("/opt/bin/warden").replace("found = {}", "found = x");
+    fs::write(&config, &damaged).unwrap();
+    let refused = undo();
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(text(&refused.stdout), "");
+    let said = text(&refused.stderr);
+    assert!(said.contains("nothing was changed"), "{said}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), damaged);
 }
 
 #[tokio::test(flavor = "multi_thread")]

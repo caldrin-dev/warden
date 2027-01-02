@@ -9,11 +9,8 @@ mod record;
 mod state;
 mod undo;
 
-use std::process::Command;
-
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use warden_broker_proto::commit_signing::NO_ACTIVE_GRANT;
-use warden_broker_proto::output::println;
+use warden_broker_proto::commit_signing::{CommitSigningKeyView, NO_ACTIVE_GRANT};
 
 use self::record::Finished;
 pub(crate) use self::record::{finished_key, wrote_key};
@@ -23,7 +20,7 @@ use crate::client::Client;
 use crate::doctor::github::{Entry, places, signing_entries};
 use crate::doctor::signing::{later_action, not_in_force, own_choices};
 pub(crate) use crate::git_settings::Scope;
-use crate::git_settings::{ensure_exists, replace_values};
+use crate::git_settings::{At, GitCall, ensure_exists, replace_values, say};
 
 /// The setting for the kind of signature git makes.
 pub(crate) const FORMAT: &str = "gpg.format";
@@ -53,15 +50,15 @@ fn settings(program: &str, public_key: &str) -> [(&'static str, String); 4] {
     ]
 }
 
-/// Configure git for `client`'s broker, in `scope`.
+/// Configure git for `client`'s broker, in the file `at`.
 ///
 /// # Errors
 /// If the agent has no active grant or the broker no key, or git cannot read the settings,
 /// nothing is changed. If git refuses a value, the message names it; what was set before
 /// it stays set. If git goes by another value than one written here, all four are written
 /// and the message names the other.
-pub(crate) async fn run(client: &Client, scope: Scope) -> Result<()> {
-    ensure_exists(scope)?;
+pub(crate) async fn run(client: &Client, at: At<'_>) -> Result<()> {
+    ensure_exists(at)?;
     let key = match client.commit_signing_key().await {
         Ok(key) => key,
         Err(e) if e.to_string().contains(NO_ACTIVE_GRANT) => bail!(
@@ -79,36 +76,53 @@ pub(crate) async fn run(client: &Client, scope: Scope) -> Result<()> {
         .path
         .to_str()
         .ok_or_else(|| anyhow!("the path of this program is not valid UTF-8"))?;
+    write_all(at, program, exe.notice().as_deref(), &key)
+}
+
+/// Configure git to sign with `key` by running `program`, of whose path `notice` says what
+/// there is to know. See [`run`] for the errors.
+fn write_all(
+    at: At<'_>,
+    program: &str,
+    notice: Option<&str>,
+    key: &CommitSigningKeyView,
+) -> Result<()> {
     let wanted = settings(program, &key.public_key);
     let [_, _, (_, key_value), _] = &wanted;
-    let mut state = State::open(scope, Some(program))?;
-    state.resume(scope)?;
-    state.adopt(scope, Some(key_value))?;
-    state.record(scope, &wanted)?;
+    let mut state = State::open(at, Some(program))?;
+    state.resume(at)?;
+    state.adopt(at, Some(key_value))?;
+    state.record(at, &wanted)?;
     for (setting, (name, value)) in state.settings.iter().zip(&wanted) {
-        write(scope, setting, value)?;
-        println!("{name} = {value}");
+        write(at, setting, value)?;
+        say!(at, "{name} = {value}");
     }
-    if let Some(notice) = exe.notice() {
-        println!("{notice}");
+    if let Some(notice) = notice {
+        say!(at, "{notice}");
     }
-    println!("To undo this: {} --undo", command(scope));
-    let found = signing_entries(&[])
+    say!(at, "To undo this: {} --undo", command(at.scope));
+    let found = signing_entries(at.on, &[])
         .map_err(|reason| anyhow!("the settings were written, but not checked: {reason}"))?;
-    let left = not_in_force(&found, scope, &wanted);
+    let left = not_in_force(&found, at.scope, &wanted);
     ensure!(
         left.is_empty(),
         "the settings above were written, but git goes by others, so it does not sign every \
          commit through this warden. {}",
         later_action(&left)
     );
-    println!("{}", signed_now(&found, scope, &wanted, &key.fingerprint));
-    println!(
+    say!(
+        at,
+        "{}",
+        signed_now(&found, at.scope, &wanted, &key.fingerprint)
+    );
+    say!(
+        at,
         "A signature means warden signed the commit for this agent, not that anyone reviewed \
          the change."
     );
-    if signs_tags()? {
-        println!(
+    if signs_tags(at)? {
+        say!(
+            at,
             "tag.gpgsign is on, but warden signs commits only, so creating a tag will fail until \
              it is off."
         );
@@ -148,46 +162,29 @@ fn signed_now(
 }
 
 /// Whether git signs every tag.
-fn signs_tags() -> Result<bool> {
-    let out = Command::new("git")
-        .args(["config", "--get", "tag.gpgsign"])
-        .output()
-        .context("cannot run git")?;
+fn signs_tags(at: At<'_>) -> Result<bool> {
+    let call = GitCall {
+        args: &["config", "--get", "tag.gpgsign"],
+        ..GitCall::default()
+    };
+    let out = at.on.git(call).context("cannot run git")?;
     Ok(out.status.success() && out.stdout.trim_ascii() == b"true")
 }
 
 /// Write `value` to `setting`, now that what it replaces is recorded.
-fn write(scope: Scope, setting: &Setting, value: &str) -> Result<()> {
+fn write(at: At<'_>, setting: &Setting, value: &str) -> Result<()> {
     let name = setting.name;
     let wanted = [value.to_owned()];
     if setting.values != wanted {
-        replace_values(scope, name, &setting.values, &wanted)?;
+        replace_values(at, name, &setting.values, &wanted)?;
     }
-    setting.record.written(scope, name, value)?;
+    setting.record.written(at, name, value)?;
     if name == PROGRAM {
         let record = &setting.record;
-        record.set_finished(scope, name, Finished::Setup)?;
+        record.set_finished(at, name, Finished::Setup)?;
     }
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{settings, state::NAMES};
-
-    #[test]
-    fn git_is_told_to_sign_every_commit_with_the_brokers_key() {
-        let values = settings("/opt/bin/warden", "ssh-ed25519 AAAA");
-        let got: Vec<(&str, &str)> = values.iter().map(|(n, v)| (*n, v.as_str())).collect();
-        assert_eq!(
-            got,
-            [
-                ("gpg.format", "ssh"),
-                ("commit.gpgsign", "true"),
-                ("user.signingkey", "key::ssh-ed25519 AAAA"),
-                ("gpg.ssh.program", "/opt/bin/warden"),
-            ]
-        );
-        assert_eq!(values.map(|(name, _)| name), NAMES);
-    }
-}
+mod tests;
