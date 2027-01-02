@@ -173,9 +173,6 @@ opt-level = 1
 [profile.test.package.url]
 opt-level = 1
 
-[profile.test.package.warden-broker-proto]
-opt-level = 1
-
 [profile.test.package.zerotrie]
 opt-level = 1
 
