@@ -61,7 +61,7 @@ fn url(path: &str) -> String {
 }
 
 /// A running service.
-pub(crate) struct Service {
+pub(super) struct Service {
     _dir: TempDir,
     socket: PathBuf,
     child: Child,
@@ -70,11 +70,11 @@ pub(crate) struct Service {
 }
 
 impl Service {
-    pub(crate) async fn start(database: &OwnDatabase, role: &str) -> Self {
+    pub(super) async fn start(database: &OwnDatabase, role: &str) -> Self {
         Self::start_with(database, role, &[]).await
     }
 
-    pub(crate) async fn start_with(
+    pub(super) async fn start_with(
         database: &OwnDatabase,
         role: &str,
         changed: &[(&str, &str)],
@@ -109,7 +109,7 @@ impl Service {
     }
 
     /// Wait until the service is in `state`, for `reason` if it does not run.
-    pub(crate) async fn until(&self, state: &str, reason: Option<&str>) -> Value {
+    pub(super) async fn until(&self, state: &str, reason: Option<&str>) -> Value {
         within_hang(&format!("{state} {reason:?}"), async {
             loop {
                 let status = self.status().await;
@@ -124,7 +124,7 @@ impl Service {
     }
 
     /// Read its log up to the next line that has `needle`, which it returns.
-    pub(crate) async fn logged(&mut self, needle: &str) -> String {
+    pub(super) async fn logged(&mut self, needle: &str) -> String {
         within_hang(needle, async {
             loop {
                 let line = self.log.next_line().await.unwrap().expect("more log");
@@ -145,13 +145,13 @@ impl Service {
     }
 
     /// Wait until it has ended, and give its exit code.
-    pub(crate) async fn ended(&mut self) -> Option<i32> {
+    pub(super) async fn ended(&mut self) -> Option<i32> {
         let ended = within_hang("the end of the service", self.child.wait()).await;
         ended.unwrap().code()
     }
 
     /// Stop it as a system does, and see that it ends well and takes its socket away.
-    pub(crate) async fn stop(&mut self) {
+    pub(super) async fn stop(&mut self) {
         let pid = Pid::from_raw(i32::try_from(self.pid()).unwrap()).unwrap();
         kill_process(pid, Signal::TERM).unwrap();
         assert_eq!(self.ended().await, Some(0));

@@ -17,7 +17,6 @@ async fn fresh_brokers_have_isolated_state_after_reopen() {
     let baseline = dir.path().join("baseline");
     let first = dir.path().join("first");
     let second = dir.path().join("second");
-    // In turn: schemas that are made at the same time wait for one another.
     let real = fixture::initialize(&baseline).await.unwrap();
     let one = fixture::fresh_broker(&first).await.unwrap();
     let two = fixture::fresh_broker(&second).await.unwrap();

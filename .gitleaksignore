@@ -10,6 +10,12 @@ crates/broker/tests/fixtures/throwaway-test-only-ed25519-encrypted.key:private-k
 # non-Ed25519 keys). It protects nothing and is not a secret.
 crates/broker/tests/fixtures/throwaway-test-only-rsa.key:private-key:1
 
+# Throwaway RSA keys generated only for tests that need several different ones
+# (crates/broker/src/testkit/rsa.rs). They protect nothing and are not secrets.
+crates/broker/tests/fixtures/throwaway-test-only-rsa-pkcs8-1.key:private-key:1
+crates/broker/tests/fixtures/throwaway-test-only-rsa-pkcs8-2.key:private-key:1
+crates/broker/tests/fixtures/throwaway-test-only-rsa-pkcs8-3.key:private-key:1
+
 # PEM header marker string the CA loader matches to pick the OpenSSH parser.
 # It is a literal format marker, not key material.
 crates/broker/src/policy/onepassword/items.rs:private-key:72

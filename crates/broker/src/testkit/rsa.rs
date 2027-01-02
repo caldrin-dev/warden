@@ -2,10 +2,13 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Two that protect nothing, each of 2048 bits.
-const COMMITTED: [&str; 2] = [
+/// Different ones that protect nothing, each of 2048 bits: as many as one test needs at most.
+const COMMITTED: [&str; 5] = [
     include_str!("github_app/throwaway-test-only-rsa2048-pkcs8.pem"),
     include_str!("../../tests/fixtures/throwaway-test-only-rsa-pkcs8.key"),
+    include_str!("../../tests/fixtures/throwaway-test-only-rsa-pkcs8-1.key"),
+    include_str!("../../tests/fixtures/throwaway-test-only-rsa-pkcs8-2.key"),
+    include_str!("../../tests/fixtures/throwaway-test-only-rsa-pkcs8-3.key"),
 ];
 
 /// A key of 2048 bits, as PKCS#8 PEM, that this process did not get from here before. The first
