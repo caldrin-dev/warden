@@ -639,7 +639,7 @@ async fn an_apps_call_needs_a_launch_that_is_known() {
 /// A call that is being sent when its app loses the role.
 #[tokio::test]
 async fn a_call_under_way_is_cut_when_the_role_of_its_app_ends() {
-    let _sooner = warden_broker::testkit::look_at_calls_sooner();
+    let _sooner = warden_broker::testkit::look_at_calls_every(50);
     let (broker, _) = with_agent().await;
     let app = launcher(&broker, "desk-app").await;
     let generation = launch(&broker, &app).await;

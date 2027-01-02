@@ -76,7 +76,7 @@ async fn a_fetch_over_http_1_0_is_refused_and_keeps_its_approval() {
 
 #[tokio::test]
 async fn only_a_whole_fetch_has_a_last_chunk() {
-    let _sooner = warden_broker::testkit::look_at_calls_sooner();
+    let _sooner = warden_broker::testkit::look_at_calls_every(50);
     let (broker, upstream) = at_github(10).await;
     let (_, launch) = fetcher(&broker, "desk-app").await;
     let mut scenes = broker.into_scenes().await;

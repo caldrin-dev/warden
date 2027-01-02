@@ -478,7 +478,7 @@ async fn an_app_with_an_old_name_gets_nothing_of_the_old_one() {
 
 #[tokio::test]
 async fn a_rule_that_is_stopped_ends_what_it_approved() {
-    let _sooner = warden_broker::testkit::look_at_calls_sooner();
+    let _sooner = warden_broker::testkit::look_at_calls_every(50);
     let (broker, upstream) = at_github(10).await;
     let (_app, launch) = fetcher(&broker, APP).await;
     let asked = fetching(&launch, ADVERTISE);

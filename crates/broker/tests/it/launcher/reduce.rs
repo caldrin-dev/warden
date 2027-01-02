@@ -71,7 +71,7 @@ async fn stops(broker: &TestBroker) -> Vec<(Value, Value)> {
 
 #[tokio::test]
 async fn a_launcher_pauses_and_removes_a_rule_and_its_calls_end() {
-    let _sooner = warden_broker::testkit::look_at_calls_sooner();
+    let _sooner = warden_broker::testkit::look_at_calls_every(50);
     let (broker, upstream) = at_github(10).await;
     let (app, launch) = fetcher(&broker, APP).await;
     let me = (APP, &app.app);

@@ -136,10 +136,11 @@ pub fn let_fewer_entries_wait(most: u64) -> Lowered {
     crate::audit::MAX_WAITING.lower(most)
 }
 
-/// Have the broker look every 50 ms, instead of 200, whether a call that it is sending may go on,
-/// until the result is dropped. Each look reads the database, and many calls can be sent at once.
-pub fn look_at_calls_sooner() -> Lowered {
-    crate::operation::LOOK_AGAIN_MS.lower(50)
+/// Have the broker look every `ms` milliseconds, instead of 200, whether a call that it is sending may
+/// go on, until the result is dropped. Each look reads the database, and many calls can be sent at
+/// once.
+pub fn look_at_calls_every(ms: u64) -> Lowered {
+    crate::operation::LOOK_AGAIN_MS.lower(ms)
 }
 
 /// Let an agent make `most` token calls a minute that the device cache may answer or that name no
