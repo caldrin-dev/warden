@@ -170,7 +170,7 @@ prepare_snapshot() {
     fi
     "${db[@]}" -c "SET client_min_messages = warning; DROP SCHEMA $clone, $seed CASCADE"
 }
-[[ -z ${LAB_SQL:-} ]] || "$bindir/psql" -Xq -c "CREATE EXTENSION pg_stat_statements SCHEMA pg_catalog"
+[[ -z ${LAB_SQL:-} ]] || "$bindir/psql" -Xq -c "CREATE EXTENSION pg_stat_statements SCHEMA public"
 unset TESTKIT_SCHEMA_SNAPSHOT
 if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run && -x "$bindir/pg_dump" ]]; then
     prepare_snapshot

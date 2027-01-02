@@ -9,11 +9,18 @@ type Said = BTreeMap<&'static str, (f64, f64, f64, u32)>;
 type Statements = BTreeMap<(&'static str, String), (i64, f64, f64)>;
 
 fn ran(pid: &str) -> f64 {
-    let Ok(cpu) = std::fs::read_to_string(format!("/proc/{pid}/schedstat")) else {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
         return 0.;
     };
-    let ran: f64 = cpu.split(' ').next().unwrap().parse().unwrap();
-    ran / 1e6
+    let mut all = 0.;
+    for task in tasks.flatten() {
+        let Ok(cpu) = std::fs::read_to_string(task.path().join("schedstat")) else {
+            continue;
+        };
+        let ran: f64 = cpu.split(' ').next().unwrap().parse().unwrap();
+        all += ran / 1e6;
+    }
+    all
 }
 
 fn postgres() -> f64 {
@@ -39,7 +46,7 @@ impl Meter<'_> {
     async fn step<T>(&mut self, name: &'static str, n: u32, work: impl Future<Output = T>) -> T {
         let pool = &self.broker.state().pool;
         if self.sql {
-            sqlx::query("SELECT pg_stat_statements_reset()")
+            sqlx::query("SELECT public.pg_stat_statements_reset()")
                 .execute(pool)
                 .await
                 .unwrap();
@@ -54,7 +61,7 @@ impl Meter<'_> {
         to.3 += n;
         if self.sql {
             let rows: Vec<(String, i64, f64, f64)> = sqlx::query_as(
-                "SELECT query, calls, total_plan_time, total_exec_time FROM pg_stat_statements",
+                "SELECT query, calls, total_plan_time, total_exec_time FROM public.pg_stat_statements",
             )
             .fetch_all(pool)
             .await
