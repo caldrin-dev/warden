@@ -13,7 +13,7 @@ use warden_broker::config::Config;
 use warden_broker::requests::Teller;
 use warden_broker::server_cli::{Wait, open_database_or_tell};
 use warden_broker::store::{self, Deployment};
-use warden_broker::testkit::{CapturingNotifier, ManualClock, hold_all};
+use warden_broker::testkit::{CapturingNotifier, ManualClock, hold_all, ready_database};
 
 use crate::common::own_database::OwnDatabase;
 
@@ -50,7 +50,7 @@ impl Start {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("warden.db");
-        let pool = store::open(&path).await.unwrap();
+        let pool = ready_database(&path).await;
         sqlx::query("INSERT INTO agents (name, key_hash, created_at) VALUES ('bot', 'h', 1)")
             .execute(&pool)
             .await
@@ -94,6 +94,15 @@ impl Start {
         .fetch_optional(&self.admin)
         .await
         .unwrap()
+    }
+
+    async fn version(&self) -> i64 {
+        let schema = self.deployment.schema();
+        let version = format!("SELECT version FROM {schema}.broker_identity");
+        sqlx::query_scalar(sqlx::AssertSqlSafe(version))
+            .fetch_one(&self.admin)
+            .await
+            .unwrap()
     }
 
     fn settings(&self) -> Vec<(&'static str, String)> {
@@ -304,125 +313,121 @@ async fn missing_request_limits_stop_startup_without_recreating_the_row() {
     assert_restored(&start.run_at_once().await.unwrap()).await;
 }
 
-/// What leaves a database as if a migration was not applied, its file and what the server says of
-/// how to apply it.
-const LACKING: [(&str, &str, &str); 20] = [
+/// What leaves a database as if a migration was not applied.
+#[derive(Clone, Copy)]
+enum Lacks {
+    /// It has this version, and lacks the migration to the next one.
+    AllFrom(i64),
+    /// It has the last version, and something under another name: what does that, and undoes it.
+    Only(&'static str, &'static str),
+}
+
+/// What is not applied, its file and what the server says of how to apply it.
+const LACKING: [(Lacks, &str, &str); 20] = [
     (
-        "ALTER TABLE $SCHEMA.unwritten_audit DROP COLUMN counted",
+        Lacks::Only(
+            "ALTER TABLE $SCHEMA.unwritten_audit RENAME COLUMN counted TO away",
+            "ALTER TABLE $SCHEMA.unwritten_audit RENAME COLUMN away TO counted",
+        ),
         "0009_audit_cutover.sql",
         "docs/postgres.md",
     ),
     (
-        "DROP TABLE $SCHEMA.audit_entries",
+        Lacks::Only(
+            "ALTER TABLE $SCHEMA.audit_entries RENAME TO away",
+            "ALTER TABLE $SCHEMA.away RENAME TO audit_entries",
+        ),
         "0008_audit_entries.sql",
         "docs/postgres.md",
     ),
     // All of 0010 but its end, as when it was cut off.
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=2",
+        Lacks::AllFrom(2),
         "0010_one_approval_path.sql",
         "docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=3",
+        Lacks::AllFrom(3),
         "0011_request_sets.sql",
         "\"Upgrading from 0.37.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=4",
+        Lacks::AllFrom(4),
         "0012_operation_not_sent.sql",
         "\"Upgrading from 0.38.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=5",
+        Lacks::AllFrom(5),
         "0014_approvers.sql",
         "\"Upgrading from 0.38.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=6",
+        Lacks::AllFrom(6),
         "0015_tailscale_children.sql",
         "\"Upgrading from 0.38.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=7",
+        Lacks::AllFrom(7),
         "0016_approver_devices.sql",
         "\"Upgrading from 0.38.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=8",
+        Lacks::AllFrom(8),
         "0017_approvals_by_device.sql",
         "\"Upgrading from 0.38.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=9",
+        Lacks::AllFrom(9),
         "0018_launcher_enrolment.sql",
         "\"Upgrading from 0.38.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=10",
+        Lacks::AllFrom(10),
         "0019_app_launches.sql",
         "\"Upgrading from 0.38.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=11",
+        Lacks::AllFrom(11),
         "0020_launch_calls.sql",
         "\"Upgrading from 0.38.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=12",
+        Lacks::AllFrom(12),
         "0021_launch_call_uses.sql",
         "\"Upgrading from 0.39.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=13",
+        Lacks::AllFrom(13),
         "0022_launcher_rules.sql",
         "\"Upgrading from 0.41.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=14",
+        Lacks::AllFrom(14),
         "0023_cloudflare_tokens.sql",
         "\"Upgrading from 0.41.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=15",
+        Lacks::AllFrom(15),
         "0025_left_calls.sql",
         "\"Upgrading from 0.44.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=16",
+        Lacks::AllFrom(16),
         "0026_launch_asks.sql",
         "\"Upgrading from 0.44.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=17",
+        Lacks::AllFrom(17),
         "0027_dedupe_key_index.sql",
         "\"Upgrading from 0.45.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=18",
+        Lacks::AllFrom(18),
         "0028_agent_launch_credentials.sql",
         "\"Upgrading from 0.45.0\" in docs/upgrading.md",
     ),
     (
-        "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE $SCHEMA.broker_identity SET version=19",
+        Lacks::AllFrom(19),
         "0029_request_limits.sql",
         "\"Upgrading from 0.46.0\" in docs/upgrading.md",
     ),
@@ -432,14 +437,28 @@ const LACKING: [(&str, &str, &str); 20] = [
 /// does not help: whoever upgrades is looking.
 #[tokio::test]
 async fn a_database_that_lacks_a_migration_stops_the_server_at_once_and_names_it() {
-    for (undo, file, guide) in LACKING {
-        let start = Start::new().await;
-        start.change(undo).await;
+    let start = Start::new().await;
+    start
+        .change("ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check")
+        .await;
+    let current = start.version().await;
+    for (lacks, file, guide) in LACKING {
+        let (lack, have_again) = match lacks {
+            Lacks::AllFrom(version) => {
+                let set = |version| format!("UPDATE $SCHEMA.broker_identity SET version={version}");
+                (set(version), set(current))
+            }
+            Lacks::Only(lack, have_again) => (lack.to_owned(), have_again.to_owned()),
+        };
+        start.change(&lack).await;
         let said = start.run_at_once().await.unwrap_err();
         assert!(said.contains(file), "{said}");
         assert!(said.contains(guide), "{said}");
         assert_eq!(start.told(), 0);
+        start.change(&have_again).await;
     }
+    // Nothing else was wrong with it.
+    assert_restored(&start.run_at_once().await.unwrap()).await;
 }
 
 /// 0013 is about the policy catalog, of which a database has one: this has a database of its

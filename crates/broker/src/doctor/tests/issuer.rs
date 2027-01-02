@@ -12,6 +12,9 @@ use crate::policy::ItemsProbe;
 use crate::testkit::github_app::RSA2048_PKCS8;
 use crate::testkit::upstream::{HttpsUpstream, Scripted};
 
+/// Another key than that of [`issuer`].
+const NEXT_KEY: &str = include_str!("../../../tests/fixtures/throwaway-test-only-rsa-pkcs8.key");
+
 const NAME: &str = "issuer.files";
 const DISCOVERY: &str = "/.well-known/openid-configuration";
 const JWKS: &str = "/.well-known/jwks.json";
@@ -108,7 +111,7 @@ async fn issuer_files_that_match_pass() {
 #[tokio::test]
 async fn another_key_beside_the_issuers_fails() {
     let site = Site::new().await;
-    let next = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap();
+    let next = rcgen::KeyPair::from_pem(NEXT_KEY).unwrap();
     let mut both = keys(Some(next.public_key_pem().as_bytes()));
     let url = site.server.url(JWKS);
     let parts = [url.as_str(), "1 more", "sign as warden"];
@@ -186,7 +189,7 @@ async fn a_discovery_file_that_differs_from_what_warden_writes_fails() {
 #[tokio::test]
 async fn a_different_key_fails_and_names_the_url() {
     let site = Site::new().await;
-    let next = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap();
+    let next = rcgen::KeyPair::from_pem(NEXT_KEY).unwrap();
     let mut other = keys(Some(next.public_key_pem().as_bytes()));
     other["keys"].as_array_mut().unwrap().remove(0);
     let url = site.server.url(JWKS);

@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::process::Output;
 
-use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
+use rcgen::{CertificateParams, KeyPair};
 use serde_json::{Value, json};
+use warden_broker::testkit::another_rsa_key as rsa;
 use warden_broker_proto::Id;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -15,11 +16,6 @@ use super::own_database::OwnDatabase;
 const TOKEN: &str = "connect-token-do-not-leak-0123456789";
 pub(crate) const SECRET: &str = "synthetic-credential-value";
 const CA: &str = include_str!("../../fixtures/throwaway-test-only-ca.pem");
-
-pub(crate) fn rsa() -> String {
-    let key = KeyPair::generate_for(&PKCS_RSA_SHA256).unwrap();
-    key.serialize_pem()
-}
 
 pub(crate) fn item(id: &str, tag: &str, title: &str, fields: &[(&str, &str, &str)]) -> Value {
     let fields: Vec<_> = fields
@@ -253,7 +249,8 @@ impl Deployment {
         self.run_with(&settings, &["serve"])
     }
 
-    fn run_with(&self, more: &[(&str, &str)], args: &[&str]) -> Output {
+    /// [`run`](Self::run) with the settings `more`.
+    pub(crate) fn run_with(&self, more: &[(&str, &str)], args: &[&str]) -> Output {
         let url = self.server.uri();
         let mut settings = vec![
             ("WARDEN_OP_CONNECT_URL", url.as_str()),

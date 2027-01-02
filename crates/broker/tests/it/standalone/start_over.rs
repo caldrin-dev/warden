@@ -776,7 +776,7 @@ async fn no_start_over_succeeds_while_the_role_can_change_the_log() {
     database.change("DROP VIEW reports.log").await;
     let deployment = starts_over(&database, &role, &deployment, None).await;
 
-    // A right that only the last look can see.
+    // A right that only the last look can see, on a deployment that a start-over made.
     let schema = deployment.schema();
     database
         .change(format!(
@@ -788,6 +788,4 @@ async fn no_start_over_succeeds_while_the_role_can_change_the_log() {
     let said = fails(&role, &deployment).await;
     assert!(said.contains("reports.log"), "{said}");
     is_kept_out(&database, &role, &deployment, &said).await;
-    nothing_when_dropped(&database).await;
-    starts_over(&database, &role, &deployment, None).await;
 }

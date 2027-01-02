@@ -18,7 +18,9 @@ use ssh_key::{Algorithm, Certificate, HashAlg, LineEnding, PrivateKey};
 use warden_broker::audit::AuditLog;
 use warden_broker::policy::LocalBackend;
 use warden_broker::store;
-use warden_broker::testkit::{CapturingNotifier, HttpsUpstream, TestBroker, TestResponse};
+use warden_broker::testkit::{
+    CapturingNotifier, HttpsUpstream, TestBroker, TestResponse, ready_database,
+};
 use warden_broker_proto::{CreatedResponse, GrantAccess, Id, RequestStatus, Window};
 
 use crate::local_backend_support;
@@ -327,9 +329,8 @@ struct Server {
 impl Server {
     async fn new() -> Self {
         let files = Files::new();
-        store::open(&files.root.join("warden.db"))
+        ready_database(&files.root.join("warden.db"))
             .await
-            .unwrap()
             .close()
             .await;
 

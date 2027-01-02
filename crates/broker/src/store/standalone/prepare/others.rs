@@ -23,7 +23,7 @@ use crate::limit::Limit;
 pub(crate) static SESSIONS_END_MS: Limit = Limit::new(10_000);
 
 /// How often their end is looked for.
-const LOOK_EVERY: Duration = Duration::from_millis(50);
+pub(crate) static LOOK_MS: Limit = Limit::new(50);
 
 /// What to do about an object that another role could have made. Never to keep it under another
 /// owner: its code would then run as that owner.
@@ -303,7 +303,7 @@ async fn wait(
                 left.join(", ")
             );
         }
-        tokio::time::sleep(LOOK_EVERY).await;
+        tokio::time::sleep(Duration::from_millis(LOOK_MS.get())).await;
     }
 }
 

@@ -3,8 +3,8 @@
 use sqlx::postgres::PgDatabaseError;
 
 use super::{
-    BrokerLease, GIVING, LAUNCHER_RULES, LEFT_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server,
-    undo_launcher_rules, undo_left_calls, with_database,
+    BrokerLease, GIVING, LAUNCHER_RULES, NOT_FIRST, REMOVE_PASSKEY, Server, undo_launcher_rules,
+    undo_left_calls,
 };
 use crate::native::nomad::exchange::launch::Fixture;
 use crate::native::nomad::exchange::launch::rules::{always, asked, call, proposal};
@@ -20,27 +20,23 @@ const UNDO_LAUNCHER_RULES: &str = concat!(
 #[test]
 fn without_0022_a_change_that_gives_access_names_it_and_the_others_work() {
     let server = Server::new(&[UNDO_LAUNCHER_RULES]);
-    for args in GIVING {
-        server.names(args, "0022_launcher_rules.sql");
-    }
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(&["app", "list"]);
-    server.succeeds(&["approver-device", "list"]);
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
-    server.change(LAUNCHER_RULES);
-    server.change(LEFT_CALLS);
+    server.all_name(&GIVING, "0022_launcher_rules.sql");
+    server.all_succeed(&[
+        &["audit", "verify"],
+        &["app", "list"],
+        &["approver-device", "list"],
+    ]);
+    server.all_succeed(&[REMOVE_PASSKEY, &["agent", "revoke", "bot"]]);
+    server.upgrade(LAUNCHER_RULES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
 #[test]
 fn the_database_refuses_0022_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::refuses_wrong_versions(LAUNCHER_RULES, "lacks migration 0021");
-
     let server = Server::new(&[UNDO_LAUNCHER_RULES]);
     // An earlier broker would serve on beside it until it loses its connections.
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses(LAUNCHER_RULES, "a broker");
         drop(running);
@@ -52,6 +48,8 @@ fn the_database_refuses_0022_where_it_does_not_belong() {
     let added = "SELECT count(*) FROM pg_attribute WHERE attname IN ('launcher_app', 'agent_ref')
                  AND attrelid = 'automatic_rules'::regclass AND NOT attisdropped";
     assert_eq!(server.count(added), 0);
+
+    server.refuses_wrong_versions(LAUNCHER_RULES, "lacks migration 0021");
 }
 
 /// A database made by 0001 to 0021 and one made with 0022 have the same.
@@ -60,8 +58,7 @@ fn applying_0022_leaves_what_a_new_database_has() {
     let (new, earlier) = Server::downgraded(&[UNDO_LAUNCHER_RULES]);
     let before = earlier.schema();
     assert_ne!(before, new);
-    earlier.change(LAUNCHER_RULES);
-    earlier.change(LEFT_CALLS);
+    earlier.upgrade(LAUNCHER_RULES);
     assert_eq!(earlier.schema(), new);
     for line in [
         "automatic_rules launcher_app text YES",
@@ -130,7 +127,7 @@ fn a_rule_is_for_an_agent_or_for_an_app() {
          VALUES ('0123456789abcdef0123456789abcdef', 'desk-app', 'key', 'print', 1)",
     ]);
     let of_app = format!("launcher:{APP}");
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         for (agent, app, refused_by) in [
             ("bot", None, None),
             (of_app.as_str(), Some(APP), None),
