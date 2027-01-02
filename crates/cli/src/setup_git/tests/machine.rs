@@ -87,8 +87,18 @@ impl Machine {
 
     /// The machine as the code under test sees it, git running in `dir`.
     pub(super) fn host(&self, global: Option<&Path>, dir: &Path) -> fake_git::Machine {
+        self.host_with(Git::Fake, global, dir)
+    }
+
+    /// The same with this git.
+    pub(super) fn host_with(
+        &self,
+        git: Git,
+        global: Option<&Path>,
+        dir: &Path,
+    ) -> fake_git::Machine {
         let [home, config] = ["home", "config"].map(|sub| self.root.path().join(sub));
-        fake_git::Machine::new(Git::Fake, dir, &Self::vars(global, &home, &config))
+        fake_git::Machine::new(git, dir, &Self::vars(global, &home, &config))
     }
 
     fn git_with(&self, global: &Path, args: &[&str]) -> Output {
