@@ -1,12 +1,12 @@
 //! Calls that are asked for ahead by the name of their operation.
 
 use serde_json::{Value, json};
-use warden_broker_proto::aws::catalog::{self, operations};
+use warden_broker_proto::aws::catalog::{self, Service, operations};
 use warden_broker_proto::permissions::OperationPermission;
 
 use super::super::{Limit, asked_at};
 use super::s3::sample;
-use super::whole_catalog::{CATALOG, calls};
+use super::whole_catalog::{CATALOG, calls, in_parts};
 use super::*;
 use crate::operation::permission::{Place, summary_ahead};
 
@@ -49,51 +49,79 @@ pub(super) fn held(found: Classification) -> (Permission, Place) {
     (found.permission, place)
 }
 
-/// Each operation that can be asked for is exactly what its real calls are, in each form that a
-/// tool can give them, whether or not the target sends it with the whole role.
-#[test]
-fn an_operation_of_the_catalog_asked_for_ahead_is_what_its_calls_are() {
-    let narrowed = target();
-    let mut service = None;
-    let (mut equal, mut global, mut refused) = (0, 0, Vec::new());
-    for (index, line) in CATALOG.lines().enumerate() {
-        let fields: Vec<_> = line.split('\t').collect();
-        if !fields[0].is_empty() {
-            service = catalog::service(fields[0]);
-            continue;
-        }
-        let (service, name) = (service.unwrap(), fields[1]);
+/// How many calls are exactly what was asked for ahead, how many of those are of a global service,
+/// and the operations of those that cannot be asked for.
+#[derive(Default)]
+struct Ahead {
+    equal: usize,
+    global: usize,
+    refused: Vec<String>,
+}
+
+impl Ahead {
+    /// Compare each call of the operation `name` of `service`, which has these `routes`, with what
+    /// is asked for by that name.
+    fn check(&mut self, service: &Service, name: &str, routes: &str, target: &AwsTarget) {
         let (prefix, entries) = (service.prefix, operations(service, name));
-        if prefix == "s3" {
-            continue;
-        }
-        // A part of those that nothing sets apart is enough, and all of them take seconds.
-        if entries.len() == 1 && !entries[0].unsigned && index % 8 != 0 {
-            continue;
-        }
         let asked = wanted(prefix, name, "eu-west-1", Some(prefix));
-        let asked = asked_at(&asked, &narrowed);
-        for call in calls(service, name, fields[2]) {
-            let Ok(found) = call.at_target(&narrowed) else {
+        let asked = asked_at(&asked, target);
+        for call in calls(service, name, routes) {
+            let Ok(found) = call.at_target(target) else {
                 assert!(asked.is_err(), "{prefix}:{name}");
                 continue;
             };
             match &asked {
                 Ok(asked) => {
                     assert_eq!(*asked, held(found), "{prefix}:{name}");
-                    equal += 1;
-                    global += usize::from(service.global);
+                    self.equal += 1;
+                    self.global += usize::from(service.global);
                 }
                 // Which of several APIs is meant cannot be said, and no role limits the others.
                 Err(why) => {
                     let has_reason =
                         entries.len() > 1 || entries.iter().any(|entry| entry.unsigned);
                     assert!(has_reason, "{prefix}:{name}: {why}");
-                    refused.push(name);
+                    self.refused.push(name.to_owned());
                 }
             }
         }
     }
+}
+
+/// Each operation that can be asked for is exactly what its real calls are, in each form that a
+/// tool can give them, whether or not the target sends it with the whole role.
+#[test]
+fn an_operation_of_the_catalog_asked_for_ahead_is_what_its_calls_are() {
+    let mut chosen = Vec::new();
+    let mut service = None;
+    for (index, line) in CATALOG.lines().enumerate() {
+        let fields: Vec<_> = line.split('\t').collect();
+        if !fields[0].is_empty() {
+            service = catalog::service(fields[0]);
+            continue;
+        }
+        let (service, name): (&Service, _) = (service.unwrap(), fields[1]);
+        let entries = operations(service, name);
+        if service.prefix == "s3" {
+            continue;
+        }
+        // A part of those that nothing sets apart is enough, and all of them take seconds.
+        if entries.len() == 1 && !entries[0].unsigned && index % 8 != 0 {
+            continue;
+        }
+        chosen.push((service, name, fields[2]));
+    }
+    let narrowed = target();
+    let parts = in_parts(&chosen, |part| {
+        let mut found = Ahead::default();
+        for (service, name, routes) in part {
+            found.check(service, name, routes, &narrowed);
+        }
+        found
+    });
+    let equal: usize = parts.iter().map(|part| part.equal).sum();
+    let global: usize = parts.iter().map(|part| part.global).sum();
+    let refused: Vec<_> = parts.iter().flat_map(|part| &part.refused).collect();
     assert!(equal > 2_000 && global > 20, "{equal} {global}");
     assert!(refused.len() < 200, "{refused:?}");
 }

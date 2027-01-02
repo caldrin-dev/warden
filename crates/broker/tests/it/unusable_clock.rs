@@ -53,35 +53,53 @@ fn assert_refused(response: &TestResponse) {
     assert!(response.body.contains(WRONG), "{}", response.body);
 }
 
+/// The owner is told that the entry of a revocation has to wait.
+async fn told_of_the_log(broker: &TestBroker) {
+    let bell = broker.capture.next().await;
+    assert!(bell.title.contains("the audit log failed"), "{bell:?}");
+}
+
 /// A broker whose agent `bot` holds a live grant, with the agent's key and the
 /// request behind the grant.
 async fn with_grant() -> (TestBroker, String, Id) {
     let broker = TestBroker::new().await;
     let key = broker.add_agent("bot").await;
-    let (created, token) = broker.create_request("bot", ssh()).await;
+    let request = grant(&broker, "bot").await;
+    (broker, key, request)
+}
+
+/// Give `agent` a grant; the request behind it.
+async fn grant(broker: &TestBroker, agent: &str) -> Id {
+    let (created, token) = broker.create_request(agent, ssh()).await;
     let approved = broker.approve(&token, Window::M15).await;
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
-    (broker, key, created.id)
+    created.id
 }
 
 #[tokio::test]
 async fn revoking_an_agent_ends_its_grants() {
-    for by_the_server_command in [false, true] {
-        let (broker, _, request) = with_grant().await;
-        let state = broker.state();
+    let broker = TestBroker::new().await;
+    let state = broker.state();
+    for (name, by_the_server_command) in [("bot", false), ("other", true)] {
+        broker.add_agent(name).await;
+        let request = grant(&broker, name).await;
+        let agent: AgentName = name.parse().unwrap();
         let now = broker.clock.now();
         broker.clock.set(FAR_FUTURE);
         if by_the_server_command {
-            let ended = requests::revoke_agent(&state.pool, &bot(), FAR_FUTURE)
+            let ended = requests::revoke_agent(&state.pool, &agent, FAR_FUTURE)
                 .await
                 .unwrap();
             assert_eq!(ended.affected, std::slice::from_ref(&request));
         } else {
-            state.requests.revoke_agent(&bot()).await.unwrap();
+            state.requests.revoke_agent(&agent).await.unwrap();
+            told_of_the_log(&broker).await;
         }
         broker.clock.set(now);
-        assert_eq!(live_grants(&broker).await, 0);
-        assert_eq!(status(&broker, &request).await, RequestStatus::Revoked);
+        let live = state.requests.grants_for(&agent).await.unwrap();
+        assert_eq!(live.len(), 0);
+        let ended = state.requests.status(&agent, &request, Duration::ZERO);
+        assert_eq!(ended.await.unwrap(), RequestStatus::Revoked);
     }
 }
 
@@ -99,9 +117,7 @@ async fn grants_can_be_revoked_and_requests_denied_or_cancelled() {
     let path = format!("/v1/grants/{}/revoke", grants[0].grant.grant_id);
     let revoked = broker.api_post(&key, &path).await;
     assert_eq!(revoked.status, StatusCode::NO_CONTENT, "{}", revoked.body);
-    // The owner is told that the entry has to wait.
-    let bell = broker.capture.next().await;
-    assert!(bell.title.contains("the audit log failed"), "{bell:?}");
+    told_of_the_log(&broker).await;
     broker.clock.set(now);
     assert_eq!(live_grants(&broker).await, 0);
 
@@ -133,9 +149,11 @@ async fn grants_can_be_revoked_and_requests_denied_or_cancelled() {
 /// written once, in order, when nothing is wrong any more.
 #[tokio::test]
 async fn access_ends_on_a_refused_log_an_unusable_clock_and_both() {
-    for (log_refused, clock_wrong) in [(true, false), (false, true), (true, true)] {
+    let broker = TestBroker::new().await;
+    let key = broker.add_agent("bot").await;
+    for (n, (log_refused, clock_wrong)) in (1..).zip([(true, false), (false, true), (true, true)]) {
         let case = format!("log refused: {log_refused}, clock wrong: {clock_wrong}");
-        let (broker, key, revoked) = with_grant().await;
+        let revoked = grant(&broker, "bot").await;
         let requests = &broker.state().requests;
         let grant = requests.grants_for(&bot()).await.unwrap()[0]
             .grant
@@ -145,7 +163,7 @@ async fn access_ends_on_a_refused_log_an_unusable_clock_and_both() {
         let (cancelled, _) = broker.create_request("bot", ssh()).await;
         // The last entries the broker writes on its own.
 
-        broker.wait_for_audit_kind("notified", 3).await;
+        broker.wait_for_audit_kind("notified", 3 * n).await;
         let whole = warden_broker::testkit::audit_text(&broker.state().pool).await;
 
         let now = broker.clock.now();
@@ -164,6 +182,7 @@ async fn access_ends_on_a_refused_log_an_unusable_clock_and_both() {
         let path = format!("/v1/grants/{grant}/revoke");
         let done = broker.api_post(&key, &path).await;
         assert_eq!(done.status, StatusCode::NO_CONTENT, "{case}: {}", done.body);
+        told_of_the_log(&broker).await;
         let path = format!("/pending/{}/deny", denied.id);
         let done = broker.post_json(&path, &json!({})).await;
         assert_eq!(done.status, StatusCode::OK, "{case}: {}", done.body);

@@ -1,7 +1,5 @@
 //! Changes that end access, and entries that wait, on a connection that dies.
 
-use tokio::sync::Barrier;
-
 use super::dead_connection::{DiesAt, outlast, through_relay};
 use super::*;
 use crate::requests::revocation::{commit_ending, end_access};
@@ -14,67 +12,88 @@ async fn count(pool: &PgPool, sql: &'static str) -> i64 {
 
 const WAITING: &str = "SELECT count(*) FROM unwritten_audit";
 
+/// A log whose one connection dies as `dies_at` says, and is replaced then.
+struct Dying {
+    /// On the same database, and does not die.
+    pool: PgPool,
+    relayed: PgPool,
+    log: AuditLog,
+    dies_at: DiesAt,
+    _dirs: [tempfile::TempDir; 2],
+}
+
+impl Dying {
+    async fn new() -> Self {
+        let (dir, pool, _) = log().await;
+        // A short path: that of a socket has a small limit.
+        let sockets = tempfile::tempdir_in("/tmp").unwrap();
+        let dies_at = DiesAt::default();
+        let relayed = through_relay(&pool, sockets.path(), &dies_at).await;
+        Self {
+            log: AuditLog::open(&relayed).await.unwrap(),
+            pool,
+            relayed,
+            dies_at,
+            _dirs: [dir, sockets],
+        }
+    }
+}
+
 /// The entry is in the log or waits, never both or neither, wherever a move stops.
 #[tokio::test]
 async fn a_move_that_is_cut_leaves_the_entry_once() {
+    let dying = Dying::new().await;
+    let (pool, log, dies_at) = (&dying.pool, &dying.log, &dying.dies_at);
     for statement in [
         "DELETE FROM unwritten_audit",
         "INSERT INTO audit_entries",
         "INSERT INTO audit_head",
         "COMMIT",
     ] {
-        let (_dir, pool, log) = log().await;
-        log.append(denied()).await.unwrap();
-        // A short path: that of a socket has a small limit.
-        let sockets = tempfile::tempdir_in("/tmp").unwrap();
-        let dies_at = DiesAt::default();
-        let relayed = through_relay(&pool, sockets.path(), &dies_at).await;
-        let log = AuditLog::open(&relayed).await.unwrap();
+        let before = verify(pool).await.unwrap().seq;
         let event = denied();
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO unwritten_audit (event, took_effect_at) VALUES ($1, 5) RETURNING id",
         )
         .bind(serde_json::to_string(&event).unwrap())
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await
         .unwrap();
 
         *dies_at.lock().unwrap() = Some(statement);
         let turn = log.turn_for(&event).await;
         let moving = log.move_waiting(turn, id, event.clone(), 5, Arc::new(At(5)));
-        let cut = outlast(&dies_at, &Barrier::new(1), moving).await;
+        let cut = outlast(dies_at, moving).await;
         assert!(cut.is_err(), "{statement}");
         assert!(dies_at.lock().unwrap().is_none(), "{statement} was sent");
-        assert_eq!(count(&pool, WAITING).await, 1, "{statement}");
-        assert_eq!(verify(&pool).await.unwrap().seq, 1, "{statement}");
+        assert_eq!(count(pool, WAITING).await, 1, "{statement}");
+        assert_eq!(verify(pool).await.unwrap().seq, before, "{statement}");
 
         for _ in 0..2 {
             let turn = log.turn_for(&event).await;
             log.move_waiting(turn, id, event.clone(), 5, Arc::new(At(5)))
                 .await
                 .unwrap();
-            assert_eq!(count(&pool, WAITING).await, 0, "{statement}");
-            assert_eq!(verify(&pool).await.unwrap().seq, 2, "{statement}");
+            assert_eq!(count(pool, WAITING).await, 0, "{statement}");
+            assert_eq!(verify(pool).await.unwrap().seq, before + 1, "{statement}");
         }
     }
 }
 
-/// Make a change that ends access on a connection that dies at `statement`.
+/// Make a change that ends access on a connection that dies at `statement`. Returns how that
+/// ended, how often the change was made and how many entries wait, of which it leaves none.
 async fn end_on_a_dying_connection(
+    dying: &Dying,
     statement: &'static str,
 ) -> (Result<(), RequestError>, i64, i64) {
-    let (_dir, pool, _) = log().await;
+    let pool = &dying.pool;
     sqlx::raw_sql("CREATE TABLE ended (n BIGINT)")
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
-    let sockets = tempfile::tempdir_in("/tmp").unwrap();
-    let dies_at = DiesAt::default();
-    let relayed = through_relay(&pool, sockets.path(), &dies_at).await;
-    let log = AuditLog::open(&relayed).await.unwrap();
-    *dies_at.lock().unwrap() = Some(statement);
-    let ending = end_access(&log, |to| {
-        let pool = relayed.clone();
+    *dying.dies_at.lock().unwrap() = Some(statement);
+    let ending = end_access(&dying.log, |to| {
+        let pool = dying.relayed.clone();
         async move {
             let mut tx = begin(&pool).await?;
             sqlx::query("INSERT INTO ended VALUES (1)")
@@ -83,22 +102,30 @@ async fn end_on_a_dying_connection(
             commit_ending(&to, tx, vec![denied()], 5).await.map(drop)
         }
     });
-    let ended = outlast(&dies_at, &Barrier::new(1), ending).await;
-    assert!(dies_at.lock().unwrap().is_none(), "{statement} was sent");
-    assert_eq!(verify(&pool).await.unwrap().seq, 0, "{statement}");
-    let made = count(&pool, "SELECT count(*) FROM ended").await;
-    (ended, made, count(&pool, WAITING).await)
+    let ended = outlast(&dying.dies_at, ending).await;
+    let was_sent = dying.dies_at.lock().unwrap().is_none();
+    assert!(was_sent, "{statement} was sent");
+    assert_eq!(verify(pool).await.unwrap().seq, 0, "{statement}");
+    let made = count(pool, "SELECT count(*) FROM ended").await;
+    let waiting = count(pool, WAITING).await;
+    sqlx::raw_sql("DROP TABLE ended; DELETE FROM unwritten_audit")
+        .execute(pool)
+        .await
+        .unwrap();
+    (ended, made, waiting)
 }
 
 #[tokio::test]
 async fn a_change_cut_while_it_writes_the_log_is_made_again_without_it() {
+    let dying = Dying::new().await;
     for statement in [
         "SAVEPOINT entry",
         "INSERT INTO audit_entries",
         "INSERT INTO audit_head",
         "RELEASE SAVEPOINT",
     ] {
-        let (ended, made, waiting) = Box::pin(end_on_a_dying_connection(statement)).await;
+        let ending = Box::pin(end_on_a_dying_connection(&dying, statement));
+        let (ended, made, waiting) = ending.await;
         ended.unwrap();
         assert_eq!((made, waiting), (1, 1), "{statement}");
     }
@@ -234,7 +261,8 @@ async fn a_commit_that_is_made_after_all_leaves_one_change_and_one_entry() {
 /// It may have been made, so it is not made again, and the caller is told that.
 #[tokio::test]
 async fn a_change_whose_commit_is_not_confirmed_is_not_repeated() {
-    let (ended, made, waiting) = Box::pin(end_on_a_dying_connection("COMMIT")).await;
+    let dying = Dying::new().await;
+    let (ended, made, waiting) = Box::pin(end_on_a_dying_connection(&dying, "COMMIT")).await;
     assert!(
         matches!(ended, Err(RequestError::Audit(AuditError::CommitUnknown))),
         "{ended:?}"

@@ -1,6 +1,8 @@
 //! Every call in the audit log, never with the secret, and calls refused when
 //! the log cannot record them.
 
+use std::time::Duration;
+
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::audit::{self, AuditEvent};
@@ -160,6 +162,11 @@ async fn an_answer_withheld_for_the_log_says_the_call_may_have_taken_effect() {
 #[tokio::test]
 async fn revoked_while_a_call_waits_to_record_its_start_sends_nothing() {
     let s = setup().await;
+    // Sooner than the call gives up on the log.
+    let requests = &s.broker.state().requests;
+    requests
+        .set_audit_write_wait(Duration::from_millis(50))
+        .await;
     let holder = s.broker.state().audit.stall_appends(|_| true);
     let call = get(&s, "/v1/hello");
     let revoke = async {
