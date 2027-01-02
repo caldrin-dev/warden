@@ -231,5 +231,8 @@ if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run ]]; then
     # hosted runner, which still writes what was unpacked before, that can take seconds.
     [[ $base != /dev/shm ]] || mkdir "$root/tmp"
     [[ $OSTYPE != linux* ]] || trust_one_certificate
+    # Every test has the same limit, here, in CI and on the remote workers.
+    python3 -IB scripts/nextest_budget.py "${@:4}"
+else
+    "$@"
 fi
-"$@"

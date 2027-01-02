@@ -1,3 +1,4 @@
+# Each test has a second: scripts/nextest_budget.py checks that after the run.
 # A hung test fails instead of stalling the run: nextest has no limit by default.
 # The limit is 3 minutes (60s x 3): about ten times the slowest test when all run at
 # once on a busy machine (19 s), as CI runners are 2 to 4 times slower, and more than

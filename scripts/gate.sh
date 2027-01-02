@@ -79,6 +79,7 @@ run_scripts() {
   "$lint_env/bin/ruff" format --check .github/scripts
   python -m unittest discover -s .github/scripts -p 'test_*.py'
   python -m unittest discover -s scripts -p test_aws_catalog.py
+  python -m unittest discover -s scripts -p test_nextest_budget.py
   python -m unittest discover -s scripts -p test_macos_tests.py
 }
 

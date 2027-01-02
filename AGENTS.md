@@ -93,8 +93,14 @@ run in workflows of their own.
 - The tests run with `cargo nextest run` (`cargo install cargo-nextest
   --locked`), locally and in CI, which `.config/nextest.toml` configures: no
   fail-fast, so one run lists every failure, no retries, and a test that runs
-  over 3 minutes is killed. nextest runs each test in its own process and does
-  not run doctests, hence the separate `cargo test --doc` line.
+  over 3 minutes is killed. A test that takes a second or longer fails the run, its
+  setup and teardown included: `scripts/nextest_budget.py` checks every run of
+  `scripts/postgres-test.sh`. Make the test faster, without a check less. Only the
+  maintainer approves an exception, at most ten in all, each with its reason.
+  nextest runs each test in its own process and does not run doctests,
+  hence the separate `cargo test --doc` line. A routine Mac run has only the tests that
+  `scripts/macos-tests.json` lists, each with the reason why it needs macOS: keep the list
+  right when you add, move or rename one.
 - A crate's integration tests are one binary, `tests/it/main.rs`: a new file is a
   module declared there as `#[cfg(test)] mod name;`, which also lets clippy see its
   helpers as test code. Run one with `-E 'test(/^name::/)'`. Some tests change what
