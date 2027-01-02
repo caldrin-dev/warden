@@ -37,12 +37,14 @@ Releases do not run it, as the broker is released for Linux only. On 2026-12-31,
 cache, the 3-core runner took 2.1 minutes to check the broker, 6.3 to build its tests and 23.5
 to run all 4279 of them: 32.4 for the job, and 31.9 the second time. The daily run does all of
 that, and so does one started by hand (`gh workflow run server-macos.yml --ref <branch>`).
-Every other run builds all the tests and leaves out most of the longest integration modules.
-The workflow names those, and the tests in them that depend on the machine, which every run
-has. Without a cache that job took 9.0, 13.7 and 12.7 minutes before those 61 tests were
-added, and 14.3, 14.0, 12.9, 15.1 and 14.7 with them. One more run, on a slower runner, was
-stopped at a limit of 19 minutes with 14 of 2558 tests left: its build alone took 9.7. The
-whole suite once took 41 minutes on a slow runner.
+Every other run builds all the tests and runs the ones that need macOS, which
+[`scripts/macos-tests.json`](../scripts/macos-tests.json) lists
+([Tests that need macOS](building.md#tests-that-need-macos)). The times below are from before
+that list, when those runs left out only most of the longest integration modules. Without a
+cache the job then took 9.0, 13.7 and 12.7 minutes, and 14.3, 14.0, 12.9, 15.1 and 14.7 with
+61 more tests. One more run, on a slower runner, was stopped at a limit of 19 minutes with 14
+of 2558 tests left: its build alone took 9.7. The whole suite once took 41 minutes on a slow
+runner.
 
 So eight of the nine took longer than the 10 minutes in which a pull request should be green.
 On 2026-12-31 the owner agreed to that exception, for a check that is not required, has a

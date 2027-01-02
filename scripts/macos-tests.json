@@ -1,0 +1,412 @@
+{
+  "selection": [
+    {
+      "binary": "warden-broker",
+      "tests": ["api::offers::tests::an_unreadable_local_policy_is_backend_unavailable"],
+      "reason": "opens the local policy file, whose path is walked with directory flags of macOS's own"
+    },
+    {
+      "binary": "warden-broker",
+      "tests": ["audit::tests::dead_connection::"],
+      "reason": "a Unix socket whose other end stops answering"
+    },
+    {
+      "binary": "warden-broker",
+      "tests": [
+        "config::tests::(accepts|strips)_.*",
+        "config::tests::empty_plain_variable_does_not_conflict_with_the_file",
+        "config::tests::follows_a_symlink_to_a_secret_file",
+        "config::tests::reads_(the_connect_token_from_a_file|notifier_secrets_from_files)",
+        "config::tests::refuses_a_(device|directory|fifo|file_other_users|missing_file).*",
+        "config::tests::refuses_bad_content_without_echoing_it",
+        "config::tests::remote_plain_http_from_a_file_is_refused"
+      ],
+      "reason": "opens a secret file: its mode, symlinks, and a FIFO, a device or a directory in its place"
+    },
+    {
+      "binary": "warden-broker",
+      "tests": [
+        "doctor::live::tests::listeners_accept_or_refuse",
+        "operation::aws::send::tests::a_call_without_any_answer_may_have_been_sent",
+        "policy::onepassword::probe::tests::no_listener_is_unreachable"
+      ],
+      "reason": "how the kernel reports a refused or a lost connection"
+    },
+    {
+      "binary": "warden-broker",
+      "tests": ["github_release::tests::an_untrusted_github_is_unreachable"],
+      "reason": "certificates are verified by the system's verifier on macOS"
+    },
+    {
+      "binary": "warden-broker",
+      "tests": [
+        "github_release::tests::rest_tags::rebuild_matches_git",
+        "release_signing::tests::manifest::the_signature_verifies_with_ssh_keygen",
+        "release_signing::tests::tag_payload_matches_git"
+      ],
+      "reason": "compares with the git or the ssh-keygen of the system"
+    },
+    {
+      "binary": "warden-broker",
+      "tests": [
+        "policy::local::files::tests::(a|accepts|reads|refuses)_.*",
+        "policy::local::integrity_tests::a_(draft|failed|first|hand|leftover|malformed|read|temporary|torn|website)_.*",
+        "policy::local::integrity_tests::a_refusal_over_ownership_says_how_to_run_it",
+        "policy::local::integrity_tests::(an_interrupted|settings|the_list)_.*",
+        "policy::local::integrity_tests::sealing_(a_torn|from_a_draft|refuses_what)_.*",
+        "policy::local::tests::(entries|files|keys|probe)::",
+        "policy::local::tests::cut::(a_cut|deep|the_backend|the_marker)_.*"
+      ],
+      "reason": "local policy and secret files: directory flags of macOS's own, owners, modes, links, renames and syncs"
+    },
+    {
+      "binary": "warden-broker",
+      "tests": [
+        "relay::host_key::tests::(a_file|a_generated|a_missing|an_rsa|links|other_key|what_is_no).*"
+      ],
+      "reason": "the relay's key file: owner, mode, symlinks, a FIFO, and a key made by the system's ssh-keygen"
+    },
+    {
+      "binary": "warden-broker",
+      "tests": [
+        "relay::read_ahead::tests::bounded_before_the_turn_and_before_and_after_login",
+        "relay::read_ahead::tests::(login|reading)_resumes_a_read_ahead_waiting_with_room_left_over",
+        "relay::read_ahead::tests::sees_the_agent_leave_while_nothing_is_read",
+        "relay::read_ahead::tests::small_budget_still_reads_everything"
+      ],
+      "reason": "the socket buffers of a loopback connection, and its end while nothing reads from it"
+    },
+    {
+      "binary": "warden-broker",
+      "tests": ["serve::tests::"],
+      "reason": "accepting, limiting and closing loopback connections"
+    },
+    {
+      "binary": "warden-broker",
+      "tests": [
+        "standalone::keys::",
+        "standalone::socket::",
+        "standalone::start::tests::a_(body|caller|failure|migration|request)_.*",
+        "standalone::start::tests::a_database_that_fails_while_the_rights_are_read_is_tried_again",
+        "standalone::start::tests::starting_over_just_before_the_lease_is_seen",
+        "store::standalone::directory::"
+      ],
+      "reason": "the control socket: peer credentials, path length, mode and group, lock file, queue; the directories of the keys and the database"
+    },
+    {
+      "binary": "warden-broker",
+      "tests": ["test_wait::", "testkit::(closed_port|sshd|upstream)::"],
+      "reason": "the helpers of the tests here: a closed port, a socket without a listener, sshd and the name localhost"
+    },
+
+    {
+      "binary": "warden-broker::it",
+      "tests": [
+        "api_load::a_body_beyond_the_keys_number_does_not_keep_its_connection",
+        "api_load::connections_beyond_the_cap_are_closed_unanswered",
+        "api_load::serving_ends_on_shutdown",
+        "api_load::unfinished_headers_are_dropped_after_the_timeout",
+        "e2e_server::restart_keeps_the_ports_until_the_broker_serves_again",
+        "healthcheck::probe_.*"
+      ],
+      "reason": "what a client sees of a connection that is closed early or refused, and who can bind a port"
+    },
+    {
+      "binary": "warden-broker::it",
+      "tests": [
+        "audit_refused::the_server_runs_on_a_log_that_was_cut_and_tells_the_owner",
+        "database_unavailable::the_server_stays_up_until_it_is_stopped",
+        "doctor::standby::standby_waits_for_the_outgoing_session_and_rechecks_promotion",
+        "server_commands::a_server_whose_log_cannot_be_written_still_stops_cleanly",
+        "server_commands::closed_output_ends_a_listing_quietly_and_fails_a_lost_key_or_code",
+        "shutdown::a_(server|started|stopped|stopping)_.*"
+      ],
+      "reason": "a server process that gets a signal, loses its output or has to end by itself"
+    },
+    {
+      "binary": "warden-broker::it",
+      "tests": [
+        "commit_signing::signing::a_signature_verifies_with_ssh_keygen_and_is_recorded",
+        "doc_client::",
+        "release::manifest::manifest_step_uploads_manifest_and_signature",
+        "signed::openssh::"
+      ],
+      "reason": "the system's ssh-keygen, ssh-agent, curl and shell"
+    },
+    {
+      "binary": "warden-broker::it",
+      "tests": [
+        "deployment_setting::a_database_with.*",
+        "deployment_setting::a_setting_.*",
+        "deployment_setting::an_audience_that_is_not_one_is_refused_and_stays",
+        "deployment_setting::the_first_start_pins_the_catalog_and_a_later_one_refuses_another",
+        "deployment_setting::the_server_and_doctor_take_a_blank_setting_for_a_missing_one",
+        "listing_logs::",
+        "local_backend::",
+        "local_backend_errors::"
+      ],
+      "reason": "the server on local policy files: the walk to them, their modes and links, and a port that is taken"
+    },
+    {
+      "binary": "warden-broker::it",
+      "tests": [
+        "doctor::a_secret_file_that_cannot_be_used_fails_config_naming_the_variable",
+        "doctor::a_token_refused_from_a_file_names_the_file_variable",
+        "doctor::secrets_in_files_work_and_their_content_is_not_printed",
+        "issuer_files::",
+        "relay_key::",
+        "server_commands::receipt::"
+      ],
+      "reason": "the modes, owners and links of key and secret files, the umask, and keys made by ssh-keygen"
+    },
+    {
+      "binary": "warden-broker::it",
+      "tests": [
+        "launcher::asks::a_stream_ends_when_the_broker_stops",
+        "launcher::git::a_fetch_completes_only_once_its_last_byte_was_handed_over",
+        "launcher::git::(cut|wire)::",
+        "launcher::git::limits::a_slow_reader_holds_neither_a_connection_nor_the_write_lock",
+        "launcher::github::only_a_failure_before_the_call_is_never_sent",
+        "launcher::push::cut::a_push_cut_in_the_middle_is_uncertain",
+        "launcher::reduce::a_launcher_pauses_and_removes_a_rule_and_its_calls_end",
+        "launcher::rules::a_rule_that_is_stopped_ends_what_it_approved",
+        "launcher::rules::endings::all_that_cuts_a_fetch_cuts_one_that_a_rule_approved",
+        "launcher::services::a_service_call_that_gets_no_whole_answer_is_uncertain",
+        "launcher::services::a_service_that_is_not_reached_is_not_sent_the_call",
+        "launcher::services::cut::"
+      ],
+      "reason": "a connection cut in the middle, one never made, and how much the socket buffers hold for a slow reader"
+    },
+    {
+      "binary": "warden-broker::it",
+      "tests": ["launcher::ssh::", "native::ssh::", "relay::"],
+      "reason": "sessions with a real sshd: its processes, signals and terminal, and half-closed or reset connections"
+    },
+    {
+      "binary": "warden-broker::it",
+      "tests": [
+        "native::api_grant_is_pinned_redacted_and_stops_while_waiting",
+        "native::git::revocation_still_works_while_slow_readers_hold_both_git_slots",
+        "native::nomad::exchange::launch::not_sent::a_login_that_breaks_off_reads_as_not_sent_without_a_status",
+        "native::nomad::exchange::launch::streaming::a_stream_ends_5_minutes_after_approval",
+        "native::nomad::exchange::launch::streaming::listener_shutdown_stops_a_waiting_upgrade",
+        "native::nomad::exchange::launch::streaming::revoking_a_stalled_stream_after_head_closes_without_end",
+        "notify::webhook_url_not_in_error_messages",
+        "policy::connect::connection_refused_is_unavailable_without_token",
+        "proxy::upstream::a_call_stopped_before_it_was_sent_is_answered_like_one_refused",
+        "proxy::upstream::a_connection_lost_after_sending_says_the_call_may_have_taken_effect",
+        "proxy::upstream::a_refused_connection_does_not_say_the_call_may_have_taken_effect",
+        "proxy::upstream::a_timeout_before_sending_does_not_say_the_call_may_have_taken_effect",
+        "proxy_ended_calls::a_call_that_finishes_has_no_abort_in_its_entry",
+        "proxy_ended_calls::a_database_that_is_gone_stops_the_call",
+        "proxy_ended_calls::a_grant_state_that_stays_unreadable_stops_the_call",
+        "proxy_ended_calls::a_revocation_by_another_process_stops_the_call",
+        "proxy_ended_calls::a_stalled_log_does_not_keep_a_call_going_or_lose_its_end",
+        "proxy_ended_calls::expiry_stops_the_call",
+        "proxy_ended_calls::revok.*",
+        "release::publish_outcome::a_publish_whose_answer_is_lost_is_found_and_recorded"
+      ],
+      "reason": "connections to an upstream that are refused, lost, stalled or closed by the broker"
+    },
+    {
+      "binary": "warden-broker::it",
+      "tests": ["proxy::upstream::untrusted_cert_refused_without_ca_pem"],
+      "reason": "certificates are verified by the system's verifier on macOS"
+    },
+    {
+      "binary": "warden-broker::it",
+      "tests": ["standalone::"],
+      "reason": "the mode for a Mac: every command walks to the database's socket with directory flags of macOS's own"
+    },
+
+    {
+      "binary": "warden-broker-cli::bin/warden",
+      "tests": [
+        "agent::sockets::",
+        "agent::tests::(a_grant_whose|agent_is_known|an_agent|cleanup|discards|foreign|grant_dir|kill)_.*",
+        "agent::tests::(new_private_file|prepare|record_write|stale_temp)_.*",
+        "hook::sockets::tests::records_others_could_write_and_a_missing_directory_name_nothing",
+        "ssh::tests::active_grant_is_longest_lived_one_for_target"
+      ],
+      "reason": "the agent of a grant: its private directory and socket under TMPDIR, and ps and a plain signal to end it"
+    },
+    {
+      "binary": "warden-broker-cli::bin/warden",
+      "tests": [
+        "client::tests::a_(proxied_call|release_step)_whose_answer_is_lost_.*",
+        "client::tests::server_errors_and_unreachable_broker_are_unavailable",
+        "prime::tests::broker_unreachable_prints_rules_and_exits_0"
+      ],
+      "reason": "how the kernel reports a refused or a lost connection"
+    },
+    {
+      "binary": "warden-broker-cli::bin/warden",
+      "tests": [
+        "config::tests::keychain_.*",
+        "doctor::tests::a_bearer_key_the_keychain_was_slow_to_give_is_reported",
+        "keychain::"
+      ],
+      "reason": "the Keychain"
+    },
+    {
+      "binary": "warden-broker-cli::bin/warden",
+      "tests": [
+        "config::tests::config_roundtrips_with_private_modes",
+        "git_signing::tests::the_signature_goes_next_to_the_file_and_never_over_anything",
+        "github_token::tests::cache_(file_created|refuses_wrong|that_is_a_symlink).*",
+        "github_token::tests::local_revoke_removes_a_token_from_a_concurrent_mint_warden_ftv",
+        "hook::cache::tests::file_is_private_and_no_temp_file_is_left",
+        "http::tests::(a_directory|a_record_whose|cleanup_removes_only_ended).*"
+      ],
+      "reason": "the files that the CLI keeps: modes, symlinks, the lock of the token cache, and a directory's sync"
+    },
+    {
+      "binary": "warden-broker-cli::bin/warden",
+      "tests": [
+        "doctor::github::config::",
+        "doctor::github::tests::(a_repository_or_owner|an_unreadable|git_decides|git_says).*",
+        "github_repo::tests::origin_url_.*",
+        "list::tests::no_repository_section_outside_github_checkout",
+        "prime::tests::limited_repository_question_leaves_the_rest",
+        "prime::tests::prime_includes_repository_answer_in_github_checkout"
+      ],
+      "reason": "the git of the system, which on a Mac can be Apple's with a configuration file of its own"
+    },
+    {
+      "binary": "warden-broker-cli::bin/warden",
+      "tests": [
+        "doctor::github::tests::a_(helper_naming|wrapper_that_runs).*",
+        "exe_path::acl::",
+        "exe_path::tests::sheltered::a_mount_is_told_from_the_directory_it_is_in"
+      ],
+      "reason": "who can replace the program: access control lists read with ls, mounts, and links to it"
+    },
+    {
+      "binary": "warden-broker-cli::bin/warden",
+      "tests": [
+        "hook::check::tests::(context_accepts_sockets|real_dir_resolves).*",
+        "hook::files::tests::(follows|refuses_a)_.*",
+        "hook::git::tests::the_first_gh_on_path_decides_if_it_is_warden_s_wrapper",
+        "hook::include::tests::(a_glob_lists|glob_in_the_last_component).*",
+        "hook::session_start::tests::unreadable_rules_prints_line",
+        "hook::settings::tests::fifo_at_the_config_path_gives_defaults_without_waiting"
+      ],
+      "reason": "paths through links such as /var, FIFOs and devices, file modes, and the order of a directory's entries"
+    },
+    {
+      "binary": "warden-broker-cli::bin/warden",
+      "tests": ["launch::", "launch_links::", "tests::read_only_commands_skip_housekeeping"],
+      "reason": "`warden launch`, which is built for macOS only: its sandbox, processes, proxy and links"
+    },
+    {
+      "binary": "warden-broker-cli::bin/warden",
+      "tests": [
+        "setup_claude::look::tests::(a_program_that_fails|captures|refuses_output).*",
+        "setup_claude::tests::(a_command_killed|finds_the_first_executable).*",
+        "setup_github::tests::(only_a_regular_file|the_real_gh|the_wrapper_never).*"
+      ],
+      "reason": "other programs: finding them by mode and link, starting them, and how they end"
+    },
+    {
+      "binary": "warden-broker-cli::bin/warden",
+      "tests": [
+        "sign::tests::(agent_without|each_request|other_key|sshsig).*",
+        "ssh_agent::tests::real_agent_accepts_keys_and_certificates",
+        "ssh_config::tests::(block|hook|json|min_remaining_refuses|no_grant|output|refuses|relay|ssh)_.*"
+      ],
+      "reason": "the system's ssh-agent, ssh-keygen and ssh, and the file that `ssh-config` writes"
+    },
+
+    {
+      "binary": "warden-broker-cli::it",
+      "tests": [
+        "e2e_commit_signing::",
+        "e2e_github_token::(local|offline|stable_path|undo)::",
+        "e2e_github_token::(e2e_request_github_then|git_push_gets).*",
+        "e2e_offers::e2e_list_repo_and_prime"
+      ],
+      "reason": "the system's git and its configuration, scripts in the place of gh, and the recorded path of the program"
+    },
+    {
+      "binary": "warden-broker-cli::it",
+      "tests": [
+        "e2e_github_token::revoke_reaches_the_broker_when_local_git_cache_is_unusable_warden_uyy"
+      ],
+      "reason": "the lock of the token cache, when a directory has its name"
+    },
+    {
+      "binary": "warden-broker-cli::it",
+      "tests": ["e2e_demo::"],
+      "reason": "the loopback addresses that the demo takes, and the documented commands in a shell"
+    },
+    {
+      "binary": "warden-broker-cli::it",
+      "tests": [
+        "e2e_exit_codes::(killed_client|prime_and_the_hooks).*",
+        "e2e_github_token::an_automatic_request_waits_on_one_already_pending_and_leaves_it_on_ctrl_c",
+        "e2e_http::e2e_(ctrl_c|request_cancel|second_ctrl_c|sigterm).*",
+        "e2e_http::closed_output::",
+        "e2e_http::collect::e2e_(killed|same_api_request).*",
+        "e2e_http::local_failures::",
+        "e2e_offers::e2e_prime_exits_0_with_stdout_closed",
+        "e2e_sessions::a_revoke_(stopped|that_cannot_print|whose_key).*"
+      ],
+      "reason": "a command that is killed or interrupted, whose output is closed, or that cannot remove a file"
+    },
+    {
+      "binary": "warden-broker-cli::it",
+      "tests": ["e2e_hook::(ssh_config_with|warden_ssh_config).*"],
+      "reason": "the socket directory of a Mac, by its name and by its real path"
+    },
+    {
+      "binary": "warden-broker-cli::it",
+      "tests": ["e2e_launch::", "e2e_signed::launch::"],
+      "reason": "`warden launch`, which is built for macOS only"
+    },
+    {
+      "binary": "warden-broker-cli::it",
+      "tests": [
+        "e2e_relay::",
+        "e2e_request_app::request_app_(prints|refuses_an_older|says_what|sends).*",
+        "e2e_request_set::(a_grant_that|a_killed|an_interruption|an_ssh|one_approved|what_is_missing).*",
+        "e2e_request_set::page::two_of_three_are_approved_with_one_passkey",
+        "e2e_signed::(e2e_|operations::|pin::|profiles::).*",
+        "e2e_ssh::"
+      ],
+      "reason": "the system's ssh, sshd, ssh-agent and ssh-keygen, which the CLI starts and ends, and the Keychain hint"
+    },
+
+    {
+      "binary": "warden-demo",
+      "tests": ["listen::"],
+      "reason": "the same port on IPv4 and IPv6, free or held by another program"
+    },
+    {
+      "binary": "warden-demo::it",
+      "tests": ["binary::(deletes|output|says).*"],
+      "reason": "a process that gets a signal or cannot write, and the addresses it listens on"
+    }
+  ],
+  "branches_without_a_test_here": [
+    {
+      "source": "crates/cli/src/agent/process.rs",
+      "reason": "how the agent of a grant is found and ended, which agent::tests checks"
+    },
+    {
+      "source": "crates/cli/src/cli.rs",
+      "reason": "only adds the arguments of `warden launch`, which launch:: and e2e_signed::launch:: use"
+    },
+    {
+      "source": "crates/cli/src/login.rs",
+      "reason": "the hint about the Keychain, which e2e_signed checks"
+    },
+    {
+      "source": "crates/cli/src/needs/calls.rs",
+      "reason": "reads the enrolment as `warden launch` does, which launch:: checks"
+    },
+    {
+      "source": "crates/cli/tests/it/main.rs",
+      "reason": "only says that e2e_launch is built for macOS alone"
+    }
+  ]
+}
