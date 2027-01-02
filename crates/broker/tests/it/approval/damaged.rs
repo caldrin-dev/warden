@@ -111,7 +111,7 @@ async fn access_lists_a_damaged_grant_and_can_end_it() {
             false,
         ),
     ] {
-        let (broker, [damaged, good]) = two_grants().await;
+        let (broker, [damaged, good]) = Box::pin(two_grants()).await;
         damage(&broker, sql, &damaged).await;
 
         let access = page(&broker, "/grants").await;
@@ -146,7 +146,7 @@ async fn a_grant_with_a_damaged_id_ends_with_its_agent() {
         "UPDATE grants SET id = 'planted' WHERE id = $1",
         "UPDATE grants SET id = '' WHERE id = $1",
     ] {
-        let (broker, [damaged, good]) = two_grants().await;
+        let (broker, [damaged, good]) = Box::pin(two_grants()).await;
         damage(&broker, sql, &damaged).await;
         let access = page(&broker, "/grants").await;
         assert_eq!(access.matches("Unreadable").count(), 1, "{sql}: {access}");
@@ -179,7 +179,7 @@ async fn access_lists_a_damaged_device_read() {
         "UPDATE device_reads SET url = 'planted <b>' WHERE url = $1",
         "UPDATE device_reads SET secret = 'planted <b>' WHERE url = $1",
     ] {
-        let (broker, [grant, _]) = two_grants().await;
+        let (broker, [grant, _]) = Box::pin(two_grants()).await;
         let state = broker.state();
         let damaged = "https://api.example.com/v1/one";
         let good = "https://api.example.com/v1/two";

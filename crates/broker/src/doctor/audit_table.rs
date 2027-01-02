@@ -7,8 +7,9 @@
 //! next, and the commands of an administrator and the migrations write to many as the schema's
 //! owner. So does a function in the state schema, which the search path puts before the
 //! built-in ones. So the rights to create these count too, on every table that the database has
-//! in the state schema and in the catalog's. Nobody has the catalog's schema on the search path,
-//! so the right to create something new there gives nothing.
+//! in the state schema, in the catalog's and in that of the standalone mode, which no hosted
+//! database has. Nobody has the last two on the search path, so the right to create something new
+//! there gives nothing.
 
 use sqlx::PgPool;
 use warden_broker_proto::doctor::Check;
@@ -19,6 +20,8 @@ const ACCESS: &str = "audit.access";
 const SIZE: &str = "audit.size";
 /// The schema of the approved catalog. A deployment with a local file has none.
 const CATALOG: &str = "warden_catalog";
+/// The schema that only a database of the standalone mode has.
+const STANDALONE: &str = "warden_standalone";
 /// The table of the entries. The others only hold what goes with it.
 const ENTRIES: &str = "audit_entries";
 
@@ -111,7 +114,8 @@ struct Membership {
 /// it administers it can grant to itself, unless that is a superuser. `via` is the membership
 /// of its own that leads there.
 const POWERS: &str = "WITH RECURSIVE schemas AS (
-    SELECT * FROM pg_namespace WHERE nspname IN (current_schema(), 'warden_catalog')
+    SELECT * FROM pg_namespace
+        WHERE nspname IN (current_schema(), 'warden_catalog', 'warden_standalone')
 ), places(schema, name, owner, acl, relation) AS (
     SELECT n.nspname, c.relname::text, c.relowner, c.relacl, c.oid
     FROM pg_class c JOIN schemas n ON n.oid = c.relnamespace
@@ -227,6 +231,18 @@ pub(super) async fn probe(db: &Deployment) -> Result<Option<AuditTable>, String>
     let table = read(&pool).await;
     pool.close().await;
     table.map(Some).map_err(|e| e.to_string())
+}
+
+/// What is wrong with the rights of the role that connects: a way to change the audit log, a role
+/// that it is a member of, or a right that the log needs and it lacks. Empty when all is well.
+///
+/// # Errors
+/// The database cannot be read, or no longer has the deployment. The text can name a role.
+pub(crate) async fn audit_log_rights(db: &Deployment) -> Result<Vec<String>, String> {
+    let table = probe(db)
+        .await?
+        .ok_or("the database no longer has the deployment")?;
+    Ok(table.faults())
 }
 
 async fn read(pool: &PgPool) -> Result<AuditTable, sqlx::Error> {
@@ -348,7 +364,7 @@ impl Place {
             [] => format!("the schema {schema}"),
             // The names in the state schema are warden's own, and need no schema.
             [_, _, _, _, ..] => format!("{} tables of {schema}", tables.len()),
-            _ if schema == CATALOG => self.names(),
+            _ if schema == CATALOG || schema == STANDALONE => self.names(),
             _ => tables.join(", "),
         }
     }
@@ -378,6 +394,19 @@ impl Place {
 }
 
 impl AuditTable {
+    /// Each thing that a role with exactly the documented rights does not have. Unlike
+    /// [`AuditTable::access`], any membership is one.
+    fn faults(&self) -> Vec<String> {
+        let Self { login, role, .. } = self;
+        let powers = self.powers.iter().map(Power::describe);
+        let can_change = powers.map(|power| format!("{login} can change the audit log: {power}"));
+        let memberships = self.memberships.iter();
+        let is_member = memberships.map(|of| format!("{login} is a member of {}", of.role));
+        let missing = self.missing.iter();
+        let lacks = missing.map(|(table, lacks)| format!("{role} lacks {lacks} on {table}"));
+        can_change.chain(is_member).chain(lacks).collect()
+    }
+
     /// Whether the server logs in as an administrator, which no grant can restrict.
     fn is_administrator(&self) -> bool {
         self.powers.iter().any(|power| {

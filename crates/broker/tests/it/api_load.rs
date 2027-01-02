@@ -236,6 +236,7 @@ async fn connections_beyond_the_cap_are_closed_unanswered() {
     let addr = listener.local_addr().unwrap();
     let limits = ServeLimits {
         max_connections: 1,
+        reserved: 0,
         header_read_timeout: HEADER_READ_TIMEOUT,
     };
     let server = tokio::spawn(serve(

@@ -600,6 +600,8 @@ CONFIG = """[default]
 s3 =
   preferred_transfer_client = classic
   addressing_style = path
+  multipart_threshold = 5368709121
+  multipart_chunksize = 5368709120
 """
 
 

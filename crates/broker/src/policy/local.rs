@@ -45,7 +45,7 @@ use crate::config::LocalSettings;
 use crate::requests::{Clock, SystemClock};
 
 mod commit_signing;
-mod files;
+pub(crate) mod files;
 mod listing;
 mod probe;
 mod seal;

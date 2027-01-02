@@ -118,7 +118,7 @@ pub(crate) async fn execute(
     if !call.has_valid_query() {
         return Err(Failure::Invalid);
     }
-    let limits = grant.state().config.proxy;
+    let limits = grant.state().limits.proxy;
     let prepared = prepare(&policy, method, path, call, limits.max_request_bytes)
         .map_err(|_| Failure::Denied)?;
     let needles = proxy::Needles::new(secret.expose(), &policy.format.render(secret.expose()));

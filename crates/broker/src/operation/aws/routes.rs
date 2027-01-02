@@ -58,7 +58,7 @@ impl Match {
 
 /// Which parts of a path count.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Parts {
+enum Parts {
     /// All of them.
     All,
     /// Those that are not empty, of the path and of a template.
@@ -74,38 +74,31 @@ pub(super) fn find(
     method: &str,
     uri: &PathAndQuery,
 ) -> Result<Option<&'static Operation>, String> {
-    // A server that takes the dots away reads another path. Only the keys of S3 can have such parts.
+    // A server that takes the dots away reads another path.
     let has_dots = |part: Vec<u8>| {
         part.split(|byte| *byte == b'/')
             .any(|part| part == b"." || part == b"..")
     };
     let mut parts = uri.path().split('/').filter_map(decoded);
-    if service.prefix != "s3" && parts.any(has_dots) {
+    if parts.any(has_dots) {
         return Err("the path has the parts . or .. after an escaped slash".to_owned());
     }
     let given = routes(service).flat_map(|entry| {
         let of_method = entry.routes.iter().filter(move |route| route.0 == method);
         of_method.map(move |route| (entry, route.1))
     });
-    // An empty part can be in the key of an object.
-    let split = if service.prefix == "s3" {
-        Parts::All
-    } else {
-        Parts::Filled
-    };
-    choose(given, uri, split)
+    choose(given, uri)
 }
 
 /// [`find`] among the `given` operations, each with its template.
 ///
 /// AWS keeps an escaped slash inside its part of the path. A server that splits the path there
 /// would read another one, so a call that would then mean another known operation is refused. If it
-/// would mean none, nothing else can run. `split` says which parts such a server reads. An ARN has
-/// a slash of its own, so one is not split where the template asks for an ARN.
+/// would mean none, nothing else can run. An ARN has a slash of its own, so one is not split where
+/// the template asks for an ARN.
 pub(super) fn choose(
     given: impl Iterator<Item = (&'static Operation, &'static str)>,
     uri: &PathAndQuery,
-    split: Parts,
 ) -> Result<Option<&'static Operation>, String> {
     let path = uri.path().strip_prefix('/').unwrap_or_default();
     let parts = path
@@ -133,10 +126,8 @@ pub(super) fn choose(
     if !is_split {
         return Ok(meant);
     }
-    if split == Parts::Filled {
-        pieces.retain(|piece| !piece.is_empty());
-    }
-    match best(&given, &pieces, &fields, split)?.map(|other| other.entry) {
+    pieces.retain(|piece| !piece.is_empty());
+    match best(&given, &pieces, &fields, Parts::Filled)?.map(|other| other.entry) {
         Some(other) if !meant.is_some_and(|meant| std::ptr::eq(meant, other)) => Err(format!(
             "the path has an escaped slash that could make this call {}",
             other.name
@@ -196,7 +187,8 @@ fn best(
     match best.find(|other| !std::ptr::eq(other.entry, first.entry)) {
         None => Ok(Some(first.clone())),
         Some(other) => Err(format!(
-            "warden cannot tell whether this call is {} or {}",
+            "warden cannot tell whether this call is {} or {} yet, so it refuses it. Do not try it \
+             again: no approval and no rule can change that",
             first.entry.name, other.entry.name
         )),
     }

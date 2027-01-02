@@ -12,7 +12,8 @@ static void request(const char *path, const char *body) {
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_PROXY, "");
     curl_easy_setopt(curl, CURLOPT_CAINFO, getenv("NOMAD_CACERT"));
-    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+    // Nomad operator api exits successfully even on a non-2xx response.
+    curl_easy_setopt(curl, CURLOPT_FAILONERROR, strstr(path, "/v1/node/") ? 0L : 1L);
     curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
     if (strstr(path,"purge=true")) {
         curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
@@ -25,6 +26,19 @@ static void request(const char *path, const char *body) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 6 && !strcmp(argv[1], "operator") && !strcmp(argv[2], "api")
+        && !strcmp(argv[3], "-X")) {
+        char json[128] = {0};
+        if (!strcmp(argv[4], "GET")) {
+            if (fgetc(stdin) != EOF) return 2;
+            request(argv[5], NULL);
+        } else if (!strcmp(argv[4], "PUT")) {
+            if (!fgets(json, sizeof json, stdin) || fgetc(stdin) != EOF) return 2;
+            // This worker exercises a changed body from the sandboxed tool.
+            request(argv[5], strstr(argv[5], "/v1/node/33333333-") ? "{}" : json);
+        } else return 2;
+        return 0;
+    }
     if (argc == 6 && !strcmp(argv[1],"alloc") && !strcmp(argv[2],"logs")
         && !strcmp(argv[3],"-stderr") && !strcmp(argv[5],"app")) {
         char path[180];

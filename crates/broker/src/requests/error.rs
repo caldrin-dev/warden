@@ -19,6 +19,9 @@ pub enum RequestError {
     /// The request breaks policy or is malformed.
     #[error("{0}")]
     Rejected(String),
+    /// The agent named calls to AWS that it cannot ask for ahead in these words.
+    #[error("{0}")]
+    Misnamed(String),
     /// No target has this name.
     #[error("unknown target {0}")]
     UnknownTarget(String),

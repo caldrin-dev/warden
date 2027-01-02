@@ -629,8 +629,8 @@ original publisher when verifying those images.
 Verify it, and pin the digest you verified:
 
 ```sh
-gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.47.1 --owner caldrin-dev
-docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.47.1
+gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.49.0 --owner caldrin-dev
+docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.49.0
 ```
 
 The second command prints the digest.
@@ -673,7 +673,7 @@ name: warden
 
 services:
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.47.1@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.49.0@sha256:<digest>
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -1480,7 +1480,7 @@ services:
         ipv4_address: 172.31.251.10
 
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.47.1@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.49.0@sha256:<digest>
     restart: unless-stopped
     # warden's network is the sidecar's: no networks of its own, and the
     # listeners stay on their loopback defaults (127.0.0.1:8080, :8081,

@@ -22,6 +22,9 @@ use cases and how to start.
 For [Cloudflare](docs/cloudflare.md), run enrolled Wrangler, cf and HTTP clients through
 `warden launch`. The broker mints and revokes a child token for each approved request.
 
+For [AWS](docs/aws.md), run the stock AWS CLI through `warden launch`, with no AWS key. The broker
+logs in to a role for each approved call, and the credential, which lasts 15 minutes, stays with it.
+
 ## Try the demo
 
 A local demo shows the whole flow on one machine, with no Tailscale, 1Password,
@@ -60,7 +63,7 @@ approve** reviews the exact permission for that agent and lets you limit each
 future grant and set an end date. In **Access**, revoke a grant to stop it now,
 or remove the rule to stop future approvals too.
 
-**Status: early.** The current release is **0.47.1**. warden has a single
+**Status: early.** The current release is **0.49.0**. warden has a single
 maintainer and has not had an independent security review. Before 1.0,
 expect this to change:
 
@@ -241,7 +244,7 @@ it; follow it for a real setup.
    before deployment.
 
    ```sh
-   gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.47.1 --owner caldrin-dev
+   gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.49.0 --owner caldrin-dev
    ```
 
    [The Compose file](docs/deployment.md#5-run-warden),
@@ -418,8 +421,9 @@ A [phone that you enrolled](docs/approver-devices.md) saves one only by approvin
 or, for a [launcher's call](docs/launchers.md#always-approving-a-kind-of-call), with its approval.
 
 On macOS, the [standalone launcher](docs/agent-usage.md#standalone-launcher)
-can run the stock Nomad CLI, or a single program such as `curl` for [Tailscale's
-API](docs/agent-usage.md#tailscales-api), without a controller. It runs no shell script and no
+can run the stock Nomad CLI, the [stock AWS CLI](docs/aws.md#use-the-aws-cli), or a single
+program such as `curl` for [Tailscale's API](docs/agent-usage.md#tailscales-api), without a
+controller. It runs no shell script and no
 tool that starts other programs, such as Terraform. Request an exact operation
 up front or review it when the tool sends the request. Each operation is a
 [request](docs/proxy-operation.md#a-call-is-a-request) like any other: the owner finds it

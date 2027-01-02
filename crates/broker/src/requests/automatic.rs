@@ -80,6 +80,7 @@ macro_rules! rules_where {
     };
 }
 
+mod aws;
 mod by_device;
 mod call;
 mod current;
@@ -98,6 +99,7 @@ pub(crate) use eligible::{ENROLL_COMMAND, Eligibility, SAVED_OPERATION};
 pub(crate) use file::FileEntry;
 mod end;
 mod listed;
+mod lost;
 mod on_offer;
 mod operation;
 mod overlap;
@@ -114,7 +116,9 @@ pub(super) use operation::store_decision;
 pub(crate) use operation::{CallType, OperationScope, launcher_policy};
 pub(super) use overlap::StoppedRules;
 pub use permission::PermissionTerms;
-pub(super) use permission::{NO_RULE, PreparedPermission, check_neither, permission_slot};
+pub(super) use permission::{
+    NO_RULE, PreparedPermission, approved_calls, check_neither, permission_slot,
+};
 pub(super) use prepared::PreparedRules;
 pub use release_permission::ReleasePermissionTerms;
 pub(super) use release_permission::release_permission_slot;
@@ -682,10 +686,11 @@ impl Requests {
         }
     }
 
-    async fn mark_rule_for_review(&self, rule: Rule) -> Result<(), RequestError> {
+    /// Stop the rule `id` for review, if it is still enabled or paused and of `generation`.
+    async fn mark_rule_for_review(&self, id: Id, generation: i64) -> Result<(), RequestError> {
         let this = self.clone();
         let applied = detached(&self.background, async move {
-            this.stop_rule_now(&rule.id, NEEDS_REVIEW, Some(rule.generation), None)
+            this.stop_rule_now(&id, NEEDS_REVIEW, Some(generation), None)
                 .await
         })
         .await;

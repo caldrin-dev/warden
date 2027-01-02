@@ -507,6 +507,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(remembered_ssh_pages())
         .chain(set_page::set_pages())
         .chain(set_page::ahead::pages())
+        .chain(aws_page::ahead::pages())
         .chain([approve_page::no_passkey_page()])
         .chain(wrong_clock_page::wrong_clock_pages())
         .chain([history_page::damaged_page()])

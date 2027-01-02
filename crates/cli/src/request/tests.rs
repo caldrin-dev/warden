@@ -23,7 +23,7 @@ async fn interrupt_after_approval_revokes_the_grant() {
     let broker = TestBroker::new().await;
     let key = broker.add_agent("bot").await;
     let urls = broker.spawn_behind_serve().await;
-    let client = Client::new(&urls.api, Auth::Bearer(Zeroizing::new(key))).unwrap();
+    let client = Client::new(&urls.api, Auth::Bearer(Zeroizing::new(key)), None).unwrap();
     let req = TestBroker::pi_request("restart the backup job", Window::M30);
     let created = client.create(&req).await.unwrap();
     let token = CapturingNotifier::token(&broker.capture.next().await);
@@ -191,7 +191,7 @@ async fn failed_install_names_the_grant_it_could_not_revoke() {
     let broker = TestBroker::new().await;
     let key = broker.add_agent("bot").await;
     let urls = broker.spawn_behind_serve().await;
-    let client = Client::new(&urls.api, Auth::Bearer(Zeroizing::new(key))).unwrap();
+    let client = Client::new(&urls.api, Auth::Bearer(Zeroizing::new(key)), None).unwrap();
     let unknown = Id::random();
     let failure = anyhow::anyhow!("cannot run ssh-agent");
     let session = "release-work".parse().unwrap();

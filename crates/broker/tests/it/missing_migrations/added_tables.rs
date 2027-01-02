@@ -31,12 +31,9 @@ fn without_0014_a_change_that_gives_access_names_it_and_the_others_work() {
 #[test]
 fn the_database_refuses_0014_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::new(&[]).refuses(APPROVERS, "already applied");
-    let earlier = Server::new(&[UNDO_CHILDREN, UNDO_APPROVERS, UNDO_UNSENT]);
-    earlier.refuses(APPROVERS, "lacks migration 0012");
-    assert_eq!(earlier.count(version), 4);
-
-    let server = Server::new(&[UNDO_CHILDREN, UNDO_APPROVERS]);
+    let server = Server::new(&[]);
+    server.refuses(APPROVERS, "already applied");
+    server.changes([UNDO_CHILDREN, UNDO_APPROVERS]);
     // An earlier broker would serve on beside it until it loses its connections.
     with_database(&server.db(), async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
@@ -50,6 +47,10 @@ fn the_database_refuses_0014_where_it_does_not_belong() {
     let added = "SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()
                  AND tablename LIKE 'trusted_app%'";
     assert_eq!(server.count(added), 0);
+
+    server.change(UNDO_UNSENT);
+    server.refuses(APPROVERS, "lacks migration 0012");
+    assert_eq!(server.count(version), 4);
 }
 
 #[test]
@@ -76,12 +77,9 @@ fn without_0015_a_change_that_gives_access_names_it_and_the_others_work() {
 #[test]
 fn the_database_refuses_0015_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::new(&[]).refuses(CHILDREN, "already applied");
-    let earlier = Server::new(&[UNDO_CHILDREN, UNDO_APPROVERS]);
-    earlier.refuses(CHILDREN, "lacks migration 0014");
-    assert_eq!(earlier.count(version), 5);
-
-    let server = Server::new(&[UNDO_CHILDREN]);
+    let server = Server::new(&[]);
+    server.refuses(CHILDREN, "already applied");
+    server.change(UNDO_CHILDREN);
     // An earlier broker would serve on beside it until it loses its connections.
     with_database(&server.db(), async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
@@ -95,13 +93,16 @@ fn the_database_refuses_0015_where_it_does_not_belong() {
     let added = "SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()
                  AND tablename = 'tailscale_children'";
     assert_eq!(server.count(added), 0);
+
+    server.change(UNDO_APPROVERS);
+    server.refuses(CHILDREN, "lacks migration 0014");
+    assert_eq!(server.count(version), 5);
 }
 
 /// A database made by 0001 to 0014 and one made with 0015 have the same.
 #[test]
 fn applying_0015_leaves_what_a_new_database_has() {
-    let new = Server::new(&[]).schema();
-    let earlier = Server::new(&[UNDO_CHILDREN]);
+    let (new, earlier) = Server::downgraded(&[UNDO_CHILDREN]);
     assert_ne!(earlier.schema(), new);
     earlier.change(CHILDREN);
     earlier.change(DEVICES);
@@ -123,8 +124,7 @@ fn applying_0015_leaves_what_a_new_database_has() {
 /// The same for 0014, on one made by 0001 to 0013.
 #[test]
 fn applying_0014_leaves_what_a_new_database_has() {
-    let new = Server::new(&[]).schema();
-    let earlier = Server::new(&[UNDO_CHILDREN, UNDO_APPROVERS]);
+    let (new, earlier) = Server::downgraded(&[UNDO_CHILDREN, UNDO_APPROVERS]);
     assert_ne!(earlier.schema(), new);
     earlier.change(APPROVERS);
     earlier.change(CHILDREN);

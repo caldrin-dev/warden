@@ -13,7 +13,7 @@ use warden_broker::approval::passkeys::{self, Passkeys};
 use warden_broker::approver;
 use warden_broker::apps::{self, RoleState};
 use warden_broker::audit::AuditLog;
-use warden_broker::config::parse_public_url;
+use warden_broker::config::{self, Mode, parse_public_url};
 use warden_broker::delegate::{self, cli::DelegateCommand};
 use warden_broker::launcher::{self, cli::LauncherCommand};
 use warden_broker::policy::local::{ACCESS_NOTE, Unverified, seal_policy_file};
@@ -297,8 +297,40 @@ fn main() -> Result<ExitCode> {
     Ok(ExitCode::from(output::exit_code(ended?)))
 }
 
+/// Refuse, in the standalone mode, what belongs to the hosted service. Every command is named, so
+/// that a new one has to choose.
+fn check_is_of_mode(command: &Command, mode: Mode) -> Result<()> {
+    if mode == Mode::Hosted {
+        return Ok(());
+    }
+    match command {
+        Command::Serve { .. }
+        | Command::Standalone(_)
+        | Command::RelayKey
+        | Command::ReceiptKey
+        | Command::SealPolicy { .. } => Ok(()),
+        Command::InitDatabase
+        | Command::StageCatalog(_)
+        | Command::Issuer(_)
+        | Command::Agent(_)
+        | Command::Delegate(_)
+        | Command::App(_)
+        | Command::Launcher(_)
+        | Command::ApproverDevice(_)
+        | Command::Audit(_)
+        | Command::Doctor { .. }
+        | Command::Enroll
+        | Command::Healthcheck
+        | Command::Passkey(_) => {
+            bail!("WARDEN_MODE is standalone, and this command works for the hosted service only")
+        }
+    }
+}
+
 /// Runs `command` and gives the code to exit with.
 async fn run(command: Command) -> Result<u8> {
+    let mode = config::mode(&config::from_environment)?;
+    check_is_of_mode(&command, mode)?;
     match command {
         Command::InitDatabase => server_cli::init_database().await?,
         Command::StageCatalog(args) => return catalog::run(args).await,
@@ -349,7 +381,9 @@ async fn run(command: Command) -> Result<u8> {
             let listen = health::api_listen(|var| std::env::var(var).ok())?;
             health::probe(listen).await?;
         }
-        Command::Serve { activation_file } => startup::serve(activation_file.as_deref()).await?,
+        Command::Serve { activation_file } => {
+            startup::serve(activation_file.as_deref(), mode).await?;
+        }
         Command::RelayKey => server_cli::relay_key()?,
         Command::ReceiptKey => server_cli::receipt_key()?,
         Command::Issuer(IssuerCommand::Files { dir, also }) => {

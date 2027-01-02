@@ -53,12 +53,18 @@ pub(super) fn stored_seq(seq: u64) -> Result<i64, AuditError> {
     i64::try_from(seq).map_err(|e| AuditError::Database(sqlx::Error::Encode(Box::new(e))))
 }
 
-/// The last entry warden recorded, or `None` if it never recorded one.
-pub(super) async fn recorded(conn: &mut PgConnection) -> Result<Option<KnownEntry>, AuditError> {
-    let row: Option<(i64, String)> =
-        sqlx::query_as("SELECT seq, hash FROM audit_head WHERE id = 1")
-            .fetch_optional(conn)
-            .await?;
+/// The last entry warden recorded, or `None` if it never recorded one. `prefix` is as for
+/// [`read_chain`](super::check::read_chain).
+pub(super) async fn recorded(
+    conn: &mut PgConnection,
+    prefix: &str,
+) -> Result<Option<KnownEntry>, AuditError> {
+    // The prefix holds only the name of a state schema, which needs no quoting.
+    let row: Option<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT seq, hash FROM {prefix}audit_head WHERE id = 1"
+    )))
+    .fetch_optional(conn)
+    .await?;
     Ok(row.map(|(seq, hash)| KnownEntry::stored(seq, hash)))
 }
 

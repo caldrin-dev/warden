@@ -6,6 +6,79 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `warden login --server-key <hex>` [pins the server's
+  key](https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#pinning-the-servers-key):
+  the CLI then accepts exactly that key, over TLS 1.3, and asks no public authority. Without a pin,
+  certificates are checked as before. A bearer-key login now refuses to replace a configuration file that it cannot
+  open, or that it cannot load and that names `server_key`.
+
+### Changed
+
+- `warden-server serve`, `stage-catalog` and `issuer files` refuse to run if `WARDEN_MODE`, `WARDEN_CONTROL_SOCKET` or
+  `WARDEN_DATABASE_UID` is set, unless it is blank, and `doctor` reports it as a failure. With `WARDEN_MODE` set, every
+  other command is refused too. They were unknown names that gave a warning at the start, and are now reserved for a mode
+  that no release has yet: unset them.
+
+### Fixed
+
+- `warden-server` no longer says that migration 0013 is missing if it starts, or runs a command, at the moment that
+  migration 0024 is applied.
+
+## [0.49.0] - 2027-01-01
+
+[Upgrade the broker first, then the CLI](https://github.com/caldrin-dev/warden/blob/v0.49.0/docs/upgrading.md#upgrading-from-0480).
+No migration is needed from 0.48.0. A launch to AWS needs both the broker and
+the CLI on the launch host to be newer than 0.48.0. Otherwise it is refused
+and nothing is sent.
+
+### Added
+
+- `warden-server stage-catalog --extend` [adds an AWS target](https://github.com/caldrin-dev/warden/blob/v0.49.0/docs/aws.md#3-the-target)
+  to a pinned catalog, and your grants, rules and pending requests for access stay in force. It refuses one with a field
+  for native controllers, which still needs `--replace`.
+- The broker tells the [calls to S3](https://github.com/caldrin-dev/warden/blob/v0.49.0/docs/aws.md#s3) apart that share a
+  method and path, such as `GetObject` and `GetObjectAcl`, and refuses one that is not exactly one operation. The bucket must
+  be in the path, and a call sends at most 1 MiB.
+- `warden launch` [runs the stock AWS CLI](https://github.com/caldrin-dev/warden/blob/v0.49.0/docs/aws.md#use-the-aws-cli)
+  without an AWS key. `--profile` or `AWS_PROFILE` names the target. `warden list` and `warden prime` show the targets
+  that the owner does not hide. Uploads to S3 over 1 MiB and commands that write
+  files [do not work](https://github.com/caldrin-dev/warden/blob/v0.49.0/docs/aws.md#s3).
+- If AWS's answer is withheld, such as one over 1 MiB, or its connection is lost, `warden launch` says that the call was
+  or may have been sent, why there is no answer and what to do next.
+- `warden setup launch-links <folder>` links the tools of `launch.toml` to warden on macOS, so that an agent can type
+  plain `aws`. `WARDEN_GOAL` gives the goal.
+- A tool in `launch.toml` can have arguments that always come first.
+- `warden check aws` and `warden request aws` [ask ahead for calls to
+  AWS](https://github.com/caldrin-dev/warden/blob/v0.49.0/docs/aws.md#ask-for-calls-ahead), by operation and region. The broker
+  finds out what the calls can do and what limits them, and an approval saves a rule.
+
+## [0.48.0] - 2027-01-01
+
+[Upgrade the broker first, then the CLI](https://github.com/caldrin-dev/warden/blob/v0.48.0/docs/upgrading.md#upgrading-from-0471).
+No migration is needed from 0.47.1. Check the broker before saving new
+rules. An older broker can fail to start with a rule it cannot read.
+
+### Added
+
+- The broker can [send approved launch calls to AWS](https://github.com/caldrin-dev/warden/blob/v0.48.0/docs/proxy-operation.md#aws-calls).
+  Each call that needs a login gets its own credential limited to the actions
+  the owner approved. `warden launch` cannot make such calls yet.
+- [`warden launch`](https://github.com/caldrin-dev/warden/blob/v0.48.0/docs/agent-usage.md#standalone-launcher)
+  can check one Nomad worker by full ID and change its
+  scheduling or drain state with the corresponding approval. The new
+  `read_node_status` permission covers only the named worker.
+
+### Fixed
+
+- Filtering history by repository now uses the index on the repository name.
+- If the broker cannot read an automatic approval rule for launch calls,
+  it puts the rule in review and asks the owner about the calls. An
+  unreadable rule could previously prevent the broker from starting.
+- `warden launch` now explains when Warden withholds a Nomad job read instead of reporting that launch state is unavailable.
+- Pending and approval pages stop showing the requested release count when a request ends elsewhere.
+
 ## [0.47.1] - 2026-12-31
 
 ### Fixed
@@ -30,8 +103,6 @@ Upgrade the broker first, then the CLI for R2 response metadata.
 
 ### Fixed
 
-- History filtered by repository finds its requests through the index on the
-  repository name, instead of reading the names of all requests.
 - Cloudflare R2 S3 clients under `warden launch` receive object length on HEAD
   and byte range information on partial GET responses. The new response fields
   are part of the approval, so existing read rules may need review.

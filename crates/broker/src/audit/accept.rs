@@ -20,7 +20,7 @@ use crate::requests::{Clock, SystemClock, begin};
 /// # Errors
 /// The database cannot be read.
 pub async fn last_recorded(pool: &PgPool) -> Result<KnownEntry, AuditError> {
-    let recorded = known::recorded(&mut *pool.acquire().await?).await?;
+    let recorded = known::recorded(&mut *pool.acquire().await?, "").await?;
     Ok(recorded.unwrap_or_else(KnownEntry::genesis))
 }
 
@@ -48,12 +48,12 @@ impl AuditLog {
         let mut tx = begin(pool).await?;
         require_stopped(&mut tx).await?;
         // The write lock keeps the log as it is between these statements.
-        match read_chain(&mut tx, &mut tokio::io::sink(), STATEMENT_WAIT).await {
+        match read_chain(&mut tx, "", &mut tokio::io::sink(), STATEMENT_WAIT).await {
             Ok(_) => return Err(AuditError::NothingToAccept),
             Err(e) if e.is_refusal() => {}
             Err(e) => return Err(e),
         }
-        let missing = known::recorded(&mut tx)
+        let missing = known::recorded(&mut tx, "")
             .await?
             .unwrap_or_else(KnownEntry::genesis);
         if missing.seq != last_entry {

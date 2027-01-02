@@ -39,6 +39,7 @@ impl Server {
         let mut command = Command::new(env!("CARGO_BIN_EXE_warden-server"));
         command
             .args(args)
+            .envs(warden_broker::testkit::postgres_env())
             .env(
                 "WARDEN_DEPLOYMENT",
                 store::fixture::setting(self.path("db.sqlite")),
@@ -651,9 +652,10 @@ async fn closed_output_ends_a_listing_quietly_and_fails_a_lost_key_or_code() {
 
 /// Only `init-database` creates a database. A new one has no agents, passkeys or
 /// grants, and a server that waits for its own would open it.
-#[test]
-fn no_command_creates_a_missing_database() {
-    let server = Server::new();
+#[tokio::test]
+async fn no_command_creates_a_missing_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = warden_broker::testkit::new_database(&dir.path().join("warden.db")).await;
     let commands: &[&[&str]] = &[
         &["agent", "add", "build-agent"],
         &["agent", "add", "build-agent", "--public-key", PUBLIC_KEY],
@@ -671,45 +673,43 @@ fn no_command_creates_a_missing_database() {
         &["passkey", "list"],
         &["passkey", "remove", "passkey-1"],
     ];
-    // No schema, and one without tables, as at the beginning of a restore.
-
+    // Only the observer shares a pool. Each command gets a fresh deployment,
+    // with no schema or one without tables, as at the beginning of a restore.
     for empty in [false, true] {
         for &args in commands {
-            let missing = store::fixture::deployment("no file");
+            let missing = store::fixture::deployment(dir.path().join("missing"));
             if empty {
-                with_database(&server.path("db.sqlite"), async |pool| {
-                    let sql = format!("CREATE SCHEMA {}", missing.schema());
-                    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-                        .execute(pool)
-                        .await
-                        .unwrap();
-                });
+                let sql = format!("CREATE SCHEMA {}", missing.schema());
+                sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
             }
-            let output = Command::new(env!("CARGO_BIN_EXE_warden-server"))
+            let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_warden-server"))
                 .args(args)
                 .env("WARDEN_DEPLOYMENT", missing.to_string())
                 .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
                 .stdin(Stdio::null())
                 .output()
+                .await
                 .unwrap();
             let said = stderr(&output);
             let case = format!("{empty} {args:?}: {said}");
             assert!(!output.status.success(), "{case}");
             let wanted = format!("has no deployment {missing}");
             assert!(said.contains(&wanted), "{case}");
-            let relations = with_database(&server.path("db.sqlite"), async |pool| {
-                sqlx::query_scalar::<_, i64>(
-                    "SELECT (SELECT COUNT(*) FROM pg_class WHERE relnamespace = n.oid) \
-                         FROM pg_namespace n WHERE nspname = $1",
-                )
-                .bind(missing.schema())
-                .fetch_optional(pool)
-                .await
-                .unwrap()
-            });
+            let relations = sqlx::query_scalar::<_, i64>(
+                "SELECT (SELECT COUNT(*) FROM pg_class WHERE relnamespace = n.oid) \
+                 FROM pg_namespace n WHERE nspname = $1",
+            )
+            .bind(missing.schema())
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
             assert_eq!(relations, empty.then_some(0), "{case}");
         }
     }
+    pool.close().await;
 }
 
 /// Kills the server if a test fails before it stopped it.

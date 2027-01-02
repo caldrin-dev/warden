@@ -14,6 +14,7 @@ use crate::notify::ChannelSettings;
 use crate::requests::{LinkHosts, RequestOverrides};
 
 mod receipt_key;
+mod standalone;
 
 const TOKEN_FILE: &str = "WARDEN_OP_CONNECT_TOKEN_FILE";
 const SECRET: &str = "ops_not-a-real-token";

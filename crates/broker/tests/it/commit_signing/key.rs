@@ -403,7 +403,7 @@ async fn an_approval_does_not_wait_for_an_agents_read_nor_keep_what_it_found() {
     let new =
         ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), ssh_key::Algorithm::Ed25519).unwrap();
     broker.backend.set_commit_signing_key(Some(new.clone()));
-    within_hang("the approval", approve(&broker, "bot")).await;
+    Box::pin(within_hang("the approval", approve(&broker, "bot"))).await;
     release.send(()).unwrap();
     assert_eq!(asking.await.status, StatusCode::OK);
     let shown = broker.api_get(&key, "/v1/commit-signing/key").await.json();

@@ -129,6 +129,10 @@ class ConcurrencyTest(unittest.TestCase):
         self.assertNotIn("server-macos", ci)
         self.assertNotIn("continue-on-error", macos)
         report = macos.split("\n  report-failure:\n")[1]
+        reported = set(jobs(macos)) - {"changes", "report-failure"}
+        needs = re.search(r"^    needs: \[(.+)\]$", report, re.MULTILINE)
+        self.assertIsNotNone(needs)
+        self.assertEqual(set(needs[1].split(", ")), reported)
         self.assertIn(
             "always() && (github.event_name == 'push' || github.event_name == 'schedule')\n"
             "      && github.ref == 'refs/heads/main'\n",

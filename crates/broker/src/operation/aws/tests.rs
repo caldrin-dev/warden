@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use http::uri::PathAndQuery;
 use http::{HeaderName, HeaderValue, Method};
-use warden_broker_proto::aws::catalog::Operation;
+use warden_broker_proto::aws::catalog::{Keys, Operation};
 use warden_broker_proto::operation::{Provider, Request, Transport};
 use zeroize::Zeroizing;
 
@@ -16,10 +16,12 @@ use crate::operation::permission::{Action, Permission};
 use crate::policy::AwsTarget;
 use crate::testkit::github_app::RSA2048_PKCS8;
 
+mod ahead;
 mod approval;
 mod curated;
 mod misread;
 mod narrowing;
+mod s3;
 mod sent;
 mod whole_catalog;
 mod words;
@@ -532,6 +534,7 @@ fn route(name: &'static str, template: &'static str) -> (&'static Operation, &'s
         form: false,
         sensitive_output: false,
         unsigned: false,
+        keys: Keys::default(),
     };
     (Box::leak(Box::new(operation)), template)
 }
@@ -539,7 +542,7 @@ fn route(name: &'static str, template: &'static str) -> (&'static Operation, &'s
 /// The operation of `uri` among `templates`, each named by itself.
 fn chosen(templates: &[&'static str], uri: &str) -> Result<Option<&'static str>, String> {
     let given = templates.iter().map(|template| route(template, template));
-    let found = routes::choose(given, &uri.parse().unwrap(), routes::Parts::Filled)?;
+    let found = routes::choose(given, &uri.parse().unwrap())?;
     Ok(found.map(|operation| operation.name))
 }
 
@@ -586,14 +589,6 @@ fn a_call_that_two_routes_match_equally_is_refused_naming_both() {
     // Which of the two values counts is for the server to say.
     let why = chosen(&["/a?k=v", "/a?k=w"], "/a?k=v&k=w").unwrap_err();
     assert!(why.contains("more than once"), "{why}");
-
-    // An object is deleted and an upload is ended by the same method and path.
-    let host = "s3.eu-west-1.amazonaws.com";
-    let why = call("DELETE", host, "/bucket/key", ("s3", "eu-west-1")).refused();
-    assert!(
-        why.contains("AbortMultipartUpload") && why.contains("DeleteObject"),
-        "{why}"
-    );
 }
 
 #[test]
@@ -703,33 +698,5 @@ fn an_unknown_operation_of_a_known_service_is_whole_role_unknown() {
         assert!(policy(&found.narrowing).is_none());
         let groups: Vec<_> = found.danger.iter().map(|warning| warning.group).collect();
         assert_eq!(groups, [Group::WholeRole, Group::Change { deletes: false }]);
-    }
-}
-
-#[test]
-fn no_permission_for_aws_can_be_asked_for_ahead() {
-    let wanted = |action: serde_json::Value| {
-        let wanted = serde_json::from_value(serde_json::json!({
-            "provider": {"aws": {
-                "account": "123456789012", "role": "warden-build", "region": "eu-west-1",
-            }},
-            "target": "build",
-            "repository": "example/build",
-            "project": "00000000000000000000000000000001",
-            "action": action,
-            "resource": null,
-            "logs": false,
-        }));
-        Permission::asked(&wanted.unwrap())
-    };
-    let describe = serde_json::json!({
-        "aws": {"service": "ec2", "operation": "DescribeInstances"}
-    });
-    assert!(wanted(serde_json::json!({"nomad": "list_jobs"})).is_err());
-    for action in [describe, serde_json::json!({"aws": "x"})] {
-        assert_eq!(
-            wanted(action).err(),
-            Some("warden takes no permission for calls to AWS yet")
-        );
     }
 }

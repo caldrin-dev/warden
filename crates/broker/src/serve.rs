@@ -8,13 +8,15 @@
 
 use std::future::Future;
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 use tower::Layer as _;
@@ -48,11 +50,47 @@ pub const APPROVAL_CONNECTIONS: usize = 64;
 /// connections, so that the proxy usually drops them first.
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Most connections of users that the control socket holds open at once.
+const CONTROL_CONNECTIONS: usize = 16;
+
+/// The places on the control socket that only root gets, so that a user's process that holds
+/// all the others does not shut it out.
+const CONTROL_RESERVED: usize = 4;
+
+/// What a listener accepts: a connection, and who is at its other end.
+pub trait Accept: Send {
+    /// The connection.
+    type Io: AsyncRead + AsyncWrite + Unpin + Send + 'static;
+    /// Who made it. This is put into the extensions of each request.
+    type Peer: Clone + Send + Sync + 'static;
+
+    /// Wait for the next connection.
+    fn accept(&mut self) -> impl Future<Output = io::Result<(Self::Io, Self::Peer)>> + Send;
+
+    /// Whether this peer may use the reserved connections.
+    fn is_reserved(peer: &Self::Peer) -> bool;
+}
+
+impl Accept for TcpListener {
+    type Io = TcpStream;
+    type Peer = SocketAddr;
+
+    async fn accept(&mut self) -> io::Result<(TcpStream, SocketAddr)> {
+        Self::accept(self).await
+    }
+
+    fn is_reserved(_peer: &SocketAddr) -> bool {
+        false
+    }
+}
+
 /// How a listener is served.
 #[derive(Debug, Clone, Copy)]
 pub struct ServeLimits {
     /// Most connections open at once; more are closed when accepted.
     pub max_connections: usize,
+    /// Connections beyond those, only for the peers that the listener reserves them for.
+    pub reserved: usize,
     /// Longest time to receive a request's headers.
     pub header_read_timeout: Duration,
 }
@@ -61,13 +99,22 @@ impl ServeLimits {
     /// The agent API listener's limits.
     pub const API: Self = Self {
         max_connections: API_CONNECTIONS,
+        reserved: 0,
         header_read_timeout: HEADER_READ_TIMEOUT,
     };
 
     /// The approval UI listener's limits.
     pub const APPROVAL: Self = Self {
         max_connections: APPROVAL_CONNECTIONS,
+        reserved: 0,
         header_read_timeout: HEADER_READ_TIMEOUT,
+    };
+
+    /// The limits of the standalone mode's control socket.
+    pub(crate) const CONTROL: Self = Self {
+        max_connections: CONTROL_CONNECTIONS,
+        reserved: CONTROL_RESERVED,
+        header_read_timeout: Duration::from_secs(5),
     };
 }
 
@@ -77,32 +124,42 @@ impl ServeLimits {
 ///
 /// `name` names the listener in logs. A failed accept is logged and
 /// accepting goes on.
-pub async fn serve(
+pub async fn serve<L: Accept>(
     name: &'static str,
-    listener: TcpListener,
+    mut listener: L,
     router: Router,
     limits: ServeLimits,
     shutdown: impl Future<Output = ()>,
 ) {
     let slots = Arc::new(Semaphore::new(limits.max_connections));
+    let reserved = Arc::new(Semaphore::new(limits.reserved));
     let (stop, stopping) = watch::channel(false);
     let mut connections = JoinSet::new();
     // Whether the cap has been logged as reached since the last connection
-    // accepted below it: once per episode, not once per connection.
+    // accepted below it: once per episode, not once per connection. One in a
+    // reserved place is not below it.
     let mut saturated = false;
     let mut shutdown = std::pin::pin!(shutdown);
     loop {
         tokio::select! {
             () = &mut shutdown => break,
             accepted = listener.accept() => {
-                let stream = match accepted {
-                    Ok((stream, _)) => stream,
+                let (stream, peer) = match accepted {
+                    Ok(accepted) => accepted,
                     Err(e) => {
                         accept_failed(name, &e).await;
                         continue;
                     }
                 };
-                let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+                let taken = match Arc::clone(&slots).try_acquire_owned() {
+                    Ok(slot) => {
+                        saturated = false;
+                        Ok(slot)
+                    }
+                    Err(_) if L::is_reserved(&peer) => Arc::clone(&reserved).try_acquire_owned(),
+                    Err(full) => Err(full),
+                };
+                let Ok(slot) = taken else {
                     if !saturated {
                         tracing::warn!(
                             listener = name,
@@ -114,9 +171,9 @@ pub async fn serve(
                     drop(stream);
                     continue;
                 };
-                saturated = false;
                 let connection=Connection { _slot: Arc::new(slot), stopping: stopping.clone() };
-                let service = TowerToHyperService::new(axum::Extension(connection).layer(router.clone()));
+                let known = axum::Extension(peer).layer(router.clone());
+                let service = TowerToHyperService::new(axum::Extension(connection).layer(known));
                 let mut stopping = stopping.clone();
                 connections.spawn(async move {
                     let mut builder = hyper::server::conn::http1::Builder::new();
@@ -158,3 +215,6 @@ async fn accept_failed(name: &'static str, e: &io::Error) {
     tracing::error!(listener = name, error = %e, "accepting a connection failed");
     tokio::time::sleep(Duration::from_secs(1)).await;
 }
+
+#[cfg(test)]
+mod tests;

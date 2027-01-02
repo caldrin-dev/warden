@@ -8,14 +8,17 @@ use warden_broker_proto::operation::Digest;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, Id, TargetName};
 
-use super::{PreparedRules, Rule, RuleScope, RuleTarget, enrolled_key, extras_slot, refused};
+use super::lost::LostRule;
+use super::{
+    ENABLED, PreparedRules, Rule, RuleScope, RuleTarget, enrolled_key, extras_slot, refused,
+};
 use crate::approver::proof::Approver;
 use crate::operation::permission::{Action, Permission, Place};
 use crate::policy::PolicyError;
 use crate::requests::{DailyUse, LimitRefusal, RequestError, Requests, sha256_hex};
 
 /// What the owner is told of a rule in review whose calls the broker would refuse now.
-const NOT_ALLOWED: &str = "the launcher policy or the target of this rule no longer allows its \
+pub(super) const NOT_ALLOWED: &str = "the launcher policy or the target of this rule no longer allows its \
                            calls, so it cannot be enabled; remove it or restore the policy";
 
 /// What a rule for calls covers. It holds nothing of the call that it was made from but the
@@ -163,8 +166,7 @@ impl Requests {
     ///
     /// # Errors
     /// [`RequestError::Limited`] if there are such rules and none has room today, of which
-    /// warden tries to tell the owner once a day for each; storage failures, and a rule that
-    /// cannot be read.
+    /// warden tries to tell the owner once a day for each; storage failures.
     pub(crate) async fn charged_rule(
         &self,
         agent: &AgentName,
@@ -193,7 +195,7 @@ impl Requests {
     /// for the next `calls`. Those without room before it are added to `used_up`.
     ///
     /// # Errors
-    /// Storage failures, and a rule that cannot be read.
+    /// Storage failures.
     pub(super) async fn next_rule<'a>(
         &self,
         agent: &AgentName,
@@ -203,7 +205,7 @@ impl Requests {
         used_up: &mut Vec<Id>,
     ) -> Result<Option<Rule>, RequestError> {
         for call in calls {
-            let Some(rule) = self.rule_for_call(agent, key, call).await? else {
+            let Some(rule) = self.rule_for_call(agent, key, call, uses).await? else {
                 continue;
             };
             let kind = DailyUse::LaunchCall {
@@ -222,17 +224,28 @@ impl Requests {
     }
 
     /// The enabled rule of `agent` with `key` for exactly the type `call`, if it has not
-    /// ended.
+    /// ended. One that this version cannot read matches nothing, so the call asks the owner. A real
+    /// call also puts it in review, which is audited.
     async fn rule_for_call(
         &self,
         agent: &AgentName,
         key: &str,
         call: CallType<'_>,
+        uses: Uses,
     ) -> Result<Option<Rule>, RequestError> {
         let index = (call.slot()?, extras_slot(None));
-        let found = self.rule_in_slot(agent, index).await?;
+        let Some(row) = self.row_in_state(agent, &index, &[ENABLED]).await? else {
+            return Ok(None);
+        };
+        let Ok(rule) = Rule::in_slot(&row, agent, &index) else {
+            tracing::error!(%agent, "an automatic approval rule cannot be read, and approves nothing");
+            if let (Uses::Take, Some(lost)) = (uses, LostRule::of(&row)) {
+                self.stop_lost_rule(lost).await?;
+            }
+            return Ok(None);
+        };
         let now = self.clock.now();
-        Ok(found.filter(|rule| rule.scope.key_fingerprint == key && !rule.ended(now)))
+        Ok(Some(rule).filter(|rule| rule.scope.key_fingerprint == key && !rule.ended(now)))
     }
 
     /// The refusal of a call whose rules have no room today.
@@ -259,7 +272,7 @@ impl Requests {
         if covers {
             return Ok(Some(rule));
         }
-        self.mark_rule_for_review(rule).await?;
+        self.mark_rule_for_review(rule.id, rule.generation).await?;
         Ok(None)
     }
 
@@ -273,10 +286,9 @@ impl Requests {
         saved: &RuleScope,
         scope: &OperationScope,
     ) -> Result<OperationScope, RequestError> {
-        let place = (&scope.project, &scope.repository, &scope.target);
-        let tailnet = scope.place.tailnet.as_deref();
+        let to = (&scope.project, &scope.repository, &scope.target);
         let launches = self
-            .launches_to(&saved.agent, place, tailnet, &scope.permission)
+            .launches_to(&saved.agent, to, &scope.place, &scope.permission)
             .await?;
         let (policy_revision, origin, destination) =
             launches.ok_or_else(|| refused(NOT_ALLOWED))?;
@@ -288,42 +300,45 @@ impl Requests {
         })
     }
 
-    /// Where the launches of `agent` in `place` go now: the revision and the origin of the
-    /// launcher policy that lets it launch there, and the destination of the target, which is
-    /// `tailnet` or a Nomad cluster. `None` if no policy does, or the target has another origin
-    /// or is another tailnet.
+    /// Where the launches of `agent` in `to` go now: the revision and the origin of the
+    /// launcher policy that lets it launch there, and the destination of the target. `None` if no
+    /// policy does, or the target has another origin or cannot have the calls of `permission` in
+    /// `place` any more.
     ///
     /// # Errors
     /// Failures of the storage or of the secret backend.
     pub(super) async fn launches_to(
         &self,
         agent: &AgentName,
-        place: (&Id, &RepoName, &TargetName),
-        tailnet: Option<&str>,
+        to: (&Id, &RepoName, &TargetName),
+        place: &Place,
         permission: &Permission,
     ) -> Result<Option<(i64, String, Digest)>, RequestError> {
         let mut conn = self.pool.acquire().await?;
         let Some(key) = enrolled_key(&mut conn, agent).await? else {
             return Ok(None);
         };
-        let Some((revision, origin)) = launcher_policy(&mut conn, agent, &key, place).await? else {
+        let Some((revision, origin)) = launcher_policy(&mut conn, agent, &key, to).await? else {
             return Ok(None);
         };
         drop(conn);
+        if origin == warden_broker_proto::aws::ORIGIN {
+            let found = self.aws_leads_to(to.2, place, permission).await?;
+            return Ok(found.map(|found| (revision, origin, found)));
+        }
         let (is_enrolled, destination) = if origin == crate::policy::cloudflare::ORIGIN {
-            let account = self.backend.cloudflare(place.2).await?;
+            let account = self.backend.cloudflare(to.2).await?;
             (
                 crate::operation::cloudflare::covers(&account.binding, &permission.action),
                 account.binding.destination.parse(),
             )
         } else if matches!(
             permission.action,
-            // No launcher can be enrolled for AWS yet.
             Action::Cloudflare { .. } | Action::Aws(_)
         ) {
             return Ok(None);
-        } else if let Some(tailnet) = tailnet {
-            let target = match self.backend.tailscale(place.2).await {
+        } else if let Some(tailnet) = place.tailnet.as_deref() {
+            let target = match self.backend.tailscale(to.2).await {
                 Ok(target) => target,
                 // It can be a cluster, or gone.
                 Err(PolicyError::NotFound(_)) => return Ok(None),
@@ -335,7 +350,7 @@ impl Requests {
                 target.destination.parse(),
             )
         } else {
-            let management = self.backend.nomad_management(place.2).await?;
+            let management = self.backend.nomad_management(to.2).await?;
             (
                 management.origin() == origin,
                 management.destination().parse(),

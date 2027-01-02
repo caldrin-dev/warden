@@ -11,13 +11,28 @@ Install PostgreSQL 16 or later with `pg_config`, `initdb`, `pg_ctl` and
 `psql` from the same installation. Run broker tests with
 `bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked`.
 The gate creates a disposable database with a private Unix socket.
+When the same PostgreSQL installation includes `pg_dump`, the test harness
+applies the migrations once and checks that recreating the schema produces
+the same definitions and initial data. Each in-process test broker still
+gets its own schema, deployment and audience. Database initialization and
+migration tests use the original migrations. Without `pg_dump`, every broker
+applies those migrations itself.
 For workspace tests on Macs with `diskutil image`, it keeps the cluster in
-a private sparse disk image (8 GB maximum) and ejects it on exit. This avoids
+a private sparse disk image (16 GB maximum) and ejects it on exit. This avoids
 deleting each table and index individually. Package runs, the demo and Macs
 without image support use ordinary temporary storage.
 On Macs with more than ten CPUs, workspace runs default to ten workers to
 limit database contention. Set `NEXTEST_TEST_THREADS` to override this.
 Prefix individual nextest examples below with `bash scripts/postgres-test.sh`.
+
+If a remote worker already runs this wrapper, the submitting machine can
+install a private executable at `~/.config/warden/nextest-runner`. It must
+be a regular file owned by the user. The wrapper hands it the entire
+`cargo nextest run` command before starting PostgreSQL. The runner must
+forward the arguments unchanged, wait for the worker and return its exit
+status. Leave the runner absent on the worker so the worker starts its
+own cluster. Submission failures stop the gate. Other commands still use
+the local fixture.
 
 For the managed database transport test, build `warden-server` and set
 `WARDEN_TEST_SERVER` to the binary. Run
@@ -94,7 +109,8 @@ The checks in [`AGENTS.md`](../AGENTS.md#before-you-push) also need:
 
 - an OpenSSH server binary at `/usr/sbin/sshd`, for the relay tests;
 - [cargo-deny](https://github.com/EmbarkStudios/cargo-deny);
-- Python 3, for the crate age check;
+- Python 3 for the crate age check and `/usr/bin/python3` for the loopback
+  SSH tests, whose remote commands wait on a file lock until teardown.
 - [uv](https://docs.astral.sh/uv/): `scripts/gate.sh` uses it to run zizmor, and Python when
   `python3` is older than 3.12.
 

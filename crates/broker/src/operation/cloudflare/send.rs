@@ -41,7 +41,11 @@ pub(crate) async fn execute(
     // The account verification endpoint can return active while data services
     // still reject the child (observed for KV even after two seconds). Give the
     // token time to propagate before the final grant check. Never replay a call.
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    // warden-wvll.9: the scripted upstream accepts a new token immediately.
+    // Moving the runtime clock would also expire concurrent liveness checks.
+    if !cfg!(feature = "testkit") || target.origin == super::ORIGIN {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
     let operation = guard.scope().operation.to_string();
     let answer = dispatch(guard, request, call, &target, &child).await;
     if remove(&target, &child.id).await {
@@ -320,7 +324,7 @@ async fn dispatch(
             .path()
             .starts_with("/r2-s3/")
             .then_some(request.method.as_str()),
-        state.config.proxy.max_response_bytes,
+        state.limits.proxy.max_response_bytes,
         &child.value,
         &target.issuer,
     )

@@ -344,6 +344,10 @@ fn call(review: &Review) -> Html {
     }
 }
 
+const HEADERS: &str = "Headers (from the agent)";
+/// The heading of those after the ones that decide most.
+const OTHER_HEADERS: &str = "Other headers (from the agent)";
+
 /// What a call to AWS sends beside its line, if it sends more: the session's text in the way that a
 /// reason is marked, and warden's words around it.
 fn headers_and_body(review: &Review) -> Html {
@@ -351,9 +355,15 @@ fn headers_and_body(review: &Review) -> Html {
         return Html::default();
     };
     html! {
-        @if let Some(headers) = &sent.headers { (excerpt("Headers (from the agent)", headers)) }
+        @for (index, header) in sent.deciding.iter().enumerate() {
+            (excerpt((index == 0).then_some(HEADERS), header, " of this header"))
+        }
+        @if let Some(headers) = &sent.headers {
+            @let heading = if sent.deciding.is_empty() { HEADERS } else { OTHER_HEADERS };
+            (excerpt(Some(heading), headers, ""))
+        }
         @match &sent.body {
-            Some(Body::Text(body)) => (excerpt("Body (from the agent)", body)),
+            Some(Body::Text(body)) => (excerpt(Some("Body (from the agent)"), body, "")),
             Some(Body::Bytes(size)) => div.field.tight {
                 span {
                     "A body of " (size) @if *size == 1 { " byte" } @else { " bytes" }
@@ -365,18 +375,19 @@ fn headers_and_body(review: &Review) -> Html {
     }
 }
 
-/// A part of what a session sends, and that it is not all of it where it ends. Its characters are
-/// from left to right in their order, as in a launcher's call.
-fn excerpt(heading: &str, part: &Excerpt) -> Html {
+/// A part of what a session sends, and that it is not all `of` it where it ends. Its characters are
+/// from left to right in their order, as in a launcher's call. One without a heading goes on under
+/// that of the part before it.
+fn excerpt(heading: Option<&str>, part: &Excerpt, of: &str) -> Html {
     html! {
         div.field.reason {
-            span { (heading) }
+            @if let Some(heading) = heading { span { (heading) } }
             code.request-bytes { bdo.said dir="ltr" { (part.text.as_str()) } }
         }
         @if part.is_cut() {
             div.field.tight {
                 strong {
-                    "Only the first " (part.shown) " of " (part.total) " bytes are shown here. \
+                    "Only the first " (part.shown) " of " (part.total) " bytes" (of) " are shown here. \
                      Technical details has all of it."
                 }
             }

@@ -1,6 +1,5 @@
 //! Notifiers for tests: one that records every doorbell, and two that always fail.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
@@ -14,7 +13,7 @@ pub struct CapturingNotifier {
     is_out: AtomicBool,
     panics_next: AtomicBool,
     is_held: watch::Sender<bool>,
-    rung: Mutex<Vec<Doorbell>>,
+    rung: watch::Sender<Vec<Doorbell>>,
     tx: mpsc::UnboundedSender<Doorbell>,
     rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<Doorbell>>,
 }
@@ -28,7 +27,7 @@ impl CapturingNotifier {
             is_out: AtomicBool::new(false),
             panics_next: AtomicBool::new(false),
             is_held: watch::Sender::new(false),
-            rung: Mutex::new(Vec::new()),
+            rung: watch::Sender::new(Vec::new()),
             tx,
             rx: tokio::sync::Mutex::new(rx),
         }
@@ -50,12 +49,20 @@ impl CapturingNotifier {
     }
 
     /// Every doorbell rung so far, oldest first.
-    ///
-    /// # Panics
-    /// If another thread panicked while recording.
     #[must_use]
     pub fn rung(&self) -> Vec<Doorbell> {
-        self.rung.lock().expect("capture lock poisoned").clone()
+        self.rung.borrow().clone()
+    }
+
+    /// Wait for at least `count` recorded deliveries, including earlier ones,
+    /// without consuming a doorbell from [`Self::next`]. The caller bounds the wait.
+    pub async fn wait_for_rings(&self, count: usize) {
+        // The sender lives as long as this call.
+        let _ = self
+            .rung
+            .subscribe()
+            .wait_for(|log| log.len() >= count)
+            .await;
     }
 
     /// Wait for the next doorbell not yet returned by `next`.
@@ -107,10 +114,7 @@ impl Notifier for CapturingNotifier {
                 status: 503,
             });
         }
-        self.rung
-            .lock()
-            .expect("capture lock poisoned")
-            .push(d.clone());
+        self.rung.send_modify(|log| log.push(d.clone()));
         // The receiver lives as long as `self`, so sending cannot fail.
         let _ = self.tx.send(d.clone());
         // The sender lives as long as `self` too.

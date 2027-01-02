@@ -3,7 +3,7 @@
 //! authenticated by a signed request.
 
 use axum::Json;
-use axum::extract::{FromRequestParts, Request, State};
+use axum::extract::{FromRef, FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
@@ -35,6 +35,9 @@ const TAILSCALE_FUNNEL_HEADER: &str = "Tailscale-Funnel-Request";
 pub trait IdentitySource: Send + Sync + 'static {
     /// The caller's login, if the request carries exactly one usable identity.
     fn caller(&self, headers: &HeaderMap) -> Option<String>;
+
+    /// The trusted device that the network says `headers` come from.
+    fn device(&self, headers: &HeaderMap) -> Option<AgentName>;
 }
 
 /// Reads the login that Tailscale Serve injects after authenticating the peer. A
@@ -47,6 +50,17 @@ impl IdentitySource for TailscaleServeIdentity {
         let mut logins = headers.get_all(TAILSCALE_LOGIN_HEADER).iter();
         let login = logins.next().filter(|_| logins.next().is_none())?;
         login.to_str().ok().map(str::to_owned)
+    }
+
+    /// By the capability that Serve set on the request. `None` if it names none or several, or
+    /// came twice. Whether that device is enrolled is not looked at.
+    fn device(&self, headers: &HeaderMap) -> Option<AgentName> {
+        let mut values = headers.get_all(TAILSCALE_CAPABILITIES_HEADER).iter();
+        let raw = values.next().filter(|_| values.next().is_none())?;
+        let Capabilities {
+            devices: [Device { agent }],
+        } = serde_json::from_slice(raw.as_bytes()).ok()?;
+        Some(agent)
     }
 }
 
@@ -146,17 +160,49 @@ pub(crate) fn refuse_signed_by_no_agent(parts: &Parts) -> Result<(), AuthRejecti
 #[derive(Debug, Clone, Copy)]
 pub struct Owner;
 
-impl FromRequestParts<AppState> for Owner {
+impl<S> FromRequestParts<S> for Owner
+where
+    S: Send + Sync,
+    AppState: FromRef<S>,
+{
     type Rejection = AuthRejection;
 
     fn from_request_parts(
         parts: &mut Parts,
-        state: &AppState,
+        state: &S,
     ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        std::future::ready(match state.identity.caller(&parts.headers) {
-            Some(login) if login == state.config.owner_login => Ok(Self),
-            _ => Err(AuthRejection::Forbidden),
+        let state = AppState::from_ref(state);
+        std::future::ready(if is_owner(&state, &parts.headers) {
+            Ok(Self)
+        } else {
+            Err(AuthRejection::Forbidden)
         })
+    }
+}
+
+/// Whether `headers` name the owner. Without an owner login nobody is.
+fn is_owner(state: &AppState, headers: &HeaderMap) -> bool {
+    state.owner_login.as_deref().is_some_and(|owner| {
+        state
+            .identity
+            .caller(headers)
+            .is_some_and(|login| login == owner)
+    })
+}
+
+/// Whether a caller with a bearer credential is the owner. Where there is no owner login, such a
+/// credential is nobody's: 401, as for an unknown one.
+pub(crate) fn require_owner_of_bearer(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(), AuthRejection> {
+    if state.owner_login.is_none() {
+        return Err(AuthRejection::Unauthorized);
+    }
+    if is_owner(state, headers) {
+        Ok(())
+    } else {
+        Err(AuthRejection::Forbidden)
     }
 }
 
@@ -181,17 +227,6 @@ struct Device {
     agent: AgentName,
 }
 
-/// The device that a request with `headers` comes from, by the capability that Serve set on it. `None`
-/// if it names none or several, or came twice. Whether that device is enrolled is not looked at.
-pub(crate) fn device_of(headers: &HeaderMap) -> Option<AgentName> {
-    let mut values = headers.get_all(TAILSCALE_CAPABILITIES_HEADER).iter();
-    let raw = values.next().filter(|_| values.next().is_none())?;
-    let Capabilities {
-        devices: [Device { agent }],
-    } = serde_json::from_slice(raw.as_bytes()).ok()?;
-    Some(agent)
-}
-
 // Require an explicit non-simple Authorization header. Merely following a
 // link in a browser on an enrolled device must never exercise its authority.
 async fn device(
@@ -199,7 +234,9 @@ async fn device(
     state: &AppState,
     expected: &str,
 ) -> Result<AuthedAgent, AuthRejection> {
-    let agent = device_of(&parts.headers)
+    let agent = state
+        .identity
+        .device(&parts.headers)
         .filter(|agent| agent.as_str() == expected)
         .ok_or(AuthRejection::Unauthorized)?;
     let identity: String = sqlx::query_scalar(
@@ -224,7 +261,8 @@ async fn device(
 ///   tagged devices, which have none, and who may reach the API at all is
 ///   decided by the tailnet policy in front of it; or
 /// - the owner (by `Tailscale-User-Login`), presenting a valid
-///   `Authorization: Bearer wdn_…` agent key.
+///   `Authorization: Bearer wdn_…` agent key. Where the broker has no owner
+///   login, such a key gets 401.
 ///
 /// A request with any `Warden-*` header that [`signed::verify`] did not
 /// accept as an agent's is refused here as well, so a route without that
@@ -232,13 +270,15 @@ async fn device(
 #[derive(Debug, Clone)]
 pub struct AuthedAgent(pub AgentName);
 
-impl FromRequestParts<AppState> for AuthedAgent {
+impl<S> FromRequestParts<S> for AuthedAgent
+where
+    S: Send + Sync,
+    AppState: FromRef<S>,
+{
     type Rejection = AuthRejection;
 
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let state = &AppState::from_ref(state);
         if let Some(signed) = parts.extensions.get::<SignedAgent>() {
             let name = signed.agent().clone();
             let identity = RuleIdentity(signed.key_fingerprint().to_owned());
@@ -258,7 +298,7 @@ impl FromRequestParts<AppState> for AuthedAgent {
             let name = name.to_owned();
             return device(parts, state, &name).await;
         }
-        Owner::from_request_parts(parts, state).await?;
+        require_owner_of_bearer(state, &parts.headers)?;
         let key = parts
             .headers
             .get(http::header::AUTHORIZATION)
@@ -284,3 +324,6 @@ impl FromRequestParts<AppState> for AuthedAgent {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

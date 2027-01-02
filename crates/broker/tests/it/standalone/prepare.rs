@@ -5,7 +5,8 @@ use warden_broker::audit::{AuditEvent, AuditLog};
 use warden_broker::store::standalone::{Found, RoleName, look, prepare};
 use warden_broker::store::{self, Deployment, fixture};
 
-use super::{run_prepare, snapshot};
+use super::update::prepared;
+use super::{ROOT, prepare_args, run_prepare, snapshot, socket_directory};
 use crate::common::own_database::{OwnDatabase, run_server};
 
 /// The deployment that the service role finds in `database`.
@@ -235,12 +236,66 @@ async fn a_database_of_another_encoding_or_collation_is_refused() {
 async fn a_host_that_is_not_a_socket_directory_is_refused() {
     let output = run_server(
         &[],
-        &["standalone", "prepare-database", "--service-role", "x"],
+        &prepare_args("x"),
         &[("PGHOST", "db.example.ts.net".into())],
     );
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let said = String::from_utf8(output.stderr).unwrap();
     assert!(said.contains("PGHOST"), "{said}");
+}
+
+/// Whoever can write to the directory can have put the socket of another server there.
+#[tokio::test]
+async fn a_socket_directory_that_others_can_write_is_refused() {
+    let database = OwnDatabase::new().await;
+    let role = database.service_role().await;
+    let (_dir, open) = socket_directory(0o777);
+    let before = snapshot(&database.pool).await;
+    let role = role.to_string();
+    let args = prepare_args(&role);
+    let output = database.run(&[("PGHOST", &open)], &args);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("can be written by group or others"), "{said}");
+    assert!(said.contains("nothing was changed"), "{said}");
+    assert!(!said.contains(&open), "{said}");
+    assert_eq!(snapshot(&database.pool).await, before);
+
+    let (_dir, closed) = socket_directory(0o750);
+    let output = database.run(&[("PGHOST", &closed)], &args);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+/// Otherwise another server could answer that warden was started over, or show an ID to confirm.
+#[tokio::test]
+async fn starting_over_refuses_a_socket_directory_that_others_can_write() {
+    let (database, role, deployment) = prepared().await;
+    let before = snapshot(&database.pool).await;
+    let role = role.to_string();
+    let show = ["standalone", "start-over", "--service-role", &role];
+    let confirm = [&show[..], &["--confirm", deployment.id().as_str()]].concat();
+    let (_dir, open) = socket_directory(0o777);
+    for args in [&show[..], &confirm] {
+        let output = database.run(&[("PGHOST", &open)], args);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(said.contains("can be written by group or others"), "{said}");
+        assert!(said.contains("nothing was changed"), "{said}");
+        // What to run next is `prepare-database`, which checks the directory too.
+        assert!(
+            said.contains("`--administrator` and the administrator that you chose"),
+            "{said}"
+        );
+        assert!(!said.contains(&open), "{said}");
+        assert_eq!(snapshot(&database.pool).await, before);
+    }
+
+    let (_dir, closed) = socket_directory(0o750);
+    let output = database.run(&[("PGHOST", &closed)], &show);
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("To start over deletes deployment"), "{said}");
+    let output = database.run(&[("PGHOST", &closed)], &confirm);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
 
 #[tokio::test]
@@ -303,7 +358,7 @@ async fn the_search_path_of_the_connection_places_nothing() {
         .options(None)
         .options([("search_path", "elsewhere")]);
     fixture::connect_with(options);
-    prepare::prepare(&role).await.unwrap();
+    prepare::prepare(&role, ROOT).await.unwrap();
     let astray: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname IN ('elsewhere', 'public')) \
@@ -435,7 +490,7 @@ async fn a_right_on_a_table_of_another_role_is_refused() {
             .unwrap();
         run_sql(&database, format!("ALTER DATABASE {name} OWNER TO {owner}")).await;
         let service = role.to_string();
-        let args = ["standalone", "prepare-database", "--service-role", &service];
+        let args = prepare_args(&service);
         let output = database.run_as(&owner, &args);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         let state = found(&database, &role).await.schema().to_owned();
@@ -474,7 +529,7 @@ async fn only_the_owner_of_the_database_prepares_it() {
     )
     .await;
     let before = snapshot(&database.pool).await;
-    let args = ["standalone", "prepare-database", "--service-role", &role];
+    let args = prepare_args(&role);
 
     // A superuser, then a member of the owner.
     let (code, said) = run_prepare(&database, &role);
@@ -510,6 +565,7 @@ async fn a_lock_that_is_not_given_up_ends_the_run() {
         .execute(&mut holder)
         .await
         .unwrap();
+    let _briefly = fixture::wait_briefly_for_other_run();
     let (code, said) = run_prepare(&database, &role.to_string());
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains("lock timeout"), "{said}");

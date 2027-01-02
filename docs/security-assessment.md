@@ -1,5 +1,94 @@
 # Security assessment
 
+**2027-01-01, release 0.49.0.** `warden launch` runs the stock AWS CLI,
+which gets a placeholder and no AWS key. A profile names the target, so a
+wrong profile asks for another enrolled role, which the approval page shows.
+Whoever can write to the AWS CLI's folder controls what the tool asks for,
+not what is approved.
+
+S3 calls are told apart by their query and headers, and a call that is not
+exactly one known operation is refused. An upload is shown in red because it
+can also set who may read the object. The approval page shows the headers
+that decide most about an upload or a copy, such as its source and who may
+read the object, each on its own.
+
+Asking ahead saves a rule for every call of one operation in one region,
+whatever the calls send. A rule for an operation that the catalog lacks
+allows all that the role may do with it. Checking what can be asked for now
+reads the target's policy in the secret backend, with no limit on checks.
+No risk ratings changed.
+
+**2027-01-01, adding an AWS target to a pinned catalog.** `stage-catalog --extend` now adds an AWS target while approvals stay
+in force. Before, the first one needed `--replace`, and so the end of every grant and rule. Reviewed: that a target with a field for
+native controllers is refused, as what a controller may do can name a target before it is there, and that warden refuses a
+controller's operation on a target without `service`; that no call, rule or permission asked for ahead can be approved for a
+target that the catalog lacks, and that a rule is bound to the item, the issuer's URL, the role, the regions and `whole_role`;
+that the catalog has an issuer or gets it in the same document, and never gets one that brings an older target to life; and that the preview names
+the account, the role, the regions and the operations that get the whole role. The operator could already make this
+change with `--replace`, and a new target still gives nobody access, so no rating changes. See [the threat
+model](threat-model.md#adding-to-the-catalog).
+
+**2026-12-31, an agent asks ahead for calls to AWS.** An approval saves a rule for every call of one operation in one region,
+whatever the calls send. Reviewed: that the agent sends names only, and that warden finds the account, the role, what limits the
+calls and their warnings from the target and its catalog, as for a real call; that the approval is refused if the target
+changed since the page was made; that the rule matches a real call only if both come out the same, which a test
+compares for operations of every protocol; that an operation that AWS takes without a credential, or that
+warden cannot tell from another, cannot be asked for; that only an agent with a launcher policy for the target learns
+whether an operation can be asked for; that the offers show the account and the role only if the owner lets them; and that the notification, the pending
+list and History say when the calls would have the whole role. New points: **the check, which has no limit, now reads the policy of
+such a target in the secret backend each time**, where it read only the database before; and a rule for an operation that the
+catalog lacks allows all that the role may do with it. Tested against a fake of AWS. No rating changes.
+
+**2026-12-31, `warden launch` runs the stock AWS CLI.** The tool gets a placeholder for a key, so its own signature opens
+nothing. Reviewed: that the launcher reads only the region and the service from that signature, removes it with its date,
+token and hash, and refuses a call without one or one with a signature in the query; that the framing of an upload is
+undone or the call refused, never passed on; that the broker decides from the bytes it is given and trusts neither; that
+the sandbox adds only reads: of the folder of the AWS CLI, of one configuration file without a secret, and of the metadata of
+the folders above; that a folder that holds the checkout, warden's configuration or the home folder, also as the system names
+it, is refused; that a call with an unknown outcome is not sent again; that an answer that was withheld is not taken for a call that
+was not sent; and that starting warden by the name of a tool runs only a tool that the operator enrolled, and that a name
+that starts with `warden`, in any case, is none.
+New points: **the session names the account's role by a profile, so a wrong profile asks for another enrolled role**, which the
+approval page shows; and whoever can write to the AWS CLI's folder controls what the tool asks for, not what is approved. The
+parser of what the tool sends has a fuzz target. Tested against a fake of AWS, and no call was made at AWS. No rating
+changes.
+
+**2027-01-01, release 0.48.0.** The broker checks that the worker ID
+in Nomad's answer matches the approved UUID before returning any fields.
+Existing `read_nodes` rules grant no access to that view. Check running
+allocations separately before maintenance. A scheduling change alone
+cannot tell you that the worker is idle.
+
+For AWS, the broker checks the target again after login. The approved
+call can still return a secret to the session. Grant only the operations
+whose answers the session may see. An unreadable launch rule now goes
+into review and approves nothing. An earlier broker may refuse to start
+with such a rule, which limits rollback after saving new rules.
+No risk ratings changed.
+
+**2026-12-31, the broker sends approved calls of a launch to AWS.** Each call logs in for itself with the session policy
+that the owner read, is signed by warden as the bytes that were approved, and is sent once. Reviewed: that the call is
+classified again from its bytes and the target is read again right before the login and before the call is sent; that a
+caller's own signature or credential is refused; that an operation that AWS takes unsigned gets no login; that the
+credential is in the memory of that one call, and is in no log, error or audit entry; that an answer that
+repeats the token, the secret key or the signature is withheld and noted in the audit log, and that the ID of the key is
+replaced; that a rule is used only while the target is as it was when the rule was saved, and stays in review once warden saw
+it change, also if it was paused; and that a rule for calls that cannot be read approves nothing and keeps nothing else from
+working. New points: **a session gets AWS's whole answer, with any secret in it**; the
+credential works at AWS for 15 minutes, also after its call was revoked; the adapter wipes its copy of the credential, but
+the HTTP client frees the headers that hold the token and the signature without wiping them; and warden sees a change of a
+target only at the next proposed call or when a paused rule is resumed. A change and a change back that no call saw is
+accepted for now, as the target is then what the owner approved. Signatures were compared
+with AWS's published example and with botocore's. The broker's code was tested against a fake and has made no call at AWS. No rating changes.
+
+**2026-12-31, named Nomad worker.** A caller with
+`read_node_status` for one UUID can learn when that worker accepts work,
+its reported health and its CPU and memory capacity. Changes over time can
+reveal maintenance windows. Grant the view only for the required worker
+and interval. It does not include addresses or arbitrary metadata.
+Enabling scheduling can start pending workloads. A drain can interrupt
+work, and cancelling a drain leaves the worker ineligible.
+
 **2026-12-31, release 0.47.0, per-agent request limits.** Only the schema owner changes the
 stored policy. The higher default increases the possible notification load
 and secret backend work, especially when agents cancel and reissue sets.
@@ -710,7 +799,7 @@ This requires the pinned deployment and unchanged prior entries.
 Freeze Connect edits during maintenance. Database locks cannot prevent
 external credential rotation after the final version check.
 
-A saved Nomad node check can reveal whether
+A saved Nomad routing probe can reveal whether
 the server knows a specific node ID during the rule's lifetime. The check
 does not establish whether the node is reachable. Only a bodyless GET
 for that exact UUID with no query qualifies. The broker discloses no node

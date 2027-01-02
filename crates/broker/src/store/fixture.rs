@@ -7,8 +7,15 @@ use std::sync::{Mutex, PoisonError};
 use anyhow::Result;
 use sqlx::PgPool;
 use sqlx::postgres::PgConnectOptions;
+use warden_broker_proto::Id;
 
+use super::migrations::{MIGRATIONS, Migration, STATE_VERSION};
+use super::standalone::RoleName;
+use super::standalone::prepare::{Prepared, prepare_with};
+use super::standalone::start_over::{Forgotten, start_over_with};
 use super::{Deployment, open_existing};
+use crate::requests::Clock;
+use crate::standalone::administrator::{Administrator, Word};
 
 static CHOSEN: Mutex<Option<PgConnectOptions>> = Mutex::new(None);
 
@@ -26,6 +33,80 @@ pub(super) fn chosen() -> Option<PgConnectOptions> {
         .clone()
 }
 
+/// `standalone prepare-database` by a later program: `sql` is its one migration more, to the
+/// version after this program's.
+///
+/// # Errors
+/// As [`prepare`](super::standalone::prepare::prepare).
+pub async fn prepare_with_next(
+    role: &RoleName,
+    administrator: Option<&Administrator>,
+    sql: &'static str,
+) -> Result<Prepared> {
+    // A test stops its broker before it updates, so there is none to wait for.
+    #[cfg(feature = "testkit")]
+    let _sooner = crate::lease::SETTLE_MS.lower(0);
+    let to = STATE_VERSION + 1;
+    let mut migrations = MIGRATIONS.to_vec();
+    migrations.push(Migration {
+        name: "the_next_migration.sql",
+        sql,
+        makes: Some(to),
+    });
+    prepare_with(role, administrator, &migrations, to).await
+}
+
+/// `standalone start-over`, where the word of the administrator is checked by `clock`.
+///
+/// # Errors
+/// As [`start_over`](super::standalone::start_over::start_over).
+pub async fn start_over_by(
+    confirmed: &Id,
+    role: &RoleName,
+    word: Option<&Word>,
+    clock: &impl Clock,
+) -> Result<(Deployment, Forgotten)> {
+    start_over_with(confirmed, role, word, clock).await
+}
+
+#[cfg(feature = "testkit")]
+static RUN_WAIT_MS: crate::limit::Limit = crate::limit::Limit::new(10_000);
+
+#[cfg(feature = "testkit")]
+const BRIEF_MS: u64 = 100;
+
+#[cfg(feature = "testkit")]
+pub(crate) const SHORT_RUN_WAIT: &str = "TESTKIT_SHORT_RUN_WAIT";
+
+/// With the other session already holding the advisory lock, exercise the
+/// same timed retries in a tenth of a second. Restore the wait on drop.
+#[cfg(feature = "testkit")]
+pub fn wait_briefly_for_other_run() -> crate::limit::Lowered {
+    RUN_WAIT_MS.lower(BRIEF_MS)
+}
+
+#[cfg(feature = "testkit")]
+pub(crate) fn short_run_wait() -> Option<std::time::Duration> {
+    // The CLI case runs in a child started with the fixture's postgres_env.
+    (RUN_WAIT_MS.get() == BRIEF_MS || std::env::var_os(SHORT_RUN_WAIT).is_some())
+        .then(|| std::time::Duration::from_millis(BRIEF_MS))
+}
+
+/// Until the result is dropped, `standalone prepare-database` in this process refuses at once
+/// while a session of another role is there, and does not wait for it to end. For a test that
+/// holds one.
+#[cfg(feature = "testkit")]
+pub fn wait_for_no_session() -> crate::limit::Lowered {
+    super::standalone::prepare::SESSIONS_END_MS.lower(0)
+}
+
+/// Until the result is dropped, a command in this process does not wait for a service that was
+/// just stopped to settle. For a test that ran none, or has seen it end.
+#[cfg(feature = "testkit")]
+pub fn wait_for_no_service() -> crate::limit::Lowered {
+    crate::lease::SETTLE_MS.lower(0)
+}
+
 /// Initialize a database and write its deployment to `path`.
 ///
 /// # Errors
@@ -35,6 +116,74 @@ pub async fn initialize(path: &Path) -> Result<PgPool> {
     #[cfg(feature = "testkit")]
     std::mem::forget(crate::lease::SETTLE_MS.lower(0));
     let (pool, deployment) = super::initialize().await?;
+    tokio::fs::write(path, deployment.to_string()).await?;
+    Ok(pool)
+}
+
+#[cfg(feature = "testkit")]
+const HELPERS: &str = "CREATE FUNCTION json_set(body text, path text, replacement text) RETURNS text LANGUAGE sql AS $$
+        SELECT jsonb_set(body::jsonb,string_to_array(substr(path,3),'.'),to_jsonb(replacement))::text $$;
+        CREATE FUNCTION json_set(body text, path text, replacement integer) RETURNS text LANGUAGE sql AS $$
+        SELECT jsonb_set(body::jsonb,string_to_array(replace(substr(path,3),'[0]','.0'),'.'),to_jsonb(replacement))::text $$;
+        CREATE FUNCTION json_set(body text, path text, replacement json) RETURNS text LANGUAGE sql AS $$
+        SELECT jsonb_set(body::jsonb,string_to_array(substr(path,3),'.'),replacement::jsonb)::text $$;
+        CREATE FUNCTION test_refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'storage unavailable'; END $$;
+        CREATE FUNCTION test_stop_other() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            UPDATE automatic_rules SET state = TG_ARGV[0], generation = generation + 1 WHERE id != NEW.id;
+            RETURN NEW;
+        END $$;";
+
+/// The testkit also needs its failure triggers on a fully migrated database.
+#[cfg(feature = "testkit")]
+pub(crate) async fn initialize_with_helpers(path: &Path) -> Result<PgPool> {
+    let pool = initialize(path).await?;
+    sqlx::raw_sql(HELPERS).execute(&pool).await?;
+    Ok(pool)
+}
+
+/// Only for an in-process test broker on the private cluster. Explicit connections,
+/// migration tests and the real initializer continue to apply the migration files.
+#[cfg(feature = "testkit")]
+pub(crate) async fn fresh_broker(path: &Path) -> Result<PgPool> {
+    use super::{Audience, For, WrongDatabase, connect, standalone};
+
+    if chosen().is_some() || std::env::var_os("TESTKIT_SCHEMA_SNAPSHOT").is_none() {
+        return initialize_with_helpers(path).await;
+    }
+    anyhow::ensure!(
+        std::env::var("TESTKIT_SCHEMA_SNAPSHOT")? == "1"
+            && Path::new(&std::env::var("PGHOST")?).is_absolute()
+            && std::env::var("PGUSER")? == "warden_test"
+            && std::env::var("PGDATABASE")? == "postgres",
+        "schema snapshot requires the private test cluster"
+    );
+    std::mem::forget(crate::lease::SETTLE_MS.lower(0));
+    let deployment = Deployment::random();
+    let pool = connect(&deployment, For::Command, true).await?;
+    let mut tx = pool.begin().await?;
+    if standalone::is_standalone(&mut tx).await? {
+        return Err(WrongDatabase::Standalone(deployment).into());
+    }
+    sqlx::query("SELECT testkit_snapshot.make_state($1)")
+        .bind(deployment.schema())
+        .execute(&mut *tx)
+        .await?;
+    super::migrations::use_schema(&mut tx, &deployment).await?;
+    sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES($1,$2,$3)")
+        .bind(STATE_VERSION)
+        .bind(deployment.id().as_str())
+        .bind(Audience::random().as_str())
+        .execute(&mut *tx)
+        .await?;
+    // The transaction already targets this broker's private schema. Install the
+    // helpers here to avoid a second pool checkout and commit for every broker.
+    sqlx::raw_sql(HELPERS).execute(&mut *tx).await?;
+    tx.commit().await?;
     tokio::fs::write(path, deployment.to_string()).await?;
     Ok(pool)
 }

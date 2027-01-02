@@ -15,10 +15,10 @@ pub(super) async fn check(
     Extension(identity): Extension<RuleIdentity>,
     ApiJson(request): ApiJson<CheckRequest>,
 ) -> Result<Json<CheckResponse>, Failure> {
-    let answers = state
+    let checked = state
         .requests
         .check_needs(&agent, &identity.0, &request.needs)
         .await?;
-    tracing::info!(agent = %agent, needs = answers.len(), "permissions checked");
-    Ok(Json(CheckResponse { answers }))
+    tracing::info!(agent = %agent, needs = checked.answers.len(), "permissions checked");
+    Ok(Json(checked))
 }

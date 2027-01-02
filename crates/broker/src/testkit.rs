@@ -14,6 +14,8 @@ mod database;
 pub mod github_app;
 pub mod github_release;
 mod hung;
+mod identity;
+mod keyed_server;
 mod launcher;
 mod notify;
 mod passes;
@@ -40,6 +42,8 @@ pub use database::{
     role_without_grants, service_role, with_database,
 };
 pub use hung::HungCommits;
+pub use identity::OwnerWithoutDevices;
+pub use keyed_server::{AUDIENCE, Keyed, KeyedServer};
 pub use launcher::{
     AskEvent, HandedOver, TestAsks, TestCall, TestLaunch, TestLauncher, github_payload,
 };
@@ -54,13 +58,23 @@ pub fn postgres_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)
         .into_iter()
         .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
         .chain([(SETTLE_SOONER, "1".into())])
+        .chain(
+            crate::store::fixture::short_run_wait()
+                .map(|_| (crate::store::fixture::SHORT_RUN_WAIT, "1".into())),
+        )
 }
 
 /// In a server that a test started with [`postgres_env`]: do not wait for an earlier broker to
-/// end, until the result is dropped. No release has this.
+/// end, and in the standalone mode try the steps of the start again soon, until the result is
+/// dropped. No release has this.
 #[must_use = "the server waits as before once this is dropped"]
-pub fn settle_sooner() -> Option<Lowered> {
-    std::env::var_os(SETTLE_SOONER).map(|_| crate::lease::SETTLE_MS.lower(0))
+pub fn settle_sooner() -> Option<[Lowered; 2]> {
+    std::env::var_os(SETTLE_SOONER).map(|_| {
+        [
+            crate::lease::SETTLE_MS.lower(0),
+            crate::standalone::start::RETRY_MS.lower(50),
+        ]
+    })
 }
 pub use github_app::github_app_key;
 pub use notify::{CapturingNotifier, FailingNotifier, LongErrorNotifier};

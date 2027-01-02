@@ -39,7 +39,7 @@ pub use app_call::Unspent;
 pub use budget::Budget;
 pub(crate) use by_rule::approved_by_rule;
 use dispatch::Answered;
-pub use dispatch::{Answer, Dispatch, Guard, Reply, Sent};
+pub use dispatch::{Answer, Dispatch, Guard, NoAnswer, Reply, Sent};
 pub(crate) use ending::{
     EndedBy, ending_of, keeps_causes, stop_agent, stop_later_call, stop_launch,
     stop_of_changed_key, stop_of_rule, stop_operation, stop_unsent_call, stop_without_approver,
@@ -98,6 +98,12 @@ pub enum Error {
     Unavailable,
     #[error("operation outcome unknown")]
     Uncertain,
+    /// As [`Error::Uncertain`], with the reason.
+    #[error("operation without an answer: {}", .0.why())]
+    NoAnswer(NoAnswer),
+    /// Nomad answered the read, but omitting the configuration would misrepresent the job.
+    #[error("Nomad job response withheld")]
+    JobWithheld,
     /// The database did not confirm a change to the operation's record. Whether it was sent
     /// is another matter: that is [`Error::Uncertain`].
     #[error("{}", AuditError::CommitUnknown)]

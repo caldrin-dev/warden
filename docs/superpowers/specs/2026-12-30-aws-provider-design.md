@@ -419,9 +419,11 @@ policy, and each says so in red on the page and in its rule:
   protocol of the request. Its permission and its rule name the service and the
   operation's name on the wire, where the protocol has one (`Action`, `X-Amz-Target`,
   the rpc-v2-cbor path). Otherwise they name the method, the exact path and the names
-  of the query's fields, sorted and without their values, such as `PUT /bucket/?acl`:
-  they can decide what the call does. Such a name longer than 1,024 bytes is refused,
-  and so is a request of a protocol with names that has none;
+  of the query's fields, sorted and without their values, such as
+  `PUT /2031-01-01/new?acl`: they can decide what the call does. Such a name longer than
+  1,024 bytes is refused, and so is a request of a protocol with names that has none. So
+  is a call to S3 that is not exactly one operation of the catalog, because there the
+  query and a few headers decide what the call does;
 - an operation whose actions the Service Reference does not give, or whose session
   policy would not fit 1,800 characters. The policy always keeps its `Deny`: it is
   never shortened to fit;
@@ -458,8 +460,11 @@ For each approved call, inside the supervised dispatch that the other providers 
 - The broker never retries step 3. An unknown outcome says so, as for the other
   providers.
 - The credential stays valid at AWS for up to 15 minutes and cannot be revoked alone.
-  It never leaves the broker's memory, it is a `secrecy` type, and an answer that
-  echoes any part of it stops the exchange, as today.
+  It never leaves the broker's memory but to AWS. The adapter's own copy is wiped after
+  the call. The headers of the call also hold the token and the signature, and the HTTP
+  client frees those without wiping them. An answer that echoes the token, the secret
+  key or the signature stops the exchange, and the audit log says why. The ID of the
+  key is taken out of an answer.
 - There is nothing to delete and no sweep: AWS keeps no identity per call. CloudTrail
   shows each call under the session name and source identity `warden-<request id>`.
 - No credential is kept for a second call. A rule changes nothing here.
@@ -592,13 +597,19 @@ What the tests of 2026-12-31 add to the list above:
 
 ### Fail closed
 
-- An unreadable item or an issuer whose public files differ: no AWS request is
-  accepted, and doctor says why.
+- An unreadable item: no AWS request is accepted, and doctor says why.
+- An issuer whose public files differ from the broker's key: AWS refuses the login, so
+  nothing is sent, and the session is told that AWS refused warden's login. Doctor names
+  the cause. The broker does not fetch the files for a call.
 - A change of the target's role, regions or `whole_role`, or of the issuer, puts the
-  target's rules in review, as for the other providers.
+  target's rules in review, as for the other providers. The broker compares at each
+  proposed call, and when the owner resumes a paused rule. A change and a change back
+  between two of those is not noticed.
+- A rule that this version cannot read approves nothing and is put in review. It keeps
+  neither the broker from starting nor any other rule from working.
 - A catalog that the build cannot verify fails the build, not the call.
-- Revoking an approved call that was not sent ends it. One in flight is cut. Its
-  credential cannot be ended at AWS, and the record says so.
+- Revoking an approved call that was not sent ends it. One in flight is cut, and its
+  outcome is unknown. Its credential cannot be ended at AWS, which `docs/aws.md` says.
 
 ## Constraints
 

@@ -24,6 +24,7 @@ use crate::operation::permission::{Action, summary};
 use crate::requests::automatic::{RuleTarget, page_fixture};
 use crate::requests::{ActiveOperations, Destination, OperationState, PendingView};
 
+pub(super) mod ahead;
 mod sent;
 
 const WHY: &str = "Find out why the nightly build stopped";
@@ -109,6 +110,20 @@ fn invoke() -> Call {
         .with("content-encoding", "gzip")
         .with("x-amz-invocation-type", "Event")
         .bytes(b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff")
+}
+
+/// A copy whose source is as long as S3 takes, which everyone can read.
+fn public_copy() -> Call {
+    let key = "reports/2031/january/".repeat(48);
+    call(
+        "PUT",
+        "s3.eu-west-1.amazonaws.com",
+        "/build-artifacts/notes.txt",
+        ("s3", "eu-west-1"),
+    )
+    .with("x-amz-meta-team", "build")
+    .with("x-amz-acl", "public-read")
+    .with("x-amz-copy-source", &format!("build-payroll/{key}a.csv"))
 }
 
 /// What the approval page of `call` shows, at the target `build`, which sends `CreateStack` with
@@ -220,6 +235,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ("approve-aws-global", page(&create_user())),
         ("approve-aws-cut-body", page(&put_policy(2000))),
         ("approve-aws-binary-body", page(&invoke())),
+        ("approve-aws-public-copy", page(&public_copy())),
         ("pending-aws", pending_page(&waits, &hosts, NOW)),
         ("grants-aws", access(&approved, 4, NOW)),
         ("history-aws", history(&over, &hosts)),

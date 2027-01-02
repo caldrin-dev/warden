@@ -33,6 +33,14 @@ pub const APP_LAUNCH_PROTOCOL: u8 = 3;
 /// deployment, all of its steps.
 pub const LIVE_SECS: i64 = 300;
 
+/// Code of a 502 from `use` after Nomad answered a job read with 200.
+pub const JOB_WITHHELD: &str = "nomad_job_withheld";
+
+/// No configuration or other part of the job is included in this answer.
+pub const JOB_WITHHELD_REASON: &str = "Nomad answered the read, but Warden withheld the job because \
+    hiding its periodic, parameterized or multiregion configuration would misrepresent it. \
+    The job list can show its status.";
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Register {
@@ -327,6 +335,17 @@ pub fn no_login(provider: &str, status: Option<u16>) -> String {
     )
 }
 
+/// How the broker's reason starts for a call that was sent and has no answer for the session, and for
+/// one that may have been sent.
+pub const WAS_SENT: &str = "The call was sent";
+pub const MAY_BE_SENT: &str = "The call may have been sent";
+
+/// Whether `reason`, of the broker, says by itself how far a call got.
+#[must_use]
+pub fn says_how_far(reason: &str) -> bool {
+    reason.starts_with(WAS_SENT) || reason.starts_with(MAY_BE_SENT)
+}
+
 /// As [`not_sent`], of the call to `target`, a path with or without its query. Warden logs in
 /// for none where the tool logs in to Tailscale itself, so only setting the call up can have
 /// failed there.
@@ -339,7 +358,12 @@ pub fn not_sent_call(provider: &Provider, target: &str, status: Option<u16>) -> 
                 ask again."
             .to_owned();
     }
-    not_sent(provider.name(), status)
+    let said = not_sent(provider.name(), status);
+    if matches!(provider, Provider::Aws { .. }) && status.is_some() {
+        // Most often the role does not trust warden, which no other try changes.
+        return format!("{said} If AWS refuses it again, tell the owner.");
+    }
+    said
 }
 
 #[derive(Clone, Serialize, Deserialize)]

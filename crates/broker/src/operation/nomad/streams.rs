@@ -35,10 +35,11 @@ fn allocation(request: Request<'_>) -> Option<&str> {
     }
 }
 
-/// Select the stream route independently of the agent.
+/// Select the stream route independently of the agent. A call that names its host goes to AWS,
+/// whatever its path looks like.
 #[must_use]
 pub fn is_stream(request: Request<'_>) -> bool {
-    allocation(request).is_some()
+    request.host.is_none() && allocation(request).is_some()
 }
 
 pub(super) fn upstream_path(request: Request<'_>) -> &str {
@@ -281,7 +282,7 @@ async fn carry(
         guard: &guard,
         expiry: ready.expiry,
         output: output.clone(),
-        left: MAX.min(state.config.proxy.max_response_bytes),
+        left: MAX.min(state.limits.proxy.max_response_bytes),
         token: ready.token,
         tail: Zeroizing::default(),
     };

@@ -251,7 +251,7 @@ does not. The reasons are fixed codes, each with a sentence for people:
 | `keys_refused` | refused | See [Keys](#keys) |
 | `database_restored` | refused | It lacks something that this service saw in it: see [below](#a-database-that-was-restored) |
 
-The service logs one line each time the reason changes. No sentence names a path, a user or a
+The service logs one line each time the reason or its cause changes. No sentence names a path, a user or a
 database.
 
 A control socket that is in use or cannot be made safe ends the process with the reason on
@@ -355,8 +355,10 @@ The command does not make roles or the database. They come with the mapping in
 
 `warden-server standalone prepare-database --service-role <role> --administrator <root or key>` runs
 as the owner role, with the `PG*` variables and no other setting. The installer runs it at each
-install and update. It can be run again at any time. **All of it is one transaction**, so the database
-is on the old version or the new one.
+install and update. It can be run again at any time. A new database, and the grants alone, are one
+transaction. **An update is two**: the first takes the service role's rights, the second migrates and
+gives them back. So the database is on the old version or the new one, and in between the role is
+[kept out](#what-an-update-keeps-out).
 
 1. Take a lock, so that two runs come one after the other.
 2. Check the server: version 16 or later, UTF-8, C collation, `fsync` on. Check the socket's
@@ -364,11 +366,12 @@ is on the old version or the new one.
 3. Check the service role: it exists, may log in, and is not a superuser, not the owner, **not a member
    of any role**, and may not make roles, make databases or replicate. If the role is
    missing, print the `CREATE ROLE` statement.
-4. Look at what is there:
+4. Look at what is there, after refusing if another role owns anything in warden's schemas:
    - Nothing of warden's, and no table of anybody's: make the three schemas, `warden_standalone`,
      `warden_catalog` and the deployment's `warden_<id>`.
    - `warden_standalone` with exactly one deployment in use, whose schema is there: apply the
-     migrations that it lacks, in order. This refuses while a service holds the lease, as each
+     migrations that it lacks, in order, once the service's role is
+     [kept out](#what-an-update-keeps-out). This refuses while a service holds the lease, as each
      migration does today. If its schema is newer than the program, refuse.
    - Anything else: refuse, and change nothing. That is a deployment of today, somebody's tables, or a
      damaged layout.
@@ -378,11 +381,114 @@ is on the old version or the new one.
 6. Take the rights of `PUBLIC` and of the service role on the database and on the schema `public`, and
    give the role `CONNECT` on the database, which it would otherwise lose with them. Then look at what
    is left. If `PUBLIC` still has a right on any of these, another role than the one that runs the
-   command granted the service role one, or the role owns one, refuse and change nothing: a `REVOKE`
-   leaves what another role granted, the object's owner too. Last, ask the server what the role can
-   do on the audit log and on the tables that an earlier `audit accept` kept, whatever gave it the
-   right: if it can `UPDATE`, `DELETE`, `TRUNCATE` or add a trigger, refuse and change nothing.
-7. Print what was done: made, brought from one version to another, or nothing to do.
+   command granted the service role one, another role may pass on a right that it has, or the service
+   role owns one, refuse and change nothing: a `REVOKE` leaves what another role granted, the object's
+   owner too. What the service role itself gave to others is taken back, even if it has lost its own
+   right since. Last, ask the server what the role can do
+   [on the audit log](#what-the-command-says-about-the-audit-log), and refuse if it can change it.
+7. **The last look decides.** Wait up to 10 seconds until no transaction that began before can still
+   commit a change, then look at the role and at its rights once more. Every path ends in this: an
+   update before it commits, the other two right after they commit the grants, as the service may run
+   beside them. If it fails there, the error says that the grants are set, but that the role may be able
+   to do more.
+8. Print what was done: made, brought from one version to another, or nothing to do.
+
+##### What the command says about the audit log
+
+It reports success only if the service's role cannot `UPDATE`, `DELETE`, `TRUNCATE` or add a trigger on
+the audit log or on the tables that an earlier `audit accept` kept, whatever gave it the right. It
+also refuses, and names, any relation in any schema that leads to them and that the role may write to:
+a view, a materialized view or a rule that uses them, at any depth, a parent table, or a table that a
+foreign key of theirs follows with `CASCADE`, `SET NULL` or `SET DEFAULT`. A write there
+reaches the log with the rights of somebody else. A view of the log in one of warden's own schemas is
+always refused, as the grants cover every table there.
+
+The same look covers `warden_standalone.layout`, which stores
+[who may start over](#the-administrator): there the role may not `INSERT` either.
+
+**Why nothing older can undo that.** Nobody sees a right that an open transaction gives. So, right
+before the last look, the command waits for every transaction that was open then in this database, of any
+role that is no superuser, the owner's other sessions too, and for every prepared transaction of such a
+role, whenever it was prepared: that one is in no session and can be committed at any time. What begins
+later has only the rights that are committed, and by then no role but the owner may pass one on in
+warden's schemas. If a transaction does not end, the command fails and names it. Every user sees the
+lists of sessions, locks and prepared transactions on PostgreSQL 16, 17 and 18, and if that was taken
+away the command fails.
+
+**It waits twice**, within the same 10 seconds. `COMMIT PREPARED` takes the transaction off the list
+before it tells the other sessions which rights changed. A look in between would answer from what the
+command's session remembers, and the role that commits can make that moment longer. But the session that
+commits is in a transaction of its own until all of that is done. So the command lists the open
+transactions again once nothing is prepared, and waits for those too.
+
+**What it does not say:**
+
+- **The owner and the superusers are trusted.** The owner is the person or installer that runs the
+  command, and whoever can act as it needs no way around the command. Either can give the service's
+  role any right after the command has ended, and so can a role that has the owner's rights. So the
+  command looks for no transaction or object of a superuser's, and does not wait for a superuser's
+  session that commits a prepared transaction. If such a right lets the role write to the stored choice
+  of the administrator, the role can store `root`, and the next `start-over` then needs no word.
+- Another role than the service's that the owner or a superuser gave a right to write to the stored
+  choice can store `root` too, and the command does not look for such a right. The service's role cannot
+  reach it, unless that role lends it.
+- A function can hold any statement, and the server does not list what it touches. The command does not
+  see a function of the owner's, or of another role that may write there, that changes the log or the
+  stored choice, if the service's role can have it run with the rights of its owner: one that is
+  `SECURITY DEFINER`, or the function of a trigger that a cascading foreign key reaches, as the cascade
+  runs as the owner of the table.
+- Another role that the owner let change the log can do that, and can lend it: with a view of its own
+  made later, by passing on a right that it may pass on, on a view of the log outside warden's schemas,
+  or by making the service's role a member, if it may. The command looks at what the service's role can
+  do at that time. Roles and their members belong to the whole server, so a membership can also come
+  from a transaction in another database, which the command does not wait for.
+
+##### What an update keeps out
+
+An update writes to warden's tables as the owner of the database. Code of another role would run with
+that owner's rights if a statement found it by name, or if it were attached to a table that the
+statement touches: a trigger, a policy, a check, a foreign key from a table elsewhere. The service's
+role gets no right to make any of these, but a right given by hand once is enough. So, in the first
+transaction, which changes nothing if it refuses:
+
+1. Refuse while the service holds the lease, and, after up to 10 seconds, while another role that is no
+   superuser has a session on the database, starting ones included, while the owner has an older
+   transaction open in another session, or while either has a prepared transaction.
+2. Take every right of the service's role and of `PUBLIC`, `CONNECT` included, and what the role gave to
+   others.
+3. Refuse if another role holds `CREATE`, `TRIGGER` or `REFERENCES` on warden's schemas, or a right there
+   that it may pass on, or if the service's role could still connect.
+4. Refuse if another role that is no superuser owns anything in the database, in any schema. All code
+   but a trigger has an owner, and the server lists the owners of every kind of object in one place.
+   Large objects and default rights do not count: they hold no code, and any role can make them. One
+   owner is not in that list: a role that PostgreSQL itself comes with, such as `pg_read_all_data`.
+   Only a role that a superuser made a member of it can give it an object, and the service's role may be
+   a member of none.
+5. Refuse if a table of warden's has a trigger that is not one of those that warden's files make,
+   compared whole. A trigger has no owner, and its condition can hold any expression.
+6. Refuse if the role could still change the audit log, or the stored choice of the administrator, in a
+   way that is not in warden's schemas. Commit.
+
+The second transaction begins with all that other roles could have changed until the first was
+committed: 1, 3, 4 and 5, in one function that both run. It takes no right, but refuses one that it
+finds, as another role could use it until this transaction is committed. From there on no role can add
+anything, so what it finds is all there is. It takes the lease, migrates, sets the grants, takes the
+last look, and only then commits, `CONNECT` included.
+
+A refusal says to remove what another role made, never to keep it under another owner: warden would then
+run its code. Where it took the place of something of warden's own, such as a table of the log, the
+error says to restore a backup.
+
+The owner of the database needs no more than being that: it owns the schemas, and any role may read the
+lists of sessions, locks and owners. This was checked on PostgreSQL 16, 17 and 18.
+
+**A role can delay an update, or stop it.** Any role that may connect, the service's too, can keep a
+session or a transaction open, and the command does not go on beside it. That is accepted: the
+alternative is to run its code. After 10 seconds the owner sees the role and the process number, and
+that nothing was changed, or, if the session came while the rights were being taken, that the service's
+role is kept out until an update succeeds. The owner of the database may not end another role's session.
+That role can, by ending its program, and so can a superuser, with `pg_terminate_backend`, or with
+`ROLLBACK PREPARED` for a prepared transaction.
 
 `--administrator` says who may start over and link a first phone: see
 [The administrator](#the-administrator). It is required the first time and stored. Later it may be
@@ -448,9 +554,12 @@ the audit log is open.
    refuses.
 5. The service's role has no way to change the audit log, is a member of no role, and has the rights
    that the log needs, by the queries that doctor uses today, which also look at `warden_standalone`
-   from now on. Doctor only reports this for the deployments of today. Here it stops the start, as
-   nobody reads doctor on a Mac. The rights on the other tables are not checked one by one:
-   `prepare-database` sets them all, and a missing one makes the call that needs it fail.
+   from now on, and by the query of `prepare-database`, which sees every relation that
+   [leads to the log](#what-the-command-says-about-the-audit-log) and the tables that an earlier
+   `audit accept` kept. It waits for no transaction, so it says what holds at that moment. Doctor
+   only reports this for the deployments of today. Here it stops the start, as nobody reads doctor on a
+   Mac. The rights on the other tables are not checked one by one: `prepare-database` sets them all, and a
+   missing one makes the call that needs it fail.
 
 **Why the first check needs a setting.** A program of the owner's own user could serve a database of
 its own, with a row that says its key is the owner's phone. The service would believe it. The
@@ -463,9 +572,14 @@ lies below directories of root's. So root says it, in the service's settings.
 
 The order is: stop the service, `prepare-database` with the new program, start the new service.
 
-- A new service that starts first waits with `database_older` and goes on by itself.
+- A new service that starts first waits with `database_older`, then with `database_unreachable` while
+  its role is kept out, and goes on by itself.
 - An old service that still runs makes the command refuse, and nothing changed.
-- If the command fails, nothing changed, and the old program still runs on the database.
+- If the command refuses before the update begins, nothing changed, and the old program still runs on
+  the database.
+- **If the update fails once it has begun, the schema and the data are as they were, but the service's
+  role stays out.** Running the command again recovers. So does `prepare-database` of the old program,
+  to go back to it: it gives the role its rights again. The error says both.
 - **If the migration succeeded and the new program then does not run, the old one refuses with
   `database_newer`.** Going back then needs the database as it was. So whoever updates makes a
   dump before `prepare-database`.
@@ -585,15 +699,36 @@ to start over.
 service stopped. Without `--confirm <deployment id>` it changes nothing and prints what would be
 forgotten (how many phones, agents, rules and live grants) and the ID to confirm with.
 
-With it, and with the [administrator's word](#the-administrator), in one transaction:
+With it, and with the [administrator's word](#the-administrator), it starts over. It deletes and writes
+as the owner of the database, so it has the [protection of an update](#what-an-update-keeps-out), in two
+transactions. **The first** changes nothing but rights. It does step 1, and takes every right of the
+service's role, `CONNECT` included. Until it is committed, a role can still use a right that it takes, so
+it finds no name in the state schema: it names each table with its schema. **The second** looks for
+other roles again, checks the lease, the version and that the same administrator is stored, and does
+steps 2 to 5. It takes the [last look](#what-the-command-says-about-the-audit-log) at what the role can
+do to the log, and only its commit lets the role in.
 
-1. Refuse if a service holds the lease, if the schema is not the program's version, or if the
-   audit log does not verify. For the last, it names `audit accept`, which exists for that.
+1. Refuse if a service holds the lease, if the schema is not the program's version, if another role uses
+   the database, left code in it or can add any, or if the audit log does not verify. For the last, it
+   names `audit accept`, which exists for that. A refusal here changes nothing: the role keeps its rights.
 2. Make a new deployment: a new ID, a new audience, an empty schema, an empty catalog.
 3. Move the audit log into it: the entries, the last entry recorded, the entries that wait, and
    the tables that an earlier `audit accept` kept.
 4. Add the entry `started_over` with the old ID and the counts.
-5. Drop the old schema and the old catalog, mark the old deployment, and set the grants.
+5. Drop the old schema and the old catalog, mark the old deployment, and set the grants. Whatever is built
+   on their tables goes with them, in any schema, such as a materialized view with its data; the audit log
+   and its archives do not, as their tables are moved first, and a view over those alone stays.
+
+The drop takes with it what else in the database depends on what is dropped, such as a view, or a
+materialized view with its data, of the owner's in another schema over the old requests. A view over
+the audit log alone stays, as the log moves. The command says so before it is confirmed.
+
+**A failure in the second transaction** leaves the old deployment in use, with its data, its log and its
+keys, and the service's role kept out: a service that is started waits with `database_unreachable`. Two
+commands let the role in again, and the error names both. `start-over`, run again with the same ID, starts
+over. It needs a new word once the old one is too old. `prepare-database` gives the role its rights on the
+old deployment, and nothing is started over. If the answer to the last commit is lost, it is not known
+which deployment is in use, and `start-over` without `--confirm` shows it.
 
 **The files follow at the next start.** The command runs as the database's user, which cannot open
 the service's directory. The service finds a directory whose deployment is marked as started over,
@@ -712,7 +847,17 @@ app's part must prove all three on a real Mac before it relies on them.
 
 **The stored choice is not changed by a command.** `prepare-database` refuses another value, or a root
 shell could switch to `root` first. An installer that lost the helper's key must install anew. It
-exports the audit log first.
+exports the audit log first. Both commands read the choice before the rights of the service's role are
+taken, again once that is committed, where the role is kept out, and in the last look. If it changed in
+between, they refuse, and name no command that would go on with what is stored then.
+
+**No other refusal advises a run that accepts whoever is stored by then.** The next `prepare-database`
+names the administrator that this run read first, with `--administrator`. Where the run ended before it
+read one, or is refused for what another role can do or left there, which may have changed the choice
+before, the error says so and asks for the one that the owner chose. `start-over` has no such option: its
+word counts only with the key that signed it, and a run without a word only where `root` is stored. So
+where it read `root` and that is in doubt, or read nothing, it names `prepare-database` with
+`--administrator` as the step before.
 
 ### The control channel
 
@@ -833,10 +978,30 @@ A command run on the host still must not give access: a phone does.
   `audit verify`, `audit export`, `audit accept`, `doctor`. Those that read or end access work on an
   older schema too, as today. **On a newer one they are refused, as today**: the program does not know
   its tables. The error says that the database is newer, and to use the newer program, which the update
-  brought. `store::standalone::look()` tells which it is. It reads the version by the schema's full name,
-  on a connection of its own, and does not go through `store::connect`, which shows no table of a version
-  that it does not know.
+  brought. `look_for_a_command()` tells which it is. As `look()` does, it reads the version by the schema's
+  full name, on a connection of its own, and does not go through `store::connect`, which shows no table of
+  a version that it does not know.
 - `seal-policy`, `relay-key` and `receipt-key` need no setting and stay as they are.
+
+**Who runs a command that works decides what is checked first**, before any table is found by name:
+
+- **The owner of the database**, which `audit accept` needs. Code of another role would run with the
+  owner's rights. These commands run beside the service, to end access at once, so they do not keep its
+  role out. They refuse if another role that is no superuser owns anything in the database, may add code
+  to warden's schemas, or may pass on a right there, or if a table of warden's has a trigger that warden
+  does not make. Before that they wait up to 10 seconds for the transactions that were open. Then what
+  they find is all there is, and the sessions that stay can add nothing.
+- **A superuser, or a member of the owner, that is not the owner itself** is refused. The checks take who
+  runs them for the owner of everything, so they would name the real owner's objects as another role's,
+  and a table that `audit accept` makes would belong to the wrong role.
+- **The service's role** is not checked, as nothing runs with more than its own rights. So it can still
+  end access when the owner's command refuses.
+
+`audit accept` and doctor also check that no role that may connect can change the log, directly or through
+a role that it can become with `SET ROLE` or by a membership that it can give itself. `audit accept` does
+so before it changes anything and once more after it accepted a log, as it makes a table of the log.
+Superusers, and roles that can become the owner, are trusted and left out. The service's role never is:
+it may be a member of no role, PostgreSQL's own included, as `prepare-database` requires of it.
 
 Refusing is a matter of consistency, not a boundary. Whoever is root can write to the database.
 `approver-device remove` says, when it removed the last phone, that only the recovery key or starting
@@ -845,8 +1010,8 @@ over links another.
 **Doctor** reports, in this mode: the settings, the state directory, the keys and the mark, the control
 socket's mode and whether it answers, the database, its directory and its role, the audit log, who the
 administrator is and what that gives up, and the setup with each fact. It fails if the service and the
-database run as the same user. A step that is not done is `could not check` with what to do. It is not
-a failure: a new warden is not broken.
+database run as the same user, and if the service's role is kept out of the database. A step that is
+not done is `could not check` with what to do. It is not a failure: a new warden is not broken.
 
 ### What is audited
 

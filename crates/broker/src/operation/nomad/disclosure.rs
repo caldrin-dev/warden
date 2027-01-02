@@ -1,13 +1,16 @@
 //! Rebuild a bounded response. Unknown fields and error bodies stay private.
-use super::{Method, Reply, Request, identity};
+use super::{Method, Reply, Request, Sent, identity};
 use crate::proxy::{Needles, redact};
 use serde_json::{Map, Value};
 use zeroize::Zeroizing;
+
+mod node;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Projection {
     Status,
     NodeStatus,
+    NamedNode([u8; 36]),
     Job,
     Jobs,
     Summary,
@@ -63,6 +66,9 @@ impl Projection {
         match self {
             Self::Status => "HTTP status only.",
             Self::NodeStatus => "HTTP status only. Node address, headers and body withheld.",
+            Self::NamedNode(_) => {
+                "HTTP status and the requested node's ID, status, drain state, scheduling eligibility, CPU shares and memory capacity. Addresses, headers, other fields and error messages withheld."
+            }
             Self::Write => {
                 "HTTP status, query metadata, evaluation ID and indexes. Warnings and error messages withheld."
             }
@@ -86,21 +92,26 @@ impl Projection {
         mut response: reqwest::Response,
         limit: usize,
         token: &str,
-    ) -> Option<Reply> {
+    ) -> Option<Sent<Reply>> {
         let mut reply = Reply {
             status: response.status().as_u16(),
             headers: Vec::new(),
             body: Zeroizing::default(),
         };
         if matches!(self, Self::Status | Self::NodeStatus) {
-            return Some(reply);
+            return Some(Sent::Answered(reply));
         }
-        for name in [
-            "x-nomad-index",
-            "x-nomad-lastcontact",
-            "x-nomad-knownleader",
-            "retry-after",
-        ] {
+        let headers: &[&str] = if matches!(self, Self::NamedNode(_)) {
+            &[]
+        } else {
+            &[
+                "x-nomad-index",
+                "x-nomad-lastcontact",
+                "x-nomad-knownleader",
+                "retry-after",
+            ]
+        };
+        for &name in headers {
             let mut values = response.headers().get_all(name).iter();
             if let Some(value) = values.next() {
                 if values.next().is_some() {
@@ -116,7 +127,7 @@ impl Projection {
             }
         }
         if reply.status != 200 {
-            return Some(reply);
+            return Some(Sent::Answered(reply));
         }
         if response
             .headers()
@@ -132,7 +143,21 @@ impl Projection {
             }
             bytes.extend_from_slice(&chunk);
         }
-        let selected = self.project(&serde_json::from_slice(&bytes).ok()?)?;
+        let selected = if let Self::NamedNode(id) = self {
+            node::status(&bytes, &id)?
+        } else {
+            let value: Value = serde_json::from_slice(&bytes).ok()?;
+            // The list uses flags. A single job has configurations whose omission would
+            // change status or suppress stop's region prompt. Never return a partial job.
+            if self == Self::Job
+                && ["Periodic", "ParameterizedJob", "Multiregion"]
+                    .iter()
+                    .any(|key| !value[key].is_null())
+            {
+                return Some(Sent::JobWithheld);
+            }
+            self.project(&value)?
+        };
         let body = Zeroizing::new(serde_json::to_vec(&selected).ok()?);
         if body.len() > limit
             || redact(&body, &Needles::new(token, token)).1 != 0
@@ -143,13 +168,13 @@ impl Projection {
             return None;
         }
         reply.body = body;
-        Some(reply)
+        Some(Sent::Answered(reply))
     }
 
     fn project(self, value: &Value) -> Option<Value> {
         match self {
-            Self::Status | Self::NodeStatus => None,
-            Self::Jobs => array(value, |stub| job(stub, true)),
+            Self::Status | Self::NodeStatus | Self::NamedNode(_) => None,
+            Self::Jobs => array(value, job),
             Self::Evaluations => list(value, Self::Evaluation),
             Self::Allocation => allocation(value, &[("Job", allocation_job)]),
             Self::Allocations => array(value, |v| allocation(v, &[])),
@@ -161,7 +186,7 @@ impl Projection {
                 &[],
                 &[("TaskGroups", group_deployments)],
             ),
-            Self::Job => job(value, false),
+            Self::Job => job(value),
             Self::Summary => summary(value),
             Self::Write => object(
                 value,
@@ -271,17 +296,7 @@ fn list(value: &Value, item: Projection) -> Option<Value> {
     array(value, |v| item.project(v))
 }
 
-fn job(value: &Value, stub: bool) -> Option<Value> {
-    // Lists carry periodic and parameterized flags. Omit the multiregion
-    // configuration there. For single-job reads, omitting configurations
-    // changes status and can suppress stop's region prompt.
-    if !stub
-        && ["Periodic", "ParameterizedJob", "Multiregion"]
-            .iter()
-            .any(|key| !value[key].is_null())
-    {
-        return None;
-    }
+fn job(value: &Value) -> Option<Value> {
     object(
         value,
         &[

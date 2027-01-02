@@ -109,13 +109,13 @@ impl ChannelKind {
         }
     }
 
-    /// Whether `name` is a variable of the notification settings.
-    pub(crate) fn is_variable(name: &str) -> bool {
-        name == LIST_VAR
-            || Self::ALL.into_iter().any(|kind| {
-                kind.variables().contains(&name)
-                    || kind.file_variables().iter().any(|(_, file)| *file == name)
-            })
+    /// Every variable of the notification settings.
+    pub(crate) fn all_variables() -> impl Iterator<Item = &'static str> {
+        let of_channels = Self::ALL.into_iter().flat_map(|kind| {
+            let files = kind.file_variables().iter().map(|(_, file)| *file);
+            kind.variables().iter().copied().chain(files)
+        });
+        std::iter::once(LIST_VAR).chain(of_channels)
     }
 }
 

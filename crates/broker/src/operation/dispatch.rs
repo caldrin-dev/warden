@@ -4,6 +4,8 @@ use super::{EndedBy, Error, Ledger};
 use futures_util::future::BoxFuture;
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
+use warden_broker_proto::Id;
+use warden_broker_proto::launch::{MAY_BE_SENT, WAS_SENT};
 use warden_broker_proto::operation::{Digest, Operation, Request, Scope};
 use zeroize::Zeroizing;
 
@@ -31,6 +33,18 @@ impl<'a> Guard<'a> {
     #[must_use]
     pub const fn live_until(&self) -> i64 {
         self.live_until
+    }
+
+    /// The request that the owner, or a rule, approved for this call. `None` also if it cannot be
+    /// read.
+    pub(crate) async fn request(&self) -> Option<Id> {
+        let found: Option<String> =
+            sqlx::query_scalar("SELECT request_id FROM proxy_operations WHERE operation=$1")
+                .bind(self.scope().operation.as_str())
+                .fetch_optional(&self.ledger.0.pool)
+                .await
+                .ok()?;
+        found?.parse().ok()
     }
 
     /// Recheck after credential exchange, immediately before sending.
@@ -98,6 +112,16 @@ pub(super) struct Answered {
     pub(super) is_signature: bool,
 }
 
+impl Answered {
+    fn of(answer: &impl Answer) -> Self {
+        Self {
+            http: answer.http_status(),
+            exit: answer.exit_status(),
+            is_signature: answer.is_signature(),
+        }
+    }
+}
+
 /// Only what an adapter discloses of an answer ever leaves the broker.
 pub struct Reply {
     pub status: u16,
@@ -123,20 +147,106 @@ impl Answer for u16 {
 pub enum Sent<T> {
     /// The provider answered the call itself.
     Answered(T),
+    /// Nomad answered a single-job read with HTTP 200, but the job cannot be disclosed.
+    JobWithheld,
     /// The call was never sent: warden's own login or setup failed. The status is that of the
     /// provider's refusal, if it gave one.
     Never(Option<u16>),
-    /// The call of a trusted app was never sent, and warden's own login did not fail: one of
-    /// warden's checks refused the call, or warden could not prepare it.
+    /// The call of a trusted app, or one to AWS, was never sent, and the provider did not refuse
+    /// warden's own login: one of warden's checks refused the call, or warden could not prepare it.
     NotPrepared,
     /// The call may have been sent.
     Unknown,
+    /// As [`Self::Unknown`], and the adapter knows why there is no answer to pass on.
+    NoAnswer(NoAnswer),
+}
+
+/// Why a call that was sent, or may have been, has no answer for its session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoAnswer {
+    // Before any answer. Warden does not know how much of the call left.
+    Unreachable,
+    TimedOut,
+    Lost,
+    /// The connection ended within the answer.
+    Cut,
+    /// The call or its launch ended meanwhile, or its record could not be written.
+    Over,
+    // Those that arrived, and that are withheld.
+    /// Longer than this many bytes.
+    TooLong(usize),
+    Encoded,
+    NotText,
+    RepeatsCredential,
+}
+
+impl NoAnswer {
+    /// Whether the provider answered, and warden has all that it would pass on.
+    pub(super) const fn is_withheld(self) -> bool {
+        !matches!(
+            self,
+            Self::Unreachable | Self::TimedOut | Self::Lost | Self::Cut | Self::Over
+        )
+    }
+
+    /// The cause in a few words.
+    pub(super) fn why(self) -> String {
+        match self {
+            Self::Unreachable => "warden could not connect".to_owned(),
+            Self::TimedOut => "no answer came in time".to_owned(),
+            Self::Lost => "the connection was lost before an answer came".to_owned(),
+            Self::Cut => "the connection was lost before the answer was complete".to_owned(),
+            Self::Over => {
+                "the launch or its time ended, or warden could not record the result".to_owned()
+            }
+            Self::TooLong(limit) => format!("the answer is larger than {}", size(limit)),
+            Self::Encoded => "the answer is encoded".to_owned(),
+            Self::NotText => "a header of the answer is not UTF-8".to_owned(),
+            Self::RepeatsCredential => "the answer repeats the credential of the call".to_owned(),
+        }
+    }
+
+    /// For the session whose call to `provider` this is about: how far the call got, why there is no
+    /// answer, and what to do next. Warden does not say whether the call only reads.
+    pub(crate) fn words(self, provider: &str) -> String {
+        let (sent, became) = match self {
+            Self::Unreachable | Self::TimedOut | Self::Lost | Self::Over => {
+                (MAY_BE_SENT, "its outcome is unknown")
+            }
+            Self::Cut => (WAS_SENT, "its outcome is unknown"),
+            _ => (WAS_SENT, "its answer was withheld"),
+        };
+        let read = match self {
+            Self::TooLong(_) => "ask for less, such as a smaller page",
+            Self::Encoded | Self::NotText | Self::RepeatsCredential => {
+                "ask for something else, as the same answer would be withheld again"
+            }
+            _ => "run it again",
+        };
+        format!(
+            "{sent} to {provider}, and {became}: {}. If it only reads, {read}. If it can change \
+             something, check the state before you repeat it",
+            self.why()
+        )
+    }
+}
+
+/// `bytes`, in MiB if that is a whole number.
+fn size(bytes: usize) -> String {
+    const MIB: usize = 1024 * 1024;
+    if bytes >= MIB && bytes.is_multiple_of(MIB) {
+        format!("{} MiB", bytes / MIB)
+    } else {
+        format!("{bytes} bytes")
+    }
 }
 
 /// Why an adapter has no call ready to be sent. Nothing was sent either way.
 pub(super) enum Unready {
     /// Warden's own login or setup failed, with the provider's status if it refused.
     Refused(Option<u16>),
+    /// As [`Sent::NotPrepared`].
+    NotPrepared,
     /// The call or its launch is over, or warden could not tell whether it is. The call is then
     /// recorded as one that may have been sent, as any other that ends under way.
     Over,
@@ -146,6 +256,7 @@ impl<T> From<Unready> for Sent<T> {
     fn from(why: Unready) -> Self {
         match why {
             Unready::Refused(status) => Self::Never(status),
+            Unready::NotPrepared => Self::NotPrepared,
             Unready::Over => Self::Unknown,
         }
     }
@@ -242,8 +353,9 @@ impl Dispatch<'_> {
             () = watch => return Err(Error::Uncertain),
             result = send(Guard { ledger: self.ledger, op: &self.op, live_until: self.live_until, live: &recheck }) => result,
         };
-        let value = match value {
-            Sent::Answered(value) => value,
+        let (answered, result) = match value {
+            Sent::Answered(value) => (Answered::of(&value), Ok(value)),
+            Sent::JobWithheld => (Answered::of(&200_u16), Err(Error::JobWithheld)),
             // Without the record, the call still reads as one that may have been sent.
             Sent::Never(status) => {
                 let recorded = self
@@ -258,20 +370,16 @@ impl Dispatch<'_> {
                 return Err(Error::NotPrepared);
             }
             Sent::Unknown => return Err(Error::Uncertain),
+            Sent::NoAnswer(why) => return Err(Error::NoAnswer(why)),
         };
         timeout(Duration::from_secs(1), self.check(live()))
             .await
             .map_err(|_| Error::Uncertain)?
             .map_err(|_| Error::Uncertain)?;
-        let answered = Answered {
-            http: value.http_status(),
-            exit: value.exit_status(),
-            is_signature: value.is_signature(),
-        };
         self.ledger
             .complete(&self.op, answered)
             .await
             .map_err(|_| Error::Uncertain)?;
-        Ok(value)
+        result
     }
 }

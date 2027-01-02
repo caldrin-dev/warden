@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use http::header::{AUTHORIZATION, CONTENT_TYPE, ETAG, RETRY_AFTER};
+use warden_broker_proto::TargetName;
 use warden_broker_proto::operation::{Operation, Request};
-use warden_broker_proto::{Id, TargetName};
 
 use super::{Needs, address, classify_for};
 use crate::AppState;
@@ -84,7 +84,7 @@ async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Un
 async fn hold(guard: &Guard<'_>, target: TailscaleTarget, needs: &Needs) -> Result<Held, Unready> {
     let (state, scope) = (guard.state(), guard.scope());
     let (name, _) = scope.on_target().ok_or(SETUP)?;
-    let id = request_of(state, &scope.operation).await.ok_or(SETUP)?;
+    let id = guard.request().await.ok_or(SETUP)?;
     let children = state.requests.children();
     let (scopes, tags) = match given(state, name, &target, needs).await {
         Ok(given) => given,
@@ -118,17 +118,6 @@ fn call(target: &TailscaleTarget, request: Request<'_>) -> Option<reqwest::Reque
     call.body(request.body.to_vec()).build().ok()
 }
 
-/// The request that the owner approved, for the operation `operation`.
-async fn request_of(state: &AppState, operation: &Id) -> Option<Id> {
-    let found: Option<String> =
-        sqlx::query_scalar("SELECT request_id FROM proxy_operations WHERE operation=$1")
-            .bind(operation.as_str())
-            .fetch_optional(&state.pool)
-            .await
-            .ok()?;
-    found?.parse().ok()
-}
-
 /// The scopes and the tags of the token.
 ///
 /// # Errors
@@ -159,7 +148,7 @@ async fn given(
 async fn send(guard: Guard<'_>, prepared: Prepared) -> Option<Reply> {
     let state = guard.state();
     let live_until = guard.live_until();
-    let limit = state.config.proxy.max_response_bytes.min(MAX_ANSWER);
+    let limit = state.limits.proxy.max_response_bytes.min(MAX_ANSWER);
     let Prepared {
         client,
         mut call,

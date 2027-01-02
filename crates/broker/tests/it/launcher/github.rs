@@ -98,11 +98,10 @@ pub(super) async fn wait_for_owner(
     let Ok(Decided::Waiting { operation, .. }) = serde_json::from_value(answer.json()) else {
         panic!("it does not wait: {}", answer.body);
     };
-    within_hang("the phone of the owner", async {
-        while broker.capture.rung().len() == before {
-            tokio::task::yield_now().await;
-        }
-    })
+    within_hang(
+        "the phone of the owner",
+        broker.capture.wait_for_rings(before + 1),
+    )
     .await;
     let link = CapturingNotifier::token(broker.capture.rung().last().unwrap());
     (operation, link)
@@ -181,10 +180,14 @@ pub(super) fn minted(broker: &TestBroker, permissions: &[(&str, &str)]) -> Scrip
     token_answer(MINTED, ends, &[(1001, REPOSITORY)], permissions, "selected")
 }
 
+pub(super) fn is_call(request: &Received) -> bool {
+    !request.path_and_query.ends_with(MINT)
+}
+
 /// What GitHub got beside the mints.
 pub(super) fn calls(upstream: &HttpsUpstream) -> Vec<Received> {
     let mut received = upstream.received();
-    received.retain(|request| !request.path_and_query.ends_with(MINT));
+    received.retain(is_call);
     received
 }
 

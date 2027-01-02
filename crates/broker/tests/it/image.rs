@@ -120,9 +120,21 @@ impl Image {
         let url = self.urls.api.join("v1/requests").unwrap();
         let created = send(self.client.post(url).bearer_auth(key).json(&request)).await;
         assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
-        serde_json::from_str::<CreatedResponse>(&created.body)
+        let id = serde_json::from_str::<CreatedResponse>(&created.body)
             .unwrap()
-            .id
+            .id;
+        // Notification runs in the background. Wait for this request's delivery
+        // before replacing its link or restarting the image (warden-2tpg).
+        within_hang("the image recording notification", async {
+            while !self.audit_entries().iter().any(|entry| {
+                let event = &entry["event"];
+                event["type"] == "notified" && event["id"] == id.as_str()
+            }) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        id
     }
 
     /// Approve a request from the list of pending ones, with a passkey.
@@ -177,15 +189,19 @@ impl Image {
         assert_eq!(revoked.status, StatusCode::NO_CONTENT, "{}", revoked.body);
     }
 
+    fn audit_entries(&self) -> Vec<Value> {
+        self.server(&["audit", "export"])
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
     /// Verify the audit log in the container, and return the kinds of its entries.
     fn audited(&self) -> Vec<String> {
-        let log = self.server(&["audit", "export"]);
-        let kinds: Vec<_> = log
-            .lines()
-            .map(|line| {
-                let entry: Value = serde_json::from_str(line).unwrap();
-                entry["event"]["type"].as_str().unwrap().to_owned()
-            })
+        let kinds: Vec<_> = self
+            .audit_entries()
+            .iter()
+            .map(|entry| entry["event"]["type"].as_str().unwrap().to_owned())
             .collect();
         let verified = self.server(&["audit", "verify"]);
         let expected = format!("audit log ok: {} entries, ", kinds.len());

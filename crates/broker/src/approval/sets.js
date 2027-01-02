@@ -4,7 +4,7 @@
 
 (() => {
   const {
-    CARD_ARM_MS, busy, el, getAssertion, openRequest, openers, pollEvery, post, show, wirePresets,
+    CARD_ARM_MS, busy, el, endReleases, getAssertion, openRequest, openers, pollEvery, post, show, wirePresets,
   } = window.wardenParts;
 
   /** Session storage key: the refusal to say after the page was loaded again to show what
@@ -248,6 +248,7 @@
 
     /** Says in place of the choices of `card` how it ended. */
     const endCard = (card, { text }) => {
+      endReleases(card);
       card.dataset.ended = text;
       card.classList.add('ended');
       busy(controls(card), true);

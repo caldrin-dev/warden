@@ -77,6 +77,31 @@ pub struct Operation {
     pub sensitive_output: bool,
     /// AWS takes it without a signature, so no role limits it.
     pub unsigned: bool,
+    /// What tells it from others with its method and path. Empty for any service but S3.
+    pub keys: Keys,
+}
+
+/// What a request for an operation of S3 has besides its method and path, and the literal query
+/// of its route.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Keys {
+    /// Every field that its query can have.
+    pub query: &'static [Key],
+    /// The headers that make a request this operation, and those that only such a request has.
+    /// Other headers decide nothing.
+    pub headers: &'static [Key],
+    /// The name that AWS has for it now. That one has the same requests.
+    pub successor: Option<&'static str>,
+    /// S3 answers it at another host than that of a region, or only for directory buckets.
+    pub other_host: bool,
+}
+
+/// A field of a query or a header, by its exact name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Key {
+    pub name: &'static str,
+    /// Every request of the operation has it.
+    pub required: bool,
 }
 
 impl Operation {
@@ -111,6 +136,28 @@ pub struct Action {
 pub fn service(prefix: &str) -> Option<&'static Service> {
     let index = SERVICES.binary_search_by(|s| s.prefix.cmp(prefix)).ok()?;
     SERVICES.get(index)
+}
+
+/// Every service, in the order of their prefixes.
+#[must_use]
+pub fn services() -> &'static [Service] {
+    &SERVICES
+}
+
+/// The one name of an operation of `service` that differs from `name` only in upper and lower case
+/// and in the hyphens with which the AWS CLI writes it.
+#[must_use]
+pub fn like(service: &Service, name: &str) -> Option<&'static str> {
+    let letters = |of: &str| -> Vec<u8> {
+        let letters = of.bytes().filter(|byte| *byte != b'-');
+        letters.map(|byte| byte.to_ascii_lowercase()).collect()
+    };
+    let given = letters(name);
+    let all = service.operations.iter().map(|operation| operation.name);
+    let mut like = all.filter(|known| *known != name && letters(known) == given);
+    let first = like.next()?;
+    // An operation of several APIs is there once for each.
+    like.all(|other| other == first).then_some(first)
 }
 
 /// The service with this exact global host.
@@ -155,25 +202,16 @@ pub(super) fn parse(text: &'static str) -> Option<Vec<Service>> {
             }
             ["", name, routes, actions, targets, markers] => {
                 let targets = list(targets, ' ', token)?;
+                let operation = operation(name, routes, actions, targets)?;
+                services.last_mut()?.1.push(marked(operation, markers)?);
+            }
+            ["", name, routes, actions, targets, markers, keys] => {
+                let targets = list(targets, ' ', token)?;
                 let mut operation = operation(name, routes, actions, targets)?;
-                let markers: Vec<_> = markers.split(' ').collect();
-                for marker in &markers {
-                    let is_marked = match *marker {
-                        "form" => &mut operation.form,
-                        "sensitive" => &mut operation.sensitive_output,
-                        "unsigned" => &mut operation.unsigned,
-                        _ => return None,
-                    };
-                    *is_marked = true;
+                if markers != "-" {
+                    operation = marked(operation, markers)?;
                 }
-                // Each at most once, as the generator writes them.
-                if !ascending(&markers, |marker| marker) {
-                    return None;
-                }
-                // Without routes, it goes without saying.
-                if operation.form && operation.routes.is_empty() {
-                    return None;
-                }
+                operation.keys = self::keys(keys).filter(|_| !operation.routes.is_empty())?;
                 services.last_mut()?.1.push(operation);
             }
             [
@@ -271,6 +309,59 @@ fn operation(
         form: false,
         sensitive_output: false,
         unsigned: false,
+        keys: Keys::default(),
+    })
+}
+
+/// `operation` with the `markers` of its line.
+fn marked(mut operation: Operation, markers: &'static str) -> Option<Operation> {
+    let markers: Vec<_> = markers.split(' ').collect();
+    for marker in &markers {
+        let is_marked = match *marker {
+            "form" => &mut operation.form,
+            "sensitive" => &mut operation.sensitive_output,
+            "unsigned" => &mut operation.unsigned,
+            _ => return None,
+        };
+        *is_marked = true;
+    }
+    // Each at most once, as the generator writes them. Without routes, a form goes without saying.
+    let is_written =
+        ascending(&markers, |marker| marker) && !(operation.form && operation.routes.is_empty());
+    is_written.then_some(operation)
+}
+
+/// What the last field of a line says of a request to S3. Never nothing.
+fn keys(text: &'static str) -> Option<Keys> {
+    let (mut query, mut headers) = (Vec::new(), Vec::new());
+    let mut keys = Keys::default();
+    let items: Vec<_> = text.split(' ').collect();
+    for item in &items {
+        if *item == "@other-host" {
+            keys.other_host = true;
+        } else if let Some(name) = item.strip_prefix('=') {
+            if keys.successor.replace(token(name)?).is_some() {
+                return None;
+            }
+        } else if let Some(name) = item.strip_prefix('?') {
+            query.push(key(name)?);
+        } else {
+            headers.push(key(item.strip_prefix(':')?)?);
+        }
+    }
+    let is_written = ascending(&items, |item| item)
+        && ascending(&query, |key| key.name)
+        && ascending(&headers, |key| key.name);
+    keys.query = query.leak();
+    keys.headers = headers.leak();
+    is_written.then_some(keys)
+}
+
+fn key(text: &'static str) -> Option<Key> {
+    let name = text.strip_suffix('!').unwrap_or(text);
+    Some(Key {
+        name: token(name)?,
+        required: name.len() < text.len(),
     })
 }
 

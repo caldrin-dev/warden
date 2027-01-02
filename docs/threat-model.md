@@ -509,6 +509,29 @@ to a credential-producing operation can confer independent authority.
 Trust the controller to inspect the exact operation and the operator to
 restrict the underlying role.
 
+A [call of a launch](proxy-operation.md#aws-calls) is signed only as the bytes that were approved, and logs in for itself
+alone. The session gets AWS's whole answer, with any secret that AWS puts in it: the page warns of those that warden knows.
+An answer that repeats the session token, the secret key or the signature of the call is withheld, and the audit log says so.
+Warden looks for their usual encodings, so a service that returned one changed in another way could pass it on, and the
+credential works for 15 minutes at most. A rule for such calls stands only for the target as the owner saw it. Warden compares
+at each proposed call and when the owner resumes a paused rule, so it does not see a target that was changed and changed back
+between two of those. Warden does not fetch the issuer's public files for a call. If they differ from the broker's key, AWS
+refuses the login, so nothing is sent, the session is told that AWS refused warden's login, and `warden-server doctor` names
+the cause.
+
+[`warden launch` runs the AWS CLI](aws.md#use-the-aws-cli) in the sandbox of every tool, with three more things to read: the folder of
+the tool and all below it, one configuration file that warden writes and that has no secret, and the metadata, not the
+contents, of the folders above the tool. A tool whose folder holds the checkout, the configuration of warden or the home folder, as the
+session or the system names it, is refused. The tool's environment has a placeholder for a key, which opens nothing. Its
+signature says only which region and service the call is for: the launcher removes it, and the broker
+compares both with the target. The profile, which the session chooses, decides which enrolled target a call is for, and
+the page of the call names it. Whoever can write to the folder of the tool decides what it asks for, and not what is approved.
+
+Started under another name than its own, [warden runs the tool of that name](aws.md#use-the-aws-cli) through `warden launch`. It
+runs only a tool that the checkout is enrolled for, by exactly that name, and no name that starts with
+`warden` is one. This gives nothing that `warden launch` does not. Whoever can write to a folder on the agent's `PATH` can put
+another program there instead, as for every command.
+
 For [Nomad](native-controller.md#nomad), trust the operator controlling the
 cluster, auth method, bindings, server CA and job definitions. The
 broker checks the exact returned policy and role names. Cluster operators
@@ -555,6 +578,13 @@ selected workload metadata. Resource names and identifiers are cluster
 data. Use non-sensitive names, and trust the cluster to populate those
 fields honestly. A hostile cluster can encode secrets there. Warnings,
 specifications and free-form error messages are excluded.
+
+A separate `read_node_status` permission lets the caller observe the
+scheduling state, health and CPU and memory capacity of one worker. The
+cluster is trusted to report these values honestly. The generic routing
+probe and node list remain status-only. A successful scheduling write
+does not prove that workloads have stopped. Check allocations before
+maintenance and check eligibility again before returning a worker to use.
 
 For [allocation streams](proxy-operation.md#nomad-allocation-streams),
 approval explicitly includes task output. Logs, stdout and stderr can
@@ -621,9 +651,10 @@ defends against it.
   the operator's choice. A bearer key lives in the macOS Keychain (or in
   `WARDEN_AGENT_KEY`). Otherwise the CLI
   stores only its configuration (server URL, agent name, the signing key's
-  public half, the `ssh-agent` socket and the pinned audience), grant
+  public half, the `ssh-agent` socket, the pinned audience and the
+  [pinned server key](agent-usage.md#pinning-the-servers-key)), grant
   records, sockets and `known_hosts` files, in 0700 directories with 0600
-  files. On Linux the sockets are not in the shared `/tmp`, where another
+  files. Whoever can rewrite the configuration can also remove that pin. On Linux the sockets are not in the shared `/tmp`, where another
   user could take the name first. An agent whose socket is gone is stopped by its
   pid only if that process shows the command line warden started it with, so that a
   process that got the pid since is not signalled. The cost is that an SSH request
@@ -1510,12 +1541,17 @@ These were recorded during implementation and are accepted for this release.
 - **An agent can ask what it is allowed, and learns only its own state.**
   `POST /v1/permissions/check` is signed like every agent route and answers from the
   authenticated agent's grants, pending requests, rules and launch enrolment, and a
-  device's enrolled reads. It reads no secret backend, so it says nothing about which
-  targets or secrets exist, and it notifies nobody, stores and counts nothing and
+  device's enrolled reads. It notifies nobody, stores and counts nothing and
   writes no audit entry. Like a new request, it says that an SSH key of another
   request is taken. Like the other calls that only read warden's state, it has no
-  limit on how often it is made. An answer of `allowed` gives nothing: the real
-  request or call is checked again.
+  limit on how often it is made. It reads the secret backend for one thing only: the policy of an
+  [AWS target](aws.md#ask-for-calls-ahead) that a launcher policy of the agent covers, to say
+  whether the calls can be asked for. So it says nothing about which other targets or secrets exist. An
+  agent that is enrolled for such a target can have warden read that item as often as it asks. A new request
+  that names such a target reads it too, before it takes a place in the request limits, so one that fails there is not
+  counted. An agent whose launcher policy is for a target of another provider with the same name is told the same as
+  for a name that does not exist.
+  An answer of `allowed` gives nothing: the real request or call is checked again.
 - **An agent can ask for up to 20 permissions with one notification.**
   `POST /v1/permissions/request` makes an ordinary request for each one that is missing.
   - They take one place in the request limits. So with the default of 5 places an agent can
@@ -1546,6 +1582,14 @@ These were recorded during implementation and are accepted for this release.
   owner set, unless they chose always. Nobody is rung for calls that no launcher policy of the
   agent covers or that a rule allows already. The audit log has `permission_approved`, which names the
   request and the version of the rule. The agent cannot end the rule: only the owner can.
+  - **For [AWS](aws.md#ask-for-calls-ahead) the agent sends only names:** the target, the region, the service and the
+    operation. Warden fills in the account and the role, and finds out what limits the calls and what they can do, from the
+    target and its own catalog. Before it saves the rule it does so again, and refuses an approval of anything else
+    than the page showed. An operation that the catalog lacks, or that the target lists as
+    `whole_role`, is approved with all that the role may do, which the page, the notification and the
+    lists say.
+  - `list=name` and `list=hidden` keep the account, the role and the regions of a target out of the offers. They are no secret
+    from an agent that is enrolled to launch there: the operation of each of its calls names the account and the role.
 - **A client dies with a request pending.** Once a client has waited for a request with a
     long poll, the broker cancels the request two minutes after the last such wait ended,
     and the approval page, Pending, the history and the audit log call it a caller timeout.
@@ -1788,18 +1832,33 @@ not, because it only adds, and only what cannot change the meaning of anything y
   also bound to a digest of its destination: for a tailnet that is the item's ID, the address, the tailnet and
   the parent. A new target has another item ID.
 - **An issuer signs only for Tailscale and AWS targets.** Nomad targets sign with their own key and do not look
-  for an issuer. `--extend` adds no AWS target, and no issuer to a catalog that has one, because what a native
+  for an issuer. `--extend` adds no issuer to a catalog that has an AWS target and none, because what a native
   controller may do with that target would start to work. The issuer's key must differ from those of Nomad targets
   and GitHub Apps, which the command checks, so it cannot stand in for one of them.
+- **An AWS target is added only if no native controller can use it.** What a controller may do is set apart from the
+  catalog and can name a target that is not in it yet, so that would start to work with the target. warden refuses every
+  operation of a controller on a target without `service`, which in turn needs `custom`. `--extend` refuses a target that has
+  either, or `policy` or `return_body`, which only a controller's operation reads. Of the fields that it takes, `whole_role` says
+  which operations are sent without a session policy: each still needs an approval, which says so, and the preview names
+  them. It does not change how an operation is sent that AWS takes without a credential. Neither the role nor warden limits
+  such a call: the preview and its approval say that. `sensitive` and `max_window` change nothing for such a target, as only a
+  controller's operation reads them, and `list` and `description` allow nothing.
+- **No approval for an AWS target can be there before the target.** warden reads the target to ask you about a call, to save a rule,
+  and to resume or edit a paused one, and refuses if there is none. The approval is bound to the item's ID, the issuer's URL,
+  the role, the regions and `whole_role`. If `--replace` took a target out and `--extend` brings the very same one back, with the same item,
+  a rule that you had paused stays paused until you resume it. A launcher can be enrolled for a name that no target has: that lets
+  it ask, and approves nothing.
 - **A new target gives nobody access.** Each call to it still needs an approval or a rule, and a [launcher
-  enrolled](postgres.md#trusted-launchers) for it. Every enrolled agent sees a tailnet's name and ceiling.
+  enrolled](postgres.md#trusted-launchers) for it. Every enrolled agent sees a tailnet's name and ceiling,
+  and the name, account, role and regions of an AWS target, unless its `list` is `name`, which shows the name alone, or
+  `hidden`. An agent that is enrolled to launch there can name a hidden one all the same.
 
 One addition would change something, so `--extend` refuses it: an issuer for a catalog that has a Tailscale
 target already. You can approve a call or save a rule for a target without an issuer, but the call cannot be
 sent. The exception is [a login of the tool](proxy-operation.md#a-login-of-the-tool), which carries the tool's
 own credential and no token of warden's, so an issuer changes nothing for it. An issuer would make all the others
 work, without a new decision. For the same reason `--extend` adds a Tailscale
-target only where there is an issuer, or together with one. `--replace` makes both changes, once
+or AWS target only where there is an issuer, or together with one. `--replace` makes both changes, once
 you have ended what is in force, for every target.
 
 What remains is trust in the operator, who reads the preview: `--extend` does not judge whether the item, the

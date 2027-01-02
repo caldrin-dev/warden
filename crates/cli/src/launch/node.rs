@@ -100,7 +100,7 @@ pub(super) fn build_directory(entry: &Path, cmd: &mut Command, profile: &mut Str
     Ok(())
 }
 
-fn param(cmd: &mut Command, key: &str, path: &Path) {
+pub(super) fn param(cmd: &mut Command, key: &str, path: &Path) {
     let mut value = OsString::from(format!("{key}="));
     value.push(path);
     cmd.arg("-D").arg(value);

@@ -271,17 +271,18 @@ pub(super) async fn each_holds<F: Future<Output = ()>>(cells: Vec<(String, F)>) 
 /// hides no other.
 async fn ends_every_way(kind: Kind) {
     let mut cells = Vec::new();
+    let mut history = told::Expectations::for_kind(kind);
     for (cause, states) in MATRIX {
         for (state, left) in states {
             if kind != Kind::Issue && *state == State::Sent {
                 continue;
             }
-            cells.push((
-                format!("{kind:?}, {cause:?}, {state:?}"),
-                Box::pin(ends(kind, cause, *state, *left)),
-            ));
+            let name = format!("{kind:?}, {cause:?}, {state:?}");
+            let words = history.take(kind, cause, *state);
+            cells.push((name, Box::pin(ends(kind, cause, *state, *left, words))));
         }
     }
+    history.check_consumed();
     each_holds(cells).await;
 }
 
@@ -312,29 +313,47 @@ a_test_for_each_kind! {
 }
 
 /// Have `cause` happen to a call in `state`, and check that `left` is left of it.
-async fn ends(kind: Kind, cause: Cause, state: State, left: Left) {
+async fn ends(kind: Kind, cause: Cause, state: State, left: Left, words: Option<told::Said>) {
+    let scene = Box::pin(brought(kind, cause, state)).await;
+    let retry = after_ending(&scene, kind, state, left);
+    if let Some(words) = words {
+        // Read History before any retry, and report both failures independently.
+        each_holds(vec![
+            (
+                "History".into(),
+                told::is_in_history(&scene, words).boxed_local(),
+            ),
+            ("Retry and capacity".into(), retry.boxed_local()),
+        ])
+        .await;
+    } else {
+        retry.await;
+    }
+}
+
+async fn after_ending(scene: &Scene, kind: Kind, state: State, left: Left) {
     let Scene {
         broker,
         upstream,
         launch,
         operation,
         next,
-    } = Box::pin(brought(kind, cause, state)).await;
-    is_left(kind, &broker, (&launch, &operation), left).await;
+    } = scene;
+    is_left(kind, broker, (launch, operation), left).await;
     // Nothing more, and before a use not even a credential was asked for.
     if state == State::Sent {
-        assert_eq!(calls(&upstream).len(), 1);
+        assert_eq!(calls(upstream).len(), 1);
     } else {
         assert!(upstream.received().is_empty());
     }
     // One that still waits keeps its room, as the owner can be asked about it.
     assert_eq!(broker.holds_calls(), left.stored.0 == "pending");
     match next {
-        Next::TheSame => has_every_place(&broker, &launch).await,
-        Next::Another(launch) => has_every_place(&broker, &launch).await,
+        Next::TheSame => has_every_place(broker, launch).await,
+        Next::Another(launch) => has_every_place(broker, launch).await,
         Next::Nobody => {}
     }
-    assert_eq!(calls(&upstream).len(), usize::from(state == State::Sent));
+    assert_eq!(calls(upstream).len(), usize::from(state == State::Sent));
 }
 
 /// A broker on which something happened to the only call.
@@ -753,11 +772,15 @@ async fn stored(broker: &TestBroker, operation: &Id) -> (String, Option<String>)
 /// That as many calls of `launch` can wait as if there never was another: what ended took no place
 /// with it, and gave back no more than its own.
 async fn has_every_place(broker: &TestBroker, launch: &TestLaunch) {
-    let ask = async || {
-        let asked = launch.asking(broker, &issue("another one")).await;
-        launch
+    // The payload and launch stay the same. Describe them once and give each
+    // independent capacity check its own nonce.
+    let mut asked = launch.asking(broker, &issue("another one")).await;
+    let mut ask = async || {
+        let answer = launch
             .post(broker, "/v1/launch/create", &json!(asked))
-            .await
+            .await;
+        asked.nonce = Id::random();
+        answer
     };
     for _ in 0..WAITING {
         let answer = ask().await;

@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::fmt;
 
 use super::sources::Settings;
+use super::standalone::{CONTROL_SOCKET, DATABASE_UID, MODE};
 use super::{ALLOW_PLAIN_HTTP, LOCAL_POLICY_FILE, LOCAL_SECRETS_DIR, ONE_PASSWORD_VARIABLES};
 use crate::notify::ChannelKind;
 use crate::store::DEPLOYMENT;
@@ -54,6 +55,9 @@ const OTHER_SETTINGS: [&str; 15] = [
     "WARDEN_REQUEST_LINK_HOSTS",
     "WARDEN_SECRET_BACKEND",
 ];
+
+/// The settings of the standalone mode.
+pub(super) const STANDALONE_SETTINGS: [&str; 3] = [MODE, CONTROL_SOCKET, DATABASE_UID];
 
 /// The variables of the `warden` CLI and of the shell client in
 /// `docs/agent-protocol.md`: a machine that runs both sides can have them.
@@ -106,14 +110,20 @@ pub(super) fn blank_limits(settings: &Settings<'_>) -> Vec<SettingWarning> {
         .collect()
 }
 
+/// Every setting of the hosted server, which the standalone mode refuses.
+pub(super) fn server_settings() -> impl Iterator<Item = &'static str> {
+    LIMITS
+        .into_iter()
+        .chain(OTHER_SETTINGS)
+        .chain(ONE_PASSWORD_VARIABLES)
+        .chain(ChannelKind::all_variables())
+}
+
 fn is_known(name: &str) -> bool {
-    ChannelKind::is_variable(name)
-        || LIMITS
-            .iter()
-            .chain(&OTHER_SETTINGS)
-            .chain(&ONE_PASSWORD_VARIABLES)
-            .chain(&CLIENT_VARIABLES)
-            .any(|known| *known == name)
+    server_settings()
+        .chain(STANDALONE_SETTINGS)
+        .chain(CLIENT_VARIABLES)
+        .any(|known| known == name)
 }
 
 /// `name` when it is safe to show back to the operator.
