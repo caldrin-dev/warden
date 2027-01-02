@@ -1,11 +1,12 @@
 set -u
 go() {
-  export LAB_OUT=$RUNNER_TEMP/out/$1 LAB_TMP=$2; mkdir -p "$LAB_OUT"
-  (while :; do echo "$(date +%T.%N) $(head -1 /proc/pressure/io) $(head -1 /proc/pressure/memory) $(awk '/^Dirty|^MemAvail|^Writeback:/{printf "%s%s ",$1,$2}' /proc/meminfo) $(df -k --output=used /dev/shm | tail -1)"; sleep 0.5; done > "$LAB_OUT/pressure") & w=$!
-  bash scripts/postgres-test.sh cargo nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --extract-to "$PWD" --extract-overwrite --workspace-remap "$PWD" --partition "slice:$PART/3" 2>&1 | while IFS= read -r l; do printf '%(%T)T %s\n' -1 "$l"; done > "$LAB_OUT/log"
-  kill $w
+  export LAB_OUT=$RUNNER_TEMP/out/$1 LAB_DISK=$2; shift 2; mkdir -p "$LAB_OUT"
+  bash scripts/postgres-test.sh cargo nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --extract-to "$PWD" --extract-overwrite --workspace-remap "$PWD" "$@" 2>&1 | while IFS= read -r l; do printf '%(%T)T %s\n' -1 "$l"; done > "$LAB_OUT/log"
   grep -E 'Summary|FAIL' "$LAB_OUT/log" || tail -20 "$LAB_OUT/log"
-  grep -oE 'PASS \[ *[0-9.]+' "$LAB_OUT/log" | awk '{s+=$NF;if($NF>=1)a++;if($NF>=.5)b++}END{print s,a,b}' FS='[ []+'
 }
-nproc; lscpu | grep Model; df -h /dev/shm /tmp; mount | grep shm
-go disk1 ""; go shm1 1; go shm2 1; go disk2 ""
+nproc; lscpu | grep Model
+go one "" --partition "slice:$PART/3"; go two "" --partition "slice:$PART/3"
+(while :; do dd if=/dev/zero of="$RUNNER_TEMP/noise" bs=1M count=2000 2>/dev/null; sync "$RUNNER_TEMP/noise"; rm "$RUNNER_TEMP/noise"; done) & n=$!
+F='test(/store::legacy/) + test(/^(standalone|missing_migrations|local_backend|database_unavailable)::/)'
+go noise-disk 1 -E "$F"; go noise-shm "" -E "$F"; go noise-disk2 1 -E "$F"; go noise-shm2 "" -E "$F"
+kill $n

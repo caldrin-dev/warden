@@ -224,7 +224,7 @@ if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run ]]; then
     start_cluster_per_slot
     # The tests keep their own files there too, each synced as it is stored: on the disk of a
     # hosted runner, which still writes what was unpacked before, that can take seconds.
-    [[ $base != /dev/shm ]] || mkdir "$root/tmp"
+    [[ $base != /dev/shm || -n ${LAB_DISK:-} ]] || mkdir "$root/tmp"
     [[ $OSTYPE != linux* ]] || trust_one_certificate
 fi
 "$@"
