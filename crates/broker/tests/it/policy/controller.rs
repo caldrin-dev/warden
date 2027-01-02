@@ -19,11 +19,11 @@ use warden_broker_proto::{DelegateName, Window};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::policy::github_app::{field, full, with_item};
+use crate::policy::github_app::{field, full, hold_item};
 use crate::policy::release::signing_item;
 use crate::policy::{
-    ITEM_CA, ITEM_NAS, ITEM_PI, VAULT_ID, backend, connect_mock, ed25519_openssh, fill,
-    host_key_line, list, mount_item, mount_items, mount_vault, set_field, target, with_targets,
+    ITEM_CA, ITEM_NAS, ITEM_PI, VAULT_ID, backend, ed25519_openssh, fill, host_key_line, list,
+    mount_item, mount_items, mount_vault, set_field, target, with_targets,
 };
 
 const PROJECT: &str = "33333333-3333-4333-8333-333333333333";
@@ -37,13 +37,15 @@ const COMMIT: &str = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
 
 /// A vault with a commit signing key, an SSH CA key and a release signing key.
 async fn connect_keys(commit: &str, ca: &str, release: &str) -> MockServer {
-    let server = connect_mock().await;
-    mount_keys(&server, commit, ca, release).await;
+    let server = MockServer::start().await;
+    hold_keys(&server, commit, ca, release).await;
     server
 }
 
-/// Put these keys in the vault of `server`, each in an item of its own.
-async fn mount_keys(server: &MockServer, commit: &str, ca: &str, release: &str) {
+/// Make `server` the vault of [`connect_keys`], whatever it held before.
+async fn hold_keys(server: &MockServer, commit: &str, ca: &str, release: &str) {
+    server.reset().await;
+    mount_vault(server).await;
     let items = [
         ("cs1", "warden:commit-signing"),
         ("ca1", "warden:ssh-ca"),
@@ -177,7 +179,8 @@ async fn the_listed_ssh_ca_decides_what_the_key_is_compared_with() {
 #[tokio::test]
 async fn a_controller_signature_reads_the_item_list_once_for_each_check() {
     let server = connect_keys(&ed25519_openssh(), &ed25519_openssh(), &ed25519_openssh()).await;
-    let controller = Controller::new(&server, &json!({"kind": "commit"})).await;
+    let broker = broker_with(&server).await;
+    let controller = Controller::new(&broker, "controller", &json!({"kind": "commit"})).await;
     let fingerprint = controller
         .approved(&json!({"kind": "commit"}), COMMIT)
         .await;
@@ -193,18 +196,22 @@ async fn a_controller_signature_reads_the_item_list_once_for_each_check() {
     assert_eq!(signed.len(), 1);
 }
 
-/// A controller allowed one operation, on a broker with its policy in `server`.
-struct Controller {
-    broker: TestBroker,
+/// A broker with its policy in `server`.
+async fn broker_with(server: &MockServer) -> TestBroker {
+    TestBroker::with_secret_backend(Arc::new(backend(server))).await
+}
+
+/// A controller allowed one operation.
+struct Controller<'a> {
+    broker: &'a TestBroker,
     key: String,
 }
 
-impl Controller {
+impl<'a> Controller<'a> {
     const NONCE: &str = "00000001-4444-4444-8444-444444444444";
 
-    async fn new(server: &MockServer, permission: &Value) -> Self {
-        let broker = TestBroker::with_secret_backend(Arc::new(backend(server))).await;
-        let key = broker.add_delegate("controller").await;
+    async fn new(broker: &'a TestBroker, name: &str, permission: &Value) -> Self {
+        let key = broker.add_delegate(name).await;
         let mut scope = json!({"project": PROJECT, "repository": REPO, "permission": permission});
         if permission["kind"] == "github" {
             scope["repository_id"] = json!(1001);
@@ -212,7 +219,7 @@ impl Controller {
         delegate::configure(
             &broker.state().pool,
             &broker.state().audit,
-            &DelegateName::try_from("controller".to_owned()).unwrap(),
+            &DelegateName::try_from(name.to_owned()).unwrap(),
             &serde_json::to_vec(&json!([scope])).unwrap(),
             broker.clock.now(),
         )
@@ -273,11 +280,14 @@ async fn a_controller_ssh_login_reads_the_item_list_once() {
     let host = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = host.local_addr().unwrap().to_string();
     let hang_up = tokio::spawn(async move { while host.accept().await.is_ok() {} });
+    let server = MockServer::start().await;
+    let broker = broker_with(&server).await;
     for (name, user, id, template) in [
         ("pi", "alice", "pi00000000000000000000000a", ITEM_PI),
         ("nas", "backup", "nas0000000000000000000000b", ITEM_NAS),
     ] {
-        let server = connect_mock().await;
+        server.reset().await;
+        mount_vault(&server).await;
         mount_items(&server, &list()).await;
         let mut item = fill(template, "{{HOST_KEY}}", &host_key_line());
         set_field(&mut item, "address", Some(&address));
@@ -285,7 +295,7 @@ async fn a_controller_ssh_login_reads_the_item_list_once() {
         let ca = fill(ITEM_CA, "{{PRIVATE_KEY}}", &ed25519_openssh());
         mount_item(&server, "ca000000000000000000000f00", &ca).await;
         let action = json!({"kind": "ssh", "target": name, "user": user});
-        let controller = Controller::new(&server, &action).await;
+        let controller = Controller::new(&broker, name, &action).await;
         let fingerprint = controller.approved(&action, BODY).await;
 
         let before = item_lists(&server).await;
@@ -332,7 +342,9 @@ async fn a_refused_target_loads_no_login_secret() {
 #[tokio::test]
 async fn a_controller_github_destination_reads_the_item_list_once() {
     let usable = std::str::from_utf8(RSA2048_PKCS8).unwrap();
-    for (key, right, status) in [
+    let server = MockServer::start().await;
+    let broker = broker_with(&server).await;
+    for (row, (key, right, status)) in [
         (usable, "metadata:read", StatusCode::OK),
         (usable, "pull_requests:read", StatusCode::FORBIDDEN),
         ("not a key", "pull_requests:read", StatusCode::FORBIDDEN),
@@ -341,13 +353,17 @@ async fn a_controller_github_destination_reads_the_item_list_once() {
             "metadata:read",
             StatusCode::SERVICE_UNAVAILABLE,
         ),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let mut fields = full(key.as_bytes());
         fields.push(field("default_permissions", "metadata:read"));
         fields.push(field("extra_permissions", "metadata:read"));
-        let server = with_item(fields).await;
+        server.reset().await;
+        hold_item(&server, fields).await;
         let permission = json!({"kind": "github", "right": right});
-        let controller = Controller::new(&server, &permission).await;
+        let controller = Controller::new(&broker, &format!("controller-{row}"), &permission).await;
         let path = if right == "metadata:read" {
             ""
         } else {
@@ -370,10 +386,9 @@ async fn a_controller_github_destination_reads_the_item_list_once() {
 async fn a_commit_signing_approval_reads_the_item_list_once() {
     let (commit, other) = (ed25519_openssh(), ed25519_openssh());
     let third = ed25519_openssh();
-    let server = connect_mock().await;
-    let broker = TestBroker::with_secret_backend(Arc::new(backend(&server))).await;
-    broker.add_agent("bot").await;
-    for (key, ca, release, refused) in [
+    let server = MockServer::start().await;
+    let broker = broker_with(&server).await;
+    for (row, (key, ca, release, refused)) in [
         (commit.as_str(), other.as_str(), third.as_str(), None),
         (&commit, &commit, &third, Some(Ok(SAME_AS_CA))),
         (&commit, "not a key", &third, Some(Ok(CA_UNREADABLE))),
@@ -386,12 +401,15 @@ async fn a_commit_signing_approval_reads_the_item_list_once() {
             "not a key",
             Some(Err("commit signing key: item \"item-cs1\": ")),
         ),
-    ] {
-        server.reset().await;
-        mount_vault(&server).await;
-        mount_keys(&server, key, ca, release).await;
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        hold_keys(&server, key, ca, release).await;
+        let agent = format!("bot-{row}");
+        broker.add_agent(&agent).await;
         let request = TestBroker::commit_signing_request("sign my commits", Window::D30);
-        let (_, token) = broker.create_request("bot", request).await;
+        let (_, token) = broker.create_request(&agent, request).await;
         let before = item_lists(&server).await;
         let pending = broker.state().requests.pending_for_token(&token).await;
         match (&pending, refused) {
@@ -405,7 +423,5 @@ async fn a_commit_signing_approval_reads_the_item_list_once() {
             _ => panic!("expected {refused:?}, got {pending:?}"),
         }
         assert_eq!(item_lists(&server).await - before, 1, "{refused:?}");
-        let denied = broker.deny(&token).await;
-        assert_eq!(denied.status, StatusCode::OK, "{refused:?}");
     }
 }

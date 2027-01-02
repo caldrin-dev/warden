@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker_proto::Window;
 
-use super::{Set, approve, leave_out};
+use super::{Set, approve, ask, leave_out, needs};
 
 /// What makes a request unreadable while its ID still says which one it is.
 const DAMAGES: [&str; 2] = [
@@ -157,10 +157,12 @@ async fn damage_during_the_ceremony_refuses_the_whole_set() {
 #[tokio::test]
 async fn a_set_with_a_damaged_request_can_be_denied() {
     let mut set = Set::waiting().await;
-    let all = [DAMAGES[0], DAMAGES[1], DAMAGED_SET];
-    for (n, how) in all.into_iter().enumerate() {
+    for (n, how) in [DAMAGES[0], DAMAGES[1], DAMAGED_SET]
+        .into_iter()
+        .enumerate()
+    {
         if n > 0 {
-            set = set.by_another(&format!("bot-{n}")).await;
+            (set.ids, set.token) = ask(&set.broker, &set.key, needs(1)).await;
         }
         set.damage(how, 0).await;
         assert_eq!(set.page().await.status, StatusCode::OK, "{how}");

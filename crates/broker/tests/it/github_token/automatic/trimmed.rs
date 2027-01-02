@@ -45,7 +45,7 @@ async fn approve_part(
         .await
         .unwrap()
         .destination_digest();
-    let mut passkey = broker.enroll_soft_passkey().await;
+    broker.enroll_default().await;
     let begun = broker
         .post_json(
             &format!("/approve/{token}/begin"),
@@ -54,7 +54,7 @@ async fn approve_part(
             }}),
         )
         .await;
-    let (ceremony, credential) = TestBroker::sign(&mut passkey, &begun);
+    let (ceremony, credential) = broker.sign_with_default(&begun).await;
     let done = broker.finish_approval(&token, &ceremony, &credential).await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
     let grant = granted(broker, &asked.id).await;

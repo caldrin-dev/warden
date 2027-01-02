@@ -41,7 +41,7 @@ async fn told(broker: &TestBroker, app: &TrustedAppKey, role: AppRole) -> (Strin
 async fn the_second_role_says_what_both_allow_whichever_it_is() {
     let broker = TestBroker::new().await;
     broker.add_agent(AGENT).await;
-    for ([first, second], n) in ORDERS.into_iter().zip(1..) {
+    for (n, [first, second]) in ORDERS.into_iter().enumerate() {
         let app = TrustedAppKey::new(&broker, &format!("desk-app-{n}"));
         // One role alone, new and renewed, and so with another app that has the other one.
         let other = TrustedAppKey::new(&broker, &format!("other-app-{n}"));

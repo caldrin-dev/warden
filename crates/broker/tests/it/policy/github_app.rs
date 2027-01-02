@@ -7,7 +7,7 @@ use warden_broker_proto::github_permissions::PermissionSet;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::policy::{TOKEN, VAULT_ID, backend, connect_mock, mount_item, mount_items};
+use crate::policy::{TOKEN, VAULT_ID, backend, connect_mock, mount_item, mount_items, mount_vault};
 
 fn summaries(ids: &[&str]) -> Value {
     Value::Array(
@@ -43,10 +43,16 @@ pub(crate) fn full(pem: &[u8]) -> Vec<Value> {
 }
 
 pub(crate) async fn with_item(fields: Vec<Value>) -> MockServer {
-    let server = connect_mock().await;
-    mount_items(&server, &summaries(&["ga1"])).await;
-    mount_item(&server, "ga1", &item("ga1", &fields)).await;
+    let server = MockServer::start().await;
+    hold_item(&server, fields).await;
     server
+}
+
+/// Make a new `server` the vault of [`with_item`].
+pub(crate) async fn hold_item(server: &MockServer, fields: Vec<Value>) {
+    mount_vault(server).await;
+    mount_items(server, &summaries(&["ga1"])).await;
+    mount_item(server, "ga1", &item("ga1", &fields)).await;
 }
 
 fn reason(err: &PolicyError) -> &str {

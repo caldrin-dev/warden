@@ -10,7 +10,6 @@ use warden_broker::testkit::{CapturingNotifier, FakeBackend, TestBroker, TestRes
 use warden_broker_proto::{AutomaticApproval, CreateRequest, RequestStatus, Window};
 
 use super::status;
-use crate::common::ahead::put_rules_in;
 use crate::common::automatic::{AGENT, begin, create, enable, review_edit, sign_reviewed_rule};
 
 const CHANGED: &str = "the rule or its access changed after you reviewed it, so nothing was \
@@ -126,9 +125,9 @@ async fn stop_rule(broker: &TestBroker, key: &PrivateKey, request: &CreateReques
 }
 
 async fn save(broker: &TestBroker, review: &TestResponse, input: &Value) {
-    let mut authenticator = broker.enroll_soft_passkey().await;
+    broker.enroll_default().await;
     let begun = begin(broker, input, review).await;
-    let (ceremony, credential) = TestBroker::sign(&mut authenticator, &begun);
+    let (ceremony, credential) = broker.sign_with_default(&begun).await;
     let finish = json!({"input": input, "ceremony": ceremony, "credential": credential});
     let saved = broker.post_json("/automatic/finish", &finish).await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
@@ -138,6 +137,7 @@ async fn save(broker: &TestBroker, review: &TestResponse, input: &Value) {
 async fn review_and_enable_clears_a_changed_destination() {
     let (broker, key) = start().await;
     let (broker, key) = (&broker, &key);
+    let host = broker.backend.target("pi");
     for kind in [
         Kind::SshHost,
         Kind::SshHostKey,
@@ -145,12 +145,11 @@ async fn review_and_enable_clears_a_changed_destination() {
         Kind::ApiHeaderAndCa,
         Kind::CommitSigning,
     ] {
-        // Nothing of the round before: its rule, its grants and its destinations.
-        put_rules_in(broker, "deleted").await;
-        broker.clock.advance(900);
-        broker.backend.set_target(FakeBackend::pi_target());
-        let policy = FakeBackend::example_api_secret();
-        broker.backend.set_api_secret(policy, API_SECRET);
+        // Two kinds change the same destination, each from what it was at first.
+        broker.backend.set_target(host.clone());
+        broker
+            .backend
+            .set_api_secret(FakeBackend::example_api_secret(), API_SECRET);
 
         let (_, rule) = enable(broker, key, &kind.request("First")).await;
         let shown = kind.change(broker);
@@ -169,6 +168,12 @@ async fn review_and_enable_clears_a_changed_destination() {
 
         let next = create(broker, key, &kind.request("Next")).await;
         assert_eq!(next.automatic, Some(AutomaticApproval::Granted), "{kind:?}");
+
+        let enabled = broker.audit_events("automatic_rule_enabled").await;
+        let rule = enabled.last().unwrap()["rule_id"].as_str().unwrap();
+        let path = format!("/automatic/{rule}/delete");
+        let deleted = broker.post_json(&path, &json!({})).await;
+        assert_eq!(deleted.status, StatusCode::OK, "{kind:?}: {}", deleted.body);
     }
 }
 

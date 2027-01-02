@@ -2,6 +2,7 @@
 //! still leave the particular selection available.
 use super::{StatusCode, TestBroker, digest, input, json, start};
 use crate::github_token::extras::installation_with;
+use crate::github_token::{INSTALLATION, installation};
 
 #[tokio::test]
 async fn warden_47s_reference_outage_keeps_the_live_rule_and_recovers() {
@@ -40,8 +41,10 @@ async fn warden_47s_reference_outage_keeps_the_live_rule_and_recovers() {
 
 #[tokio::test]
 async fn warden_47s_changing_inventory_requires_review_at_each_passkey_step() {
+    let (broker, upstream, _) = start().await;
+    let mut authenticator = broker.enroll_soft_passkey().await;
     for change_at in ["begin", "finish", "strip_revision", "unchanged"] {
-        let (broker, upstream, _) = start().await;
+        upstream.answer_github_installation(Some(installation(INSTALLATION)));
         let report = broker
             .get("/automatic/github-permissions?owner=example-owner")
             .await;
@@ -53,7 +56,6 @@ async fn warden_47s_changing_inventory_requires_review_at_each_passkey_step() {
         form["rule"]["installation"] = json!("example-owner");
         form["rule"]["extras"] = json!("issues:read");
         let review=broker.get(&format!("/automatic/review?agent=build-agent&repositories=&installation=example-owner&extras=issues%3Aread&cap=15m&scheduled=selected&catalogue_revision={revision}")).await;
-        let mut authenticator = broker.enroll_soft_passkey().await;
         let change = || {
             upstream
                 .answer_github_installation(Some(installation_with(&[("newly_added", "read")])));
