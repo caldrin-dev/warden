@@ -31,6 +31,7 @@ export PGHOST="$root" PGDATABASE=postgres PGUSER=warden_test PGPORT=5432
 unset PGSERVICE PGSERVICEFILE PGHOSTADDR PGOPTIONS PGPASSWORD PGPASSFILE
 data="$root/data"
 cleanup() {
+    [[ -z ${LAB_LOG:-} ]] || cp "$root/log" "$LAB_LOG"
     local cluster failed=0
     for cluster in "$data" "$data".[0-9]*; do
         [[ -f "$cluster/postmaster.pid" ]] || continue
@@ -107,7 +108,7 @@ start_cluster() {
         "$bindir/pg_ctl" -D "$1" -l "$root/log" \
         -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 -c jit=off \
             -c plan_cache_mode=force_generic_plan -c autovacuum=off \
-            -c max_parallel_maintenance_workers=0 ${3:-}" \
+            -c max_parallel_maintenance_workers=0 ${3:-} ${LAB_PG:-}" \
         -w start >/dev/null
 }
 start_cluster "$data" "$root"
