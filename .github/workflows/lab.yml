@@ -16,10 +16,14 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
+    strategy:
+      matrix:
+        ref: [warden-wvll-16c-stalls, warden-wvll-16d-stalls]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ matrix.ref }}
       - run: scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update && rustup default 1.100.1
       - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
@@ -28,18 +32,18 @@ jobs:
       - run: cargo nextest archive --workspace --all-features --locked --zstd-level 1 --archive-file "$RUNNER_TEMP/tests.tar.zst"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: tests
+          name: tests-${{ matrix.ref }}
           path: ${{ runner.temp }}/tests.tar.zst
           compression-level: 0
           retention-days: 2
   run:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        machine: [a, b, c, d]
+        machine: [a, b, c]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,7 +55,7 @@ jobs:
           fallback: none
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: tests
+          pattern: tests-*
           path: ${{ runner.temp }}/tests
       - run: scripts/apt-install.sh openssh-server openssh-client
       - name: Run
@@ -59,7 +63,8 @@ jobs:
           NEXTEST_TEST_THREADS: "4"
         run: |
           echo "CPU $(grep -m1 'model name' /proc/cpuinfo)"
-          for n in 1 2; do
+          for n in 1 2 3 4; do
+            ref=warden-wvll-16c-stalls; [ $((n % 2)) = 0 ] && ref=warden-wvll-16d-stalls
             echo "RUN $n"
-            bash scripts/postgres-test.sh cargo nextest run --archive-file "$RUNNER_TEMP/tests/tests.tar.zst" --extract-to "$PWD" --extract-overwrite --workspace-remap "$PWD" -E 'package(warden-broker) & test(/audit|ended_anyway|together|aws|clock|waiting|proxy_ended/)' || true
+            bash scripts/postgres-test.sh cargo nextest run --archive-file "$RUNNER_TEMP/tests/tests-$ref/tests.tar.zst" --extract-to "$PWD" --extract-overwrite --workspace-remap "$PWD" -E 'package(warden-broker) & test(/audit|ended_anyway|together|aws|clock|waiting|proxy_ended/)' || true
           done
