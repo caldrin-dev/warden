@@ -2,7 +2,8 @@
 //! the broker holds of a call that waits. For a test of what becomes of many calls, which need not
 //! be asked for and approved one after the other to be there.
 
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use futures_util::future::join_all;
@@ -320,16 +321,22 @@ impl TestBroker {
                 .await
                 .expect("the request for the call");
         let original: CreateRequest = serde_json::from_str(&body).expect("the request");
-        let rows = to.iter().map(async |owner| {
-            let mut conn = self.operator().acquire().await.expect("a connection");
-            let project = &of.held.op.scope().project;
-            let enrolled = enrolment::read(&mut conn, &owner.app, project).await;
-            drop(conn);
-            let enrolled = enrolled.expect("read the enrolment");
-            let enrolled = enrolled.expect("an enrolment");
-            Rows::of(of, (&original, expires_at), &enrolled, owner)
-        });
-        let mut rows = join_all(rows).await;
+        let project = &of.held.op.scope().project;
+        let (mut enrolments, mut rows) = (HashMap::new(), Vec::new());
+        let mut conn = self.operator().acquire().await.expect("a connection");
+        for owner in to {
+            // An app can have many of the copies.
+            let enrolled = match enrolments.entry(&owner.app) {
+                Entry::Occupied(read) => read.into_mut(),
+                Entry::Vacant(missing) => {
+                    let enrolled = enrolment::read(&mut conn, &owner.app, project).await;
+                    let enrolled = enrolled.expect("read the enrolment");
+                    missing.insert(enrolled.expect("an enrolment"))
+                }
+            };
+            rows.push(Rows::of(of, (&original, expires_at), enrolled, owner));
+        }
+        drop(conn);
         let request = of.request.as_str();
         let mut tx = begin(self.operator()).await.expect("a transaction");
         let approvals = match status.as_str() {

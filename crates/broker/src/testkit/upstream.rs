@@ -348,7 +348,10 @@ impl HttpsUpstream {
         if verifier.is_some() {
             names.push("localhost".to_owned());
         }
-        let (ca_pem, chain, key) = certificates(names);
+        // The first key that a process makes waits for the library to gather entropy, some 30 ms of a
+        // processor, in which the runtime can do something else.
+        let made = tokio::task::spawn_blocking(move || certificates(names));
+        let (ca_pem, chain, key) = made.await.expect("certificates");
         let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()
             .expect("TLS versions");

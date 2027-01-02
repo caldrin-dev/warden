@@ -67,7 +67,7 @@ pub(in crate::launcher) async fn placed<'a>(
     let approvers = approvers(broker, phone, wanted).await;
 
     let (original, link) = wait_for_owner(broker, launch, asked).await;
-    let held = waiting_call(broker, launch, &original).await;
+    let held = waiting_call(broker, &original).await;
 
     let causes = wanted.iter().map(|(_, cause)| *cause);
     let (launchers, begun) = apps(broker, (launcher, launch), causes).await;

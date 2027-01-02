@@ -25,7 +25,8 @@ struct Pair {
 }
 
 async fn pair() -> Pair {
-    let (broker, _) = at_github(10).await;
+    // One test holds a session while two others wait for what it does.
+    let (broker, _) = TestBroker::with_sessions(3, at_github(10)).await;
     let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
     let (_, other) = launcher(&broker, "other-app", &["issues:write"]).await;
     let first = launch.asking(&broker, &issue("a new one")).await;
@@ -174,7 +175,7 @@ async fn the_sweep_forgets_a_call_that_does_not_wait_any_more() {
 /// The end of such a launch has no row, by which the broker would find what it holds of it.
 #[tokio::test]
 async fn the_sweep_forgets_the_calls_of_a_damaged_launch_whose_app_is_gone() {
-    let (broker, _) = at_github(10).await;
+    let (broker, _) = TestBroker::with_sessions(2, at_github(10)).await;
     let (launcher, launch) = launcher(&broker, APP, &["issues:write"]).await;
     let cause = Cause::AppRemovedByCommand;
     let operation = asked_until(State::Waiting, &broker, &launch).await;
