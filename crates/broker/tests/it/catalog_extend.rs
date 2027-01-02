@@ -57,9 +57,15 @@ fn assert_refused(output: &Output, why: &str) {
 
 /// A [`Deployment`] with [`APPROVED`].
 async fn approved_deployment() -> Deployment {
-    let deployment = Deployment::with(&[]).await;
-    deployment.database.change(APPROVED).await;
+    let (deployment, []) = approved_and_keys().await;
     deployment
+}
+
+/// The same, and `N` RSA keys that it does not have.
+async fn approved_and_keys<const N: usize>() -> (Deployment, [String; N]) {
+    let (deployment, keys) = Deployment::and_keys().await;
+    deployment.database.change(APPROVED).await;
+    (deployment, keys)
 }
 
 /// Every row that says what is approved.
@@ -110,12 +116,11 @@ fn role(id: &str, name: &str, more: &[(&str, &str, &str)]) -> Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_approved_survives_a_new_issuer_tailnet_role_and_cluster() {
-    let mut deployment = approved_deployment().await;
+    let (mut deployment, [key, cluster_key]) = approved_and_keys().await;
     let approved = approved(&deployment).await;
-    let key = rsa();
     let (issuer, tailnet_1) = (issuer(&key), tailnet("tailnet1", "tailnet-01"));
     let role_1 = role("aws1", "build", &[]);
-    let cluster = nomad("nomad2", "second", &rsa());
+    let cluster = nomad("nomad2", "second", &cluster_key);
     let all = [&issuer, &tailnet_1, &role_1, &cluster];
     for item in all {
         deployment.hold(item).await;
@@ -196,7 +201,7 @@ async fn what_is_approved_survives_a_new_issuer_tailnet_role_and_cluster() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_extension_says_why_and_changes_nothing() {
-    let mut deployment = approved_deployment().await;
+    let (mut deployment, [own_key]) = approved_and_keys().await;
     let approved = approved(&deployment).await;
     let shared = issuer(&deployment.cluster_key);
     deployment.hold(&shared).await;
@@ -209,25 +214,33 @@ async fn a_refused_extension_says_why_and_changes_nothing() {
     let native = [("d", "custom", "allow"), ("e", "service", "ec2")];
     let native = role("aws1", "build", &native);
     let role_alone = role("aws1", "build", &[]);
-    for (added, why) in [
-        (vec![&native], "which is for native controllers"),
-        (vec![&role_alone], "needs an issuer"),
+    for (added, whys) in [
+        (vec![&native], &["which is for native controllers"][..]),
+        (vec![&role_alone], &["needs an issuer"]),
         // Two items with one key: what signs for one could be made to sign for the other.
-        (vec![&shared], "a Nomad item has this key too"),
-        (vec![&shared, &clash], "has the name of \"manager\""),
-        (vec![&alone], "needs an issuer"),
-        (vec![&origin], "the entry \"tailnet-01\" (item tailnet1)"),
-        (vec![&origin], "invalid policy field \"origin\""),
-        // An ID that was mistyped.
+        (vec![&shared], &["a Nomad item has this key too"]),
+        (vec![&shared, &clash], &["has the name of \"manager\""]),
+        (vec![&alone], &["needs an issuer"]),
         (
-            vec![&nomad("nomad2", "second", &rsa())],
-            "\"second\" (warden:nomad, item nomad2) is not in 1Password",
+            vec![&origin],
+            &[
+                "the entry \"tailnet-01\" (item tailnet1)",
+                "invalid policy field \"origin\"",
+            ],
+        ),
+        // An ID that was mistyped. Nothing gets as far as the key.
+        (
+            vec![&nomad("nomad2", "second", &own_key)],
+            &["\"second\" (warden:nomad, item nomad2) is not in 1Password"],
         ),
     ] {
-        assert_refused(&deployment.extend(&added, &["--commit"]), why);
+        let refused = deployment.extend(&added, &["--commit"]);
+        for why in whys {
+            assert_refused(&refused, why);
+        }
     }
     // With an issuer that has a key of its own, which nothing refuses.
-    let own = issuer(&rsa());
+    let own = issuer(&own_key);
     Mock::given(path("/v1/vaults/vault1/items/issuer1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(&own))
         .with_priority(1)
@@ -364,8 +377,8 @@ async fn a_deployment_whose_broker_never_started_is_refused_with_what_to_do() {
 /// The keys were compared with one another, and one may be another key since.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_item_with_a_key_that_is_edited_during_the_check_is_refused() {
-    let deployment = approved_deployment().await;
-    let own = issuer(&rsa());
+    let (deployment, [own_key]) = approved_and_keys().await;
+    let own = issuer(&own_key);
     deployment.hold(&own).await;
     // Without an edit it is accepted.
     revision(&deployment.extend(&[&own], &[]));

@@ -125,9 +125,22 @@ pub(crate) struct Deployment {
 
 impl Deployment {
     pub(crate) async fn with(more: &[Value]) -> Self {
+        Self::with_keys(more, (rsa(), rsa())).await
+    }
+
+    /// One with nothing more, and `N` other RSA keys, which are made in the meantime.
+    pub(crate) async fn and_keys<const N: usize>() -> (Self, [String; N]) {
+        let own = (rsa(), rsa());
+        let others = [(); N].map(|()| tokio::task::spawn_blocking(rsa));
+        let made = Self::with_keys(&[], own).await;
+        let others = futures_util::future::join_all(others).await;
+        let others: Vec<_> = others.into_iter().map(Result::unwrap).collect();
+        (made, others.try_into().unwrap())
+    }
+
+    async fn with_keys(more: &[Value], (cluster_key, app_key): (String, String)) -> Self {
         // Two Apps must have different keys. Nothing compares that of a cluster with them, and a
         // third key would have to be made.
-        let (cluster_key, app_key) = (rsa(), rsa());
         let api = item(
             "api1",
             "warden:api-secret",
@@ -173,12 +186,26 @@ impl Deployment {
             made.items.insert(id.to_owned(), item.clone());
         }
 
-        let output = made.database.run(&[], &["init-database"]);
+        // At once: each makes a schema of its own, and a catalog is staged for no deployment.
+        let (output, staged) = std::thread::scope(|scope| {
+            let made = &made;
+            let staged = scope.spawn(move || {
+                let url = made.server.uri();
+                let connect = [
+                    ("WARDEN_OP_CONNECT_URL", url.as_str()),
+                    ("WARDEN_OP_CONNECT_TOKEN", TOKEN),
+                ];
+                let args = ["stage-catalog", "--commit"];
+                made.database.run(&connect, &args)
+            });
+            let output = made.database.run(&[], &["init-database"]);
+            (output, staged.join().unwrap())
+        });
         let setting = said(&output);
         assert!(output.status.success(), "{setting}");
         let setting = setting.trim_end().strip_prefix("WARDEN_DEPLOYMENT=");
         setting.unwrap().clone_into(&mut made.setting);
-        made.pin = revision(&made.run(&["stage-catalog", "--commit"]));
+        made.pin = revision(&staged);
         let schema = made.setting.split_once(':').unwrap().0;
         sqlx::query("SELECT set_config('search_path', $1, false)")
             .bind(schema)

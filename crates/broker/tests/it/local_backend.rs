@@ -618,14 +618,31 @@ async fn a_hand_edit_is_refused_until_seal_policy_runs() {
     )
     .unwrap();
 
-    let doctor = server.command(&["doctor"]).output().unwrap();
+    // At once: none of the three changes the file. The last needs none of warden's settings,
+    // and shows the file before sealing it.
+    let mut unsealed = Command::new(env!("CARGO_BIN_EXE_warden-server"));
+    unsealed
+        .env_clear()
+        .envs(warden_broker::testkit::postgres_env())
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
+        .args(["seal-policy"])
+        .arg(&policy_file);
+    let [doctor, serve, refused] = [
+        server.command(&["doctor"]),
+        server.command(&["serve"]),
+        unsealed,
+    ]
+    .map(|mut command| {
+        let piped = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        piped.spawn().unwrap()
+    })
+    .map(|started| started.wait_with_output().unwrap());
     let report = stdout(&doctor);
     assert!(!doctor.status.success(), "{report}");
     assert!(
         line_of(&report, "local.policy").contains("seal-policy"),
         "{report}"
     );
-    let serve = server.command(&["serve"]).output().unwrap();
     assert!(!serve.status.success());
     assert!(
         stderr(&serve).contains("does not match the digest"),
@@ -638,15 +655,6 @@ async fn a_hand_edit_is_refused_until_seal_policy_runs() {
         server.audit().await
     );
 
-    // Needs none of warden's settings, and shows the file before sealing it.
-    let refused = Command::new(env!("CARGO_BIN_EXE_warden-server"))
-        .env_clear()
-        .envs(warden_broker::testkit::postgres_env())
-        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
-        .args(["seal-policy"])
-        .arg(&policy_file)
-        .output()
-        .unwrap();
     assert!(!refused.status.success());
     assert!(
         stderr(&refused).contains("--accept-unverified"),

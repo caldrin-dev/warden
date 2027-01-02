@@ -126,13 +126,9 @@ impl Session {
     }
 }
 
-async fn run_session(algorithm: Algorithm) {
-    let broker = TestBroker::new().await;
-    // The script signs with the real clock.
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    broker.clock.set(i64::try_from(now.as_secs()).unwrap());
-    let api = broker.spawn().await.api;
-    let key = broker.add_signing_agent("build-bot", algorithm).await;
+/// The session of the agent `name`, which signs with a key of `algorithm`, with the API at `url`.
+async fn run_session(broker: &TestBroker, url: &str, name: &'static str, algorithm: Algorithm) {
+    let key = broker.add_signing_agent(name, algorithm).await;
 
     let dir = tempfile::tempdir().unwrap();
     let path = |name: &str| dir.path().join(name);
@@ -148,7 +144,6 @@ async fn run_session(algorithm: Algorithm) {
     let agent = SshAgent::start(dir.path()).await;
     agent.add(&path("signing-key")).await;
 
-    let url = api.as_str().trim_end_matches('/').to_owned();
     // The audience, read once at setup as the document's session does.
     let info = Command::new("curl")
         .args(["-sS", &format!("{url}/v1/info")])
@@ -162,8 +157,8 @@ async fn run_session(algorithm: Algorithm) {
     let session = Session {
         dir: dir.path().to_owned(),
         env: vec![
-            ("WARDEN_URL", url),
-            ("WARDEN_AGENT", "build-bot".to_owned()),
+            ("WARDEN_URL", url.to_owned()),
+            ("WARDEN_AGENT", name.to_owned()),
             (
                 "WARDEN_PUBKEY",
                 path("signing-key.pub").display().to_string(),
@@ -186,7 +181,7 @@ async fn run_session(algorithm: Algorithm) {
     let created = session.call(&["POST", "/v1/requests", "req.json"]).await;
     assert_eq!(created.status, 201, "{}", created.body);
     let id = created.json()["id"].as_str().unwrap().to_owned();
-    let token = CapturingNotifier::token(&broker.capture.next().await);
+    let token = CapturingNotifier::token(&broker.capture.next_of(name).await);
 
     let pending = session
         .call(&["GET", &format!("/v1/requests/{id}?wait=0")])
@@ -225,9 +220,15 @@ async fn documented_shell_client_works() {
             "{tool} is not installed; the shell client test needs it"
         );
     }
-    // Each has a broker, an agent and a directory of its own.
+    let broker = TestBroker::new().await;
+    // The script signs with the real clock.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    broker.clock.set(i64::try_from(now.as_secs()).unwrap());
+    let api = broker.spawn().await.api;
+    let url = api.as_str().trim_end_matches('/');
+    // Each is an agent of its own, with its own directory, and sees only what is its own.
     tokio::join!(
-        Box::pin(run_session(Algorithm::Ed25519)),
-        Box::pin(run_session(P256))
+        Box::pin(run_session(&broker, url, "build-bot", Algorithm::Ed25519)),
+        Box::pin(run_session(&broker, url, "deploy-bot", P256))
     );
 }

@@ -273,13 +273,13 @@ impl OnePasswordConnect {
             .as_deref()
             .ok_or_else(|| anyhow!("missing catalog"))?;
         let result: Result<Vec<String>> = async {
+            let mut tx = pool.begin().await?;
             if has(next, issuer::TAG) || has(next, tailscale::TAG) {
                 // Before 0013 the catalog cannot hold them.
-                if let Some(missing) = missing_migration(pool).await? {
+                if let Some(missing) = missing_migration(&mut *tx).await? {
                     return Err(Refused(missing.to_string()).into());
                 }
             }
-            let mut tx = pool.begin().await?;
             let old = locked(&mut tx, pin).await?;
             let added = additions(&old, next)?;
             let updated = sqlx::query("UPDATE broker_identity SET catalog=$1 WHERE catalog=$2")
