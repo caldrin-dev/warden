@@ -181,22 +181,23 @@ async fn a_device_approves_a_call_once() {
 async fn a_device_is_not_offered_what_it_cannot_show() {
     let long = vec![b'x'; Shown::MAX + 1];
     let left_out = Shown::unshown(br#"{"title":"a new one"}"#);
-
+    let broker = TestBroker::new().await;
+    let (screen, _, _, launch) = with_phone(&broker).await;
+    let mut scenes = broker.into_scenes().await;
     for (what, sent) in [
         ("over 8 KiB", Shown::of(&long)),
         ("not UTF-8", Shown::of(b"{\"title\":\"\xff\"}")),
         ("not given", left_out),
     ] {
         assert!(sent.text.is_none(), "{what}");
-        let broker = TestBroker::new().await;
-        let (screen, _, _, launch) = with_phone(&broker).await;
+        let broker = scenes.next().await;
         let (_, request, link) = rung_with(&broker, &launch, sent.clone()).await;
         let answer = show(&broker, &screen, &request).await;
         refused(&answer, StatusCode::CONFLICT, "needs_passkey");
         let why = "this call has bytes that an approver device cannot show: open the request on \
                    the approval page";
         assert_eq!(answer.json()["error"], why, "{what}");
-        // The notices of the launcher and of its call.
+        // Until the notice of its call.
         while broker.capture.next().await.url.path() != format!("/approve/{link}") {}
         // Nor does it count if a device signs for it all the same.
         refused_by_device(&broker, &screen, &request, "only with your passkey").await;

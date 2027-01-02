@@ -3,6 +3,7 @@ use super::{
     agent::{Agent, ended},
     relay::Forward,
 };
+use futures_util::future::join_all;
 use serde_json::json;
 use warden_broker::testkit::{
     TestBroker,
@@ -49,9 +50,8 @@ async fn setup() -> (Agent, HttpsUpstream) {
 // when the response has no body or only the last few bytes.
 #[tokio::test(flavor = "multi_thread")]
 async fn cloudflare_r2_metadata_reaches_curl() {
-    let (agent, api) = setup().await;
-    let tokens = format!("/client/v4/accounts/{ACCOUNT}/tokens");
-    for (args, answer, expected) in [
+    let tokens = &format!("/client/v4/accounts/{ACCOUNT}/tokens");
+    let calls = [
         (
             vec!["--head"],
             Scripted::status(200).header("content-length", "6291473"),
@@ -63,7 +63,9 @@ async fn cloudflare_r2_metadata_reaches_curl() {
                 .header("content-range", "bytes 6291470-6291472/6291473"),
             "content-range: bytes 6291470-6291472/6291473",
         ),
-    ] {
+    ];
+    let calls = calls.map(async |(args, answer, expected)| {
+        let (agent, api) = setup().await;
         let group = json!({"name":"Workers R2 Storage Bucket Item Read","id":"66666666666666666666666666666666"});
         api.script_route(
             &format!("{tokens}/permission_groups"),
@@ -102,8 +104,9 @@ async fn cloudflare_r2_metadata_reaches_curl() {
             out.lines().any(|line| line.eq_ignore_ascii_case(expected)),
             "{out}"
         );
-    }
-    agent.end().await;
+        agent.end().await;
+    });
+    join_all(calls).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -166,13 +169,19 @@ async fn sandboxed_curl_uses_the_approved_cloudflare_route() {
     ended(asking, 0).await;
     agent.run(&check, 0).await;
     assert_eq!(api.received().len(), 4);
-    for size in [5 * 1024 * 1024, 6 * 1024 * 1024 + 17] {
-        worker_upload(&agent, &api, &tokens, size).await;
-    }
     agent.end().await;
 }
 
-async fn worker_upload(agent: &Agent, api: &HttpsUpstream, tokens: &str, size: usize) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_is_uploaded_as_it_was_approved() {
+    // The second is sent in more than one part.
+    let sizes = [5 * 1024 * 1024, 6 * 1024 * 1024 + 17];
+    join_all(sizes.map(worker_upload)).await;
+}
+
+async fn worker_upload(size: usize) {
+    let (agent, api) = setup().await;
+    let tokens = format!("/client/v4/accounts/{ACCOUNT}/tokens");
     let before = api.received().len();
     let path = format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/example-{size}");
     api.script_route(&format!("{tokens}/permission_groups"),Scripted::with_body(200,json!({"success":true,"result":[{"name":"Workers Scripts Write","id":"55555555555555555555555555555555"}]}).to_string()));
@@ -225,4 +234,5 @@ async fn worker_upload(agent: &Agent, api: &HttpsUpstream, tokens: &str, size: u
             .any(|call| call.method == "PUT" && call.body == bytes)
     );
     assert_eq!(sent.last().unwrap().method, "DELETE");
+    agent.end().await;
 }

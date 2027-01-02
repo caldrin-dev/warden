@@ -43,7 +43,7 @@ async fn a_call_with_a_hidden_part_takes_no_rule_from_a_device() {
     for field in ["object", "stdin"] {
         let broker = TestBroker::new().await;
         let (app, launch, asked) = if field == "object" {
-            let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+            let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
             let launch = app.register(&Id::random()).await;
             let asked = a_commit(&launch).0;
             (app, launch, asked)

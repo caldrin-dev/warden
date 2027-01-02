@@ -90,9 +90,12 @@ async fn phase(broker: &TestBroker) -> String {
 
 #[tokio::test]
 async fn an_approval_ends_with_the_trust_in_who_gave_it() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, "launch-app", &["issues:write"]).await;
+    let mut scenes = broker.into_scenes().await;
     for kind in KINDS {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = launcher(&broker, "launch-app", &["issues:write"]).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let (operation, approver) = approved_on(kind, &broker, &launch).await;
         approver.remove(&broker).await;
 
@@ -122,9 +125,12 @@ async fn an_approval_ends_with_the_trust_in_who_gave_it() {
 /// The last look before the approval is spent is in the transaction that spends it.
 #[tokio::test]
 async fn an_approver_that_is_removed_right_before_the_approval_is_spent_counts() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, "launch-app", &["issues:write"]).await;
+    let mut scenes = broker.into_scenes().await;
     for kind in KINDS {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = launcher(&broker, "launch-app", &["issues:write"]).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let (operation, _) = approved_on(kind, &broker, &launch).await;
         let payload = issue("a new one");
         let using = use_call(&broker, &launch, &operation, &payload);
@@ -147,9 +153,12 @@ async fn an_approver_that_is_removed_right_before_the_approval_is_spent_counts()
 /// everything else that ends a call under way.
 #[tokio::test]
 async fn an_approver_that_is_removed_during_the_mint_stops_the_call() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, "launch-app", &["issues:write"]).await;
+    let mut scenes = broker.into_scenes().await;
     for kind in KINDS {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = launcher(&broker, "launch-app", &["issues:write"]).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let (operation, approver) = approved_on(kind, &broker, &launch).await;
         let gate = Gate::new();
         upstream.script_github_token(minted(&broker, &[("issues", "write")]).held_by(&gate));

@@ -19,8 +19,11 @@ use crate::policy::{
     ValueFormat,
 };
 
+mod kept;
 mod releases;
 mod secret_backend;
+
+pub(super) use kept::KeptItems;
 
 /// An in-memory [`SecretBackend`]: targets (with relay credentials) and API
 /// secrets can be changed at any time, the CA key is generated per backend,

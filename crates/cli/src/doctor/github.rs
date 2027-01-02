@@ -14,7 +14,6 @@ mod config;
 
 use std::fmt::Write as _;
 use std::path::Path;
-use std::process::Command;
 
 use warden_broker_proto::doctor::Check;
 use warden_broker_proto::{GrantAccess, GrantView};
@@ -23,7 +22,7 @@ pub(crate) use self::config::{Entry, Source, includes, signer_entries, signing_e
 use super::FIX_EARLIER;
 use crate::client::CallError;
 use crate::exe_path::{self, Problem};
-use crate::git_settings::{Scope, is_warden};
+use crate::git_settings::{At, Host, Scope, ThisMachine, is_warden};
 use crate::setup_github::local::GH_WITH_TOKEN;
 use crate::setup_github::{USE_HTTP_PATH_KEY, Wrapper, helper_program, installed_wrapper};
 
@@ -226,22 +225,22 @@ impl GithubSetup {
     }
 }
 
-/// How git is set up here, as `configure` points it.
-fn setup_with(configure: impl Fn(&mut Command)) -> Result<GithubSetup, String> {
+/// How git is set up on the machine `on`.
+pub(crate) fn setup_with(on: &dyn Host) -> Result<GithubSetup, String> {
     Ok(GithubSetup {
-        helpers: config::helpers(&configure)?,
-        this_program: crate::setup_github::this_program(),
-        use_http_path_entries: config::use_http_path_entries(&configure)?,
+        helpers: config::helpers(on)?,
+        this_program: on.program(),
+        use_http_path_entries: config::use_http_path_entries(on)?,
         ..GithubSetup::default()
     })
 }
 
 /// The entries that keep git from taking its GitHub credential from this warden alone, or
-/// from sending it the repository, now that setup has written to `scope`: those of the
+/// from sending it the repository, now that setup has written to `at`: those of the
 /// current repository do not matter to a global setup.
-pub(crate) fn in_the_way(scope: Scope) -> Result<Vec<Entry>, String> {
-    let mut setup = setup_with(|_| {})?;
-    if scope == Scope::Global {
+pub(crate) fn in_the_way(at: At<'_>) -> Result<Vec<Entry>, String> {
+    let mut setup = setup_with(at.on)?;
+    if at.scope == Scope::Global {
         setup.helpers.retain(|e| !e.source.is_repository());
         setup
             .use_http_path_entries
@@ -251,12 +250,12 @@ pub(crate) fn in_the_way(scope: Scope) -> Result<Vec<Entry>, String> {
     Ok(helpers.chain(setup.without_path()).cloned().collect())
 }
 
-/// The helpers that run a warden for GitHub, in the file that `scope` names or in another
+/// The helpers that run a warden for GitHub, in the file that `at` names or in another
 /// that git reads as part of it.
-pub(crate) fn wardens_helpers(scope: Scope) -> Result<Vec<Entry>, String> {
-    let mut helpers = config::helpers(&|_: &mut Command| {})?;
+pub(crate) fn wardens_helpers(at: At<'_>) -> Result<Vec<Entry>, String> {
+    let mut helpers = config::helpers(at.on)?;
     helpers.retain(|helper| {
-        is_in(helper, scope)
+        is_in(helper, at.scope)
             && helper_program(&helper.value).is_some_and(|program| is_warden(&program))
     });
     Ok(helpers)
@@ -264,7 +263,7 @@ pub(crate) fn wardens_helpers(scope: Scope) -> Result<Vec<Entry>, String> {
 
 /// How git and `gh` are set up here, or why that could not be told.
 pub(crate) fn live_setup() -> Result<GithubSetup, String> {
-    let mut setup = setup_with(|_| {})?;
+    let mut setup = setup_with(&ThisMachine)?;
     let problem = setup.used().iter().find_map(|helper| {
         let program = helper_program(&helper.value).filter(|program| is_warden(program))?;
         Some((exe_path::problem(&program)?, helper.clone()))
