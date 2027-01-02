@@ -268,12 +268,17 @@ async fn session_audited_start_before_bytes_and_end() {
 
     // A shell session is audited without a command, and a long command is
     // cut to 200 characters.
-    let out = ssh.run_as(TARGET, &["-tt"], &[], b"exit 0\n").await;
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let long = format!("true {}", "x".repeat(300));
-    let out = ssh.run(&[&long]).await;
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    let started = await_events(&s.broker, "relay_session_started", 3).await;
+    let (shell, long) = tokio::join!(
+        ssh.run_as(TARGET, &["-tt"], &[], b"exit 0\n"),
+        ssh.run(&[&long]),
+    );
+    for out in [shell, long] {
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    }
+    let mut started = await_events(&s.broker, "relay_session_started", 3).await;
+    // Either may have started first.
+    started[1..].sort_by_key(|event| !event["command"].is_null());
     assert!(started[1]["command"].is_null());
     let cut = started[2]["command"].as_str().unwrap();
     assert_eq!(cut.chars().count(), 201);
