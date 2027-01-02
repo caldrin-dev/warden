@@ -10,7 +10,7 @@ use super::*;
 #[tokio::test]
 async fn a_call_with_two_rights_needs_a_rule_for_both() {
     let reads = github_payload("GET", "/repos/example/service/pulls", "", "");
-    let (broker, _upstream) = at_github(10).await;
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let rights = ["issues:write", "pull_requests:read"];
     let (_app, launch) = launcher(&broker, APP, &rights).await;
     let mut scenes = broker.into_scenes().await;

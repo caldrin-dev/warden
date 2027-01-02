@@ -181,7 +181,7 @@ async fn a_device_approves_a_call_once() {
 async fn a_device_is_not_offered_what_it_cannot_show() {
     let long = vec![b'x'; Shown::MAX + 1];
     let left_out = Shown::unshown(br#"{"title":"a new one"}"#);
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (screen, _, _, launch) = with_phone(&broker).await;
     let mut scenes = broker.into_scenes().await;
     for (what, sent) in [

@@ -235,7 +235,7 @@ async fn the_review_of_a_rule_does_not_say_that_a_left_call_is_sent() {
 #[tokio::test]
 async fn the_display_says_that_the_command_left() {
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (app, launch) = reader(&broker, &upstream).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let (asked, _) = reading(&launch);
@@ -337,7 +337,7 @@ async fn a_pass_is_listed_and_ended_on_access() {
 #[tokio::test]
 async fn access_does_not_offer_a_pass_that_covers_nothing_any_more() {
     let (upstream, elsewhere) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (app, launch) = reader(&broker, &upstream).await;
     let app = app.kept();
     let mut scenes = broker.into_scenes().await;

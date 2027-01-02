@@ -153,7 +153,7 @@ async fn once_found(
 #[tokio::test]
 async fn a_rule_that_is_stopped_once_it_was_found_leaves_nothing_waiting() {
     let (upstream, elsewhere) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (_app, launch) = reader(&broker, &upstream).await;
     let (asked, _) = reading(&launch);
     always(&broker, &launch, &asked, "session").await;

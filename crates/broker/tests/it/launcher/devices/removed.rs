@@ -17,7 +17,7 @@ async fn remove(broker: &TestBroker, app: &TrustedAppKey, phone: &Phone, by: &st
 
 #[tokio::test]
 async fn a_rule_outlives_the_device_that_saved_it() {
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let launch = app.register(&Id::random()).await;

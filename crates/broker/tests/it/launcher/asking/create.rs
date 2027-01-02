@@ -315,7 +315,7 @@ async fn copy(broker: &TestBroker, request: &RequestId, count: usize) {
 
 #[tokio::test]
 async fn an_app_can_ask_for_so_many_calls_in_a_minute() {
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (launcher, _) = with_calls(&broker, "desk-app").await;
     let (_, other) = with_calls(&broker, "other-app").await;
     let mut last = None;

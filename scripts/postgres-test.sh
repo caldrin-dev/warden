@@ -126,11 +126,16 @@ fi
 # runner, it compiles a query that it expects to be costly. It knows nothing of tables that were
 # just made, so it expects that of joins over a few rows, and can compile for over a second.
 # By default it also plans a prepared statement anew for each of its first five uses, which takes
-# longer than running it over a few rows.
+# longer than running it over a few rows. The tables of a test are too small and too short-lived
+# to be vacuumed, or for workers to build an index of one.
+# A session takes megabytes to make a schema, and gets them from the system page by page. Where
+# the C library is glibc, this has it ask for large pages and keep what it has freed.
 start_cluster() {
-    "$bindir/pg_ctl" -D "$1" -l "$root/log" \
+    GLIBC_TUNABLES=glibc.malloc.hugetlb=1 MALLOC_TRIM_THRESHOLD_=268435456 MALLOC_TOP_PAD_=8388608 \
+        "$bindir/pg_ctl" -D "$1" -l "$root/log" \
         -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 -c jit=off \
-            -c plan_cache_mode=force_generic_plan ${3:-}" \
+            -c plan_cache_mode=force_generic_plan -c autovacuum=off \
+            -c max_parallel_maintenance_workers=0 ${3:-}" \
         -w start >/dev/null
 }
 start_cluster "$data" "$root"
@@ -153,8 +158,85 @@ snapshot_dump() {
         '
 }
 
+# pg_dump makes each table first, and adds its identity, its keys and its foreign keys one by one
+# at the end. The server then looks the table up anew each time, and runs a query for each foreign
+# key to check rows that are not there. Say it all in CREATE TABLE, a table after those it refers
+# to, which takes a sixth less time. prepare_snapshot checks that the schema stays the same.
+keys_inside_tables() {
+    awk '
+        function make(table,    i, other, body) {
+            begun[table] = 1
+            for (i = 1; i <= keys[table]; i++) {
+                other = refers[table, i]
+                if (other != "" && !(other in columns)) exit 1
+                if (other != "" && !(other in begun)) make(other)
+            }
+            body = columns[table]
+            for (i = 1; i <= keys[table]; i++) {
+                other = refers[table, i]
+                # Of tables that refer to each other, one has to wait for the other.
+                if (other != "" && other != table && !(other in made))
+                    late = late "ALTER TABLE ONLY " table " ADD " key[table, i] ";\n"
+                else
+                    body = body ",\n    " key[table, i]
+            }
+            print "CREATE TABLE " table " (\n" body "\n);"
+            made[table] = 1
+        }
+        # The lines up to the end of the statement, in "rest".
+        function read_rest() {
+            rest = ""
+            while ((getline) > 0) {
+                if ($0 == ");") return
+                rest = rest (rest == "" ? "" : "\n") $0
+            }
+            exit 1
+        }
+        /^CREATE TABLE [^ ]+ \($/ {
+            order[++tables] = table = $3
+            read_rest()
+            columns[table] = rest
+            next
+        }
+        /^ALTER TABLE ONLY [^ ]+$/ {
+            table = $4
+            if ((getline) <= 0 || !sub(/^    ADD /, "") || !sub(/;$/, "")) exit 1
+            key[table, ++keys[table]] = $0
+            if (match($0, / REFERENCES [^ (]+/))
+                refers[table, keys[table]] = substr($0, RSTART + 12, RLENGTH - 12)
+            next
+        }
+        /^ALTER TABLE [^ ]+ ALTER COLUMN [^ ]+ ADD GENERATED .*\($/ {
+            table = $3
+            column = "    " $6 " "
+            identity = substr($0, index($0, " GENERATED "))
+            read_rest()
+            count = split(columns[table], line, "\n")
+            columns[table] = ""
+            found = 0
+            for (i = 1; i <= count; i++) {
+                if (index(line[i], column) == 1) {
+                    found++
+                    comma = sub(/,$/, "", line[i]) ? "," : ""
+                    line[i] = line[i] identity "\n" rest "\n)" comma
+                }
+                columns[table] = columns[table] (i == 1 ? "" : "\n") line[i]
+            }
+            if (found != 1) exit 1
+            next
+        }
+        # The functions come before the tables. Views, indexes and triggers need the tables.
+        tables == 0 { print; next }
+        { after = after $0 "\n" }
+        END {
+            for (i = 1; i <= tables; i++) if (!(order[i] in begun)) make(order[i])
+            printf "%s%s", late, after
+        }
+    '
+}
+
 prepare_snapshot() {
-    local seed clone file ddl expected actual
+    local seed clone file ddl made expected actual
     local db=("$bindir/psql" -XqAt -v ON_ERROR_STOP=1)
     local next=()
     # The random name occurs only as a schema, including in function search paths.
@@ -173,6 +255,7 @@ prepare_snapshot() {
         "${db[@]}" -1 -c "CREATE SCHEMA $seed; SET LOCAL search_path = $seed, pg_catalog, pg_temp" \
             -f - "${next[@]}"
     ddl=$(snapshot_dump "$seed")
+    made=$(keys_inside_tables <<<"$ddl")
     # Use the dump only inside an invoker-rights function with a fixed search
     # path. As in pg_dump, defer checking function bodies until all exist.
     [[ $ddl != *"\$factory\$"* && $ddl != *"\$snapshot\$"* ]]
@@ -185,7 +268,7 @@ prepare_snapshot() {
             IF destination IS NULL OR destination !~ '^warden_[a-f0-9]{32}$' THEN
                 RAISE EXCEPTION 'invalid test schema';
             END IF;
-            EXECUTE replace(\$snapshot\$$ddl\$snapshot\$, '$seed', destination);
+            EXECUTE replace(\$snapshot\$$made\$snapshot\$, '$seed', destination);
         END;
         \$factory\$;
         -- Which test made which schema, for the tests that drop what earlier ones left.

@@ -72,7 +72,7 @@ async fn stops(broker: &TestBroker) -> Vec<(Value, Value)> {
 #[tokio::test]
 async fn a_launcher_pauses_and_removes_a_rule_and_its_calls_end() {
     let _sooner = warden_broker::testkit::look_at_calls_every(50);
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (app, launch) = fetcher(&broker, APP).await;
     let me = (APP, &app.app);
     let asked = fetching(&launch, ADVERTISE);
@@ -161,7 +161,7 @@ async fn a_launcher_pauses_and_removes_a_rule_and_its_calls_end() {
 
 #[tokio::test]
 async fn a_launcher_reaches_no_other_rules() {
-    let (broker, _upstream) = at_github(10).await;
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let rights = may(&["issues:write"]);
     let agents = a_rule_of_an_agent(&broker).await;
     let earlier = TestLauncher::stored(&broker, APP, &rights).await;
@@ -259,7 +259,7 @@ async fn nothing_here_gives_access() {
 #[tokio::test]
 async fn a_rule_is_removed_while_the_audit_log_is_unusable() {
     for (change, state) in [("pause", "paused"), ("remove", "deleted")] {
-        let (broker, _upstream) = at_github(10).await;
+        let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
         let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;
         let launch = app.register(&Id::random()).await;
         let asked = launch.asking(&broker, &issue("mine")).await;
