@@ -672,8 +672,8 @@ was still waiting counts too. The start ends in `refused` with `database_restore
 - **A restored database whose log is damaged, and which `audit accept` then starts anew.** The new first
   entry names a number and a hash, and not the log that they are from. If the database is from before an
   earlier `audit accept`, that number can be above the mark's, and the database passes.
-- **A copy of the database's files** from while an entry waited, whose sequence is ahead as above, passes if
-  something adds an entry to its log before the service looks at it, as a command can.
+- **A restored database that lacks only an entry that waited** passes if something adds another entry to
+  it before the service looks at it, as a command can: nothing tells the two entries apart.
 - Whoever can write to the database as its owner can forge its log, or damage a restored one and have it
   accepted anew with a number above the mark's. The mark is against a restore, not against them.
 

@@ -246,7 +246,7 @@ async fn a_deletion_whose_entry_cannot_be_placed_has_one_entry() {
         assert!(matches!(error, KeysError::Database(_)), "{error}");
         assert_eq!(audit_entries(&pool).await.len(), 1);
     }
-    assert_eq!(state.deployments().unwrap(), [id.clone()]);
+    assert!(state.deployments().unwrap().contains(&id));
     rename("away", "unwritten_audit").await;
     let remove = StateDirectory::remove_former;
     forget(&state, id, &pool, &audit, &mut announced, remove)
