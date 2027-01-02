@@ -48,9 +48,12 @@ async fn waiting(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -
 
 /// The text that a device shows of `request`, and the scopes of its statement.
 async fn on_offer(broker: &TestBroker, app: &TrustedAppKey, request: &Id) -> (String, String) {
-    let answer = shown(&show(broker, app, request).await);
-    let scopes = line(text(&answer, "statement"), "scopes").to_owned();
-    (text(&answer, "display").to_owned(), scopes)
+    offered_in(&shown(&show(broker, app, request).await))
+}
+
+fn offered_in(answer: &Value) -> (String, String) {
+    let scopes = line(text(answer, "statement"), "scopes").to_owned();
+    (text(answer, "display").to_owned(), scopes)
 }
 
 /// `request` waits and is offered with exactly `scopes`. It takes no other one that is forced on it.
@@ -60,9 +63,10 @@ async fn offers(
     request: &Id,
     scopes: &str,
 ) {
-    let (display, offered) = on_offer(broker, app, request).await;
+    let answer = shown(&show(broker, app, request).await);
+    let (display, offered) = offered_in(&answer);
     assert_eq!(offered, scopes);
-    let hash = hash_of(broker, app, request).await;
+    let hash = hash_in(&answer);
     let before = saved(broker).await;
     for (word, scope) in [
         ("session", DecisionScope::Session),
@@ -128,8 +132,12 @@ async fn notices(broker: &TestBroker) -> usize {
 
 /// The hash of the text that a device shows of `request` now.
 async fn hash_of(broker: &TestBroker, app: &TrustedAppKey, request: &Id) -> [u8; 32] {
-    let display = display_line(&shown(&show(broker, app, request).await));
-    hex::decode(display).unwrap().try_into().unwrap()
+    hash_in(&shown(&show(broker, app, request).await))
+}
+
+fn hash_in(answer: &Value) -> [u8; 32] {
+    let display = hex::decode(display_line(answer)).unwrap();
+    display.try_into().unwrap()
 }
 
 #[tokio::test]

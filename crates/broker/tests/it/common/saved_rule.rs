@@ -11,10 +11,10 @@ pub(crate) async fn save(broker: &TestBroker, path: &str, input: &Value) -> Test
     assert_eq!(review.status, StatusCode::OK, "{}", review.body);
     let digest = review.body.split_once("data-digest=\"").unwrap().1;
     let digest = digest.split_once('"').unwrap().0;
-    let mut passkey = broker.enroll_soft_passkey().await;
+    broker.enroll_default().await;
     let begin = json!({"input":input,"digest":digest});
     let started = broker.post_json("/automatic/begin", &begin).await;
-    let (ceremony, credential) = TestBroker::sign(&mut passkey, &started);
+    let (ceremony, credential) = broker.sign_with_default(&started).await;
     let finish = json!({"input":input,"ceremony":ceremony,"credential":credential});
     let saved = broker.post_json("/automatic/finish", &finish).await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);

@@ -39,7 +39,8 @@ pub struct TestScenes {
 /// The connections of the broker that runs, also once a scene restarted it.
 pub(super) type LivePool = Arc<std::sync::Mutex<PgPool>>;
 
-/// Copies each table that holds something to a schema next to that of the broker.
+/// Copies each table that holds something to a schema next to that of the broker. A table without a
+/// page never held anything, and most have none.
 const KEEP: &str = "DO $$
     DECLARE
         kept text := quote_ident(current_schema() || '_kept');
@@ -47,7 +48,9 @@ const KEEP: &str = "DO $$
         holds boolean;
     BEGIN
         EXECUTE 'CREATE SCHEMA ' || kept;
-        FOR name IN SELECT quote_ident(tablename) FROM pg_tables WHERE schemaname = current_schema()
+        FOR name IN SELECT quote_ident(relname) FROM pg_class
+            WHERE relnamespace = quote_ident(current_schema())::regnamespace AND relkind = 'r'
+                AND pg_relation_size(oid) > 0
         LOOP
             EXECUTE 'SELECT EXISTS (SELECT 1 FROM ' || name || ')' INTO holds;
             IF holds THEN
@@ -60,22 +63,26 @@ const KEEP: &str = "DO $$
 /// writes, and these rows went through them as they were written first.
 const PUT_BACK: &str = "DO $$
     DECLARE
-        kept text := current_schema() || '_kept';
         name text;
+        original regclass;
+        copy regclass;
         columns text;
     BEGIN
         SET LOCAL session_replication_role = replica;
-        FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = current_schema()
+        FOR name, original, copy IN SELECT relname, oid::regclass,
+                to_regclass(format('%I.%I', current_schema() || '_kept', relname))
+            FROM pg_class
+            WHERE relnamespace = quote_ident(current_schema())::regnamespace AND relkind = 'r'
         LOOP
-            EXECUTE format('DELETE FROM %I', name);
-            SELECT string_agg(quote_ident(attname), ',') INTO columns FROM pg_attribute
-                WHERE attrelid = to_regclass(format('%I.%I', kept, name))
-                    AND attnum > 0 AND attname NOT IN (
-                        SELECT attname FROM pg_attribute
-                        WHERE attrelid = to_regclass(quote_ident(name)) AND attgenerated <> '');
-            IF columns IS NOT NULL THEN
-                EXECUTE format('INSERT INTO %I (%s) OVERRIDING SYSTEM VALUE SELECT %s FROM %I.%I',
-                    name, columns, columns, kept, name);
+            IF pg_relation_size(original) > 0 THEN
+                EXECUTE format('DELETE FROM %I', name);
+            END IF;
+            IF copy IS NOT NULL THEN
+                SELECT string_agg(quote_ident(attname), ',') INTO columns FROM pg_attribute
+                    WHERE attrelid = original AND attnum > 0 AND NOT attisdropped
+                        AND attgenerated = '';
+                EXECUTE format('INSERT INTO %I (%s) OVERRIDING SYSTEM VALUE SELECT %s FROM %s',
+                    name, columns, columns, copy);
             END IF;
         END LOOP;
     END $$";
