@@ -281,6 +281,13 @@ jobs:
           sudo mount --bind "$mounted/source.toml" "$mounted/mounted.toml"
           echo "WARDEN_TEST_BIND_MOUNT_SOURCE=$mounted/source.toml" >> "$GITHUB_ENV"
           echo "WARDEN_TEST_BIND_MOUNTED_FILE=$mounted/mounted.toml" >> "$GITHUB_ENV"
+      # Each session of a database server maps the server's shared memory anew, page by page.
+      # PostgreSQL uses large pages when the system has set some aside: this is 400 MB, which
+      # holds the servers of all four slots. Without enough of them it uses ordinary ones.
+      - name: Set large pages aside for the database servers
+        run: |
+          sudo sysctl -w vm.nr_hugepages=200
+          grep HugePages_Total /proc/meminfo
       # Hosted runners differ by more than half in speed, so a time means little without this.
       - name: Name the processor
         run: lscpu | grep 'Model name'
