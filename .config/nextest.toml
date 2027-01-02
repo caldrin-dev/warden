@@ -9,3 +9,15 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 fail-fast = false
 # No retries: a flaky test is a bug to fix, not to hide.
 retries = 0
+
+# The two tests of the CLI that need the processor most: one starts 38 sandboxed tools, one sends
+# 11 MiB through three programs. By name they run side by side, among the other launches, and each
+# waits for the rest. Run the upload first and the deployment last instead, beside lighter tests.
+# As many tests run at once as before.
+[[profile.default.overrides]]
+filter = 'binary_id(warden-broker-cli::it) & test(=e2e_signed::launch::deploy::one_approved_deployment_binds_plan_run_and_monitor_in_order)'
+priority = -100
+
+[[profile.default.overrides]]
+filter = 'binary_id(warden-broker-cli::it) & test(=e2e_signed::launch::cloudflare::a_worker_is_uploaded_as_it_was_approved)'
+priority = 100
