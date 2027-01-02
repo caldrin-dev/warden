@@ -31,13 +31,15 @@ export PGHOST="$root" PGDATABASE=postgres PGUSER=warden_test PGPORT=5432
 unset PGSERVICE PGSERVICEFILE PGHOSTADDR PGOPTIONS PGPASSWORD PGPASSFILE
 data="$root/data"
 cleanup() {
-    local cluster
+    local cluster failed=0
     for cluster in "$data" "$data".[0-9]*; do
         [[ -f "$cluster/postmaster.pid" ]] || continue
         # These private clusters are discarded, never restarted. Skip the shutdown
         # checkpoint for thousands of test relations, still wait before removal.
-        "$bindir/pg_ctl" -D "$cluster" -m immediate -w stop >/dev/null || return 1
+        "$bindir/pg_ctl" -D "$cluster" -m immediate -w stop >/dev/null || failed=1
     done
+    # Never remove the files of a server that may still run.
+    ((failed == 0)) || return 1
     # The hosted macOS runner is thrown away with its disk, and unlinking the files of a
     # full run there takes minutes.
     if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == macOS ]]; then
@@ -67,10 +69,11 @@ trap '(( $? == 0 )) || show_ended_connections; cleanup || exit 1' EXIT
 # Keep those files in one sparse image under our private directory. Package
 # runs, the demo and older Macs use the regular temporary directory.
 workspace=false
-if [[ $OSTYPE == darwin* && ${1:-} == cargo && ${2:-} == nextest && " $* " == *" --workspace "* ]]; then
-    workspace=true
+if [[ $OSTYPE == darwin* && ${1:-} == cargo && ${2:-} == nextest ]]; then
+    [[ " $* " != *" --workspace "* ]] || workspace=true
     # As in CI, bound concurrent schema creation and audit commits. On a
-    # loaded high-core Mac a worker per CPU can stall writes for seconds.
+    # loaded high-core Mac a worker per CPU can stall writes for seconds, and
+    # macOS allows only 32 servers.
     if [[ -z ${NEXTEST_TEST_THREADS:-} ]] && (( $(sysctl -n hw.ncpu) > 10 )); then
         export NEXTEST_TEST_THREADS=10
     fi
@@ -174,7 +177,7 @@ fi
 # Each is a copy of the one prepared above, with the same settings.
 start_cluster_per_slot() {
     local slots=${NEXTEST_TEST_THREADS:-} slot triple wal starting=()
-    [[ $slots =~ ^[1-9][0-9]{0,2}$ ]] || slots=$(getconf _NPROCESSORS_ONLN)
+    [[ $slots =~ ^[1-9][0-9]{0,2}$ ]] || slots=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)
     export NEXTEST_TEST_THREADS=$slots
     # All the logs together may take what one server would keep by default.
     wal=$((1024 / slots))
