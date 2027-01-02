@@ -82,8 +82,8 @@ pub(super) fn in_parts<T: Sync, R: Send>(
     })
 }
 
-#[test]
-fn every_operation_of_the_catalog_is_found_as_itself() {
+/// Each operation of the catalog but those of S3, with its service and its routes.
+pub(super) fn all_operations() -> Vec<(&'static Service, &'static str, &'static str)> {
     let mut operations = Vec::new();
     let mut service = None;
     for line in CATALOG.lines() {
@@ -97,6 +97,12 @@ fn every_operation_of_the_catalog_is_found_as_itself() {
             operations.push((service, fields[1], fields[2]));
         }
     }
+    operations
+}
+
+#[test]
+fn every_operation_of_the_catalog_is_found_as_itself() {
+    let operations = all_operations();
     let target = &target_in("eu-west-1", "");
     let known: usize = in_parts(&operations, |part| {
         part.map(|(service, name, routes)| known_calls(service, name, routes, target))

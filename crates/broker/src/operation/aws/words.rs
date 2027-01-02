@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::aws::catalog::{self, Protocol, Service};
+use warden_broker_proto::json;
 use warden_broker_proto::operation::shortened_path;
 
 use super::danger::{self, Group};
@@ -102,6 +103,29 @@ impl Call {
             limit,
             groups,
         }
+    }
+
+    /// As an approval is bound to it, which is as it is stored.
+    pub(super) fn to_json(&self) -> serde_json::Result<String> {
+        let Self {
+            service,
+            operation,
+            limit,
+            groups,
+        } = self;
+        let limit = match limit {
+            Limit::Actions(actions) => {
+                let actions: Vec<_> = actions.iter().map(String::as_str).collect();
+                format!(r#"{{"actions":{}}}"#, json::texts(&actions)?)
+            }
+            Limit::WholeRole(_) => serde_json::to_string(limit)?,
+        };
+        Ok(format!(
+            r#"{{"service":{},"operation":{},"limit":{limit},"groups":{}}}"#,
+            json::text(service)?,
+            json::text(operation)?,
+            serde_json::to_string(groups)?,
+        ))
     }
 
     /// A stored call that this version cannot read.
