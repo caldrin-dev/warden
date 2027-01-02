@@ -49,11 +49,11 @@ async fn large_transfers_both_ways() {
     // incompressible bytes up through `cat` and reading them back: both
     // directions of every session run against full windows and queues at
     // the same time, which is when the two connections could stall each
-    // other. A transfer that fits whole into the windows and queues on the way
-    // never stalls. Those hold 4 MiB in OpenSSH (the windows of its two ends),
-    // 0.75 MiB in the relay's two windows and its queue of input, and its queue
-    // of output. So too small a queue of output shows up to 0.75 MiB, which is
-    // 6 MiB at the default sizes, where 4 MiB is too small.
+    // other. One that fits whole into the windows and queues on the way could
+    // not stall. Those hold 4 MiB in OpenSSH (the windows of its two ends) and
+    // 0.75 MiB in the relay's two windows and its queue of input. That leaves
+    // 0.75 MiB, or 6 MiB at the default sizes, for the queue of output. How
+    // large that one must be by default is a unit test of the relay's loop.
     let mut transfers = Vec::new();
     for i in 0..8 {
         let ssh = OpenSsh::new(&s.broker, s.relay, &agents[i % 2].key);
