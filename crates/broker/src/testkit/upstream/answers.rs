@@ -136,10 +136,10 @@ pub(super) fn redirect(headers: &HeaderMap) -> Response {
 
 /// [`HUGE_BYTES`] in 64 KiB chunks, with no `Content-Length`.
 /// `body` in 1 KiB chunks, so that its length is not known up front.
-pub(super) fn in_chunks(body: Vec<u8>) -> Body {
+pub(super) fn in_chunks(body: Vec<u8>, bytes: usize) -> Body {
     let (mut tx, stream) = Channel::<Bytes>::new(1);
     tokio::spawn(async move {
-        for chunk in body.chunks(1024) {
+        for chunk in body.chunks(bytes) {
             if tx.send_data(Bytes::copy_from_slice(chunk)).await.is_err() {
                 return;
             }

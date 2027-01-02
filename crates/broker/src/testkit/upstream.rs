@@ -62,8 +62,8 @@ pub struct Scripted {
     pub body: Vec<u8>,
     /// When set, the response is held back until the gate opens.
     pub gate: Option<Gate>,
-    /// Whether the body goes in 1 KiB chunks, with no `Content-Length`.
-    pub chunked: bool,
+    /// The size of the chunks the body goes in, with no `Content-Length`, if it does.
+    pub chunk: Option<usize>,
     /// Send just headers and leave the response open until disconnected.
     pub stall_body: bool,
     /// Where the connection breaks, if it does.
@@ -103,7 +103,7 @@ impl Scripted {
             headers: Vec::new(),
             body: Vec::new(),
             gate: None,
-            chunked: false,
+            chunk: None,
             stall_body: false,
             breaks: None,
             rest: None,
@@ -151,8 +151,14 @@ impl Scripted {
 
     /// Send the body in 1 KiB chunks, with no `Content-Length`.
     #[must_use]
-    pub const fn chunked(mut self) -> Self {
-        self.chunked = true;
+    pub const fn chunked(self) -> Self {
+        self.in_chunks_of(1024)
+    }
+
+    /// Send the body in chunks of `bytes`, with no `Content-Length`.
+    #[must_use]
+    pub const fn in_chunks_of(mut self, bytes: usize) -> Self {
+        self.chunk = Some(bytes);
         self
     }
 
@@ -805,8 +811,8 @@ pub(super) async fn answer_scripted(scripted: Scripted) -> Response {
             Ok(Bytes::from(scripted.body)),
             Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
         ]))
-    } else if scripted.chunked {
-        in_chunks(scripted.body)
+    } else if let Some(bytes) = scripted.chunk {
+        in_chunks(scripted.body, bytes)
     } else {
         Body::from(scripted.body)
     };
