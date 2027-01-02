@@ -575,17 +575,23 @@ impl AuditLog {
             return Ok(());
         };
         if !before.needs_entry {
-            let event = AuditEvent::Error {
-                context: "audit log check".to_owned(),
-                message: "tries whether the log takes an entry; always rolled back".to_owned(),
-            };
-            match self.write(&event, Ending::Rollback).await {
-                Ok(_) => self.set_unwritable(None),
+            match self.try_entry().await {
+                Ok(()) => self.set_unwritable(None),
                 Err(failed) => self.note_failed(&failed),
             }
         }
         self.unwritable()
             .map_or(Ok(()), |now| Err(AuditError::Unwritable(now.why)))
+    }
+
+    /// Append an entry in a transaction that is always rolled back, so that it is on no record.
+    /// The caller has the turn.
+    async fn try_entry(&self) -> Result<(), NotWritten> {
+        let event = AuditEvent::Error {
+            context: "audit log check".to_owned(),
+            message: "tries whether the log takes an entry; always rolled back".to_owned(),
+        };
+        self.write(&event, Ending::Rollback).await.map(drop)
     }
 
     /// How long a short read or a commit may take.

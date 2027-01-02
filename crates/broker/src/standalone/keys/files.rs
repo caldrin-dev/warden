@@ -19,8 +19,12 @@ use super::{Fault, Keys, KeysError, Remedy, new_files};
 use crate::audit::Position;
 use crate::policy::local::files::{Refusal, open_directory, open_regular};
 
-/// Largest file read. Each is less than a tenth of it.
-const MAX_BYTES: usize = 4096;
+/// Largest file with a key. Each is less than a tenth of it.
+const MAX_KEY_BYTES: usize = 4096;
+
+/// Largest mark. It grows by 67 bytes with each `audit accept`, so this is enough for more than 900
+/// of them. Warden writes no larger one, as it could not read it again.
+const MAX_MARK_BYTES: usize = 64 * 1024;
 
 /// What the name of a directory starts with until all of it is written.
 const UNFINISHED: &str = ".new-";
@@ -145,19 +149,25 @@ impl Item {
         Ok((directory, meta))
     }
 
-    /// All of the file `name` in `directory`, in memory that is wiped. It is allocated once at its
-    /// largest, so that growing it leaves no copy of a key behind.
-    fn read(&self, directory: &File, name: &str) -> Result<Zeroizing<Vec<u8>>, KeysError> {
+    /// All of the file `name` in `directory`, which has at most `max_bytes`, in memory that is
+    /// wiped. It is allocated once at its largest, so that growing it leaves no copy of a key
+    /// behind.
+    fn read(
+        &self,
+        directory: &File,
+        name: &str,
+        max_bytes: usize,
+    ) -> Result<Zeroizing<Vec<u8>>, KeysError> {
         let (file, meta) = open_regular(directory, Path::new(name))
             .map_err(|refusal| self.refused(refusal, || is_open_to_others(directory, name)))?;
         self.check_own(&meta, FILE_MODE)?;
         self.safe_if(meta.nlink() == 1)?;
-        let mut content = Zeroizing::new(Vec::with_capacity(MAX_BYTES + 1));
-        let most = u64::try_from(MAX_BYTES).map_or(u64::MAX, |bytes| bytes + 1);
+        let mut content = Zeroizing::new(Vec::with_capacity(max_bytes + 1));
+        let most = u64::try_from(max_bytes).map_or(u64::MAX, |bytes| bytes + 1);
         file.take(most)
             .read_to_end(&mut content)
             .map_err(KeysError::Files)?;
-        if content.len() > MAX_BYTES {
+        if content.len() > max_bytes {
             return Err(KeysError::Lost(
                 "a file with a key, or the mark beside them, is larger than warden makes one",
             ));
@@ -331,14 +341,15 @@ pub(in crate::standalone) struct OwnDirectory(File);
 impl OwnDirectory {
     /// The keys.
     pub(super) fn keys(&self) -> Result<Keys, KeysError> {
-        let receipt = RECEIPT.read(&self.0, RECEIPT_FILE)?;
-        let listener = LISTENER.read(&self.0, LISTENER_FILE)?;
+        let receipt = RECEIPT.read(&self.0, RECEIPT_FILE, MAX_KEY_BYTES)?;
+        let listener = LISTENER.read(&self.0, LISTENER_FILE, MAX_KEY_BYTES)?;
         Keys::parse(&receipt, listener)
     }
 
     /// The stored mark.
     pub(in crate::standalone) fn mark(&self) -> Result<Position, KeysError> {
-        Position::parse(&MARK.read(&self.0, MARK_FILE)?).ok_or(KeysError::Lost(
+        let content = MARK.read(&self.0, MARK_FILE, MAX_MARK_BYTES)?;
+        Position::parse(&content).ok_or(KeysError::Lost(
             "the file mark beside the keys does not say how far the audit log had come",
         ))
     }
@@ -360,9 +371,14 @@ impl OwnDirectory {
     }
 }
 
-/// What the file of `mark` holds.
+/// What the file of `mark` holds. One that would be too large is an error, and not made smaller: a
+/// log that it leaves out could be used again.
 fn mark_content(mark: &Position) -> Result<Vec<u8>, KeysError> {
-    serde_json::to_vec(mark).map_err(|error| KeysError::Files(error.into()))
+    let content = serde_json::to_vec(mark).map_err(|error| KeysError::Files(error.into()))?;
+    if content.len() > MAX_MARK_BYTES {
+        return Err(KeysError::Files(io::ErrorKind::FileTooLarge.into()));
+    }
+    Ok(content)
 }
 
 /// The names in `directory`, which the service deletes. Warden makes files alone there, with names

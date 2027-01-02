@@ -306,6 +306,29 @@ async fn a_full_disk_that_only_the_check_meets_is_over_with_an_entry_too() {
     log.check_end().await.unwrap();
 }
 
+/// Nothing has to fail first, and a lack of resources is over once the next try meets none.
+#[tokio::test]
+async fn whether_the_log_takes_entries_is_found_without_one() {
+    let (_dir, pool, log) = log().await;
+    log.append(denied()).await.unwrap();
+    let before = verify(&pool).await.unwrap();
+    log.check_takes_entries().await.unwrap();
+    for code in ["42501", "53100"] {
+        refuse_entries(&pool, code, "").await;
+        log.check_end().await.unwrap();
+        for _ in 0..2 {
+            let found = log.check_takes_entries().await;
+            assert!(
+                matches!(found, Err(AuditError::Database(_))),
+                "{code}: {found:?}"
+            );
+        }
+        take_entries(&pool).await;
+        log.check_takes_entries().await.unwrap();
+    }
+    assert_eq!(verify(&pool).await.unwrap(), before);
+}
+
 /// Far less than the hour that a statement hangs for here.
 const SHORT_STATEMENT: Duration = Duration::from_millis(100);
 

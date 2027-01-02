@@ -173,9 +173,10 @@ impl fmt::Display for Fault {
 }
 
 /// The former deployments whose deletion this process has put in the log. Each has how far the log
-/// had come right after its entry: the entry counts only for a log that still holds it.
+/// had come right after its entry: the entry counts only for a log that still holds it. `None` until
+/// that could be read.
 #[derive(Debug, Default)]
-pub struct Announced(Vec<(Id, Position)>);
+pub struct Announced(Vec<(Id, Option<Position>)>);
 
 /// Why there are no keys. No text has a path, or anything from a file.
 #[derive(Debug, thiserror::Error)]
@@ -191,7 +192,7 @@ pub enum KeysError {
     Lost(&'static str),
     /// The database does not hold the mark.
     #[error(
-        "the database does not hold all that this service saw in it, so it was restored from an \
+        "the database does not hold all that this service saw in it, as after a restore from an \
          older copy"
     )]
     Restored,
@@ -320,7 +321,9 @@ async fn forget(
     on(state, move |state| state.check_former(&former)).await?;
     let entry = announced.0.iter().find(|(known, _)| *known == id);
     let has_entry = match entry {
-        Some((_, position)) => mark::holds(pool, position).await?,
+        Some((_, Some(position))) => mark::holds(pool, position).await?,
+        // It was just added, and only its place is not known yet.
+        Some((_, None)) => true,
         None => false,
     };
     if !has_entry {
@@ -331,7 +334,12 @@ async fn forget(
         audit
             .append(AuditEvent::FormerSecretsRemoving(event))
             .await?;
-        announced.0.push((id.clone(), mark::position(pool).await?));
+        announced.0.push((id.clone(), None));
+    }
+    for (known, position) in &mut announced.0 {
+        if *known == id && position.is_none() {
+            *position = Some(mark::position(pool).await?);
+        }
     }
     on(state, move |state| remove(state, &id)).await
 }

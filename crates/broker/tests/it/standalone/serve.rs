@@ -146,6 +146,19 @@ impl Service {
         .await
     }
 
+    /// The rest of its log, once it has ended.
+    pub(super) async fn rest_of_log(&mut self) -> String {
+        within_hang("the end of the log", async {
+            let mut rest = String::new();
+            while let Some(line) = self.log.next_line().await.unwrap() {
+                rest.push_str(&line);
+                rest.push('\n');
+            }
+            rest
+        })
+        .await
+    }
+
     fn pid(&self) -> u32 {
         self.child.id().expect("the service has not ended")
     }

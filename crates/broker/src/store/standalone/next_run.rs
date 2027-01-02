@@ -154,13 +154,15 @@ pub(crate) fn of_missing_state_directory(error: &impl fmt::Display) -> String {
     format!("{error}. Then start warden again")
 }
 
-/// `error` of the service, whose database was restored from an older copy.
+/// `error` of the service, whose database lacks something that it saw there. A restore from an older
+/// copy is not the only cause: a log that was accepted twice without a start in between is another.
 pub(crate) fn of_restored(error: &impl fmt::Display) -> String {
     format!(
-        "{error}. What was ended since that copy would work again, so warden does not use it. \
-         Bring back the right database, or the state directory and the database from the same \
-         backup, and start warden again. Only if there is neither, start warden over, which \
-         forgets every phone and agent: {}",
+        "{error}. What was ended since may work again in it, so warden does not use it. Bring back \
+         the right database and start warden again. If there is none, bring back the state \
+         directory and the database from the same backup. What was ended after that backup works \
+         again then, so go through the phones, agents and rules at once. Only if there is neither, \
+         start warden over, which forgets every phone and agent: {}",
         to_start_over(None)
     )
 }

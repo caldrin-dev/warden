@@ -16,7 +16,7 @@ use warden_broker::store::standalone::prepare::prepare;
 use warden_broker::store::standalone::start_over::start_over;
 use warden_broker::store::{self, Deployment, fixture};
 use warden_broker::test_wait::until;
-use warden_broker::testkit::break_audit_log;
+use warden_broker::testkit::{break_audit_log, repair_audit_log};
 use warden_broker_proto::Id;
 
 use super::keys::{chmod, contents, events, log_of, opened, put_directory};
@@ -157,8 +157,12 @@ async fn a_restored_database_is_refused() {
     );
     let line = service.logged("reason=\"database_restored\"").await;
     for part in [
+        "as after a restore from an older copy",
+        "may work again",
         "Bring back the right database",
         "from the same backup",
+        "What was ended after that backup works again then",
+        "the phones, agents and rules",
         "the administrator that you chose",
         "`warden-server standalone start-over`",
     ] {
@@ -188,10 +192,43 @@ async fn a_restore_that_loses_a_waiting_revocation_is_refused() {
         last_entry(&database, &deployment).await,
         last_entry(&copy, &deployment).await
     );
-    advanced(&database, &role, &deployment, &state)
-        .await
-        .unwrap();
+    for _ in 0..2 {
+        // The second time, the mark has the entry that waits.
+        advanced(&database, &role, &deployment, &state)
+            .await
+            .unwrap();
+    }
     is_refused(&copy, &role, &deployment, &state).await;
+
+    // After a crash, a sequence can be up to 32 numbers ahead of those that it gave. So can the
+    // one of a copy of the files that is made without stopping the database.
+    let schema = deployment.schema();
+    copy.change(format!(
+        "SELECT setval(pg_get_serial_sequence('{schema}.unwritten_audit', 'id'), 33)"
+    ))
+    .await;
+    is_refused(&copy, &role, &deployment, &state).await;
+    // Nor does the entry of that refusal say that the one that waited is in the log.
+    fixture::connect_with(copy.options(None));
+    let pool = store::open_existing(&deployment).await.unwrap();
+    let log = AuditLog::open(&pool).await.unwrap();
+    let refused = StartRefused {
+        reason: "database_restored".to_owned(),
+    };
+    log.append(AuditEvent::StartRefused(refused)).await.unwrap();
+    pool.close().await;
+    is_refused(&copy, &role, &deployment, &state).await;
+
+    // The right one is taken, also once the entry is in the log and waits no more.
+    fixture::connect_with(database.options(None));
+    let pool = store::open_existing(&deployment).await.unwrap();
+    repair_audit_log(&pool).await;
+    pool.close().await;
+    append(&deployment, 1).await;
+    database
+        .change(format!("DELETE FROM {schema}.unwritten_audit"))
+        .await;
+    opened(&database, &role, &deployment, &state).await.unwrap();
 }
 
 /// As after an update that did not start: the way back is the copy from before it.
@@ -220,6 +257,23 @@ async fn a_restore_that_loses_nothing_is_taken() {
     assert_eq!(fingerprints(&again), fingerprints(&keys));
 }
 
+/// That `service`, which ran and has ended, put in the log of `deployment` that it did for
+/// `reason`. It gives that entry only a second, and its own log says where that was not enough.
+async fn has_its_entry(
+    service: &mut Service,
+    database: &OwnDatabase,
+    deployment: &Deployment,
+    reason: &str,
+) {
+    let rest = service.rest_of_log().await;
+    if rest.contains("the audit log has no entry of this refusal") {
+        return;
+    }
+    let kind = "start_refused";
+    let refused = json!({"type": kind, "reason": reason});
+    assert_eq!(events(database, deployment, kind).await, [refused]);
+}
+
 #[tokio::test]
 async fn a_restore_under_a_running_service_does_not_move_the_mark() {
     let (database, role, deployment) = prepared().await;
@@ -232,6 +286,7 @@ async fn a_restore_under_a_running_service_does_not_move_the_mark() {
 
     take_back_the_last_entry(&database, &deployment).await;
     assert_eq!(service.ended().await, Some(1));
+    has_its_entry(&mut service, &database, &deployment, "database_restored").await;
     let is_as_before = || {
         assert_eq!(fs::read(&mark).unwrap(), before);
         assert!(!mark.with_extension("new").exists());
@@ -243,7 +298,7 @@ async fn a_restore_under_a_running_service_does_not_move_the_mark() {
 
     let service = Service::start(&database, &name).await;
     service.until("refused", Some("database_restored")).await;
-    // The first process gives its own entry only a second, so they are not counted.
+    // The first process may have no entry of its own, so they are not counted.
     let refused = events(&database, &deployment, "start_refused").await;
     assert_eq!(refused.last().unwrap()["reason"], "database_restored");
     is_as_before();
@@ -267,6 +322,7 @@ async fn accept_without_the_last_entry(database: &OwnDatabase, deployment: &Depl
 
 #[tokio::test]
 async fn a_log_accepted_anew_is_taken() {
+    let _sooner = fixture::wait_for_no_service();
     let (mut database, role, deployment) = prepared().await;
     let state = database.state_dir();
     opened(&database, &role, &deployment, &state).await.unwrap();
@@ -282,9 +338,48 @@ async fn a_log_accepted_anew_is_taken() {
     is_refused(&copy, &role, &deployment, &state).await;
 }
 
+/// The numbers of two logs say nothing of each other: what the second one was accepted for can be
+/// far above all that the third one has.
+#[tokio::test]
+async fn a_log_that_was_given_up_is_never_taken_again() {
+    let _sooner = fixture::wait_for_no_service();
+    let (mut database, role, deployment) = prepared().await;
+    let state = database.state_dir();
+    opened(&database, &role, &deployment, &state).await.unwrap();
+    append(&deployment, 9).await;
+    accept_without_the_last_entry(&database, &deployment).await;
+    opened(&database, &role, &deployment, &state).await.unwrap();
+    let second = copied(&mut database, &role).await;
+
+    // The name of a table that `accept` keeps has the second in it, and this is not one later.
+    let schema = deployment.schema();
+    database
+        .change(format!(
+            "DO $$ DECLARE kept text; BEGIN
+                 SELECT tablename INTO STRICT kept FROM pg_tables
+                     WHERE schemaname = '{schema}' AND tablename LIKE 'audit_entries_archive_%';
+                 EXECUTE format('ALTER TABLE {schema}.%I RENAME TO audit_entries_archive_0', kept);
+             END $$"
+        ))
+        .await;
+    append(&deployment, 1).await;
+    accept_without_the_last_entry(&database, &deployment).await;
+    opened(&database, &role, &deployment, &state).await.unwrap();
+
+    is_refused(&second, &role, &deployment, &state).await;
+    let before = contents(&state);
+    is_restored(advanced(&second, &role, &deployment, &state).await);
+    assert_eq!(contents(&state), before);
+    fixture::connect_with(database.options(None));
+    append(&deployment, 1).await;
+    opened(&database, &role, &deployment, &state).await.unwrap();
+    is_refused(&second, &role, &deployment, &state).await;
+}
+
 /// To accept the log of a restored database does not hide that it is older.
 #[tokio::test]
 async fn an_older_log_that_is_accepted_is_still_older() {
+    let _sooner = fixture::wait_for_no_service();
     let (mut database, role, deployment) = prepared().await;
     let state = database.state_dir();
     opened(&database, &role, &deployment, &state).await.unwrap();
@@ -311,7 +406,8 @@ async fn a_lost_mark_is_a_lost_key() {
     let mark = mark_file(&state, &deployment);
     let good = fs::read(&mark).unwrap();
     let of_an_empty_log = json!({
-        "log": "0".repeat(64), "seq": 0, "hash": "0".repeat(64), "waiting": 0, "more": 1,
+        "log": "0".repeat(64), "seq": 0, "hash": "0".repeat(64), "waiting": 0, "former": [],
+        "more": 1,
     });
     let second = state.join("second");
     let cases: [(&str, bool, &dyn Fn()); 7] = [
@@ -400,9 +496,81 @@ async fn a_mark_that_is_lost_ends_a_running_service() {
     assert!(line.contains("the file mark"), "{line}");
     assert!(!line.contains(state.to_str().unwrap()), "{line}");
     assert_eq!(service.ended().await, Some(1));
+    has_its_entry(&mut service, &database, &deployment, "keys_refused").await;
     assert!(!mark_file(&state, &deployment).exists());
     let service = Service::start(&database, &role).await;
     service.until("refused", Some("keys_refused")).await;
+}
+
+/// As the next start would be refused, so is the service that runs.
+#[tokio::test]
+async fn keys_that_are_opened_to_others_end_a_running_service() {
+    let (database, role, deployment) = prepared().await;
+    let (own, role) = (
+        database.state_dir().join(deployment.id().as_str()),
+        role.to_string(),
+    );
+    let mut service = Service::start(&database, &role).await;
+    service.until("running", None).await;
+    chmod(&own, 0o750);
+    let line = service.logged("reason=\"keys_refused\"").await;
+    assert!(line.contains("the directory with the keys"), "{line}");
+    assert_eq!(service.ended().await, Some(1));
+    has_its_entry(&mut service, &database, &deployment, "keys_refused").await;
+    chmod(&own, 0o700);
+    let service = Service::start(&database, &role).await;
+    service.until("running", None).await;
+}
+
+/// Entry 1 is another one and does not verify, so nothing says which log this is, or whether it
+/// was accepted. To look again does not help, and nothing is added to such a log.
+#[tokio::test]
+async fn a_log_that_was_replaced_by_a_damaged_one_ends_a_running_service() {
+    let (database, role, deployment) = prepared().await;
+    let (state, role) = (database.state_dir(), role.to_string());
+    let mark = mark_file(&state, &deployment);
+    let mut service = Service::start(&database, &role).await;
+    service.until("running", None).await;
+    append(&deployment, 1).await;
+    let before = until_marked(&database, &deployment, &mark, &mut service).await;
+    let last = last_entry(&database, &deployment).await;
+    database
+        .change(format!(
+            "UPDATE {}.audit_entries SET hash = repeat('a', 64) WHERE seq = 1",
+            deployment.schema()
+        ))
+        .await;
+    service.logged("reason=\"audit_refused\"").await;
+    assert_eq!(service.ended().await, Some(1));
+    assert_eq!(fs::read(&mark).unwrap(), before);
+    assert_eq!(last_entry(&database, &deployment).await, last);
+    let service = Service::start(&database, &role).await;
+    service.until("refused", Some("audit_refused")).await;
+}
+
+/// A right that is missing for a while stands for a database that fails.
+#[tokio::test]
+async fn a_database_that_fails_now_is_asked_again() {
+    let (database, role, deployment) = prepared().await;
+    let mark = mark_file(&database.state_dir(), &deployment);
+    let role = role.to_string();
+    let mut service = Service::start(&database, &role).await;
+    service.until("running", None).await;
+    let waiting = format!("{}.unwritten_audit", deployment.schema());
+    let before = fs::read(&mark).unwrap();
+    database
+        .change(format!("REVOKE SELECT ON {waiting} FROM {role}"))
+        .await;
+    append(&deployment, 1).await;
+    let line = service.logged("the mark was not moved on").await;
+    assert!(line.contains("audit_unreadable"), "{line}");
+    service.until("running", None).await;
+    assert_eq!(fs::read(&mark).unwrap(), before);
+    database
+        .change(format!("GRANT SELECT ON {waiting} TO {role}"))
+        .await;
+    until_marked(&database, &deployment, &mark, &mut service).await;
+    service.logged("the mark says again").await;
 }
 
 /// A directory in the way of the new file stands for a disk that is full. The service goes on, as

@@ -1,6 +1,7 @@
 //! What the service keeps about its database outside of it: the file `mark`, beside its keys, which
-//! says how far the audit log had come when the service last looked. A database that was restored
-//! from before that lacks some of it, and what was ended since would work again in it.
+//! says how far the audit log had come when the service last looked, and which logs were given up
+//! before it. A database that was restored from before that lacks some of it or has one of those,
+//! and what was ended since would work again in it.
 
 use std::io;
 use std::path::Path;
@@ -51,7 +52,7 @@ pub async fn advance(
         if !stored.is_in(&mut conn).await? {
             return Err(KeysError::Restored);
         }
-        let now = Position::read(&mut conn).await?;
+        let now = Position::read(&mut conn).await?.after(&stored);
         end(conn).await?;
         Ok(now)
     })

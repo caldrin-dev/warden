@@ -52,9 +52,9 @@ const LAST_ENTRY_TAKES: Duration = Duration::from_secs(1);
 ///
 /// # Errors
 /// The control socket is in use or cannot be made safe. Or the service ran, and found that its
-/// database was restored from an older copy, or that it cannot use its mark any more: then it ends
-/// at once, and the next start says why on the socket. Nothing else ends it but a lost lease, as
-/// whoever asks on the socket gets the reason there.
+/// database does not hold the mark, or has another log that does not verify, or that it cannot use
+/// its mark any more: then it ends at once, and the next start says why on the socket. Nothing else
+/// ends it but a lost lease, as whoever asks on the socket gets the reason there.
 pub async fn run(settings: Standalone, lost: fn(), stop: impl Future<Output = ()>) -> Result<()> {
     let listener = ControlListener::bind(&settings.control_socket)?;
     tracing::info!("the control socket answers");
@@ -192,7 +192,7 @@ async fn keep_watch(held: &Held, state_dir: &Path, open: &watch::Sender<Option<O
     let mut logged = None;
     loop {
         sleep(Duration::from_millis(RETRY_MS.get())).await;
-        let broken = match timeout(LOOK_TAKES, held.log.check_end()).await {
+        let broken = match timeout(LOOK_TAKES, held.log.check_takes_entries()).await {
             Ok(Ok(())) => None,
             Ok(Err(error)) => Some(audit_error(&error)),
             Err(_) => Some(LATE.to_owned()),
@@ -216,15 +216,9 @@ async fn keep_watch(held: &Held, state_dir: &Path, open: &watch::Sender<Option<O
             }
             continue;
         };
-        let can_pass = match error {
-            KeysError::Database(_) | KeysError::Audit(_) | KeysError::Files(_) => true,
-            KeysError::Restored
-            | KeysError::Refused(_)
-            | KeysError::Lost(_)
-            | KeysError::Unknown(_) => false,
-        };
+        // A log is refused here only if its first entry is not the mark's and does not verify.
         let kept = Kept::from(error);
-        if !can_pass {
+        if !kept.by.can_pass() {
             return kept;
         }
         if changed(&mut logged, &kept) {
@@ -345,20 +339,24 @@ async fn lost_if_it_had_one(kept: Kept, state_dir: &Path) -> Kept {
 }
 
 /// Put in `log` that the start is refused, if `kept` is for good. What waits is tried again every
-/// few seconds, and an entry for each try would fill the log. A log that takes no entry, as one
-/// that does not verify, keeps nothing from being refused. Nor does one that takes longer than
-/// `takes`.
+/// few seconds, and an entry for each try would fill the log. One that does not verify gets no
+/// entry. A log that takes none keeps nothing from being refused, nor does one that takes longer
+/// than `takes`.
 async fn record_refusal(log: &AuditLog, kept: &Kept, takes: Duration) {
     if kept.by.can_pass() {
         return;
     }
-    let refused = AuditEvent::StartRefused(StartRefused {
-        reason: kept.by.code().to_owned(),
-    });
-    let why = match timeout(takes, log.append(refused)).await {
-        Ok(Ok(())) => return,
-        Ok(Err(error)) => audit_error(&error),
-        Err(_) => LATE.to_owned(),
+    let why = if kept.by == Reason::AuditRefused {
+        "it does not verify".to_owned()
+    } else {
+        let refused = AuditEvent::StartRefused(StartRefused {
+            reason: kept.by.code().to_owned(),
+        });
+        match timeout(takes, log.append(refused)).await {
+            Ok(Ok(())) => return,
+            Ok(Err(error)) => audit_error(&error),
+            Err(_) => LATE.to_owned(),
+        }
     };
     tracing::warn!(why, "the audit log has no entry of this refusal");
 }

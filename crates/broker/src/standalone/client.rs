@@ -5,16 +5,17 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Error, Result, anyhow, bail, ensure};
 use reqwest::redirect::Policy;
 use serde_json::Value;
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::{is_hidden_char, output};
 
 use super::socket::check_path;
+use crate::limit::Limit;
 
-/// How long the service may take to answer.
-const ANSWER_TAKES: Duration = Duration::from_secs(3);
+/// How long the service may take to answer, in milliseconds.
+static ANSWER_MS: Limit = Limit::new(3000);
 
 /// Largest answer read. The service's is less than a tenth of it.
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
@@ -47,24 +48,23 @@ async fn ask(socket: &Path) -> Result<String> {
         .unix_socket(socket)
         .no_proxy()
         .redirect(Policy::none())
-        .timeout(ANSWER_TAKES)
+        .timeout(Duration::from_millis(ANSWER_MS.get()))
         .build()
         .context("building the HTTP client")?;
-    let silent = "warden does not answer on its control socket. Either it does not run, or this \
-                  user may not use the socket";
-    // The host means nothing, as the client connects to the socket whatever it is.
+    // The client connects to the socket whatever the host is. This is the usual one for a Unix
+    // socket, and it is true: without the socket the request would still stay on this computer.
     let mut answer = client
-        .get("http://warden/v1/status")
+        .get("http://localhost/v1/status")
         .send()
         .await
-        .context(silent)?;
+        .map_err(silent)?;
     ensure!(
         answer.status().is_success(),
         "warden does not give its status: it answers with {}",
         answer.status().as_u16()
     );
     let mut body = Vec::new();
-    while let Some(chunk) = answer.chunk().await.context(silent)? {
+    while let Some(chunk) = answer.chunk().await.map_err(silent)? {
         body.extend_from_slice(&chunk);
         ensure!(
             body.len() <= MAX_ANSWER_BYTES,
@@ -73,6 +73,18 @@ async fn ask(socket: &Path) -> Result<String> {
     }
     String::from_utf8(body)
         .map_err(|_| anyhow!("what answers on the control socket is not warden: it sent no text"))
+}
+
+/// What to say after `error`. Its URL is left out, as it says nothing of the socket.
+fn silent(error: reqwest::Error) -> Error {
+    let says = if error.is_timeout() {
+        "warden did not answer on its control socket in time. It may be busy: ask again, and if \
+         that does not help, look at the service's log"
+    } else {
+        "warden does not answer on its control socket. Either it does not run, or this user may \
+         not use the socket"
+    };
+    Error::new(error.without_url()).context(says)
 }
 
 fn is_ready(status: &Value) -> bool {
@@ -169,9 +181,27 @@ fn needs_in_words(needs: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixListener;
+
     use serde_json::{Value, json};
 
-    use super::{describe, escape, is_ready};
+    use super::{ANSWER_MS, ask, describe, escape, is_ready};
+
+    /// It runs, and this user may use the socket.
+    #[tokio::test]
+    async fn a_service_that_does_not_answer_in_time_is_not_said_to_be_away() {
+        let _soon = ANSWER_MS.lower(50);
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("control.sock");
+        let _never_answers = UnixListener::bind(&socket).unwrap();
+        let error = ask(&socket).await.unwrap_err();
+        let said = format!("{error:#}");
+        assert!(said.contains("did not answer"), "{said}");
+        assert!(said.contains("in time"), "{said}");
+        for untrue in ["does not run", "may not use", "http"] {
+            assert!(!said.contains(untrue), "{untrue}: {said}");
+        }
+    }
 
     #[test]
     fn what_could_act_on_a_terminal_is_escaped_and_the_json_stays_the_same() {

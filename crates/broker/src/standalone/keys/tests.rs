@@ -33,8 +33,27 @@ fn chmod(path: &Path, mode: u32) {
 /// That of an empty log.
 fn first_mark() -> Position {
     let none = "0".repeat(64);
-    let json = json!({"log": none, "seq": 0, "hash": none, "waiting": 0});
+    let json = json!({"log": none, "seq": 0, "hash": none, "waiting": 0, "former": []});
     Position::parse(json.to_string().as_bytes()).unwrap()
+}
+
+/// A log that is left out of the mark could be used again, so a mark that is too large to be read
+/// back is not written.
+#[test]
+fn a_mark_keeps_every_former_log_or_is_not_replaced() {
+    let (_dir, path) = state_directory();
+    let (state, id) = (StateDirectory::open(&path).unwrap(), Id::random());
+    state.make(&id, &first_mark()).unwrap();
+    let own = state.own(&id).unwrap();
+    let with = |count: usize| Position {
+        former: (1..=count).map(|log| format!("{log:064x}")).collect(),
+        ..first_mark()
+    };
+    own.replace_mark(&with(900)).unwrap();
+    assert_eq!(own.mark().unwrap(), with(900));
+    let error = own.replace_mark(&with(1000)).unwrap_err();
+    assert!(matches!(error, KeysError::Files(_)), "{error}");
+    assert_eq!(own.mark().unwrap(), with(900));
 }
 
 #[test]
@@ -195,6 +214,46 @@ async fn a_deletion_that_fails_again_and_again_has_one_entry() {
         .collect();
     let of = |id: &Id| json!({"type": "former_secrets_removing", "deployment": id});
     assert_eq!(removing, [of(&first), of(&second)]);
+}
+
+/// The entry is in the log then, whether or not its place there can be read.
+#[tokio::test]
+async fn a_deletion_whose_entry_cannot_be_placed_has_one_entry() {
+    let (_dir, path) = state_directory();
+    let database = tempfile::tempdir().unwrap();
+    let pool = fixture::open(&database.path().join("warden.db"))
+        .await
+        .unwrap();
+    let audit = AuditLog::open(&pool).await.unwrap();
+    let id = Id::random();
+    fs::create_dir(path.join(id.as_str())).unwrap();
+    let state = Arc::new(StateDirectory::open(&path).unwrap());
+    let mut announced = Announced::default();
+    let rename = async |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    // To add an entry does not need this table, and to read how far the log has come does.
+    rename("unwritten_audit", "away").await;
+    for _ in 0..2 {
+        let remove = StateDirectory::remove_former;
+        let error = forget(&state, id.clone(), &pool, &audit, &mut announced, remove)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, KeysError::Database(_)), "{error}");
+        assert_eq!(audit_entries(&pool).await.len(), 1);
+    }
+    assert_eq!(state.deployments().unwrap(), [id.clone()]);
+    rename("away", "unwritten_audit").await;
+    let remove = StateDirectory::remove_former;
+    forget(&state, id, &pool, &audit, &mut announced, remove)
+        .await
+        .unwrap();
+    assert_eq!(audit_entries(&pool).await.len(), 1);
+    assert_eq!(state.deployments().unwrap(), []);
 }
 
 /// What is behind a link is neither read nor deleted.

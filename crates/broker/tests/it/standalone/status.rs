@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
+use sqlx::ConnectOptions as _;
 use tempfile::TempDir;
 use warden_broker::standalone::setup::{Facts, SetupState};
 use warden_broker::store::standalone::start_over::start_over;
@@ -14,6 +15,7 @@ use warden_broker::test_wait::within_hang;
 use warden_broker::testkit::{break_audit_log, repair_audit_log};
 
 use super::keys::opened;
+use super::others::run;
 use super::restore::link;
 use super::serve::Service;
 use super::start_over::fill;
@@ -194,6 +196,33 @@ async fn the_status_follows_a_log_that_breaks_while_running() {
     pool.close().await;
 }
 
+/// Nothing is recorded while this service runs, so only the service itself can find that out.
+#[tokio::test]
+async fn the_status_follows_a_log_that_cannot_be_written_while_running() {
+    let (database, role, deployment) = prepared().await;
+    let entries = format!("{}.audit_entries", deployment.schema());
+    let mut service = Service::start(&database, &role.to_string()).await;
+    service.until("running", None).await;
+    let before = database.rows(&[&entries]).await;
+
+    database
+        .change(format!("REVOKE INSERT ON {entries} FROM {role}"))
+        .await;
+    until_log(&service, false).await;
+    assert!(service.is_alive());
+    let (code, said, _) = asked(service.socket(), &[]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("takes no entries"), "{said}");
+
+    database
+        .change(format!("GRANT INSERT ON {entries} TO {role}"))
+        .await;
+    until_log(&service, true).await;
+    assert_eq!(asked(service.socket(), &[]).0, Some(0));
+    // To find out leaves no entry.
+    assert_eq!(database.rows(&[&entries]).await, before);
+}
+
 /// Wait until the running `service` says whether its log takes entries as `wanted`.
 async fn until_log(service: &Service, wanted: bool) {
     within_hang("what the status says of the log", async {
@@ -213,27 +242,23 @@ async fn health_answers_while_setup_cannot() {
     let (database, role, deployment) = prepared().await;
     let service = Service::start(&database, &role.to_string()).await;
     service.until("running", None).await;
-    let mut held = database.pool.begin().await.unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "LOCK TABLE {}.approver_devices IN ACCESS EXCLUSIVE MODE",
+    let mut holder = database.options(None).connect().await.unwrap();
+    let lock = format!(
+        "BEGIN; LOCK TABLE {}.approver_devices IN ACCESS EXCLUSIVE MODE",
         deployment.schema()
-    )))
-    .execute(&mut *held)
-    .await
-    .unwrap();
-    // Whichever is ready first is taken, and the status waits for the lock.
-    tokio::select! {
-        biased;
-        status = service.status() => panic!("the status did not wait: {status}"),
-        health = service.get("/healthz") => assert_eq!(health.text().await.unwrap(), "ok"),
-    }
-    let status = service.status().await;
+    );
+    run(&mut holder, lock).await;
+    let (status, health) = tokio::join!(service.status(), async {
+        database.until_one_waits_for(&mut holder).await;
+        service.get("/healthz").await.text().await.unwrap()
+    });
+    assert_eq!(health, "ok");
     assert_eq!(status["service"]["state"], "running", "{status}");
     assert_eq!(status["setup"], Value::Null, "{status}");
     let (code, said, _) = asked(service.socket(), &[]);
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("setup: not known"), "{said}");
-    held.rollback().await.unwrap();
+    run(&mut holder, "ROLLBACK").await;
     assert_eq!(setup(&service).await, is("no_owner", "link_phone"));
 }
 

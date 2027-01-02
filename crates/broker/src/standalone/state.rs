@@ -29,7 +29,7 @@ pub(crate) enum Reason {
     DatabaseLost,
     /// Reading or writing in the state directory failed.
     StateUnwritable,
-    /// The database lacks something that the service saw in it: it was restored from an older
+    /// The database lacks something that the service saw in it, as after a restore from an older
     /// copy.
     DatabaseRestored,
 }
@@ -99,8 +99,8 @@ impl Reason {
                  disk is full. It keeps trying."
             }
             Self::DatabaseRestored => {
-                "The database is older than the one that warden used last, as after a restore from \
-                 a backup. What was ended since would work again in it, so warden does not run. \
+                "The database lacks something that warden saw in it, as after a restore from an \
+                 older backup. What was ended since may work again in it, so warden does not run. \
                  Its log says what helps."
             }
             Self::AuditRefused => {

@@ -171,6 +171,19 @@ impl AuditLog {
         self.try_again().await
     }
 
+    /// [`Self::check_end`], and that the database takes an entry now, also if it took the last one:
+    /// for a server that can go without an entry for long, and so would not find out. This tries one
+    /// that is always rolled back. What that finds counts for this call alone, so the next one that
+    /// passes ends it. As dropping [`Self::try_again`], dropping this rolls back too.
+    ///
+    /// # Errors
+    /// As for [`Self::check_end`], or what an append would fail with.
+    pub(crate) async fn check_takes_entries(&self) -> Result<(), AuditError> {
+        self.check_end().await?;
+        let _turn = self.turn.lock().await;
+        self.try_entry().await.map_err(|failed| failed.error)
+    }
+
     /// Check that the log ends with the last entry recorded.
     async fn read_end(&self) -> Result<(), AuditError> {
         let wait = self.statement_wait();
