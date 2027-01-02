@@ -72,7 +72,7 @@ impl Calls {
 
     /// [`Self::new`], before the broker has read what the parent holds.
     pub(crate) async fn unread(scopes: &[&str]) -> Self {
-        let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+        let broker = Box::pin(TestBroker::with_sessions(2, TestBroker::new())).await;
         Self::unread_on(broker, scopes).await
     }
 
