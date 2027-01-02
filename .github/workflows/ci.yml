@@ -534,8 +534,8 @@ jobs:
           fi
 
   # What a pull request waits for in this workflow: from the start of the run to
-  # the last required check here, runner queue included. Only `test` waits
-  # for others, its parts, so each job's own time is already bounded by its
+  # the last required check here, runner queue included. Only `lint` and `test`
+  # wait for others, their parts, so each job's own time is already bounded by its
   # timeout-minutes; this adds the queue. It is not a required check: it waits for the binaries
   # that are not required as well, and a slow queue is not the change's doing.
   # The table it writes tells a slow queue from a slow job. The checks of other
