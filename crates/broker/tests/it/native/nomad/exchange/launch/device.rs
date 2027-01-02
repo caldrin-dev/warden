@@ -6,6 +6,8 @@ use warden_broker::agents;
 use warden_broker_proto::AgentName;
 
 const LOGIN: &str = "WardenDevice workstation";
+/// The name of the device.
+pub(super) const NAME: &str = "workstation";
 /// The header in which Serve says what the peer may be, and that of this device.
 pub(super) const CAPABILITY: &str = "tailscale-app-capabilities";
 pub(super) const CAP: &str = r#"{"github.com/pecheriere/warden/device":[{"agent":"workstation"}]}"#;
@@ -25,7 +27,7 @@ pub(super) async fn post(f: &Fixture, action: &str, body: &Value) -> TestRespons
 
 pub(super) async fn enroll(f: &Fixture) -> AgentName {
     let state = f.broker.state();
-    let agent = "workstation".parse().unwrap();
+    let agent = NAME.parse().unwrap();
     agents::add_device(&state.pool, &state.audit, &agent)
         .await
         .unwrap();

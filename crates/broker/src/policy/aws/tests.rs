@@ -1,5 +1,6 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
+use reqwest::Client;
 use zeroize::Zeroizing;
 
 use super::AwsTarget;
@@ -19,6 +20,9 @@ fn issuer(url: &str) -> Arc<Issuer> {
     Arc::new(issuer.unwrap())
 }
 
+/// One for every target, as a catalog has it: making one reads all the trusted roots.
+static CLIENT: LazyLock<Client> = LazyLock::new(|| super::client().unwrap());
+
 /// The target of the item `id`, with `changed` in place of its good fields.
 fn parse_at(id: &str, url: &str, changed: &[(&str, &str)]) -> Result<AwsTarget, PolicyError> {
     let good = [
@@ -31,7 +35,7 @@ fn parse_at(id: &str, url: &str, changed: &[(&str, &str)]) -> Result<AwsTarget, 
         let found = fields.find(|(name, _)| *name == label);
         Ok(found.map(|(_, value)| Zeroizing::new((*value).to_owned())))
     })?;
-    Ok(make(issuer(url), super::client()?))
+    Ok(make(issuer(url), CLIENT.clone()))
 }
 
 fn parse(changed: &[(&str, &str)]) -> Result<AwsTarget, PolicyError> {
