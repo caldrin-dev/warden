@@ -19,6 +19,8 @@ jobs:
       fail-fast: false
       matrix:
         what: [time, profile]
+        machine: [a, b]
+        exclude: [{what: profile, machine: b}]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,6 +29,6 @@ jobs:
       - run: |
           scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
           rustup default 1.100.1
-      - run: bash "lab/$WHAT.sh"
+      - run: bash "lab/$WHAT.sh" origin/warden-wvll-16e-catalog
         env:
           WHAT: ${{ matrix.what }}

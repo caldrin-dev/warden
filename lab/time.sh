@@ -1,14 +1,13 @@
 set -eu
 grep -m1 'model name' /proc/cpuinfo
-export RUSTFLAGS='-C symbol-mangling-version=v0'
-proto='profile.test.package.warden-broker-proto.opt-level="s"'
-SECONDS=0; bash lab/build.sh base; echo "$SECONDS s"
-SECONDS=0; bash lab/build.sh protoS --config "$proto"; echo "$SECONDS s"
-all=(--config "$proto"); for p in $(grep -B1 '^opt-level = 1' Cargo.toml | grep -oP 'profile.test.package.\K[^]]+'); do all+=(--config "profile.test.package.$p.opt-level=\"s\""); done
-SECONDS=0; bash lab/build.sh allS "${all[@]}"; echo "$SECONDS s"
-nm "$RUNNER_TEMP/protoS" | grep format_escaped_str_contents | cut -c20-
+new=$1; old=$(git merge-base "$new" origin/main)
 t=operation::aws::tests::whole_catalog::every_operation_of_the_catalog_is_found_as_itself
+mkdir -p "$RUNNER_TEMP/lab"; cp lab/build.sh "$RUNNER_TEMP/lab/"
+for v in old new; do git checkout -q "${!v}"; git log --oneline -1 | cat; bash "$RUNNER_TEMP/lab/build.sh" $v; done
+"$RUNNER_TEMP/new" operation::aws 2>&1 | tail -40
 TIMEFORMAT='%R s wall %U s user'
-for n in 1 2 3 4 5; do for v in base protoS allS; do
-  echo -n "$v "; time "$RUNNER_TEMP/$v" --exact $t -q > /dev/null
-done; done 2>&1
+echo ALONE; for n in 1 2 3 4 5; do for v in old new; do echo -n "$v "; time "$RUNNER_TEMP/$v" --exact $t -q > /dev/null; done; done 2>&1
+echo 'WITH THREE BUSY CPUS'
+for n in 1 2 3; do (while :; do :; done) & done
+for n in 1 2 3 4 5; do for v in old new; do echo -n "$v "; time "$RUNNER_TEMP/$v" --exact $t -q > /dev/null; done; done 2>&1
+kill $(jobs -p)
