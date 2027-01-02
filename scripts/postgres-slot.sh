@@ -16,4 +16,9 @@ if [ ! -d "$PGHOST" ]; then
     echo "No PostgreSQL server in $PGHOST: set NEXTEST_TEST_THREADS, not --test-threads" >&2
     exit 1
 fi
+if [ -n "${LAB_OUT:-}" ] && [ -n "${NEXTEST_TEST_GLOBAL_SLOT:-}" ]; then
+    t0=$(date +%s.%N); code=0; "$@" & pid=$!; wait $pid || code=$?
+    echo "$NEXTEST_TEST_GLOBAL_SLOT $t0 $(date +%s.%N) $pid $*" >> "$LAB_OUT/cases"
+    exit $code
+fi
 exec "$@"
