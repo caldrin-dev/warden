@@ -231,17 +231,6 @@ pub async fn open(path: &Path) -> Result<PgPool> {
     }
 }
 
-/// Open the database that `path` names once more, with as many connections at most as `before` had.
-///
-/// # Panics
-/// If it cannot be opened.
-#[cfg(feature = "testkit")]
-pub(crate) async fn reopen(path: &Path, before: &PgPool) -> PgPool {
-    let sessions = before.options().get_max_connections();
-    let opened = super::FEWER_SESSIONS.scope(sessions, open(path)).await;
-    opened.expect("open database")
-}
-
 /// The value of `WARDEN_DEPLOYMENT` for a program that uses the database `path` names.
 ///
 /// # Panics

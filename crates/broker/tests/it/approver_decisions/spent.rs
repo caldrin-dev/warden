@@ -6,6 +6,7 @@ use super::{
     TestResponse, TrustedAppKey, Window, assert_refused, begin, decide, entries, given, json, line,
     ready, receipt, send, some_hex, status, waiting,
 };
+use crate::common::quiet;
 
 #[track_caller]
 fn assert_no_challenge(answer: &TestResponse) {
@@ -159,7 +160,7 @@ async fn what_is_no_signature_is_refused_and_uses_the_challenge_up() {
 
 #[tokio::test]
 async fn a_stale_or_early_signature_is_refused() {
-    let (broker, app, phone) = ready().await;
+    let (broker, app, phone) = quiet(ready()).await;
     let at = async |offset: i64| {
         let goal = format!("Check disks at {offset}");
         let (id, _) = waiting(&broker, &goal, Window::M15).await;

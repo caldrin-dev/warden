@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::common::quiet;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use serde_json::{Value, json};
@@ -155,7 +156,7 @@ fn utc(time: i64) -> String {
 
 #[tokio::test]
 async fn history_says_when_the_role_ends_or_ended() {
-    let broker = TestBroker::new().await;
+    let broker = quiet(TestBroker::new()).await;
     broker.add_agent(AGENT).await;
     let app = TrustedAppKey::new(&broker, "desk-app");
     let start = broker.clock.now();
@@ -210,7 +211,7 @@ async fn assert_expired(broker: &TestBroker, id: &Id, end: i64) {
 
 #[tokio::test]
 async fn a_role_that_expired_stays_expired_whatever_comes_later() {
-    let broker = TestBroker::new().await;
+    let broker = quiet(TestBroker::new()).await;
     broker.add_agent(AGENT).await;
     // How long after its end the role is given again, or the app removed.
     for late in [0, 60] {
@@ -559,7 +560,7 @@ fn unauthorized(answer: &TestResponse, what: &str) {
 
 #[tokio::test]
 async fn a_trusted_app_sees_its_live_roles() {
-    let broker = TestBroker::new().await;
+    let broker = quiet(TestBroker::new()).await;
     broker.add_agent(AGENT).await;
     for (name, algorithm) in [("desk-app", Algorithm::Ed25519), ("other-app", P256)] {
         let app = TrustedAppKey::with(&broker, name, test_keys::random_key(algorithm));

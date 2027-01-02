@@ -1,5 +1,6 @@
 //! What an approval screen can do by itself, which is to deny, and what another app cannot do.
 
+use crate::common::quiet;
 use warden_broker::testkit::wait_for_audit_kind;
 use warden_broker_proto::AppRole;
 
@@ -118,7 +119,7 @@ async fn removed(broker: &TestBroker, name: &str, role: &str) {
 
 #[tokio::test]
 async fn an_app_without_the_role_carries_nothing() {
-    let (broker, _, _) = ready().await;
+    let (broker, _, _) = quiet(ready()).await;
     let ended = trusted(&broker, "ended-app", AppRole::ApprovalScreen).await;
     broker.clock.advance(3600);
     let none = trusted(&broker, "none-app", AppRole::ApprovalScreen).await;

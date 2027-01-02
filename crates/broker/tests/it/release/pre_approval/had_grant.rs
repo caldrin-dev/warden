@@ -1,6 +1,7 @@
 //! The rule for the next releases gives no grant for a release that had one, whatever gave it, nor
 //! for one whose tag is in place.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -45,7 +46,7 @@ async fn assert_took_nothing(
 /// That rule no longer fits, so it is stopped and its grant ends.
 #[tokio::test]
 async fn no_second_manifest_after_an_exact_rule() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     enable(&h.broker, &key, &ask(TAG, HEAD)).await;
     pre_approve(&h, 1, UNTIL).await;
     let tag = json!({"repository": REPO, "tag": TAG});
@@ -70,7 +71,7 @@ async fn no_second_manifest_after_an_exact_rule() {
 /// The same, stopped by another change on GitHub before the agent took a step.
 #[tokio::test]
 async fn no_second_grant_after_an_exact_rule_that_no_longer_fits() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     enable(&h.broker, &key, &ask(TAG, HEAD)).await;
     pre_approve(&h, 1, UNTIL).await;
     // Among the facts that the exact rule is for.
@@ -83,7 +84,7 @@ async fn no_second_grant_after_an_exact_rule_that_no_longer_fits() {
 
 #[tokio::test]
 async fn no_second_grant_after_the_owners_own_approval() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let first = by_hand(&h, &key, &ask(TAG, HEAD)).await;
     revoke(&h.broker, &key, &first.grant_id).await;
     pre_approve(&h, 1, UNTIL).await;
@@ -93,7 +94,7 @@ async fn no_second_grant_after_the_owners_own_approval() {
 
 #[tokio::test]
 async fn a_new_rule_knows_the_releases_of_a_removed_one() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let removed = pre_approve(&h, 1, UNTIL).await;
     granted(&h, &key, TAG, HEAD).await;
     let path = format!("/automatic/{removed}/delete");
@@ -107,7 +108,7 @@ async fn a_new_rule_knows_the_releases_of_a_removed_one() {
 /// Its decision alone still says that a rule gave it.
 #[tokio::test]
 async fn a_decision_that_lost_its_grant_still_blocks_its_release() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 2, UNTIL).await;
     granted(&h, &key, TAG, HEAD).await;
     for sql in [
@@ -128,7 +129,7 @@ async fn a_decision_that_lost_its_grant_still_blocks_its_release() {
 /// Made by whoever has the release key, without a grant of this agent.
 #[tokio::test]
 async fn a_tag_that_is_in_place_asks_the_owner() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 1, UNTIL).await;
     let tag = signed_tag_object(&h.key, "git", TAG, HEAD, NOW - 3600);
     h.annotate(TAG, &tag);

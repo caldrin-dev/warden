@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::requests::{Clock as _, FAR_FUTURE, ReleaseStep, sweep_loop};
@@ -37,7 +38,7 @@ async fn retried(h: &Harness) {
 
 /// A publish that GitHub did not confirm, while no channel takes a notice.
 async fn unconfirmed_and_untold() -> Harness {
-    let h = harness(Shape::PublishOnly).await;
+    let h = quiet(harness(Shape::PublishOnly)).await;
     let _draft = ready(&h).await;
     let github = h.upstream.github_release();
     github.answer_next_publish_with(&repo(REPO), Scripted::status(502));
@@ -193,7 +194,7 @@ async fn a_notice_that_is_being_sent_is_not_sent_again_by_a_clock_set_back() {
 /// The release of each of [`TAGS`] whose publish gives `outcome` once GitHub was prepared for it
 /// with `prepare`, while no channel takes a notice. Returns their grants, in the same order.
 async fn each_untold(outcome: &str, prepare: impl Fn(&Harness, &str)) -> (Harness, Vec<String>) {
-    let h = harness(Shape::PublishOnly).await;
+    let h = quiet(harness(Shape::PublishOnly)).await;
     let mut grants = Vec::new();
     for (earlier, tag) in TAGS.into_iter().enumerate() {
         h.annotate(tag, &signed_tag_object(&h.key, "git", tag, HEAD, NOW));

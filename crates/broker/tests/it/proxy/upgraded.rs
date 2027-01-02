@@ -1,6 +1,7 @@
 //! API grants made by 0.28.0, which kept no record of what was left out because nothing
 //! could be: they go on working after the upgrade, exactly as they were approved.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::Algorithm;
@@ -76,7 +77,7 @@ fn assert_refused(answer: &TestResponse, why: &str) {
 
 #[tokio::test]
 async fn a_grant_of_0_28_0_still_works() {
-    let (broker, upstream, digest) = start().await;
+    let (broker, upstream, digest) = quiet(start()).await;
     let key = broker.add_agent("bot").await;
     let mut grants = Vec::new();
     for (asked, methods, prefix) in [
@@ -153,7 +154,7 @@ async fn a_grant_of_0_28_0_still_works() {
 /// The grants that a rule gives have no record either, and are written as 0.28.0 did.
 #[tokio::test]
 async fn a_grant_issued_by_a_rule_works_without_a_record() {
-    let (broker, upstream, _) = start().await;
+    let (broker, upstream, _) = quiet(start()).await;
     let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     let mut request = TestBroker::api_request("svc", "read the items", Window::M15);
     if let Access::Api { path_prefix, .. } = &mut request.access {

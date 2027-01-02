@@ -1,6 +1,7 @@
 //! A rule means what the owner saw when they saved it: a default that is wider since does
 //! not widen it.
 
+use crate::common::quiet;
 use serde_json::json;
 use warden_broker::policy::GithubPermissionPolicy;
 use warden_broker::testkit::TestBroker;
@@ -33,7 +34,7 @@ fn set_default(broker: &TestBroker, default: &str) {
 #[tokio::test]
 async fn a_wider_default_stops_a_rule_for_a_repository_until_it_is_reviewed() {
     for wider in WIDER {
-        let (broker, upstream, key) = start().await;
+        let (broker, upstream, key) = quiet(start()).await;
         let rule = enable(&broker, &upstream).await;
         set_default(&broker, wider);
         let request = TestBroker::github_token_request("Push the fix", Window::M15, &[REPO]);
@@ -50,7 +51,7 @@ async fn a_wider_default_stops_a_rule_for_a_repository_until_it_is_reviewed() {
 #[tokio::test]
 async fn a_wider_default_does_not_widen_a_rule_for_selected_permissions() {
     for wider in WIDER {
-        let (broker, upstream, key) = start().await;
+        let (broker, upstream, key) = quiet(start()).await;
         let mut form = input();
         form["rule"]["repositories"] = json!([]);
         form["rule"]["installation"] = json!("example-owner");

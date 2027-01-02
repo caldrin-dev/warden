@@ -1,6 +1,6 @@
 //! [`TestBroker`], an in-process broker: its state, construction and restart.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -214,6 +214,13 @@ impl Files {
     }
 }
 
+/// The database at `path`, with at most as many connections as `before` could have to it.
+async fn open_again(before: &PgPool, path: &Path) -> PgPool {
+    let sessions = before.options().get_max_connections();
+    let opened = store::FEWER_SESSIONS.scope(sessions, store::open(path));
+    opened.await.expect("open database")
+}
+
 impl Drop for TestBroker {
     fn drop(&mut self) {
         if let Ok(servers) = self.servers.get_mut() {
@@ -240,9 +247,9 @@ impl TestBroker {
         Self::with_proxy_limits(ProxyLimits::default()).await
     }
 
-    /// What `made` gives, where a broker that it starts has at most `sessions` connections to its
-    /// database instead of 8, also once restarted and in later scenes. Two are enough for a change
-    /// and a read at the same time. A test that holds some itself, or has calls meet, needs more.
+    /// What `made` gives, with at most `sessions` connections to the database for each broker that
+    /// it starts, instead of 8. Two are enough for a change and a read at the same time. A test
+    /// that holds some itself needs more. A broker keeps its number when it is restarted.
     pub async fn with_sessions<T>(sessions: u32, made: impl Future<Output = T>) -> T {
         store::FEWER_SESSIONS.scope(sessions, made).await
     }
@@ -624,7 +631,7 @@ impl TestBroker {
         let operator = self.operator.take();
         let pool = match &operator {
             Some(operator) => log_in_as(operator, login.get_username()).await,
-            None => store::fixture::reopen(&self.db_path, &self.state.pool).await,
+            None => open_again(&self.state.pool, &self.db_path).await,
         };
         let files = Files {
             pool,
@@ -776,14 +783,14 @@ fn passkey_service(
 }
 
 /// Where the relay of the broker whose data is in `directory` is reached, if it is configured.
-fn relay_endpoint(directory: &std::path::Path, config: &Config) -> Option<RelayEndpoint> {
+fn relay_endpoint(directory: &Path, config: &Config) -> Option<RelayEndpoint> {
     let addr = config.relay.public_addr.as_ref()?;
     let key = host_key::load(&super::relay_key_file(directory)).expect("relay host key");
     Some(RelayEndpoint::new(addr, &key).expect("relay endpoint"))
 }
 
 /// The receipt key of the broker whose data is in `directory`, if approver devices are on.
-fn approver_state(directory: &std::path::Path, is_on: bool) -> Arc<ApproverState> {
+fn approver_state(directory: &Path, is_on: bool) -> Arc<ApproverState> {
     let receipt = is_on.then(|| super::receipt_file(directory));
     Arc::new(ApproverState::load(receipt.as_deref()).expect("receipt key"))
 }
