@@ -2,6 +2,7 @@
 //! the owner of what its own launches ask for, and the passkey for the second is the only consent to that.
 
 use super::*;
+use crate::common::quiet;
 
 /// What the page says of both roles, before anything that the agent wrote.
 const BOTH: &str = "With both roles it can stop warden notifying you of its own requests, even ones \
@@ -39,7 +40,7 @@ async fn told(broker: &TestBroker, app: &TrustedAppKey, role: AppRole) -> (Strin
 
 #[tokio::test]
 async fn the_second_role_says_what_both_allow_whichever_it_is() {
-    let broker = TestBroker::new().await;
+    let broker = quiet(TestBroker::new()).await;
     broker.add_agent(AGENT).await;
     for (n, [first, second]) in ORDERS.into_iter().enumerate() {
         let app = TrustedAppKey::new(&broker, &format!("desk-app-{n}"));
@@ -91,7 +92,7 @@ async fn a_role_that_is_over_or_removed_does_not_count() {
 /// The page of one role alone does not say it, so its passkey cannot give the second.
 #[tokio::test]
 async fn a_page_from_before_the_other_role_gives_nothing() {
-    let broker = TestBroker::new().await;
+    let broker = quiet(TestBroker::new()).await;
     broker.add_agent(AGENT).await;
     for ([first, second], n) in ORDERS.into_iter().zip(1..) {
         let app = TrustedAppKey::new(&broker, &format!("desk-app-{n}"));

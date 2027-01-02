@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::audit::AuditEvent;
@@ -65,7 +66,7 @@ pub(super) async fn save_edit(h: &Harness, rule: &Id, releases: i64) -> String {
 
 #[tokio::test]
 async fn an_edit_sets_what_is_left_from_then_on() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let rule = pre_approve(&h, 2, UNTIL).await;
     granted(&h, &key, TAG, HEAD).await;
     let form = h.broker.get(&format!("/automatic?edit={rule}")).await;
@@ -120,7 +121,7 @@ async fn an_edit_ends_the_release_in_progress() {
 
 #[tokio::test]
 async fn an_edit_does_not_give_a_counted_release_again() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let rule = pre_approve(&h, 2, UNTIL).await;
     granted(&h, &key, TAG, HEAD).await;
     save_edit(&h, &rule, 2).await;
@@ -132,7 +133,7 @@ async fn an_edit_does_not_give_a_counted_release_again() {
 
 #[tokio::test]
 async fn a_release_taken_during_the_review_refuses_the_edit() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let rule = pre_approve(&h, 2, UNTIL).await;
     let (_, finish) = sign_edit(&h, &rule, 2).await;
     granted(&h, &key, TAG, HEAD).await;
@@ -177,7 +178,7 @@ async fn a_release_taken_while_the_edit_is_saved_refuses_it() {
 
 #[tokio::test]
 async fn an_edit_needs_a_number_and_an_end() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let rule = pre_approve(&h, 2, UNTIL).await;
     let out_of_range = "must be a whole number from 1 to 20";
     for (releases, until, why) in [
@@ -217,7 +218,7 @@ async fn assert_refused(
 
 #[tokio::test]
 async fn the_owner_accepts_a_changed_key_on_the_rules_page() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let rule = pre_approve(&h, 2, UNTIL).await;
     let new = ReleaseSigningKey::for_tests(REPO, random_key(), Some(MANIFEST), true);
     let fingerprint = new.fingerprint();

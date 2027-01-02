@@ -1,6 +1,7 @@
 //! Approving an API request without some of its methods, through the pages the owner uses:
 //! the proxy refuses what was left out, and the record of it is checked at each call.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::policy::AllowedMethods;
@@ -450,7 +451,7 @@ async fn a_damaged_or_missing_record_refuses_every_call() {
         ),
     ];
     for methods in [Some(ALL), None] {
-        let mut asked = Asked::new(methods).await;
+        let mut asked = quiet(Asked::new(methods)).await;
         let status = asked.approve(&["GET"]).await;
         let pool = &asked.broker.state().pool;
         sqlx::raw_sql(
@@ -488,7 +489,7 @@ async fn a_damaged_or_missing_record_refuses_every_call() {
 /// owner can still end it.
 #[tokio::test]
 async fn a_grant_that_does_not_fit_its_record_is_unreadable() {
-    let mut asked = Asked::new(Some(ALL)).await;
+    let mut asked = quiet(Asked::new(Some(ALL))).await;
     for (n, damage) in [
         "DELETE FROM trimmed_approvals",
         r#"UPDATE trimmed_approvals SET withheld = '{"methods":["DELETE"]}'"#,

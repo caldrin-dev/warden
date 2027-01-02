@@ -1,5 +1,6 @@
 //! warden-umg: concurrent device clients share mints only within a live scope.
 
+use crate::common::quiet;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
@@ -260,7 +261,7 @@ async fn a_reduced_plain_token_never_answers_a_call_that_names_the_whole_set() {
 async fn cached_answers_are_limited_per_agent_before_the_app_is_read() {
     const PER_MINUTE: u64 = 20;
     let _fewer = allow_fewer_token_calls(PER_MINUTE);
-    let (broker, _, upstream) = super::configured_on_fake().await;
+    let (broker, _, upstream) = quiet(super::configured_on_fake()).await;
     let state = broker.state();
     warden_broker::agents::add_device(&state.pool, &state.audit, &AGENT.parse().unwrap())
         .await

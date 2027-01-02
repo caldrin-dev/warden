@@ -1,5 +1,6 @@
 //! A rule for the next releases that changed, stopped or cannot be read gives nothing.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::policy::ReleaseSigningKey;
@@ -19,7 +20,7 @@ const UNTIL: i64 = NOW + 7 * DAY;
 /// Each is part of the policy that the owner saw, as the signing key is.
 #[tokio::test]
 async fn a_changed_app_or_tagger_stops_the_rule() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 2, UNTIL).await;
     for (stops, changes_app) in [(1, true), (2, false)] {
         h.broker
@@ -49,7 +50,7 @@ async fn a_changed_app_or_tagger_stops_the_rule() {
 
 #[tokio::test]
 async fn the_case_of_the_repository_changes_nothing() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let rule = pre_approve(&h, 2, UNTIL).await;
     let other_case = |tag| {
         TestBroker::release_request(
@@ -123,7 +124,7 @@ async fn pausing_the_rule_ends_the_release_in_progress() {
 /// The count is read once more as the grant is stored, and says then that none is left.
 #[tokio::test]
 async fn a_release_that_the_rule_no_longer_has_is_not_given() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 1, UNTIL).await;
     granted(&h, &key, TAG, HEAD).await;
     // The release is not counted until the broker gives up the place of the next request, which

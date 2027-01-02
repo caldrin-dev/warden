@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -46,7 +47,7 @@ async fn a_request_that_accepts_a_partial_grant_is_the_same_request() {
 #[tokio::test]
 async fn signed_request_accepted() {
     for algorithm in [Algorithm::Ed25519, P256] {
-        let broker = TestBroker::new().await;
+        let broker = quiet(TestBroker::new()).await;
         let key = broker.add_signing_agent("bot", algorithm.clone()).await;
 
         let created = broker

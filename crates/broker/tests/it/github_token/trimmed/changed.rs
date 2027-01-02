@@ -2,6 +2,7 @@
 //! or the agent's grants before the passkey, and the stored rows after it.
 
 use super::*;
+use crate::common::quiet;
 
 /// Where a client that accepts a part sends its request.
 const PARTIAL: &str = "/v1/requests?partial=1";
@@ -49,7 +50,7 @@ async fn a_default_changed_before_the_passkey_changes_nothing() {
 
 #[tokio::test]
 async fn an_extra_disallowed_before_the_passkey_is_refused_only_if_kept() {
-    let mut kept = Asked::new().await;
+    let mut kept = quiet(Asked::new()).await;
     let begun = kept
         .begin(&choice(&[1], &["contents:write", "checks:read"]))
         .await;
@@ -92,7 +93,7 @@ async fn leaving_out_a_blocked_extra_makes_a_request_approvable() {
 /// Which grants an approval ends depends on the extras that are left.
 #[tokio::test]
 async fn the_grants_ended_are_those_of_what_is_left() {
-    let mut asked = Asked::new().await;
+    let mut asked = quiet(Asked::new()).await;
     for (permissions, ends, next) in [
         (&["contents:write", "checks:read"][..], false, "bot-2"),
         (DEFAULT, true, "bot-3"),
@@ -176,7 +177,8 @@ async fn a_changed_or_missing_record_refuses_the_grant() {
     const MISSING: &str = "DELETE FROM trimmed_approvals";
     let part = &["contents:write", "checks:read"][..];
     // Each approval shape is that of another agent. Reuse the same approved
-    // grant for independent changes to its record, never across tests.
+    // grant for independent changes to its record, never across tests. `check_changes` holds a
+    // connection, so the broker needs more than two.
     let asked = Asked::new().await;
     let asked = check_changes(asked, &choice(&[1, 2], part), &[MISSING]).await;
     let asked = asked.by_another("bot-2", PARTIAL).await;

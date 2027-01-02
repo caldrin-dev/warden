@@ -1,6 +1,7 @@
 //! Reviewing a saved rule again: a destination that changed, a rule that a new request
 //! replaces, and how long each automatic approval may last (warden-49bn.7).
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
@@ -135,7 +136,7 @@ async fn save(broker: &TestBroker, review: &TestResponse, input: &Value) {
 
 #[tokio::test]
 async fn review_and_enable_clears_a_changed_destination() {
-    let (broker, key) = start().await;
+    let (broker, key) = quiet(start()).await;
     let (broker, key) = (&broker, &key);
     let host = broker.backend.target("pi");
     for kind in [
@@ -221,7 +222,7 @@ async fn an_edit_of_an_enabled_rule_keeps_its_destination() {
 
 #[tokio::test]
 async fn replaces_a_rule_in_review_from_a_new_request() {
-    let (broker, key) = start().await;
+    let (broker, key) = quiet(start()).await;
     let kind = Kind::SshHost;
     let (_, rule) = enable(&broker, &key, &kind.request("First")).await;
     kind.change(&broker);

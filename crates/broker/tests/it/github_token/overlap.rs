@@ -1,6 +1,7 @@
 //! Approving a GitHub token grant ends only the agent's grants that share a
 //! repository and the same extra permissions with it, and two approvals at once leave one.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::Value;
 use warden_broker::audit::AuditEvent;
@@ -53,7 +54,7 @@ async fn grants_for_other_repositories_stay() {
 
 #[tokio::test]
 async fn overlapping_grant_is_replaced() {
-    let (broker, _key, upstream) = configured_on_fake().await;
+    let (broker, _key, upstream) = quiet(configured_on_fake()).await;
     let first = approve_repositories(&broker, &upstream, "bot", Window::D7, &[A, B]).await;
     let second = approve_repositories(&broker, &upstream, "bot", Window::D7, &[B]).await;
     assert!(revoked(&broker, &first).await);
@@ -117,7 +118,7 @@ async fn approve_with_extras(
 
 #[tokio::test]
 async fn grant_with_other_permissions_stays() {
-    let (broker, _key, upstream) = configured_on_fake().await;
+    let (broker, _key, upstream) = quiet(configured_on_fake()).await;
     allow(&broker, LEGACY, "actions:write,workflows:write");
     let everyday = approve_repositories(&broker, &upstream, "bot", Window::D7, &[A]).await;
     let sensitive =
@@ -131,7 +132,7 @@ async fn grant_with_other_permissions_stays() {
 /// The approval page of a sensitive request lists the everyday grant that stays.
 #[tokio::test]
 async fn approval_page_lists_the_grants_that_stay() {
-    let (broker, _key, upstream) = configured_on_fake().await;
+    let (broker, _key, upstream) = quiet(configured_on_fake()).await;
     allow(&broker, LEGACY, "actions:write,workflows:write");
     approve_repositories(&broker, &upstream, "bot", Window::D7, &[A]).await;
     upstream.answer_github_installation(Some(installation_with(&[("workflows", "write")])));
@@ -228,7 +229,7 @@ async fn revoking_one_set_leaves_the_other() {
 
 #[tokio::test]
 async fn same_set_on_overlapping_repositories_is_replaced() {
-    let (broker, _key, upstream) = configured_on_fake().await;
+    let (broker, _key, upstream) = quiet(configured_on_fake()).await;
     allow(&broker, LEGACY, "actions:write,workflows:write");
     let first = approve_with_extras(&broker, &upstream, &[A, B], Window::D7, "actions:write").await;
     let second = approve_with_extras(&broker, &upstream, &[B], Window::D7, "actions:write").await;

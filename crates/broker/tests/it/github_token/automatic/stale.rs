@@ -1,6 +1,7 @@
 //! A rule stops when what was reviewed changes: the repository, the settings or
 //! the agent's key.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
@@ -201,7 +202,7 @@ async fn a_rule_gives_nothing_beside_a_damaged_live_grant() {
         "UPDATE grants SET view = 'planted' WHERE id = $1",
         "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = $1",
     ] {
-        let (broker, upstream, key) = start().await;
+        let (broker, upstream, key) = quiet(start()).await;
         enable(&broker, &upstream).await;
         let request = TestBroker::github_token_request("Push the fix", Window::M15, &[REPO]);
         resolved(&broker, &upstream, 1001);
@@ -267,7 +268,7 @@ async fn automatic_rule_assertion_cannot_enable_changed_settings() {
 
 #[tokio::test]
 async fn rotating_an_agent_key_stops_its_rule_and_existing_automatic_grant() {
-    let (broker, upstream, old_key) = start().await;
+    let (broker, upstream, old_key) = quiet(start()).await;
     let rule = enable(&broker, &upstream).await;
     let request = TestBroker::github_token_request("Push the fix", Window::M15, &[REPO]);
     resolved(&broker, &upstream, 1001);

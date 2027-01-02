@@ -1,5 +1,6 @@
 //! Checking ahead for a release whose grant has steps left, and none.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::requests::Clock as _;
@@ -62,7 +63,7 @@ async fn a_release_is_allowed_while_an_approved_step_is_left() {
 
 #[tokio::test]
 async fn a_finished_release_with_a_rule_needs_approval() {
-    let h = harness(Shape::TagAndManifest).await;
+    let h = quiet(harness(Shape::TagAndManifest)).await;
     let key = h.broker.add_agent(AGENT).await;
     let request = TestBroker::release_request("Release", REPO, TAG, HEAD, Window::M15);
     enable(&h.broker, &key, &request).await;

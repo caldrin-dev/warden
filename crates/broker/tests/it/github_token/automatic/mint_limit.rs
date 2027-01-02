@@ -1,6 +1,7 @@
 //! How many token calls may check an installation rule: each reads the App, so they have
 //! an allowance of their own, as large as the one for requests and apart from it.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use ssh_key::PrivateKey;
@@ -87,7 +88,7 @@ async fn mints_the_rule_does_not_cover_count_before_the_app_is_read() {
 
 #[tokio::test]
 async fn failed_mints_hold_back_no_request_and_survive_a_restart() {
-    let (broker, _upstream, key) = with_installation_rule("issues:read").await;
+    let (broker, _upstream, key) = quiet(with_installation_rule("issues:read")).await;
     lower_new_requests(&broker, MAX_NEW).await;
     for _ in 0..LIMIT {
         // GitHub gives no token.
@@ -124,7 +125,7 @@ async fn failed_mints_hold_back_no_request_and_survive_a_restart() {
 
 #[tokio::test]
 async fn refused_and_pending_requests_hold_back_no_mint_and_a_mint_no_request() {
-    let (broker, upstream, key) = with_installation_rule("issues:read").await;
+    let (broker, upstream, key) = quiet(with_installation_rule("issues:read")).await;
     lower_new_requests(&broker, MAX_NEW).await;
     for secret in 0..5 {
         let policy = {

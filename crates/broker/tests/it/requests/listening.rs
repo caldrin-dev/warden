@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::requests::{Clock as _, FAR_FUTURE, RequestError, Requests, sweep_loop};
@@ -43,9 +44,14 @@ async fn pass_sweeping(requests: &Requests, secs: u64) -> usize {
 async fn pending() -> (TestBroker, CreatedResponse, String) {
     let broker = TestBroker::new().await;
     broker.add_agent("bot").await;
-    let request = TestBroker::pi_request("restart the backup job", Window::M15);
-    let (created, token) = broker.create_request("bot", request).await;
+    let (created, token) = pending_on(&broker).await;
     (broker, created, token)
+}
+
+/// A new request of `bot`, for which none may wait yet.
+async fn pending_on(broker: &TestBroker) -> (CreatedResponse, String) {
+    let request = TestBroker::pi_request("restart the backup job", Window::M15);
+    broker.create_request("bot", request).await
 }
 
 async fn status(requests: &Requests, id: &Id) -> RequestStatus {
@@ -258,9 +264,11 @@ async fn only_a_listener_keeps_a_request_that_was_listened_to() {
             RequestStatus::Pending,
         ),
     ];
+    let broker = quiet(TestBroker::new()).await;
+    broker.add_agent("bot").await;
+    let requests = &broker.state().requests;
     for (case, steps, expected) in cases {
-        let (broker, created, _) = pending().await;
-        let requests = &broker.state().requests;
+        let (created, token) = pending_on(&broker).await;
         let _still = start_sweeping(requests).await;
         for step in steps {
             match step {
@@ -270,6 +278,11 @@ async fn only_a_listener_keeps_a_request_that_was_listened_to() {
             }
         }
         assert_eq!(status(requests, &created.id).await, expected, "{case}");
+        // The next case begins with no request that waits.
+        if expected == RequestStatus::Pending {
+            let denied = broker.deny(&token).await;
+            assert_eq!(denied.status, StatusCode::OK, "{case}: {}", denied.body);
+        }
     }
 }
 
@@ -288,14 +301,17 @@ enum Deaf {
 /// chance to come back.
 #[tokio::test]
 async fn time_in_which_no_client_could_be_heard_is_not_silence() {
+    let broker = quiet(TestBroker::new()).await;
+    broker.add_agent("bot").await;
+    let requests = &broker.state().requests;
     for deaf in [
         Deaf::Without("requests"),
         Deaf::Without("agent_nonces"),
         Deaf::ClockWrong,
         Deaf::StoodStill,
     ] {
-        let (broker, created, _) = pending().await;
-        let requests = &broker.state().requests;
+        // The request of the round before was cancelled at its end.
+        let (created, _) = pending_on(&broker).await;
         let rename = async |from: &str, to: &str| {
             let sql = format!("ALTER TABLE {from} RENAME TO {to}");
             let sql = sqlx::AssertSqlSafe(sql);
