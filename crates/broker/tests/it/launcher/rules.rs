@@ -148,12 +148,13 @@ pub(super) async fn rung_in_the_end(broker: &TestBroker) -> usize {
     broker.capture.rung().len()
 }
 
-/// The one rule.
+/// The one rule that the owner did not remove.
 pub(super) async fn the_rule(broker: &TestBroker) -> Id {
-    let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules")
-        .fetch_one(&broker.state().pool)
-        .await
-        .unwrap();
+    let rule: String =
+        sqlx::query_scalar("SELECT id FROM automatic_rules WHERE state <> 'deleted'")
+            .fetch_one(&broker.state().pool)
+            .await
+            .unwrap();
     rule.parse().unwrap()
 }
 

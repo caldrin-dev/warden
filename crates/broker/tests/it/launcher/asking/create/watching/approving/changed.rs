@@ -124,17 +124,24 @@ async fn a_call_that_changed_since_it_was_shown_is_not_approved() {
 #[tokio::test]
 async fn a_call_that_ended_since_it_was_shown_is_not_approved() {
     let broker = TestBroker::new().await;
-    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let (launcher, _) = with_calls(&broker, "desk-app").await;
+    let launcher = launcher.kept();
     let mut scenes = broker.into_scenes().await;
+    let mut broker = scenes.next().await;
     for (what, why) in [
         ("closed", "launch"),
-        ("without the role", "launch"),
-        ("removed", "launch"),
         ("lapsed", "expired before it was approved"),
         ("withdrawn", "Cancelled by the launcher."),
+        ("without the role", "launch"),
+        ("removed", "launch"),
         ("restarted", "restarted"),
     ] {
-        let mut broker = scenes.next().await;
+        if ["removed", "restarted"].contains(&what) {
+            // Nothing else gives the app its role back.
+            drop(broker);
+            broker = scenes.next().await;
+        }
+        let launch = launcher.on(&broker).register(&Id::random()).await;
         let mut signed = signed(&broker, &launch).await;
         match what {
             "closed" => close(&broker, &launch).await,

@@ -104,7 +104,7 @@ async fn a_push_to_a_later_prefix_brings_no_stopped_prefix_back() {
 }
 
 /// What is on offer for a call of another session, for the reach of the stopped rule and for where
-/// that session is.
+/// that session is. Each rule is removed in the end, so that only the next one counts after it.
 #[tokio::test]
 async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
     let apart = "once,session";
@@ -117,8 +117,6 @@ async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
     let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let launch = app.register(&Id::random()).await;
-    let app = app.kept();
-    let mut scenes = broker.into_scenes().await;
     for (reach, state, offered) in [
         (
             "session",
@@ -139,8 +137,6 @@ async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
         ("all_sessions", "paused", ["once"; 3]),
         ("all_sessions", "needs_review", ["once"; 3]),
     ] {
-        let broker = scenes.next().await;
-        let app = app.on(&broker);
         always(&broker, &launch, &a_commit(&launch).0, reach).await;
         let rule = the_rule(&broker).await;
         stopped(&broker, &rule, state).await;

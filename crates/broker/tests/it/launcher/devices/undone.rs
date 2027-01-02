@@ -51,8 +51,10 @@ async fn ruled<'a>(broker: &'a TestBroker, signing: &'a Signing, reach: &str) ->
 
 impl Ruled<'_> {
     async fn is(&self, broker: &TestBroker, state: &'static str) {
-        let set = "UPDATE automatic_rules SET state = $1, generation = generation + 1";
-        let set = sqlx::query(set).bind(state).execute(broker.operator());
+        let set =
+            "UPDATE automatic_rules SET state = $1, generation = generation + 1 WHERE id = $2";
+        let set = sqlx::query(set).bind(state).bind(self.rule.as_str());
+        let set = set.execute(broker.operator());
         assert_eq!(set.await.unwrap().rows_affected(), 1);
     }
 
@@ -78,7 +80,6 @@ impl Ruled<'_> {
 async fn a_stopped_rule_that_would_cover_the_call_leaves_only_once() {
     let broker = TestBroker::new().await;
     let signing = signing(&broker).await;
-    let mut scenes = broker.into_scenes().await;
     for (reach, state) in [
         ("session", "paused"),
         ("session", "needs_review"),
@@ -86,7 +87,6 @@ async fn a_stopped_rule_that_would_cover_the_call_leaves_only_once() {
         ("project", "needs_review"),
         ("all_sessions", "paused"),
     ] {
-        let broker = scenes.next().await;
         let ruled = ruled(&broker, &signing, reach).await;
         if state == "paused" {
             stop(&broker, &ruled.rule, "pause").await;
@@ -110,9 +110,7 @@ async fn a_stopped_rule_that_would_cover_the_call_leaves_only_once() {
 async fn an_app_takes_no_stopped_rule_out_of_the_way() {
     let broker = TestBroker::new().await;
     let signing = signing(&broker).await;
-    let mut scenes = broker.into_scenes().await;
     for by in ["owner", "app", "review"] {
-        let broker = scenes.next().await;
         let ruled = ruled(&broker, &signing, "session").await;
         let path = |change: &str| format!("/v1/launch/rules/{}/{change}", ruled.rule);
         let state = match by {
