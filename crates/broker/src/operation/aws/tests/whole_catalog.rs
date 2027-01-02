@@ -5,8 +5,9 @@ use std::{slice, thread};
 
 use warden_broker_proto::aws::catalog::{self, Service};
 
-use super::super::Whole;
-use super::{Call, FORM, JSON, actions, call, operation, target_in};
+use super::super::{Narrowing, Whole};
+use super::{Call, FORM, JSON, call, target_in};
+use crate::operation::permission::Action;
 use crate::policy::AwsTarget;
 
 pub(super) const CATALOG: &str = include_str!("../../../../../proto/src/aws/catalog.tsv");
@@ -131,13 +132,13 @@ fn known_calls(service: &Service, name: &str, routes: &str, target: &AwsTarget) 
             continue;
         }
         let found = found.unwrap_or_else(|why| panic!("{prefix}:{name}: {why}"));
-        assert_eq!(
-            operation(&found),
-            format!("{prefix}:{name}"),
-            "{}",
-            call.uri
-        );
-        assert_ne!(actions(&found.narrowing), Err(Whole::Unknown), "{name}");
+        let Action::Aws(meant) = &found.permission.action else {
+            panic!("{prefix}:{name}: {:?}", found.permission);
+        };
+        let meant = (meant.service.as_str(), meant.operation.as_str());
+        assert_eq!(meant, (prefix, name), "{}", call.uri);
+        let is_unknown = matches!(found.narrowing, Narrowing::WholeRole(Whole::Unknown));
+        assert!(!is_unknown, "{name}");
         known += 1;
     }
     known

@@ -46,6 +46,22 @@ pub enum Group {
     Read,
 }
 
+impl Group {
+    /// As it is stored.
+    pub(super) const fn json(self) -> &'static str {
+        match self {
+            Self::Unsigned => r#""unsigned""#,
+            Self::WholeRole => r#""whole_role""#,
+            Self::Permissions => r#""permissions""#,
+            Self::Secret => r#""secret""#,
+            Self::Code => r#""code""#,
+            Self::Change { deletes: false } => r#"{"change":{"deletes":false}}"#,
+            Self::Change { deletes: true } => r#"{"change":{"deletes":true}}"#,
+            Self::Read => r#""read""#,
+        }
+    }
+}
+
 /// One group that an operation is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(test, derive(Serialize))]
@@ -59,7 +75,7 @@ impl Warning {
     /// As an approval is bound to it.
     pub(super) fn to_json(&self) -> serde_json::Result<String> {
         let Self { group, reason } = self;
-        let (group, reason) = (serde_json::to_string(group)?, json::optional(*reason)?);
+        let (group, reason) = (group.json(), json::optional(*reason)?);
         Ok(format!(r#"{{"group":{group},"reason":{reason}}}"#))
     }
 }

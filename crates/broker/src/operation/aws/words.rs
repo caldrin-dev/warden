@@ -113,6 +113,7 @@ impl Call {
             limit,
             groups,
         } = self;
+        let groups: Vec<_> = groups.iter().map(|group| group.json()).collect();
         let limit = match limit {
             Limit::Actions(actions) => {
                 let actions: Vec<_> = actions.iter().map(String::as_str).collect();
@@ -121,10 +122,10 @@ impl Call {
             Limit::WholeRole(_) => serde_json::to_string(limit)?,
         };
         Ok(format!(
-            r#"{{"service":{},"operation":{},"limit":{limit},"groups":{}}}"#,
+            r#"{{"service":{},"operation":{},"limit":{limit},"groups":[{}]}}"#,
             json::text(service)?,
             json::text(operation)?,
-            serde_json::to_string(groups)?,
+            groups.join(","),
         ))
     }
 

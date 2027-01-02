@@ -76,15 +76,16 @@ pub(super) fn find(
 ) -> Result<Option<&'static Operation>, String> {
     // A server that takes the dots away reads another path.
     let decoded: Vec<_> = uri.path().split('/').filter_map(decoded).collect();
-    let pieces = decoded
+    let pieces: Vec<_> = decoded
         .iter()
-        .flat_map(|part| part.split(|byte| *byte == b'/'));
-    if pieces.clone().any(|part| part == b"." || part == b"..") {
+        .flat_map(|part| part.split(|byte| *byte == b'/'))
+        .collect();
+    if pieces.iter().any(|part| matches!(*part, b"." | b"..")) {
         return Err("the path has the parts . or .. after an escaped slash".to_owned());
     }
     // Those with a literal that the path lacks cannot match, whether or not it is split at an
     // escaped slash.
-    let given = routes_with(service, pieces).into_iter();
+    let given = routes_with(service, &pieces).into_iter();
     let given = given.filter(|route| route.method == method);
     choose(given.map(|route| (route.operation, route.template)), uri)
 }
