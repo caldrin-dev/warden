@@ -15,11 +15,13 @@ awk -v name=$seed '{gsub(/pg_catalog, warden, pg_temp/, "pg_catalog, " name ", p
 dump() { "$bindir/pg_dump" --no-owner --inserts --schema="$1" | awk -v name="$1" '/^\\(un)?restrict /{next} $0=="CREATE SCHEMA " name ";"{f=1} !f||/^SET default_(tablespace|table_access_method) = /{next} {print}'; }
 dump $seed >"$dir/base.sql"
 awk -f "$here/inline.awk" "$dir/base.sql" >"$dir/inline.sql"
+grep -v '^SELECT pg_catalog.setval(.*, 1, false);$' "$dir/inline.sql" >"$dir/noset.sql"
+grep -v '^--$' "$dir/noset.sql" | grep -v '^-- Name: ' | grep . >"$dir/lean.sql"
 # keys alone, foreign keys still one by one after
 awk -f "$here/keys.awk" "$dir/base.sql" >"$dir/keys.sql"
 $psql -c 'CREATE SCHEMA testkit_snapshot'
 mk() { { echo "CREATE OR REPLACE FUNCTION testkit_snapshot.$1(destination text) RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp SET check_function_bodies = off AS \$factory\$ BEGIN EXECUTE replace(\$snapshot\$"; cat "$2"; echo "\$snapshot\$, '$seed', destination); END; \$factory\$;"; } | $psql -1 -f -; }
-for v in base keys inline; do
+for v in base keys inline noset lean; do
   mk $v "$dir/$v.sql"; c=warden_$(printf '%032d' 7)
   $psql -c "SELECT testkit_snapshot.$v('$c')" >/dev/null
   dump $c | sed "s/$c/$seed/g" | diff -q - "$dir/base.sql" && echo "$v: same schema"

@@ -5,9 +5,9 @@ src=$1 w=$2 slots=$3 n=$4 rounds=$5; bindir=$(pg_config --bindir)
 export PGDATABASE=postgres PGUSER=warden_test PGPORT=5432
 mapfile -t cells
 cell() {
-  IFS='|' read -r l f o <<<"${cells[$1]}"; local s p=()
+  local l f o e; IFS='|' read -r l f o e <<<"${cells[$1]}"; local s p=()
   for ((s=0;s<slots;s++)); do rm -rf "$w/c$s"; cp -R "$src/data" "$w/c$s"; mkdir -p "$w/$s"
-    "$bindir/pg_ctl" -D "$w/c$s" -l "$w/log" -o "-k $w/$s -h '' -c max_connections=200 -c jit=off -c plan_cache_mode=force_generic_plan -c shared_buffers=32MB -c min_wal_size=32MB -c max_wal_size=256MB -c autovacuum=off $o" -w start >/dev/null || tail -3 "$w/log"; done
+    env $e "$bindir/pg_ctl" -D "$w/c$s" -l "$w/log" -o "-k $w/$s -h '' -c max_connections=200 -c jit=off -c plan_cache_mode=force_generic_plan -c shared_buffers=32MB -c min_wal_size=32MB -c max_wal_size=256MB -c autovacuum=off $o" -w start >/dev/null || tail -3 "$w/log"; done
   for ((s=0;s<slots;s++)); do (
     for ((i=0;i<n;i++)); do printf "\\\\c\n\\\\timing on\nBEGIN;\nSELECT testkit_snapshot.$f('warden_'||replace(gen_random_uuid()::text,'-',''));\nCOMMIT;\n\\\\timing off\n"; done | "$bindir/psql" -Xqt -h "$w/$s" | awk '/^Time/{k=(k+1)%3; if(k==2)m=$2; if(k==0)print m, $2}' >"$w/out$s") & p+=($!); done
   wait "${p[@]}"
