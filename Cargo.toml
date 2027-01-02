@@ -58,6 +58,16 @@ opt-level = 2
 [profile.test.package.p256]
 opt-level = 2
 
+# The relay's tests carry megabytes over SSH, which these encrypt and hash.
+[profile.test.package.russh]
+opt-level = 2
+
+[profile.test.package.aes]
+opt-level = 2
+
+[profile.test.package.sha2]
+opt-level = 2
+
 # An integer overflow panics, as in the dev profile, instead of wrapping: a limit
 # or an expiry computed from a wrapped number could allow what it should refuse.
 [profile.release]

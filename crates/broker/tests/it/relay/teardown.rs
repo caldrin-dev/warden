@@ -381,7 +381,7 @@ async fn a_session_whose_grant_is_no_longer_found_is_closed() {
 
 #[tokio::test]
 async fn idle_session_times_out() {
-    const IDLE: Duration = Duration::from_secs(2);
+    const IDLE: Duration = Duration::from_secs(10);
     let s = key_target_with(&RelayLimits {
         idle_timeout: IDLE,
         watch_every: WATCH_EVERY,
