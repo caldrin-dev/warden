@@ -2,6 +2,7 @@
 //! later request, which lost nothing itself, but gives nothing beside it that the owner
 //! left out.
 
+use crate::common::quiet;
 use warden_broker::requests::{Choice, LinkHash};
 
 use super::*;
@@ -123,7 +124,7 @@ async fn a_rule_reuses_no_grant_whose_left_out_cannot_be_read() {
 /// the grant was renewed, which leaves nothing out of its own request.
 #[tokio::test]
 async fn a_rule_beside_a_grant_approved_in_part_asks_the_owner() {
-    let (broker, upstream, key) = start().await;
+    let (broker, upstream, key) = quiet(start()).await;
     let one = &[(1001, REPO)];
     for renew in [false, true] {
         // Nothing of the round before: its rule, its grants and GitHub's answers.

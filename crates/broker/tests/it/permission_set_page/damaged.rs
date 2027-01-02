@@ -1,5 +1,6 @@
 //! A set of which one request is damaged in the database.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker_proto::Window;
@@ -42,7 +43,7 @@ impl Set {
 /// Also when it is the first, from which the page takes what is the same for all.
 #[tokio::test]
 async fn the_others_are_decided_and_the_damaged_one_is_denied() {
-    let mut set = Set::waiting().await;
+    let mut set = quiet(Set::waiting()).await;
     for (n, how) in DAMAGES.into_iter().enumerate() {
         for at in [0, 2] {
             let whole = set
@@ -82,7 +83,7 @@ async fn the_others_are_decided_and_the_damaged_one_is_denied() {
 /// names the other one, and every grant is for the agent on the page.
 #[tokio::test]
 async fn a_set_that_names_two_agents_cannot_be_approved() {
-    let mut set = Set::waiting().await;
+    let mut set = quiet(Set::waiting()).await;
     set.broker.add_agent("other").await;
     for (at, granted_before) in [(0, 0), (1, 3), (2, 6)] {
         if at > 0 {
@@ -176,7 +177,7 @@ async fn a_set_with_a_damaged_request_can_be_denied() {
 /// So Pending shows the others each alone, where the owner decides them.
 #[tokio::test]
 async fn beside_a_damaged_id_the_others_are_decided_from_pending() {
-    let mut set = Set::waiting().await;
+    let mut set = quiet(Set::waiting()).await;
     for at in [0, 2] {
         if at > 0 {
             // Pending shows all that waits, so nothing of the first set may.

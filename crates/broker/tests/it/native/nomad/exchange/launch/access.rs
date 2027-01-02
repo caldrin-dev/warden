@@ -168,39 +168,41 @@ async fn a_completed_call_leaves_access() {
 
 #[tokio::test]
 async fn revoking_a_deployment_stops_the_steps_it_has_left() {
+    // One after the other, as Access lists the calls of all.
+    let launches = Fixture::several_with_a_passkey(3).await;
     // Before its registration is asked for.
-    let f = Fixture::new().await;
-    let run = planned(&f).await;
-    assert!(only_call(&f).await.1);
-    assert!(history(&f).await.contains("Planned, not registered yet"));
-    revoke_only(&f).await;
-    assert_eq!(propose(&f, &run).await.status, StatusCode::FORBIDDEN);
-    assert!(history(&f).await.contains("Planned, job never registered"));
+    let f = &launches[0];
+    let run = planned(f).await;
+    assert!(only_call(f).await.1);
+    assert!(history(f).await.contains("Planned, not registered yet"));
+    revoke_only(f).await;
+    assert_eq!(propose(f, &run).await.status, StatusCode::FORBIDDEN);
+    assert!(history(f).await.contains("Planned, job never registered"));
 
     // Between that and the moment it is sent.
-    let f = f.another("registering").await;
-    let run = planned(&f).await;
-    let registration = child(&f, &run).await;
-    revoke_only(&f).await;
-    let refused = execute(&f, &registration, &run, json!({})).await;
+    let f = &launches[1];
+    let run = planned(f).await;
+    let registration = child(f, &run).await;
+    revoke_only(f).await;
+    let refused = execute(f, &registration, &run, json!({})).await;
     assert_eq!(refused, StatusCode::FORBIDDEN);
     let sent = f.upstream.received();
     assert!(sent.iter().all(|call| call.path_and_query != "/v1/jobs"));
-    assert!(history(&f).await.contains("Planned, job never registered"));
+    assert!(history(f).await.contains("Planned, job never registered"));
 
     // After it, when only reads are left.
     f.upstream.clear_routes();
-    let f = f.another("registered").await;
-    let run = planned(&f).await;
+    let f = &launches[2];
+    let run = planned(f).await;
     let answer = json!({"JobModifyIndex":9,"EvalID":EVAL});
-    assert_eq!(step(&f, &run, answer).await, StatusCode::OK);
+    assert_eq!(step(f, &run, answer).await, StatusCode::OK);
     let read = get(&format!("/v1/evaluation/{EVAL}"));
-    let next = child(&f, &read).await;
-    revoke_only(&f).await;
-    let refused = execute(&f, &next, &read, json!({})).await;
+    let next = child(f, &read).await;
+    revoke_only(f).await;
+    let refused = execute(f, &next, &read, json!({})).await;
     assert_eq!(refused, StatusCode::FORBIDDEN);
-    assert_eq!(propose(&f, &read).await.status, StatusCode::FORBIDDEN);
-    let history = history(&f).await;
+    assert_eq!(propose(f, &read).await.status, StatusCode::FORBIDDEN);
+    let history = history(f).await;
     assert!(
         history.contains("Registration completed, then 0 reads"),
         "{history}"

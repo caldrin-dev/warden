@@ -285,8 +285,13 @@ async fn logs_forward_only_bounded_data_and_reject_split_credentials() {
         full.as_bytes()
     );
     let split = encoded(&TOKEN[..15]) + &encoded(&TOKEN[15..]);
+    // Only its last byte is in the second record, and what comes before it does not fit in what
+    // is kept of the first.
+    let (most, last) = TOKEN.split_at(TOKEN.len() - 1);
+    let late = encoded(&("x".repeat(1024) + most)) + &encoded(last);
     for (path, body) in [
         (LOGS, split),
+        (LOGS, late),
         (LOGS, encoded(&"x".repeat(65537))),
         (LOGS, "{".to_owned()),
         (&plain, TOKEN.to_owned()),

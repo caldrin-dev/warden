@@ -1,6 +1,7 @@
 //! The permission set of a GitHub token request is fixed when it is created, bound
 //! into the approval and held by the grant; the installation must hold it.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::policy::GithubPermissionPolicy;
@@ -149,7 +150,7 @@ async fn maximum_counts_defaults_and_extras_together_once() {
 #[tokio::test]
 async fn warden_47s_registration_and_exact_level_are_both_required() {
     for wanted in ["workflows:read", "workflows:write"] {
-        let (broker, _, upstream) = configured_on_fake().await;
+        let (broker, _, upstream) = quiet(configured_on_fake()).await;
         allow(&broker, LEGACY, "workflows:write");
         let (_, token) = broker
             .create_request("bot", with_extras(Window::H1, wanted))

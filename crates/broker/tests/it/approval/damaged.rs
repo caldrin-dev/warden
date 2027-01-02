@@ -1,6 +1,7 @@
 //! The owner's pages with a damaged row in the database: it is shown as unreadable and can
 //! be ended, and the others are shown as ever.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::Algorithm;
@@ -93,7 +94,7 @@ fn revoke_button(grant: &str) -> String {
 
 #[tokio::test]
 async fn access_lists_a_damaged_grant_and_can_end_it() {
-    let broker = TestBroker::new().await;
+    let broker = quiet(TestBroker::new()).await;
     broker.add_agent("bot").await;
     broker.add_agent("helper").await;
     let secret = FakeBackend::example_api_secret();
@@ -227,7 +228,7 @@ async fn pending_lists_a_damaged_request_and_can_deny_it() {
         "UPDATE requests SET fingerprint = 'planted' WHERE id = $1",
         "UPDATE requests SET agent = 'planted <b>' WHERE id = $1",
     ] {
-        let (broker, [(damaged, _), (good, _)]) = two_pending().await;
+        let (broker, [(damaged, _), (good, _)]) = quiet(two_pending()).await;
         damage(&broker, sql, damaged.as_str()).await;
 
         let list = page(&broker, "/pending").await;
@@ -365,7 +366,7 @@ async fn only_grant(broker: &TestBroker) -> String {
 /// Removing a rule ends its grant and is on record, whichever of the two is damaged.
 #[tokio::test]
 async fn removing_a_damaged_rule_ends_its_grant() {
-    let broker = TestBroker::new().await;
+    let broker = quiet(TestBroker::new()).await;
     let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     let request = TestBroker::pi_request("Check backups", Window::M15);
     let (_, rule) = enable(&broker, &key, &request).await;

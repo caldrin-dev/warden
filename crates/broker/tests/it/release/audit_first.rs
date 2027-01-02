@@ -1,6 +1,7 @@
 //! Every step writes `release_step_started` before anything signed leaves the broker
 //! and before GitHub is changed, and goes no further when it cannot.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -212,7 +213,7 @@ async fn a_result_that_waits_for_the_log_does_not_fail_the_step() {
 /// both.
 #[tokio::test]
 async fn a_result_that_cannot_be_recorded_is_told_to_the_agent() {
-    let h = harness(Shape::TagAndManifest).await;
+    let h = quiet(harness(Shape::TagAndManifest)).await;
     execute(&h, KEEP_NO_ENTRY).await;
     execute(
         &h,

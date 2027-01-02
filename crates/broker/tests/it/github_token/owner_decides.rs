@@ -2,6 +2,7 @@
 //! `extra_permissions` an agent may ask for whatever the installation holds, the default may
 //! hold a sensitive permission, and what was approved reaches a plain token.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::policy::GithubPermissionPolicy;
@@ -314,7 +315,7 @@ async fn a_sensitive_default_is_marked_on_the_page_and_reaches_the_token() {
 
 #[tokio::test]
 async fn a_plain_token_comes_from_the_grant_approved_last() {
-    let (broker, key, upstream) = configured_on_fake().await;
+    let (broker, key, upstream) = quiet(configured_on_fake()).await;
     allow(&broker, "contents:write", "actions:read,checks:read");
     let mut last = String::new();
     for name in ["actions", "checks"] {

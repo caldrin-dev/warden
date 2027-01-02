@@ -40,7 +40,7 @@ async fn is_stopped(broker: &TestBroker, op: &Operation) -> bool {
 
 #[tokio::test]
 async fn removing_the_app_or_its_role_ends_its_launches_in_the_same_transaction() {
-    let (broker, _) = with_agent().await;
+    let (broker, _) = Box::pin(TestBroker::with_sessions(2, with_agent())).await;
     let other = launcher(&broker, "other-app").await;
     let others = with_launches(&broker, [agent(), other]).await;
     for way in [Way::Page, Way::Command] {

@@ -126,7 +126,7 @@ async fn a_check_says_what_create_would_and_asks_nobody() {
 
 #[tokio::test]
 async fn every_kind_of_call_is_checked_as_it_is_asked_for() {
-    let (broker, _upstream) = at_github(10).await;
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     has_targets(&broker);
     let commits = signs_in(&[(PROJECT, REPOSITORY)]);
     let app = TestLauncher::stored(&broker, APP, &commits).await;
@@ -174,7 +174,7 @@ async fn covered_once_saved(
 #[tokio::test]
 async fn a_rule_that_does_not_hold_any_more_covers_nothing_and_is_left_as_it_is() {
     let (upstream, elsewhere) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (app, launch) = reader(&broker, &upstream).await;
     let (asked, _) = reading(&launch);
     always(&broker, &launch, &asked, "session").await;
@@ -277,7 +277,7 @@ async fn a_launcher_learns_nothing_of_another_one() {
 #[tokio::test]
 async fn a_call_that_is_not_taken_at_all_has_no_reason() {
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (app, launch) = reader(&broker, &upstream).await;
     let (asked, _) = reading(&launch);
     always(&broker, &launch, &asked, "session").await;

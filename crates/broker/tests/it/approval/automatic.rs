@@ -1,6 +1,7 @@
 //! Exact rule matching, agent revocation and owner removal.
 
 use crate::common::automatic as ceremony;
+use crate::common::quiet;
 
 use axum::http::{Method, StatusCode};
 use serde_json::json;
@@ -317,7 +318,7 @@ impl Interruption {
 #[tokio::test]
 async fn a_review_of_a_rule_that_changed_or_is_gone_is_about_the_rule() {
     for change in ["pause", "delete"] {
-        let (broker, key) = start().await;
+        let (broker, key) = quiet(start()).await;
         let request = TestBroker::pi_request("Check backups", Window::M15);
         let (_, rule) = enable(&broker, &key, &request).await;
         broker.enroll_soft_passkey().await;

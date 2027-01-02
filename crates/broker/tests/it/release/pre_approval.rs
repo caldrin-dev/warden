@@ -1,6 +1,7 @@
 //! A rule for the next releases of a repository approves ordinary release requests, one grant for
 //! each tag at a commit, until none is left.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use serde_json::{Value, json};
@@ -177,7 +178,7 @@ const GRANTS: &str = "SELECT count(*) FROM grants";
 
 #[tokio::test]
 async fn a_rule_approves_the_next_releases_and_then_the_owner_is_asked() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     // What the owner's own approval gives, for the same tag at another commit.
     let mut expected = by_hand(&h, &key, &ask(TAG, PARENT)).await;
     revoke(&h.broker, &key, &expected.grant_id).await;
@@ -233,7 +234,7 @@ async fn two_requests_at_once_share_one_last_release() {
 
 #[tokio::test]
 async fn the_rule_gives_one_grant_for_a_release() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 3, NOW + 7 * DAY).await;
     let first = granted(&h, &key, TAG, HEAD).await;
     let again = create(&h.broker, &key, &ask(TAG, HEAD)).await;
@@ -260,7 +261,7 @@ async fn the_rule_gives_one_grant_for_a_release() {
 
 #[tokio::test]
 async fn the_same_tag_at_another_commit_is_another_release() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 2, NOW + 7 * DAY).await;
     let first = granted(&h, &key, TAG, PARENT).await;
     let beside = create(&h.broker, &key, &ask(TAG, HEAD)).await;
@@ -284,7 +285,7 @@ enum Outside {
 
 #[tokio::test]
 async fn what_the_rule_does_not_cover_asks_the_owner() {
-    let (h, mut key) = ready().await;
+    let (h, mut key) = quiet(ready()).await;
     for (outside, why) in [
         (
             Outside::OffTheDefaultBranch,
@@ -381,7 +382,7 @@ async fn a_changed_release_key_stops_the_rule() {
 
 #[tokio::test]
 async fn a_grant_ends_with_the_rule() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 1, NOW + 3 * 3600).await;
     let grant = granted(&h, &key, TAG, HEAD).await;
     assert_eq!(grant.not_after, NOW + 3 * 3600);
@@ -415,7 +416,7 @@ async fn a_new_version_counts_from_none_but_repeats_no_release() {
 /// The request that asked for the rule is decided under it too, and is no release.
 #[tokio::test]
 async fn the_request_for_the_rule_takes_none_of_the_count() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 2, NOW + 7 * DAY).await;
     let asked = "SELECT count(*) FROM automatic_decisions WHERE grant_id IS NULL AND reused = 0";
     assert_eq!(count(&h, asked).await, 1);
@@ -443,7 +444,7 @@ async fn damage(h: &Harness, sql: &'static str, value: Option<&str>) {
 
 #[tokio::test]
 async fn a_damaged_count_approves_nothing() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 3, NOW + 7 * DAY).await;
     let first = granted(&h, &key, TAG, HEAD).await;
     revoke(&h.broker, &key, &first.grant_id).await;
@@ -472,7 +473,7 @@ async fn a_damaged_count_approves_nothing() {
 
 #[tokio::test]
 async fn a_set_of_releases_takes_only_what_is_left() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 1, NOW + 7 * DAY).await;
     let need = |tag| json!({"access": ask(tag, HEAD).access, "secs": 900});
     let asked = json!({"goal": "Two releases", "needs": [need(TAG), need("v1.2.4")]});
@@ -486,7 +487,7 @@ async fn a_set_of_releases_takes_only_what_is_left() {
 
 #[tokio::test]
 async fn the_owner_is_told_once_of_each_release() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 2, NOW + 7 * DAY).await;
     let before = h.broker.capture.rung().len();
     let first = create(&h.broker, &key, &ask(TAG, HEAD)).await;
@@ -525,7 +526,7 @@ async fn the_owner_is_told_once_of_each_release() {
 
 #[tokio::test]
 async fn a_failed_notification_does_not_stop_the_release() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 1, NOW + 7 * DAY).await;
     h.broker.capture.set_outage(true);
     let created = create(&h.broker, &key, &ask(TAG, HEAD)).await;
@@ -555,7 +556,7 @@ fn allowed_until(until: i64) -> Answer {
 
 #[tokio::test]
 async fn check_agrees_with_the_rule() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 1, NOW + 7 * DAY).await;
     let rung = h.broker.capture.rung().len();
     let before = stored(&h.broker).await;
@@ -585,7 +586,7 @@ async fn check_agrees_with_the_rule() {
 
 #[tokio::test]
 async fn check_knows_which_releases_the_rule_gave() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 2, NOW + 7 * DAY).await;
     let ruled = allowed_until(NOW + 7 * DAY);
     let grant = granted(&h, &key, TAG, PARENT).await;
@@ -607,7 +608,7 @@ async fn check_knows_which_releases_the_rule_gave() {
 
 #[tokio::test]
 async fn check_knows_a_release_that_the_owner_approved() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let first = by_hand(&h, &key, &ask(TAG, HEAD)).await;
     revoke(&h.broker, &key, &first.grant_id).await;
     pre_approve(&h, 1, NOW + 7 * DAY).await;

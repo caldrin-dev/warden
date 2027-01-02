@@ -189,7 +189,7 @@ async fn an_enrolment_that_changes_once_a_rule_was_found_leaves_it_nothing_to_ap
         (StatusCode::FORBIDDEN, "not_enrolled"),
         (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     );
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let kept = ruled(&broker, &upstream).await.kept();
     let mut scenes = broker.into_scenes().await;
     for (what, entries, (status, code)) in [
@@ -227,7 +227,7 @@ async fn an_enrolment_that_changes_once_a_rule_was_found_leaves_it_nothing_to_ap
 #[tokio::test]
 async fn an_app_that_is_no_launcher_once_its_rule_was_found_gets_nothing_by_it() {
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let kept = ruled(&broker, &upstream).await.kept();
     let mut scenes = broker.into_scenes().await;
     for end in ["remove", "roles/launcher/remove"] {

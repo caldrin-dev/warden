@@ -3,6 +3,7 @@
 
 use std::pin::Pin;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::audit::AuditEvent;
@@ -18,7 +19,7 @@ pub(super) const NOTIFIED: &str = "release_publish_unconfirmed_notified";
 
 /// A broker that stopped right after it claimed the publish of its one grant.
 async fn cut_after_the_claim() -> Harness {
-    let h = harness(Shape::PublishOnly).await;
+    let h = quiet(harness(Shape::PublishOnly)).await;
     let release = approved(&h).await;
     let requests = &h.broker.state().requests;
     let claimed = requests.claim_step(&release, ReleaseStep::Publish, NOW);
@@ -78,7 +79,7 @@ async fn a_cut_publish_whose_grant_cannot_be_read_is_reported_without_its_text()
         "UPDATE grants SET view = \
          json_set(view, '$.grant_id', '00000000000000000000000000000000') WHERE id = $1",
     ];
-    let h = harness(Shape::PublishOnly).await;
+    let h = quiet(harness(Shape::PublishOnly)).await;
     let mut grants = Vec::new();
     for tag in TAGS {
         let release = approved_tag(&h, tag).await;
@@ -126,7 +127,7 @@ async fn a_cut_publish_whose_grant_cannot_be_read_is_reported_without_its_text()
 /// The outcome matters after the grant was revoked too.
 #[tokio::test]
 async fn a_cut_publish_of_a_revoked_grant_is_reported() {
-    let h = harness(Shape::PublishOnly).await;
+    let h = quiet(harness(Shape::PublishOnly)).await;
     let release = approved(&h).await;
     let requests = &h.broker.state().requests;
     let claimed = requests.claim_step(&release, ReleaseStep::Publish, NOW);
@@ -183,8 +184,8 @@ async fn a_report_that_cannot_be_stored_is_made_again() {
 /// them, without a second outcome, and the one after that does not.
 #[tokio::test]
 async fn a_notice_that_was_cut_is_sent_at_the_next_start() {
-    for is_public in [false, true] {
-        let h = harness(Shape::PublishOnly).await;
+    let is_sent_later = async |is_public: bool| {
+        let h = quiet(harness(Shape::PublishOnly)).await;
         let _draft = ready(&h).await;
         let github = h.upstream.github_release();
         let (event, title, says) = if is_public {
@@ -225,7 +226,12 @@ async fn a_notice_that_was_cut_is_sent_at_the_next_start() {
         report(&h).await;
         assert_eq!(h.broker.capture.rung().len(), 0);
         assert_eq!(recorded(&h, event).await, 1);
-    }
+    };
+    // Each at a broker of its own, so both go on at once.
+    tokio::join!(
+        Box::pin(is_sent_later(false)),
+        Box::pin(is_sent_later(true))
+    );
 }
 
 /// The release was recorded as published, and the broker stopped before it compared it:
@@ -272,7 +278,7 @@ async fn a_publish_with_an_outcome_is_not_reported() {
         (None, StatusCode::OK),
         (Some(Scripted::status(422)), StatusCode::CONFLICT),
     ] {
-        let h = harness(Shape::PublishOnly).await;
+        let h = quiet(harness(Shape::PublishOnly)).await;
         let _draft = ready(&h).await;
         if let Some(answer) = answer {
             h.upstream

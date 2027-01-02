@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::common::quiet;
 use sqlx::Row as _;
 use warden_broker::requests::RequestError;
 use warden_broker_proto::{Id, RequestStatus, Window};
@@ -48,7 +49,7 @@ async fn status_long_poll_wakes_on_deny() {
 
 #[tokio::test]
 async fn status_long_poll_times_out_pending() {
-    let h = harness().await;
+    let h = quiet(harness()).await;
     let (created, _) = create_notified(&h, "bot", pi_request()).await;
     let started = std::time::Instant::now();
     let status = h

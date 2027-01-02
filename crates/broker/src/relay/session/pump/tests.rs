@@ -7,12 +7,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::super::reason;
-use super::{Buffers, Progress, Queue, Watch, agent_left, watchdog};
+use super::{Buffers, Progress, Queue, Watch, agent_left, watchdog, with_cutoff};
 
 fn data(len: usize) -> russh::ChannelMsg {
     russh::ChannelMsg::Data {
         data: vec![0_u8; len].into(),
     }
+}
+
+/// A keystroke, or its echo, does not wait for the answer to the one before.
+#[tokio::test]
+async fn small_writes_are_sent_at_once() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (_peer, accepted) =
+        tokio::try_join!(tokio::net::TcpStream::connect(address), listener.accept()).unwrap();
+    let (socket, _cut) = with_cutoff(accepted.0).unwrap();
+    assert!(socket.nodelay().unwrap());
 }
 
 // Paused time: the push below can only finish if room is freed, which nothing
