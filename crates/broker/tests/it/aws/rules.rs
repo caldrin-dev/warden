@@ -4,27 +4,35 @@ use std::collections::BTreeSet;
 
 use http::StatusCode;
 use serde_json::{Value, json};
-use warden_broker::testkit::audit_events;
+use warden_broker::testkit::{TestResponse, audit_events};
 use warden_broker_proto::Window;
 
-use super::calls::{Calls, ec2, instances, users};
-use crate::common::saved_rule::save;
+use super::calls::{Calls, Shared, ec2, instances, users};
+use crate::common::saved_rule::save_with;
+
+/// Have the owner sign the rule that the review at `path` shows, saved with `input`.
+async fn save(calls: &Calls, path: &str, input: &Value) -> TestResponse {
+    let mut passkey = calls.passkey().await;
+    save_with(&calls.broker, &mut passkey, path, input).await
+}
 
 /// Always approve what `raw` does. The call itself is approved with the rule.
 async fn always(calls: &Calls, raw: &Value) -> Value {
     // The page offers a rule only once there is a passkey to sign it with.
-    calls.broker.enroll_soft_passkey().await;
+    drop(calls.passkey().await);
     let (operation, token) = calls.propose(raw).await;
-    let input = json!({"approval":{"token":token,"window":"15m"},"rule":{"agent":"launcher",
+    let input = json!({"approval":{"token":token,"window":"15m"},"rule":{"agent":calls.agent,
         "repositories":[],"cap":"15m","extras":null,"expires_at":null,"replace":null}});
     let path = format!("/approve/{token}/automatic");
-    let review = save(&calls.broker, &path, &input).await;
+    let review = save(calls, &path, &input).await;
     assert!(review.body.contains("warden-build"), "{}", review.body);
     operation
 }
 
+/// The state of the one rule of the agent.
 async fn state(calls: &Calls) -> String {
-    sqlx::query_scalar("SELECT state FROM automatic_rules")
+    sqlx::query_scalar("SELECT state FROM automatic_rules WHERE agent = $1")
+        .bind(&calls.agent)
         .fetch_one(&calls.broker.state().pool)
         .await
         .unwrap()
@@ -63,8 +71,9 @@ async fn a_target_that_changed_and_changed_back_leaves_the_rule_in_review() {
     let whole = [("whole_role", "ec2:DescribeInstances")];
     let regions = [("regions", "eu-west-1 eu-central-1")];
     // With the whole role the same call has another type, which finds no rule.
-    for change in [&whole, &regions] {
-        let calls = Box::pin(Calls::new(&[])).await;
+    let shared = Shared::new().await;
+    for (agent, change) in [("for-role", &whole), ("for-regions", &regions)] {
+        let calls = Box::pin(Calls::at(shared.clone(), agent, &[])).await;
         always(&calls, &instances()).await;
         calls.change(change);
         assert_eq!(calls.asked(&users()).await["status"], "pending");
@@ -87,7 +96,7 @@ async fn a_rule_in_review_is_enabled_only_for_what_the_target_allows() {
     assert!(refused.status.is_client_error(), "{}", refused.body);
 
     calls.change(&[("regions", "eu-central-1 eu-west-1")]);
-    let review = save(&calls.broker, &path, &input).await.body;
+    let review = save(&calls, &path, &input).await.body;
     let said = "The target's login or TLS settings changed.";
     assert!(review.contains(said), "{review}");
     assert_eq!(calls.asked(&instances()).await["status"], "approved");
@@ -109,18 +118,24 @@ async fn a_rule_that_cannot_be_read_asks_the_owner() {
     assert_eq!(stopped.len(), 1);
     assert_eq!(stopped[0]["needs_review"], true);
     // The owner can still approve the call, and sees that the rule is there.
-    let done = calls.broker.approve(&token, Window::M15).await;
-    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    calls.approve(&token, Window::M15).await;
     let sent = calls.send(&operation, &raw).await;
     assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
     let rules = calls.broker.get("/automatic").await;
     assert_eq!(rules.status, StatusCode::OK, "{}", rules.body);
 }
 
-/// The rules, and the entries of the log about stopped ones.
+/// The rule of the agent, and how many entries of the log say that it was stopped.
 async fn stopped(calls: &Calls) -> (String, usize) {
+    let (rule, state): (String, String) =
+        sqlx::query_as("SELECT id, state FROM automatic_rules WHERE agent = $1")
+            .bind(&calls.agent)
+            .fetch_one(&calls.broker.state().pool)
+            .await
+            .unwrap();
     let entries = calls.broker.audit_events("automatic_rule_stopped").await;
-    (state(calls).await, entries.len())
+    let of_rule = entries.iter().filter(|entry| entry["rule_id"] == *rule);
+    (state, of_rule.count())
 }
 
 /// What a version before a warning of the catalog got another name left. After an upgrade that must
@@ -130,8 +145,12 @@ async fn a_rule_that_cannot_be_read_stops_no_start() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("github.toml");
     std::fs::write(&file, "github = []\n").unwrap();
-    for file in [None, Some(file)] {
-        let calls = Box::pin(Calls::new(&[])).await;
+    let mut shared = Shared::new().await;
+    for (earlier, (agent, file)) in [("without-file", None), ("with-file", Some(file))]
+        .into_iter()
+        .enumerate()
+    {
+        let calls = Box::pin(Calls::at(shared, agent, &[])).await;
         always(&calls, &instances()).await;
         let renamed = sqlx::query(
             r#"UPDATE automatic_rule_versions SET scope = replace(scope, '"read"', '"reads"')
@@ -150,15 +169,15 @@ async fn a_rule_that_cannot_be_read_stops_no_start() {
         // The page reads the file again.
         let rules = calls.broker.get("/automatic").await;
         assert_eq!(rules.status, StatusCode::OK, "{}", rules.body);
-        assert!(rules.body.contains("Unreadable"), "{}", rules.body);
+        // Those of the agents before are there as well.
+        let unreadable = rules.body.matches("Unreadable").count();
+        assert_eq!(unreadable, earlier + 1, "{}", rules.body);
         assert_eq!(stopped(&calls).await, ("needs_review".to_owned(), 1));
-        let calls = Calls {
-            broker: calls.broker.restart().await,
-            ..calls
-        };
+        let calls = calls.restarted().await;
         let requests = &calls.broker.state().requests;
         requests.configure_github_file(file).await.unwrap();
         assert_eq!(stopped(&calls).await, ("needs_review".to_owned(), 1));
+        shared = calls.into_shared();
     }
 }
 
@@ -187,15 +206,17 @@ async fn a_rule_with_a_damaged_id_is_stopped_too() {
     }
 }
 
-/// The review of the only rule, with what saves it.
+/// The review of the only rule of the agent, with what saves it.
 async fn review_of_the_rule(calls: &Calls) -> (String, Value) {
-    let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules")
+    let agent = &calls.agent;
+    let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules WHERE agent = $1")
+        .bind(agent)
         .fetch_one(&calls.broker.state().pool)
         .await
         .unwrap();
     let path =
-        format!("/automatic/review?agent=launcher&repositories=&extras=&cap=15m&replace={rule}");
-    let input = json!({"approval":null,"rule":{"agent":"launcher","repositories":[],
+        format!("/automatic/review?agent={agent}&repositories=&extras=&cap=15m&replace={rule}");
+    let input = json!({"approval":null,"rule":{"agent":agent,"repositories":[],
         "cap":"15m","extras":null,"expires_at":null,"replace":rule}});
     (path, input)
 }
@@ -206,8 +227,13 @@ async fn review_of_the_rule(calls: &Calls) -> (String, Value) {
 async fn a_paused_rule_whose_target_changed_needs_review() {
     const SAID: &str = "The target's login or TLS settings changed.";
     let regions = [("regions", "eu-west-1 eu-central-1")];
-    for (is_seen, is_changed_back) in [(false, false), (true, false), (true, true)] {
-        let calls = Box::pin(Calls::new(&[])).await;
+    let shared = Shared::new().await;
+    for (agent, is_seen, is_changed_back) in [
+        ("unseen", false, false),
+        ("seen", true, false),
+        ("changed-back", true, true),
+    ] {
+        let calls = Box::pin(Calls::at(shared.clone(), agent, &[])).await;
         always(&calls, &instances()).await;
         let (path, input) = review_of_the_rule(&calls).await;
         let rule = input["rule"]["replace"].as_str().unwrap();
@@ -229,7 +255,7 @@ async fn a_paused_rule_whose_target_changed_needs_review() {
         assert_eq!(state(&calls).await, "needs_review");
         assert_eq!(calls.asked(&instances()).await["status"], "pending");
         // Signed again, it is for the target as the owner now saw it.
-        let signed = save(&calls.broker, &path, &input).await;
+        let signed = save(&calls, &path, &input).await;
         assert_eq!(signed.body.contains(SAID), !is_changed_back);
         assert_eq!(calls.asked(&instances()).await["status"], "approved");
     }
