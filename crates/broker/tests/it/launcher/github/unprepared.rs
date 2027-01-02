@@ -12,14 +12,19 @@ use super::*;
 const SAID: &str = "Not sent: one of warden's checks refused the call, or warden could not \
                     prepare it. Nothing was changed";
 
-/// What ended the one call by the ledger, the audit log and the status that the app reads.
+/// What ended the call of `operation` by the ledger, the audit log and the status that the app reads.
 async fn ended_by(broker: &TestBroker, launch: &TestLaunch, operation: &Id) -> [String; 3] {
-    let stored = sqlx::query_scalar("SELECT ended_by FROM proxy_operations")
+    let stored = "SELECT ended_by FROM proxy_operations WHERE operation = $1";
+    let stored = sqlx::query_scalar(stored)
+        .bind(operation.as_str())
         .fetch_one(&broker.state().pool)
         .await
         .unwrap();
     let entries = broker.audit_events("proxy_operation").await;
-    let last = entries.last().unwrap();
+    let mut of_it = entries
+        .iter()
+        .filter(|entry| entry["operation"] == json!(operation));
+    let last = of_it.next_back().unwrap();
     assert_eq!(last["outcome"], "never-sent");
     let text = |value: &Value| value["by"].as_str().unwrap().to_owned();
     let status = told(broker, launch, operation).await;

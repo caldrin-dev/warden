@@ -11,9 +11,11 @@ use super::Deployment;
 /// at the end.
 static KEPT: Mutex<Vec<(String, PgConnection)>> = Mutex::new(Vec::new());
 
-/// What `DISCARD ALL` does, except that the statements stay prepared. So nothing that a broker set,
-/// locked, listens to or created for its session is left for the next one.
-const RESET: &str = "CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; UNLISTEN *;
+/// What `DISCARD ALL` does after the end of an open transaction, except that the statements stay
+/// prepared and their plans cached, which `PostgreSQL` checks again once a table of theirs changed. So
+/// nothing that a broker began, set, locked, listens to or created for its session is left for the
+/// next one.
+const RESET: &str = "ROLLBACK; CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; UNLISTEN *;
     SELECT pg_catalog.pg_advisory_unlock_all(); DISCARD TEMP; DISCARD SEQUENCES";
 
 /// Take the idle sessions out of `pool`, which is about to close. One that is still used closes
