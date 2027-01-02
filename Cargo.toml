@@ -61,6 +61,129 @@ opt-level = 2
 [profile.test.package.aws-lc-sys]
 opt-level = 2
 
+[profile.test.package.sqlx-core]
+opt-level = 2
+
+[profile.test.package.sqlx-postgres]
+opt-level = 2
+
+[profile.test.package.tokio]
+opt-level = 2
+
+[profile.test.package.aws-lc-rs]
+opt-level = 2
+
+[profile.test.package.rustls]
+opt-level = 2
+
+[profile.test.package.rustls-webpki]
+opt-level = 2
+
+[profile.test.package.rustls-pki-types]
+opt-level = 2
+
+[profile.test.package.tokio-rustls]
+opt-level = 2
+
+[profile.test.package.serde]
+opt-level = 2
+
+[profile.test.package.serde_core]
+opt-level = 2
+
+[profile.test.package.serde_json]
+opt-level = 2
+
+[profile.test.package.hyper]
+opt-level = 2
+
+[profile.test.package.hyper-util]
+opt-level = 2
+
+[profile.test.package.reqwest]
+opt-level = 2
+
+[profile.test.package.axum]
+opt-level = 2
+
+[profile.test.package.axum-core]
+opt-level = 2
+
+[profile.test.package.http]
+opt-level = 2
+
+[profile.test.package.http-body]
+opt-level = 2
+
+[profile.test.package.http-body-util]
+opt-level = 2
+
+[profile.test.package.bytes]
+opt-level = 2
+
+[profile.test.package.memchr]
+opt-level = 2
+
+[profile.test.package.base64]
+opt-level = 2
+
+[profile.test.package.sha2]
+opt-level = 2
+
+[profile.test.package.digest]
+opt-level = 2
+
+[profile.test.package.block-buffer]
+opt-level = 2
+
+[profile.test.package.hmac]
+opt-level = 2
+
+[profile.test.package.futures-util]
+opt-level = 2
+
+[profile.test.package.futures-core]
+opt-level = 2
+
+[profile.test.package.futures-channel]
+opt-level = 2
+
+[profile.test.package.tower]
+opt-level = 2
+
+[profile.test.package.httparse]
+opt-level = 2
+
+[profile.test.package.url]
+opt-level = 2
+
+[profile.test.package.hashbrown]
+opt-level = 2
+
+[profile.test.package.tracing-core]
+opt-level = 2
+
+[profile.test.package.tracing-subscriber]
+opt-level = 2
+
+[profile.test.package.regex-automata]
+opt-level = 2
+
+[profile.test.package.itoa]
+opt-level = 2
+
+[profile.test.package.ring]
+opt-level = 2
+
+[profile.test.package.parking_lot]
+opt-level = 2
+
+[profile.test.package.parking_lot_core]
+opt-level = 2
+
+[profile.test.package.stringprep]
+opt-level = 2
+
 # An integer overflow panics, as in the dev profile, instead of wrapping: a limit
 # or an expiry computed from a wrapped number could allow what it should refuse.
 [profile.release]
