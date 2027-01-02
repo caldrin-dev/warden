@@ -17,7 +17,7 @@ use warden_broker::github_app::GithubApi;
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::github_app::{minted_answer, token_answer};
 use warden_broker::testkit::upstream::HttpsUpstream;
-use warden_broker::testkit::{CapturingNotifier, TestBroker, github_app_key};
+use warden_broker::testkit::{CapturingNotifier, TestBroker, git, github_app_key};
 use warden_broker_proto::Window;
 
 use crate::common::{hasten, nobody_trusted};
@@ -108,17 +108,18 @@ impl Machine {
         self.root.path().join("state/warden/github-token.json")
     }
 
-    /// `~/.local/bin` first, then the fake `gh`, then the system.
+    /// `~/.local/bin` first, then the fake `gh`, then git and the system.
     fn path_var(&self) -> String {
-        format!(
-            "{}:{}:/usr/bin:/bin",
-            self.home().join(".local/bin").display(),
-            self.root.path().join("bin").display()
-        )
+        let mut dirs = vec![self.home().join(".local/bin"), self.root.path().join("bin")];
+        dirs.extend(git::directory());
+        dirs.extend(["/usr/bin", "/bin"].map(PathBuf::from));
+        let path = std::env::join_paths(dirs).unwrap();
+        path.into_string().unwrap()
     }
 
     fn env(&self, cmd: &mut Command) {
-        cmd.env("HOME", self.home())
+        hasten(cmd, self.root.path())
+            .env("HOME", self.home())
             .env("PATH", self.path_var())
             .env("GIT_CONFIG_GLOBAL", self.home().join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -137,7 +138,7 @@ impl Machine {
 
     fn warden(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_warden"));
-        self.env(hasten(&mut cmd, self.root.path()));
+        self.env(&mut cmd);
         cmd.stdin(Stdio::null());
         cmd
     }

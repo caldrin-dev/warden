@@ -113,7 +113,8 @@ impl Machine {
     pub(super) fn real_git(&self, dir: &Path) -> Command {
         let mut git = Command::new("git");
         let [home, config] = ["home", "config"].map(|sub| self.root.path().join(sub));
-        git.envs(Self::vars(Some(&file(self, "--global")), &home, &config))
+        git.env("PATH", warden_broker::testkit::git::path())
+            .envs(Self::vars(Some(&file(self, "--global")), &home, &config))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_AUTHOR_NAME", "build-agent")
             .env("GIT_AUTHOR_EMAIL", "build-agent@example.com")

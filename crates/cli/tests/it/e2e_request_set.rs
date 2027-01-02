@@ -16,7 +16,7 @@ use warden_broker::testkit::TestBroker;
 use warden_broker_proto::{GrantView, Id, RequestStatus};
 
 use crate::common::{
-    Cli, KillOnDrop, STATE_DIR, approve, broker_and_cli, exited, now, scripted_broker,
+    Cli, KillOnDrop, STATE_DIR, another_cli, approve, broker_and_cli, exited, now, scripted_broker,
     write_private,
 };
 
@@ -261,8 +261,12 @@ async fn an_ssh_request_of_another_command_is_left_to_it() {
 /// will use it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_interruption_withdraws_what_waits() {
-    for signal in [Signal::INT, Signal::TERM] {
-        let (broker, cli) = broker_and_cli().await;
+    let (broker, cli) = broker_and_cli().await;
+    let other = another_cli(&broker, &cli, "other-agent").await;
+    for (at, (signal, cli)) in [(Signal::INT, cli), (Signal::TERM, other)]
+        .into_iter()
+        .enumerate()
+    {
         let file = list(&cli, &json!([ssh(), api(), signing()]));
         let mut asking = Asking::start(&cli, &file).await;
         approve_id(&broker, &asking.request("ssh alice@pi")).await;
@@ -284,10 +288,8 @@ async fn an_interruption_withdraws_what_waits() {
         let kept =
             "ssh alice@pi was approved before and is set up; if it is not wanted: `warden revoke ";
         assert!(said.contains(kept), "{said}");
-        assert_eq!(
-            statuses(&broker).await,
-            ["approved", "cancelled", "revoked"]
-        );
+        let each = ["approved", "cancelled", "revoked"].map(|status| vec![status; at + 1]);
+        assert_eq!(statuses(&broker).await, each.concat());
         assert_eq!(fs::read_dir(grants).unwrap().count(), 1);
     }
 }

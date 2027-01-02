@@ -458,7 +458,8 @@ impl Host for Machine {
             ] {
                 git.env_remove(name);
             }
-            git.envs(&self.vars)
+            git.env("PATH", warden_broker::testkit::git::path())
+                .envs(&self.vars)
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .current_dir(&self.dir);
             return run_git(&mut git, call);
