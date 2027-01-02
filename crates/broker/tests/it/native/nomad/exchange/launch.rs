@@ -601,3 +601,125 @@ async fn a_node_probe_returns_only_its_status() {
         json!({"status":200,"headers":[],"body_b64":""})
     );
 }
+
+#[tokio::test]
+async fn probe_wvll21() {
+    use std::collections::BTreeMap;
+    use std::time::Instant;
+    fn cpu() -> f64 {
+        let text = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
+        let ns = text.split(' ').next().and_then(|n| n.parse::<f64>().ok());
+        ns.unwrap_or_default() / 1e6
+    }
+    let mut out: BTreeMap<&str, Vec<(f64, f64)>> = BTreeMap::new();
+    macro_rules! lap {
+        ($what:expr, $do:expr) => {{
+            let (at, used) = (Instant::now(), cpu());
+            let got = $do;
+            let took = (at.elapsed().as_secs_f64() * 1e3, cpu() - used);
+            out.entry($what).or_default().push(took);
+            got
+        }};
+    }
+    let start = cpu();
+    let first = lap!("00 bare broker, first", TestBroker::new().await);
+    let second = lap!("01 bare broker, second", TestBroker::new().await);
+    drop((first, second));
+    let path = PathAndQuery::from_static("/v1/jobs");
+    lap!("02 tls fixture", super::super::fixture().await);
+    lap!("03 exchange setup", setup(jobs(&path)).await);
+    let root = lap!("04 launch fixture", Fixture::new().await);
+    let names: Vec<_> = (0..6).map(|n| format!("probe-{n}")).collect();
+    for name in &names {
+        let f = lap!("05 another", root.another(name).await);
+        lap!("06 enroll passkey", drop(f.passkey().await));
+        lap!("07 renew", f.renew().await);
+        let body = rules::proposal(&f, &request());
+        let proposed = lap!("10 propose", f.post("create", &body).await);
+        let token = CapturingNotifier::token(&f.rung().await);
+        let url = format!("/approve/{token}");
+        lap!("11 approval page", f.broker.get(&url).await);
+        lap!("12 approve", f.approve(&url).await);
+        let reference = json!({"operation_b64":proposed.json()["operation_b64"]});
+        lap!("13 status", f.status(&reference).await);
+        lap!("14 use", {
+            let send = json!({"operation_b64":reference["operation_b64"],"request":request()});
+            f.upstream.script_route(
+                "/v1/acl/login",
+                Scripted::with_body(200, f.token().to_string()),
+            );
+            let asked = request()["path_and_query"].as_str().unwrap().to_owned();
+            f.upstream
+                .script_route(&asked, Scripted::with_body(200, "[]"));
+            f.post("use", &send).await
+        });
+        let (rule, ..) = lap!(
+            "20 always",
+            Box::pin(rules::always(&f, "create", &body)).await
+        );
+        lap!("21 create by rule", f.post("create", &body).await);
+        lap!("21 create by rule", f.post("create", &body).await);
+        lap!("22 stop", rules::stop(&f, &rule, "pause").await);
+        lap!("23 create asks", f.post("create", &body).await);
+        lap!("24 enable", Box::pin(rules::enable(&f, &rule, None)).await);
+        lap!("25 history", access::history(&f).await);
+        lap!("26 grants", f.broker.get("/grants").await);
+        lap!(
+            "27 audit events",
+            f.broker.audit_events("proxy_operation").await
+        );
+        lap!("30 healthz", f.broker.get("/healthz").await);
+        let connect = reqwest::Client::new();
+        let item = format!("{}/v1/vaults", f.catalog.uri());
+        lap!("31 wiremock", drop(connect.get(&item).send().await));
+        lap!("31 wiremock", drop(connect.get(&item).send().await));
+        lap!(
+            "32 select 1",
+            drop(
+                sqlx::query("SELECT 1")
+                    .execute(&f.broker.state().pool)
+                    .await
+            )
+        );
+        let scheduler = "scheduler".parse().unwrap();
+        let state = f.broker.state();
+        lap!(
+            "34 management target",
+            drop(state.backend.nomad_management(&scheduler).await)
+        );
+        let pem = std::str::from_utf8(warden_broker::testkit::github_app::RSA2048_PKCS8).unwrap();
+        lap!("35 rsa key", drop(rcgen::KeyPair::from_pem(pem).unwrap()));
+        lap!("36 ec key", drop(rcgen::KeyPair::generate().unwrap()));
+        let roots =
+            || reqwest::Certificate::from_pem_bundle(f.upstream.ca_pem().as_bytes()).unwrap();
+        let client = lap!(
+            "37 client",
+            reqwest::Client::builder()
+                .tls_certs_only(roots())
+                .build()
+                .unwrap()
+        );
+        let echo = format!("{}/echo", f.upstream.origin());
+        lap!("38 tls call", drop(client.get(&echo).send().await));
+        lap!(
+            "33 sign request",
+            f.broker
+                .signed_request(&f.key, f.agent.as_str(), "GET", "/v1/requests", Vec::new())
+        );
+    }
+    eprintln!("total cpu {:.1}", cpu() - start);
+    for (what, took) in out {
+        let n = took.len();
+        let mut wall: Vec<_> = took.iter().map(|t| t.0).collect();
+        let mut used: Vec<_> = took.iter().map(|t| t.1).collect();
+        wall.sort_by(f64::total_cmp);
+        used.sort_by(f64::total_cmp);
+        eprintln!(
+            "{what}: wall {:.2} cpu {:.2} (first {:.2})",
+            wall[n / 2],
+            used[n / 2],
+            took[0].0
+        );
+    }
+    panic!("measured");
+}

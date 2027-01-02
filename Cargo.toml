@@ -58,6 +58,9 @@ opt-level = 2
 [profile.test.package.p256]
 opt-level = 2
 
+[profile.test.package.aws-lc-sys]
+opt-level = 2
+
 # An integer overflow panics, as in the dev profile, instead of wrapping: a limit
 # or an expiry computed from a wrapped number could allow what it should refuse.
 [profile.release]
