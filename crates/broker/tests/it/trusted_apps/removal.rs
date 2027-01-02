@@ -254,19 +254,31 @@ async fn a_role_that_expired_stays_expired_when_it_or_its_app_is_removed() {
 /// By an unusable clock warden cannot tell that a role had expired, so removing it revokes it.
 #[tokio::test]
 async fn a_role_that_expired_reads_revoked_when_removed_by_a_wrong_clock() {
-    for role in [None, Some(AppRole::Launcher)] {
-        let (broker, _, launcher, _) = with_both_roles().await;
-        let id = app_id(&broker).await;
-        let end = broker.clock.now() + 86_400;
-        broker.clock.advance(86_400 + 60);
-        let now = broker.clock.now();
-        assert_expired(&broker, &launcher, end).await;
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let end = broker.clock.now() + 86_400;
+    let mut apps = Vec::new();
+    for (role, name) in [(None, "app"), (Some(AppRole::Launcher), "launcher")] {
+        let (_, launcher, _) = trust_in_both_roles(&broker, name).await;
+        let id = sqlx::query_scalar("SELECT id FROM trusted_apps WHERE name = $1").bind(name);
+        let id: String = id.fetch_one(&broker.state().pool).await.unwrap();
+        apps.push((role, launcher, id));
+    }
+    broker.clock.advance(86_400 + 60);
+    let now = broker.clock.now();
+    for (_, launcher, _) in &apps {
+        assert_expired(&broker, launcher, end).await;
+    }
 
-        broker.clock.set(FAR_FUTURE);
-        let removed = remove(&broker, &id, role).await;
+    // Once for both: what the broker does by that clock in the background is then over.
+    broker.clock.set(FAR_FUTURE);
+    for (role, _, id) in &apps {
+        let removed = remove(&broker, id, *role).await;
         assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
-        broker.clock.set(now);
+    }
+    broker.clock.set(now);
 
+    for (_, launcher, _) in apps {
         assert_eq!(status(&broker, &launcher).await, RequestStatus::Revoked);
         let shown = listed(&broker, &launcher, "revoked").await.unwrap();
         let unknown = "Revoked while the server's clock was wrong";
@@ -277,10 +289,10 @@ async fn a_role_that_expired_reads_revoked_when_removed_by_a_wrong_clock() {
 
 #[tokio::test]
 async fn a_replaced_role_keeps_its_own_time_when_its_app_is_removed() {
-    for is_clock_wrong in [false, true] {
-        let broker = TestBroker::new().await;
-        broker.add_agent(AGENT).await;
-        let app = TrustedAppKey::new(&broker, "desk-app");
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    for (name, is_clock_wrong) in [("desk-app", false), ("other-app", true)] {
+        let app = TrustedAppKey::new(&broker, name);
         let replaced = trust(&broker, &app, AppRole::Launcher, Window::D1).await;
         broker.clock.advance(60);
         let revoked = format!("Revoked {}", utc(broker.clock.now()));

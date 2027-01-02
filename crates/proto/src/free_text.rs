@@ -20,6 +20,10 @@ use crate::ParseError;
 /// cannot drift apart.
 #[must_use]
 pub fn is_hidden_char(c: char) -> bool {
+    // Nearly all text is ASCII, for which the table need not be searched.
+    if c.is_ascii() {
+        return c.is_ascii_control();
+    }
     is_hidden(c, c.general_category())
 }
 
@@ -118,12 +122,6 @@ pub(crate) fn check_stored_line(what: &'static str, text: &str) -> Result<(), Pa
 /// cantillated Hebrew can put five on a letter, and is refused.
 const MARK_RUN_MAX: usize = 4;
 
-/// Whether `c` of this category is a space other than U+0020. A page does not collapse these,
-/// so they can lay one line out like several.
-fn is_odd_space(c: char, category: GeneralCategory) -> bool {
-    c != ' ' && category == GeneralCategory::SpaceSeparator
-}
-
 /// Reads a line character by character with the rules for new text.
 ///
 /// Whatever draws nothing between two plain spaces keeps them from collapsing, as
@@ -141,7 +139,11 @@ impl Line {
     /// Takes `c` as the next character, or says why the line may not hold it
     /// there: the line is then as if `c` had not been read.
     fn push(&mut self, c: char) -> Result<(), &'static str> {
-        // Each look at the category searches a table.
+        // Nearly all text is this, and each look at the category searches a table.
+        if matches!(c, ' '..='~') {
+            self.marks = (c != ' ').then_some(0);
+            return Ok(());
+        }
         let category = c.general_category();
         if let Some(reason) = stored_refusal(c, category).or_else(|| separator_refusal(category)) {
             return Err(reason);
@@ -158,7 +160,9 @@ impl Line {
         if category == GeneralCategory::PrivateUse {
             return Err("must not contain private-use characters");
         }
-        if is_odd_space(c, category) {
+        // U+0020 was taken above. A page does not collapse the others, so they can lay one line
+        // out like several.
+        if category == GeneralCategory::SpaceSeparator {
             return Err("must not contain spaces other than the plain space");
         }
         let is_mark = matches!(
@@ -166,7 +170,6 @@ impl Line {
             GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark
         );
         self.marks = match (c, self.marks) {
-            (' ', _) => None,
             (_, Some(0)) if is_presentation_selector(c) => Some(1),
             _ if is_presentation_selector(c) => {
                 return Err(

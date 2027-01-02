@@ -4,17 +4,16 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use warden_broker::policy::{ReleaseAppKey, ReleaseSigningKey};
+use warden_broker::policy::ReleaseSigningKey;
 use warden_broker::requests::Clock as _;
-use warden_broker::testkit::github_app::RSA2048_PKCS8;
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::{Id, RequestStatus, Window};
 
 use super::super::{HEAD, Harness, MANIFEST, NOW, REPO, TAG};
 use super::edit::save_edit;
 use super::{
-    DAY, GRANTS, HAD_ONE, NONE_LEFT, ahead, ask, assert_waits, count, granted, next_token,
-    pre_approve, random_key, ready, rule_of,
+    DAY, GRANTS, HAD_ONE, NONE_LEFT, ahead, ask, assert_waits, count, deny_next, granted,
+    next_token, pre_approve, random_key, ready, release_app, rule_of,
 };
 use crate::common::ahead::put_rules_in;
 use crate::common::automatic::{AGENT, Credential, change_agent_key, create};
@@ -137,10 +136,13 @@ async fn another_kind_has_no_number_of_releases() {
 
 #[tokio::test]
 async fn a_new_approval_replaces_the_rule_and_nothing_carries_over() {
-    for paused in [false, true] {
-        let (h, key) = ready().await;
+    let (h, key) = ready().await;
+    let mut ended = Vec::new();
+    // A tag gets one grant, whichever rule gives it, so the second round has tags of its own.
+    for (round, paused, tag, next) in [(1, false, TAG, "v1.2.4"), (2, true, "v2.0.0", "v2.0.1")] {
+        put_rules_in(&h.broker, "deleted").await;
         let rule = pre_approve(&h, 3, NOW + 7 * DAY).await;
-        let first = granted(&h, &key, TAG, HEAD).await;
+        let first = granted(&h, &key, tag, HEAD).await;
         if paused {
             let path = format!("/automatic/{rule}/pause");
             let done = h.broker.post_json(&path, &json!({})).await;
@@ -152,18 +154,24 @@ async fn a_new_approval_replaces_the_rule_and_nothing_carries_over() {
         assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
 
         assert_eq!(rule_of(&h, &asked.id).await, rule, "paused {paused}");
-        assert_eq!(count(&h, RULES).await, 1, "paused {paused}");
-        assert_eq!(count(&h, REVISION).await, 2, "paused {paused}");
+        assert_eq!(count(&h, RULES).await, round, "paused {paused}");
+        let revision = sqlx::query_scalar("SELECT revision FROM automatic_rules WHERE id = $1")
+            .bind(rule.as_str())
+            .fetch_one(&h.broker.state().pool);
+        let revision: i64 = revision.await.unwrap();
+        assert_eq!(revision, 2, "paused {paused}");
         let access = h.broker.get("/grants").await;
         let left = "5 of 5 releases left";
         assert!(access.body.contains(left), "{}", access.body);
         let revoked = h.broker.audit_events("grant_revoked").await;
-        assert_eq!(revoked.len(), 1, "paused {paused}: {revoked:?}");
-        assert_eq!(revoked[0]["grant_id"], first.grant_id.as_str());
+        let revoked: Vec<_> = revoked.iter().map(|entry| &entry["grant_id"]).collect();
+        ended.push(json!(first.grant_id));
+        assert_eq!(revoked, ended.iter().collect::<Vec<_>>(), "paused {paused}");
 
-        let again = create(&h.broker, &key, &ask(TAG, HEAD)).await;
+        let again = create(&h.broker, &key, &ask(tag, HEAD)).await;
         assert_waits(&h, &again, HAD_ONE).await;
-        granted(&h, &key, "v1.2.4", HEAD).await;
+        granted(&h, &key, next, HEAD).await;
+        deny_next(&h).await;
     }
 }
 
@@ -199,12 +207,6 @@ enum Meanwhile {
     RuleRemoved,
     RuleMade,
     AgentKey,
-}
-
-/// The release App with this `id`.
-fn release_app(id: &str) -> ReleaseAppKey {
-    let pem = std::str::from_utf8(RSA2048_PKCS8).unwrap();
-    ReleaseAppKey::new(id.to_owned(), pem).unwrap()
 }
 
 impl Meanwhile {
