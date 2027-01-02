@@ -43,7 +43,7 @@ async fn states(broker: &TestBroker, app: Signer<'_>) -> Vec<(Value, Value)> {
 
 #[tokio::test]
 async fn a_rule_of_each_kind_and_reach_is_told() {
-    let (broker, _github) = at_github(10).await;
+    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
     let service = HttpsUpstream::start().await;
     let (app, launch) = of_every_kind(&broker, &service).await;
     let me = (APP, &app.app);

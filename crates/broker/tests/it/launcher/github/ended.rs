@@ -27,7 +27,7 @@ async fn sends(
 
 #[tokio::test]
 async fn a_changed_enrolment_sends_nothing() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (launcher, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
     let launcher = launcher.kept();
     let mut scenes = broker.into_scenes().await;
@@ -56,7 +56,7 @@ async fn a_changed_enrolment_sends_nothing() {
 /// is, or too much is read for the app, nothing is known, and the app can try again.
 #[tokio::test]
 async fn a_changed_github_app_sends_nothing() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (launcher, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
     for what in [
         "another",
@@ -115,7 +115,7 @@ async fn a_changed_github_app_sends_nothing() {
 
 #[tokio::test]
 async fn a_launch_that_is_over_sends_nothing() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
     let mut scenes = broker.into_scenes().await;
     for what in ["closed", "lapsed", "without the role", "removed"] {
