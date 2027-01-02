@@ -314,7 +314,7 @@ async fn a_database_that_is_not_this_modes_is_refused() {
     assert!(made.status.success(), "{made:?}");
     refused("hosted", &hosted, &role).await;
 
-    let database = OwnDatabase::new().await;
+    let mut database = OwnDatabase::new().await;
     database
         .change("CREATE TABLE public.theirs (x INTEGER)")
         .await;
@@ -342,7 +342,7 @@ async fn a_database_that_is_not_this_modes_is_refused() {
             "DROP TABLE warden_standalone.service_keys".to_owned(),
         ),
     ] {
-        let damaged = database.copy().await;
+        let damaged = database.copied().await;
         fixture::connect_with(damaged.options(None));
         let whole = look().await.unwrap();
         assert_eq!(whole, Found::Current(deployment.clone()), "{case}");

@@ -45,6 +45,7 @@ fn command(database: &OwnDatabase, role: &str, socket: &Path, changed: &[(&str, 
         .env("PGDATABASE", options.get_database().unwrap())
         .env("PGUSER", role)
         .env("WARDEN_MODE", "standalone")
+        .env("WARDEN_STATE_DIR", database.state_dir())
         .env("WARDEN_CONTROL_SOCKET", socket)
         .env("WARDEN_DATABASE_UID", this_user().to_string())
         .envs(changed.iter().copied())
@@ -73,7 +74,11 @@ impl Service {
         Self::start_with(database, role, &[]).await
     }
 
-    async fn start_with(database: &OwnDatabase, role: &str, changed: &[(&str, &str)]) -> Self {
+    pub(super) async fn start_with(
+        database: &OwnDatabase,
+        role: &str,
+        changed: &[(&str, &str)],
+    ) -> Self {
         let (dir, socket) = control_directory();
         let mut child = command(database, role, &socket, changed)
             .stdout(Stdio::piped())

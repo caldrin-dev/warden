@@ -15,7 +15,8 @@ async fn is_refused(database: &OwnDatabase, role: &RoleName, why: &str) {
     let mut service = Service::start(database, &role.to_string()).await;
     let status = service.until("refused", Some("database_refused")).await;
     assert_eq!(status["audit_log_takes_entries"], false, "{status}");
-    let line = service.logged("database_refused").await;
+    // Not the audit entry, which has the reason too.
+    let line = service.logged("reason=\"database_refused\"").await;
     for said in [why, "prepare-database", "the administrator that you chose"] {
         assert!(line.contains(said), "{said}: {line}");
     }

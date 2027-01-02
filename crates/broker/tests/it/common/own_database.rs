@@ -2,10 +2,12 @@
 //! schema of its own there, but the policy catalog is one schema for the whole database.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::{ConnectOptions as _, Connection as _, PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool};
+use tempfile::TempDir;
 use warden_broker::store::standalone::RoleName;
 use warden_broker::test_wait::within_hang;
 use warden_broker_proto::Id;
@@ -13,6 +15,17 @@ use warden_broker_proto::Id;
 pub(crate) struct OwnDatabase {
     name: String,
     pub(crate) pool: PgPool,
+    /// Where each service on it keeps its keys.
+    state: TempDir,
+}
+
+/// A pool of one connection, which a test that lists the sessions counts on.
+async fn connect(options: PgConnectOptions) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap()
 }
 
 impl OwnDatabase {
@@ -25,46 +38,49 @@ impl OwnDatabase {
     /// has.
     pub(crate) async fn made_with(clauses: &str) -> Self {
         // Only the template that nobody changes can be copied into another encoding.
-        let clauses = if clauses.is_empty() {
-            String::new()
+        if clauses.is_empty() {
+            Self::made("").await
         } else {
-            format!("TEMPLATE template0 {clauses}")
-        };
-        Self::created(&clauses).await
+            Self::made(&format!("TEMPLATE template0 {clauses}")).await
+        }
     }
 
-    /// One with all that is in `self`, which nobody may use any more, but for the rights on the
-    /// database itself.
-    pub(crate) async fn copy(&self) -> Self {
-        self.pool.close().await;
-        // Otherwise the server looks again only after a tenth of a second.
+    /// A copy of it as it is now, as a dump restored elsewhere. Nothing but this may be
+    /// connected to it.
+    pub(crate) async fn copied(&mut self) -> Self {
         let gone = format!(
             "SELECT NOT EXISTS (SELECT FROM pg_stat_activity WHERE datname = '{}')",
             self.name
         );
-        let shared = PgPool::connect_with(PgConnectOptions::new()).await.unwrap();
-        until(&shared, &gone).await;
-        shared.close().await;
-        Self::created(&format!("TEMPLATE {}", self.name)).await
+        let other = connect(PgConnectOptions::new().ssl_mode(PgSslMode::Disable)).await;
+        self.pool.close().await;
+        // The server would look again for a session that is ending only after a tenth of a second.
+        until(&other, &gone).await;
+        other.close().await;
+        let copy = Self::made(&format!("TEMPLATE {}", self.name)).await;
+        self.pool = connect(self.options(None)).await;
+        copy
     }
 
-    async fn created(clauses: &str) -> Self {
+    async fn made(clauses: &str) -> Self {
         let name = format!("own_{}", Id::random());
         let options = PgConnectOptions::new().ssl_mode(PgSslMode::Disable);
-        let mut shared = options.connect().await.unwrap();
+        let shared = connect(options.clone()).await;
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE DATABASE {name} {clauses}"
         )))
-        .execute(&mut shared)
+        .execute(&shared)
         .await
         .unwrap();
-        shared.close().await.unwrap();
-        let pool = PgPoolOptions::new()
-            .max_connections(1)
-            .connect_with(options.database(&name))
-            .await
-            .unwrap();
-        Self { name, pool }
+        shared.close().await;
+        let pool = connect(options.database(&name)).await;
+        let state = TempDir::new().unwrap();
+        Self { name, pool, state }
+    }
+
+    /// The real path of the directory where each service on this database keeps its keys.
+    pub(crate) fn state_dir(&self) -> PathBuf {
+        self.state.path().canonicalize().unwrap()
     }
 
     /// To connect to it as `role`, or as who the other tests are.

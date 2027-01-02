@@ -16,6 +16,8 @@ mod administrator;
 #[cfg(test)]
 mod hosted;
 #[cfg(test)]
+mod keys;
+#[cfg(test)]
 mod last_look;
 #[cfg(test)]
 mod lease;
@@ -29,6 +31,8 @@ mod prepare;
 mod serve;
 #[cfg(test)]
 mod start_over;
+#[cfg(test)]
+mod state_directory;
 #[cfg(test)]
 mod unconfirmed;
 #[cfg(test)]
