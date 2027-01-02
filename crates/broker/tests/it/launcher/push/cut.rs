@@ -12,7 +12,7 @@ use warden_broker_proto::launch::LIVE_SECS;
 use super::super::endings::board::{
     Asked, Cell, SENT_AT_ONCE, happen_to, in_waves, none_is_completed, placed,
 };
-use super::super::endings::{APP, Cause, Kind, State, each_holds, happen, is_left_sent};
+use super::super::endings::{APP, Cause, Failed, Kind, State, happen, is_left_sent};
 use super::super::git::cut::ends_in_error;
 use super::super::git::limits::{every_place_is_free, soon};
 use super::super::git::{Held, START, started};
@@ -92,22 +92,23 @@ async fn a_push_cut_in_the_middle_is_uncertain() {
         let by_clock = matches!(cut, Cut::Ended(Cause::LaunchLapsed) | Cut::TimeOver);
         by_clock || *cut == Cut::AppGone
     });
+    let mut failed = Failed::default();
     for wave in &waves {
-        are_cut(&broker, &upstream, wave).await;
+        are_cut(&broker, &upstream, wave, &mut failed).await;
     }
     let cells: Vec<_> = waves.iter().flatten().collect();
     let checks = cells.iter().map(|((cut, at), cell)| {
         let of = is_left_sent(Kind::Push, &broker, cell.asked.named(), cut.leaves_as());
         (format!("{cut:?}, {at:?}"), of)
     });
-    each_holds(checks.collect()).await;
+    failed.look_at(checks.collect()).await;
+    let operations = cells
+        .iter()
+        .map(|((cut, at), cell)| (format!("{cut:?}, {at:?}"), &cell.asked.operation));
+    let audited = none_is_completed(&broker, operations);
+    failed.look_at_one("the audit log", audited).await;
     assert_eq!(packs(&upstream), each.len());
-    for (_, cell) in cells.iter().filter(|((cut, _), _)| *cut == Cut::AppGone) {
-        // Nobody else sees when the broker is done with it: it has its place until then.
-        every_place_is_free(&broker, &upstream, &cell.asked.launch).await;
-    }
-    let operations = cells.iter().map(|(_, cell)| &cell.asked.operation);
-    none_is_completed(&broker, operations).await;
+    failed.report();
 }
 
 /// Return once git has what was sent to `path`.
@@ -233,8 +234,14 @@ impl<'a> Sent<'a> {
     }
 }
 
-/// Cut the pushes of `wave` once git has them.
-async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[Sending<'_>]) {
+/// Cut the pushes of `wave` once git has them. Adds to `failed` each that its app left and that still
+/// has its place.
+async fn are_cut(
+    broker: &TestBroker,
+    upstream: &HttpsUpstream,
+    wave: &[Sending<'_>],
+    failed: &mut Failed,
+) {
     // The end of their time would cut the others too, so that comes once the others are cut.
     let (timed, others): (Vec<_>, Vec<_>) =
         wave.iter().partition(|((cut, _), _)| *cut == Cut::TimeOver);
@@ -256,6 +263,14 @@ async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[Sending<
     }
     let [others, by_time] = sent;
     others.end().await;
+    for ((cut, at), cell) in wave.iter().filter(|((cut, _), _)| *cut == Cut::AppGone) {
+        // Nobody else sees when the broker is done with it: it has its place until then. The end of
+        // its time would give that back too.
+        let is_free = every_place_is_free(broker, upstream, &cell.asked.launch);
+        failed
+            .look_at_one(&format!("{cut:?}, {at:?}, every place"), is_free)
+            .await;
+    }
     if !timed.is_empty() {
         broker.clock.advance(LIVE_SECS);
     }
@@ -284,5 +299,5 @@ async fn a_list_for_a_push_that_is_revoked_while_git_holds_it_is_uncertain() {
     gate.open();
     is_left_sent(Kind::PushRefs, &broker, named, Cause::Revoked).await;
     assert_eq!(calls(&upstream).len(), 1);
-    none_is_completed(&broker, [&operation]).await;
+    none_is_completed(&broker, [("the list".to_owned(), &operation)]).await;
 }

@@ -13,7 +13,7 @@ use warden_broker_proto::launch::LIVE_SECS;
 use super::super::endings::board::{
     Asked, Cell, SENT_AT_ONCE, happen_to, in_waves, none_is_completed, placed,
 };
-use super::super::endings::{APP, Cause, State, each_holds, happen};
+use super::super::endings::{APP, Cause, Failed, State, happen};
 use super::super::github::{hand_over, minted};
 use super::*;
 
@@ -94,16 +94,25 @@ async fn a_cut_fetch_never_looks_complete() {
         let is_over = is_uncertain(*cut, &broker, &cell.asked);
         (format!("{cut:?}"), is_over)
     });
-    each_holds(checks.collect()).await;
-    assert_eq!(calls(&upstream).len(), CUTS.len());
+    let mut failed = Failed::default();
+    failed.look_at(checks.collect()).await;
+    let sent = calls(&upstream).len();
     for (_, cell) in cells.iter().filter(|(cut, _)| *cut == Cut::AppGone) {
         // Nobody else sees when the broker is done with it: it has its place until then.
-        limits::every_place_is_free(&broker, &upstream, &cell.asked.launch).await;
-        let consumed = ("consumed".to_owned(), None);
-        assert_eq!(ledger(&broker, &cell.asked.operation).await, consumed);
+        let leaves = async {
+            limits::every_place_is_free(&broker, &upstream, &cell.asked.launch).await;
+            let consumed = ("consumed".to_owned(), None);
+            assert_eq!(ledger(&broker, &cell.asked.operation).await, consumed);
+        };
+        failed.look_at_one("AppGone, every place", leaves).await;
     }
-    let operations = cells.iter().map(|(_, cell)| &cell.asked.operation);
-    none_is_completed(&broker, operations).await;
+    let operations = cells
+        .iter()
+        .map(|(cut, cell)| (format!("{cut:?}"), &cell.asked.operation));
+    let audited = none_is_completed(&broker, operations);
+    failed.look_at_one("the audit log", audited).await;
+    assert_eq!(sent, CUTS.len());
+    failed.report();
 }
 
 /// Cut the fetches of `wave`, each once the start of it reached its app.
@@ -139,7 +148,7 @@ async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[(Cut, Ce
         if is_timed && !streams.is_empty() {
             broker.clock.advance(LIVE_SECS);
         }
-        let mut connections = Vec::new();
+        let (mut connections, mut bodies) = (Vec::new(), Vec::new());
         for (cut, held, body) in streams {
             if matches!(
                 cut,
@@ -150,14 +159,18 @@ async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[(Cut, Ce
             if cut == Cut::AppGone {
                 drop(body);
             } else {
-                let what = format!("the end of the stream: {cut:?}");
-                within_hang(&what, ends_in_error(body)).await;
+                bodies.push((cut, body));
             }
             connections.push(held);
         }
+        // The broker closes them while nobody reads what it gives out.
         // Any of those that began together can have any of their connections.
         let closed = join_all(connections.iter().map(|held| held.done.opened()));
         within_hang("the end of each connection to git", closed).await;
+        for (cut, body) in bodies {
+            let what = format!("the end of the stream: {cut:?}");
+            within_hang(&what, ends_in_error(body)).await;
+        }
     }
 }
 

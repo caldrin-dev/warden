@@ -6,9 +6,7 @@ use futures_util::future::join_all;
 use warden_broker::testkit::look_at_calls_every;
 
 use super::super::endings::board::{Asked, Cell, SENT_AT_ONCE, apps, happen_to, in_waves};
-use super::super::endings::{
-    APP as LAUNCHER, Cause, Kind, each_holds, is_left_approved, is_left_sent,
-};
+use super::super::endings::{APP as LAUNCHER, Cause, Failed, Kind, is_left_approved, is_left_sent};
 use super::*;
 
 /// What ends a call and leaves the broker running.
@@ -77,14 +75,17 @@ async fn all_that_ends_a_call_ends_one_that_a_rule_approved() {
         let of = is_left_approved(Kind::Fetch, &broker, cell.asked.named(), *cause);
         (format!("{cause:?}"), of)
     });
-    each_holds(checks.collect()).await;
+    let mut failed = Failed::default();
+    failed.look_at(checks.collect()).await;
     let restarted = cells
         .into_iter()
         .find(|(cause, _)| *cause == Cause::BrokerRestarted);
     let (cause, Cell { asked, .. }) = restarted.unwrap();
     let broker = broker.restart().await;
-    is_left_approved(Kind::Fetch, &broker, asked.named(), cause).await;
+    let of = is_left_approved(Kind::Fetch, &broker, asked.named(), cause);
+    failed.look_at_one("BrokerRestarted", of).await;
     assert!(upstream.received().is_empty());
+    failed.report();
 }
 
 #[tokio::test]
@@ -134,7 +135,8 @@ async fn all_that_cuts_a_fetch_cuts_one_that_a_rule_approved() {
         let of = is_left_sent(Kind::Fetch, &broker, cell.asked.named(), *cause);
         (format!("{cause:?}"), of)
     });
-    each_holds(checks.collect()).await;
+    let mut failed = Failed::default();
+    failed.look_at(checks.collect()).await;
     let restarted = cells
         .into_iter()
         .find(|(cause, _)| *cause == Cause::BrokerRestarted);
@@ -142,6 +144,10 @@ async fn all_that_cuts_a_fetch_cuts_one_that_a_rule_approved() {
     let broker = broker.restart().await;
     let (held, body) = under_way.unwrap();
     held.gate.open();
-    within_hang("the end of the stream", ends_in_error(body)).await;
-    is_left_sent(Kind::Fetch, &broker, asked.named(), cause).await;
+    let of = async {
+        within_hang("the end of the stream", ends_in_error(body)).await;
+        is_left_sent(Kind::Fetch, &broker, asked.named(), cause).await;
+    };
+    failed.look_at_one("BrokerRestarted", of).await;
+    failed.report();
 }

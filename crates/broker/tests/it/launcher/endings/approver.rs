@@ -79,14 +79,16 @@ async fn nothing_that_comes_later_hides_that_the_approver_was_removed() {
             Later::TimeOver | Later::Ended(Cause::BrokerRestarted)
         )
     });
-    still_say_so(&broker, &others).await;
+    let mut failed = Failed::default();
+    still_say_so(&broker, &others, &mut failed).await;
     let broker = broker.restart().await;
-    still_say_so(&broker, &restarted).await;
+    still_say_so(&broker, &restarted, &mut failed).await;
     broker.clock.advance(LIVE_SECS);
     broker.state().requests.sweep_expired().await.unwrap();
     sweep(&broker).await;
-    still_say_so(&broker, &over).await;
+    still_say_so(&broker, &over, &mut failed).await;
     assert!(upstream.received().is_empty());
+    failed.report();
 }
 
 /// Have `cause` come to a call whose approver is gone.
@@ -112,8 +114,13 @@ async fn comes_later(cause: Cause, broker: &TestBroker, asked: &Asked) {
     assert!(answer.status.is_success(), "{}", answer.body);
 }
 
-/// That each of `cells` is still known to have ended by the removal of its approver.
-async fn still_say_so(broker: &TestBroker, cells: &[&((Cause, Later), Asked)]) {
+/// That each of `cells` is still known to have ended by the removal of its approver. Adds what is not
+/// to `failed`.
+async fn still_say_so(
+    broker: &TestBroker,
+    cells: &[&((Cause, Later), Asked)],
+    failed: &mut Failed,
+) {
     broker.state().requests.flush_waiting_entries().await;
     let entries = &broker.audit_events("proxy_operation").await;
     let pages = &told::Pages::of_calls(broker).await;
@@ -136,7 +143,7 @@ async fn still_say_so(broker: &TestBroker, cells: &[&((Cause, Later), Asked)]) {
         };
         (format!("{removal:?}, {later:?}"), says_so)
     });
-    each_holds(checks.collect()).await;
+    failed.look_at(checks.collect()).await;
 }
 
 /// What became of a call before that stays as it is.
@@ -160,6 +167,7 @@ async fn the_removal_of_an_approver_changes_nothing_that_was_over() {
         let answer = used(&broker, &cell.asked).await;
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     }
+    let mut failed = Failed::default();
     // The time of those that were sent is not over yet.
     for (cells, words) in [(sent, "Completed"), (unsent, "Never sent")] {
         if words == "Never sent" {
@@ -180,8 +188,9 @@ async fn the_removal_of_an_approver_changes_nothing_that_was_over() {
             };
             (format!("{removal:?}, {words}"), stays)
         });
-        each_holds(checks.collect()).await;
+        failed.look_at(checks.collect()).await;
     }
+    failed.report();
 }
 
 /// What the app is told of a call, how the database has it, and what the audit log has of it.

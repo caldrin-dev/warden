@@ -110,11 +110,13 @@ async fn what_is_ended_by_an_unusable_clock_stays_ended() {
     broker.clock.set(now);
     let asked: Vec<_> = cells.into_iter().map(|cell| cell.asked).collect();
     let (before, after) = asked.split_at(ENDINGS.len());
-    stay_ended(&broker, before, "not restarted").await;
+    let mut failed = Failed::default();
+    stay_ended(&broker, before, "not restarted", &mut failed).await;
     // A restart with the right time after that is not what ended them.
     let broker = broker.restart().await;
-    stay_ended(&broker, after, "restarted").await;
+    stay_ended(&broker, after, "restarted", &mut failed).await;
     assert!(upstream.received().is_empty());
+    failed.report();
 }
 
 /// What ends a call for good, what a use of it gets then, and what ended it.
@@ -127,8 +129,9 @@ const ENDINGS: [(Cause, (u16, &str), Option<&str>); 6] = [
     (Cause::DeviceRemovedByCommand, ENDED, NO_APPROVER),
 ];
 
-/// That each of `all`, in the order of [`ENDINGS`], ended by what those say.
-async fn stay_ended(broker: &TestBroker, all: &[Asked], when: &str) {
+/// That each of `all`, in the order of [`ENDINGS`], ended by what those say. Adds what did not to
+/// `failed`.
+async fn stay_ended(broker: &TestBroker, all: &[Asked], when: &str, failed: &mut Failed) {
     let pages = &told::Pages::of_calls(broker).await;
     let checks = ENDINGS.iter().zip(all);
     let checks = checks.map(|((cause, (status, code), by), asked)| {
@@ -146,7 +149,7 @@ async fn stay_ended(broker: &TestBroker, all: &[Asked], when: &str) {
         };
         (format!("{cause:?}, {when}"), stays)
     });
-    each_holds(checks.collect()).await;
+    failed.look_at(checks.collect()).await;
 }
 
 /// Have `cause` end the call of `cell`. Nothing is asked of the broker that needs a usable clock.

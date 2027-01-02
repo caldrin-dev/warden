@@ -11,7 +11,7 @@ use warden_broker_proto::launch::LIVE_SECS;
 use super::super::endings::board::{
     Cell, SENT_AT_ONCE, happen_to, in_waves, none_is_completed, placed,
 };
-use super::super::endings::{Cause, Kind, State, each_holds, is_left_sent};
+use super::super::endings::{Cause, Failed, Kind, State, is_left_sent};
 use super::super::github::held::until_called;
 use super::*;
 
@@ -81,10 +81,15 @@ async fn a_service_call_cut_in_the_middle_is_uncertain() {
         let of = is_left_sent(Kind::Service, &broker, named, cut.leaves_as());
         (format!("{cut:?}"), of)
     });
-    each_holds(checks.collect()).await;
+    let mut failed = Failed::default();
+    failed.look_at(checks.collect()).await;
+    let operations = cells
+        .iter()
+        .map(|(cut, cell)| (format!("{cut:?}"), &cell.asked.operation));
+    let audited = none_is_completed(&broker, operations);
+    failed.look_at_one("the audit log", audited).await;
     assert_eq!(upstream.received().len(), CUTS.len());
-    let operations = cells.iter().map(|(_, cell)| &cell.asked.operation);
-    none_is_completed(&broker, operations).await;
+    failed.report();
 }
 
 /// Cut the calls of `wave` once the service has them.
@@ -158,7 +163,7 @@ async fn a_service_call_whose_app_goes_away_is_uncertain_and_leaves_its_place() 
     within_hang("the end of the connection", upstream.wait_for_abandoned(1)).await;
     let named = (&launch, &operation);
     is_left_sent(Kind::Service, &broker, named, Cause::PasskeyRemoved).await;
-    none_is_completed(&broker, [&operation]).await;
+    none_is_completed(&broker, [("the call".to_owned(), &operation)]).await;
 
     let (next, bytes) = approved_reading(&broker, &launch).await;
     let answer = hand_over(&broker, &launch, next.as_str(), bytes).await;

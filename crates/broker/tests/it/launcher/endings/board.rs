@@ -2,10 +2,10 @@
 
 use futures_util::future::join_all;
 use warden_broker::approval::passkeys;
-use warden_broker::testkit::{CopiedApprover, CopiedCall, Places};
+use warden_broker::testkit::{CopiedApprover, CopiedCall, HeldCall, Places};
 
+use super::super::github::approver::approved_by_phone;
 use super::*;
-use crate::approver_decisions::Phone;
 
 /// Calls of one app that the broker holds at once.
 const HELD: usize = 128;
@@ -46,14 +46,25 @@ impl Asked {
 
 /// A call for each of `wanted`, as `asked` by `launcher` for its `launch`: where it is, but for being
 /// sent, and what is to end it, if that is a [`Cause`]. That one asks and is approved by the routes.
-/// It stays as it is, and the others are copies of it.
+/// It stays as it is, and the others are copies of it. Those whose approver device is to be removed
+/// are copies of one more, which a phone approved by the routes.
 pub(in crate::launcher) async fn placed<'a>(
     broker: &'a TestBroker,
     (launcher, launch): (&TestLauncher<'a>, &TestLaunch),
     asked: &CreateCall,
     wanted: &[(State, Option<Cause>)],
 ) -> (Vec<Cell<'a>>, Id) {
-    let approvers = approvers(broker, launcher, wanted).await;
+    let by_phone = if wanted.iter().any(|(_, cause)| is_device(*cause)) {
+        // The ledger takes each nonce once.
+        let mut another = asked.clone();
+        another.nonce = Id::random();
+        let (_, held, phone) = approved_by_phone(broker, launch, &another).await;
+        Some((held, phone))
+    } else {
+        None
+    };
+    let phone = by_phone.as_ref().map(|(_, phone)| phone);
+    let approvers = approvers(broker, phone, wanted).await;
 
     let (original, link) = wait_for_owner(broker, launch, asked).await;
     let held = waiting_call(broker, launch, &original).await;
@@ -61,23 +72,26 @@ pub(in crate::launcher) async fn placed<'a>(
     let causes = wanted.iter().map(|(_, cause)| *cause);
     let (launchers, begun) = apps(broker, (launcher, launch), causes).await;
 
-    let mut made = Vec::new();
-    for is_waiting in [true, false] {
-        if !is_waiting {
-            approve(broker, &link).await;
-        }
-        let of = (0..wanted.len()).filter(|at| (wanted[*at].0 == State::Waiting) == is_waiting);
-        let of: Vec<_> = of.collect();
+    let copies = async |held: &HeldCall, of: Vec<usize>| {
         let copied = |at: &usize| CopiedCall {
             launcher: &launchers[*at],
             launch: &begun[*at],
             approver: approvers[*at].as_ref().map(copied_as),
         };
         let copied: Vec<_> = of.iter().map(copied).collect();
-        made.extend(
-            of.into_iter()
-                .zip(broker.copies_of_call(&held, &copied).await),
-        );
+        let copies = broker.copies_of_call(held, &copied).await;
+        of.into_iter().zip(copies).collect::<Vec<_>>()
+    };
+    let (waiting, approved): (Vec<_>, Vec<_>) =
+        (0..wanted.len()).partition(|at| wanted[*at].0 == State::Waiting);
+    let (on_phone, approved): (Vec<_>, Vec<_>) = approved
+        .into_iter()
+        .partition(|at| is_device(wanted[*at].1));
+    let mut made = copies(&held, waiting).await;
+    approve(broker, &link).await;
+    made.extend(copies(&held, approved).await);
+    if let Some((held, _)) = &by_phone {
+        made.extend(copies(held, on_phone).await);
     }
     made.sort_by_key(|(at, _)| *at);
 
@@ -126,25 +140,25 @@ const fn copied_as(approver: &Approver) -> CopiedApprover<'_> {
     }
 }
 
+/// Whether `cause` removes the device that approved the call.
+const fn is_device(cause: Option<Cause>) -> bool {
+    matches!(
+        cause,
+        Some(Cause::DeviceRemoved | Cause::DeviceRemovedByCommand)
+    )
+}
+
 /// For each of `wanted` whose cause removes what approved the call, a device or a passkey of its own.
+/// The devices are copies of `phone`.
 async fn approvers(
     broker: &TestBroker,
-    launcher: &TestLauncher<'_>,
+    phone: Option<&Id>,
     wanted: &[(State, Option<Cause>)],
 ) -> Vec<Option<Approver>> {
-    let is_device = |cause: Option<Cause>| {
-        matches!(
-            cause,
-            Some(Cause::DeviceRemoved | Cause::DeviceRemovedByCommand)
-        )
-    };
     let count = |is: &dyn Fn(Option<Cause>) -> bool| wanted.iter().filter(|w| is(w.1)).count();
-    let devices = match count(&is_device) {
-        0 => Vec::new(),
-        many => {
-            let phone = Phone::enrol(broker, &launcher.app).await;
-            broker.copies_of_device(&phone.id, many).await
-        }
+    let devices = match phone {
+        Some(phone) => broker.copies_of_device(phone, count(&is_device)).await,
+        None => Vec::new(),
     };
     let is_passkey = |cause: Option<Cause>| cause == Some(Cause::PasskeyRemoved);
     let enrolled = passkeys::list(&broker.state().pool).await.unwrap();
@@ -170,10 +184,11 @@ pub(in crate::launcher) async fn happen_to(
     let alone = alone.map(|(at, (cause, cell))| async move {
         let approver = cell.approver.as_ref();
         let named = cell.asked.named();
-        let next = happen(*cause, &cell.launcher, broker, named, approver).await;
-        (at, next)
+        let next = happen(*cause, &cell.launcher, broker, named, approver);
+        let next = tried(&format!("{cause:?}"), next).await;
+        next.map(|next| (at, next))
     });
-    let mut nexts = join_all(alone).await;
+    let mut nexts = all_or_why(join_all(alone).await);
     // The next sweep would also forget a call that one of these ended and left behind.
     let held = broker.apps_with_held_calls();
     for (cause, cell) in cells {
@@ -187,11 +202,27 @@ pub(in crate::launcher) async fn happen_to(
         if !of.is_empty() {
             let launchers: Vec<_> = of.iter().map(|(_, (_, cell))| &cell.launcher).collect();
             let of = of.into_iter().map(|(at, _)| at);
-            nexts.extend(of.zip(happen_at_once(cause, broker, &launchers).await));
+            let happened = happen_at_once(cause, broker, &launchers);
+            let happened = tried(&format!("{cause:?}"), happened).await;
+            nexts.extend(of.zip(happened.unwrap_or_else(|why| panic!("{why}"))));
         }
     }
     nexts.sort_by_key(|(at, _)| *at);
     nexts.into_iter().map(|(_, next)| next).collect()
+}
+
+/// What each of `tried` gave, unless one failed: then all that failed say why.
+#[track_caller]
+fn all_or_why<T>(tried: Vec<Result<T, String>>) -> Vec<T> {
+    let (mut given, mut failed) = (Vec::new(), Vec::new());
+    for one in tried {
+        match one {
+            Ok(one) => given.push(one),
+            Err(why) => failed.push(why),
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    given
 }
 
 /// Have `cause`, one of [`AT_ONCE`], happen to the apps of `launchers` and to no others. Each has one
@@ -265,19 +296,24 @@ pub(in crate::launcher) fn in_waves<T>(
     waves
 }
 
-/// That the audit log has the use of each of `operations`, and that none of them was completed.
+/// That the audit log has the use of each of `operations`, which has a name, and that none of them
+/// was completed.
 pub(in crate::launcher) async fn none_is_completed<'a>(
     broker: &TestBroker,
-    operations: impl IntoIterator<Item = &'a Id>,
+    operations: impl IntoIterator<Item = (String, &'a Id)>,
 ) {
     let entries = broker.audit_events("proxy_operation").await;
-    for operation in operations {
+    let looked_at = operations.into_iter().map(|(name, operation)| {
         let named = json!(operation);
         let of = entries.iter().filter(|entry| entry["operation"] == named);
         let of: Vec<_> = of.map(|entry| &entry["outcome"]).collect();
         let has = |what: &str| of.iter().any(|outcome| *outcome == what);
-        assert!(has("consumed") && !has("completed"), "{operation}: {of:?}");
-    }
+        let is_uncertain = has("consumed") && !has("completed");
+        is_uncertain
+            .then_some(())
+            .ok_or_else(|| format!("{name}: {of:?}"))
+    });
+    all_or_why(looked_at.collect());
 }
 
 /// That what the broker holds of `asked` is what one call that waits takes, or nothing unless

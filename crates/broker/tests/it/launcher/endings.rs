@@ -268,15 +268,54 @@ fn said(panic: &(dyn Any + Send)) -> &str {
 /// takes at once.
 const SIDE_BY_SIDE: usize = 4;
 
+/// What `what` gives, or what a failed assertion in it said, with `name` before that.
+async fn tried<T>(name: &str, what: impl Future<Output = T>) -> Result<T, String> {
+    let given = AssertUnwindSafe(what).catch_unwind().await;
+    given.map_err(|panic| format!("{name}: {}", said(&*panic)))
+}
+
+/// What failed so far in a test that looks at some cells, does more, and looks at others. One that
+/// fails hides no other, whichever of them comes first.
+#[derive(Default)]
+pub(super) struct Failed(Vec<String>);
+
+impl Failed {
+    /// Look at whether each of `cells`, which has a name, holds.
+    pub(super) async fn look_at<F: Future<Output = ()>>(&mut self, cells: Vec<(String, F)>) {
+        let cells = cells
+            .into_iter()
+            .map(|(name, cell)| async move { tried(&name, cell).await.err() });
+        let cells = stream::iter(cells).buffered(SIDE_BY_SIDE);
+        let failed: Vec<_> = cells.filter_map(std::future::ready).collect().await;
+        self.0.extend(failed);
+    }
+
+    /// As [`Failed::look_at`], at one.
+    pub(super) async fn look_at_one(&mut self, name: &str, cell: impl Future<Output = ()>) {
+        self.0.extend(tried(name, cell).await.err());
+    }
+
+    /// Fail with all of them, if there are any.
+    pub(super) fn report(mut self) {
+        let failed = std::mem::take(&mut self.0);
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+}
+
+impl Drop for Failed {
+    /// What stops the test before it can report them hides none of them either.
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            eprintln!("failed before that:\n{}", self.0.join("\n"));
+        }
+    }
+}
+
 /// That each of `cells`, which has a name, holds. One that fails hides no other.
-pub(super) async fn each_holds<F: Future<Output = ()>>(cells: Vec<(String, F)>) {
-    let cells = cells.into_iter().map(|(name, cell)| async move {
-        let panic = AssertUnwindSafe(cell).catch_unwind().await.err()?;
-        Some(format!("{name}: {}", said(&*panic)))
-    });
-    let cells = stream::iter(cells).buffered(SIDE_BY_SIDE);
-    let failed: Vec<_> = cells.filter_map(std::future::ready).collect().await;
-    assert!(failed.is_empty(), "{}", failed.join("\n"));
+async fn each_holds<F: Future<Output = ()>>(cells: Vec<(String, F)>) {
+    let mut failed = Failed::default();
+    failed.look_at(cells).await;
+    failed.report();
 }
 
 /// A test for each kind of call, so that they run side by side. A kind without one does not compile.

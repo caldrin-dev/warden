@@ -43,7 +43,7 @@ pub struct CopiedCall<'a> {
     pub launcher: &'a TestLauncher<'a>,
     /// The launch of it that does.
     pub launch: &'a TestLaunch,
-    /// What approved it, if not what approved the original.
+    /// What approved it, if not what approved the original. It is of the same sort.
     pub approver: Option<CopiedApprover<'a>>,
 }
 
@@ -177,8 +177,9 @@ impl Rows {
     }
 }
 
-/// Say in `rows`, the copies of `of` for `to`, by what each was approved. Returns the audit entries
-/// for the approvals.
+/// Say in `rows`, the copies of `of` for `to`, by what each was approved: that of the original, or
+/// another of the same sort, as a copy of what a passkey approved is nothing that a device did.
+/// Returns the audit entries for the approvals.
 async fn approve(
     conn: &mut PgConnection,
     of: &HeldCall,
@@ -195,6 +196,11 @@ async fn approve(
     for (row, owner) in rows.iter_mut().zip(to) {
         let approver = owner.approver.map(Approver::from);
         let approver = approver.unwrap_or_else(|| original.clone());
+        assert_eq!(
+            approver.device_id().is_some(),
+            original.device_id().is_some(),
+            "the original was approved by something else"
+        );
         // The request names a device alone.
         row.request["approver_device_id"] = json!(approver.device_id());
         row.entry["approver_device_id"] = json!(approver.device_id());
@@ -264,7 +270,8 @@ impl TestBroker {
     /// The audit log has an entry for the approval of each.
     ///
     /// # Panics
-    /// If the call is in another state, or the broker has no room for one of them.
+    /// If the call is in another state, one is to be approved by a device and the original was by a
+    /// passkey or the other way round, or the broker has no room for one of them.
     pub async fn copies_of_call(&self, of: &HeldCall, to: &[CopiedCall<'_>]) -> Vec<Copied> {
         let owners = join_all(to.iter().map(async |copied| Owner {
             app: copied.launcher.id().await,

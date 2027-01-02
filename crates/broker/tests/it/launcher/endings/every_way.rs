@@ -18,6 +18,10 @@ impl Row {
     fn is_sent(&self) -> bool {
         self.state == State::Sent
     }
+
+    fn name(&self, kind: Kind) -> String {
+        format!("{kind:?}, {:?}, {:?}", self.cause, self.state)
+    }
 }
 
 /// The cells for calls of `kind`.
@@ -79,19 +83,16 @@ pub(super) async fn ends_every_way(kind: Kind) {
         let of = batch.into_iter().zip(nexts);
         ended.extend(of.map(|((row, cell), next)| (row, &cell.asked, next)));
     }
-    are_left(kind, &broker, &ended).await;
+    let mut failed = Failed::default();
+    are_left(kind, &broker, &ended, &mut failed).await;
 
-    let untouched = |state: &str| (state.to_owned(), None);
-    assert_eq!(stored(&broker, &original).await, untouched("approved"));
-    for (row, cell) in &restarted {
-        let state = match row.state {
-            State::Waiting => "pending",
-            State::Approved => "approved",
-            State::Sent => "consumed",
-        };
-        let of = stored(&broker, &cell.asked.operation).await;
-        assert_eq!(of, untouched(state));
-    }
+    let of_original = is_untouched(&broker, &original, State::Approved);
+    let mut untouched = vec![("the original".to_owned(), of_original)];
+    untouched.extend(restarted.iter().map(|(row, cell)| {
+        let of = is_untouched(&broker, &cell.asked.operation, row.state);
+        (format!("{}, before it", row.name(kind)), of)
+    }));
+    failed.look_at(untouched).await;
     let restarted: Vec<_> = restarted
         .into_iter()
         .map(|(row, cell)| (row, cell.asked))
@@ -102,10 +103,21 @@ pub(super) async fn ends_every_way(kind: Kind) {
     let same = restarted
         .iter()
         .map(|(row, asked)| (row, asked, Next::TheSame));
-    are_left(kind, &broker, &same.collect::<Vec<_>>()).await;
+    are_left(kind, &broker, &same.collect::<Vec<_>>(), &mut failed).await;
     // Nothing more, and no credential that nothing used.
     assert_eq!(calls(&upstream).len(), sent);
     assert_eq!(upstream.received().len(), 2 * sent);
+    failed.report();
+}
+
+/// That nothing ended the call `operation`, which is in `state`.
+async fn is_untouched(broker: &TestBroker, operation: &Id, state: State) {
+    let state = match state {
+        State::Waiting => "pending",
+        State::Approved => "approved",
+        State::Sent => "consumed",
+    };
+    assert_eq!(stored(broker, operation).await, (state.to_owned(), None));
 }
 
 /// Hand over the call that creates an issue.
@@ -136,14 +148,21 @@ async fn end_all(
         nexts
     };
     let (answers, nexts) = tokio::join!(using, change);
-    for answer in &answers {
+    for ((row, _), answer) in sent.iter().zip(&answers) {
+        assert_eq!(answer.status, StatusCode::BAD_GATEWAY, "{:?}", row.cause);
         refused(answer, StatusCode::BAD_GATEWAY, "uncertain");
     }
     nexts
 }
 
-/// That of each of `cells` is left what its row says, with who can ask now.
-async fn are_left(kind: Kind, broker: &TestBroker, cells: &[(&Row, &Asked, Next)]) {
+/// That of each of `cells` is left what its row says, with who can ask now. Adds what is not to
+/// `failed`.
+async fn are_left(
+    kind: Kind,
+    broker: &TestBroker,
+    cells: &[(&Row, &Asked, Next)],
+    failed: &mut Failed,
+) {
     // Read History before any retry, and report both failures independently. It has no expectation for
     // most kinds.
     let pages = if cells.iter().any(|(row, _, _)| row.words.is_some()) {
@@ -153,7 +172,7 @@ async fn are_left(kind: Kind, broker: &TestBroker, cells: &[(&Row, &Asked, Next)
     };
     let mut checks = Vec::new();
     for (row, asked, next) in cells {
-        let name = format!("{kind:?}, {:?}, {:?}", row.cause, row.state);
+        let name = row.name(kind);
         if let (Some(pages), Some(words)) = (&pages, row.words) {
             let history = async move { pages.have(&asked.app, words) };
             checks.push((format!("{name}, History"), history.boxed_local()));
@@ -165,16 +184,18 @@ async fn are_left(kind: Kind, broker: &TestBroker, cells: &[(&Row, &Asked, Next)
         };
         checks.push((format!("{name}, retry and capacity"), retry.boxed_local()));
     }
-    each_holds(checks).await;
+    failed.look_at(checks).await;
     // The routes count the same, for a launch that goes on and for one that came after.
-    let same = cells.iter().find_map(|(_, asked, next)| match next {
-        Next::TheSame => Some(&asked.launch),
+    let whose = |row: &Row| format!("{}, every place", row.name(kind));
+    let same = cells.iter().find_map(|(row, asked, next)| match next {
+        Next::TheSame => Some((whose(row), &asked.launch)),
         Next::Another(_) | Next::Nobody => None,
     });
-    let another = cells.iter().find_map(|(_, _, next)| match next {
-        Next::Another(launch) => Some(launch),
+    let another = cells.iter().find_map(|(row, _, next)| match next {
+        Next::Another(launch) => Some((whose(row), launch)),
         Next::TheSame | Next::Nobody => None,
     });
     let launches = [same, another].into_iter().flatten();
-    join_all(launches.map(|launch| has_every_place(broker, launch))).await;
+    let places = launches.map(|(name, launch)| (name, has_every_place(broker, launch)));
+    failed.look_at(places.collect()).await;
 }

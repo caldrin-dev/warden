@@ -1,14 +1,17 @@
 //! A command that is ended while it runs. The broker closes its connection, and nobody is told that
 //! the command did all that it was to do, or that it did nothing.
 
-use futures_util::FutureExt as _;
+use std::pin::pin;
+
 use futures_util::future::{LocalBoxFuture, join_all};
+use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt as _, StreamExt as _};
 use warden_broker::load::COMMANDS;
 use warden_broker::testkit::{TestResponse, look_at_calls_every};
 use warden_broker_proto::launch::LIVE_SECS;
 
 use super::super::endings::board::{Cell, happen_to, in_waves, none_is_completed, placed};
-use super::super::endings::{Cause, Kind, State, each_holds, is_left_sent};
+use super::super::endings::{Cause, Failed, Kind, State, is_left_sent};
 use super::*;
 
 /// What ends the command.
@@ -120,10 +123,15 @@ async fn each_is_uncertain(cuts: &[Cut]) {
         };
         (format!("{cut:?}"), of)
     });
-    each_holds(checks.collect()).await;
+    let mut failed = Failed::default();
+    failed.look_at(checks.collect()).await;
+    let operations = cells
+        .iter()
+        .map(|(cut, cell)| (format!("{cut:?}"), &cell.asked.operation));
+    let audited = none_is_completed(&broker, operations);
+    failed.look_at_one("the audit log", audited).await;
     assert_eq!(logins(&on.host.sshd.log()), cuts.len());
-    let operations = cells.iter().map(|(_, cell)| &cell.asked.operation);
-    none_is_completed(&broker, operations).await;
+    failed.report();
 }
 
 /// Cut the commands of `wave` while they run.
@@ -165,18 +173,28 @@ async fn are_cut(broker: &TestBroker, on: &Counting, wave: &[(Cut, Cell<'_>)]) {
     // The end of their time would cut the others too, so that comes once the others are cut.
     let (timed, others): (Vec<_>, Vec<_>) =
         sent.into_iter().partition(|(cut, _)| *cut == Cut::TimeOver);
-    let has_timed = !timed.is_empty();
+    let still_open = timed.len();
+    // The host keeps a connection for as long as its command runs, so the broker closes them. Which
+    // one is whose is not known, but how many are to be closed is.
+    let mut closing: FuturesUnordered<_> = passing.into_iter().map(closed).collect();
     let others = async {
         tokio::join!(are_uncertain(others), happen_to(broker, &ended));
-        if has_timed {
-            broker.clock.advance(LIVE_SECS);
+        while closing.len() > still_open {
+            closing.next().await;
         }
     };
-    tokio::join!(are_uncertain(timed), others);
-    // The host keeps a connection for as long as its command runs, so the broker closed them.
-    for passing in passing {
-        closed(passing).await;
+    if timed.is_empty() {
+        others.await;
+        return;
     }
+    let mut timed = pin!(are_uncertain(timed));
+    tokio::select! {
+        () = &mut timed => panic!("ended before its time was over"),
+        () = others => {}
+    }
+    broker.clock.advance(LIVE_SECS);
+    timed.await;
+    while closing.next().await.is_some() {}
 }
 
 /// That the app of each of `sent` is told that nobody knows what its command did.
