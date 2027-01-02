@@ -184,6 +184,10 @@ opt-level = 1
 [profile.test.package.zeroize]
 opt-level = 1
 
+# A test of its reader of shell commands tries every short string over their characters.
+[profile.test.package.warden-agent-hook]
+opt-level = 1
+
 # Its `to_json` writes a body of up to 7 MB, byte by byte.
 [profile.test.package.warden-broker-proto]
 opt-level = 2

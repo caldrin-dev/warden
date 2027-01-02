@@ -230,7 +230,7 @@ async fn get_from(s: &Setup, port: u16) -> TestResponse {
 #[tokio::test]
 async fn a_timeout_before_sending_does_not_say_the_call_may_have_taken_effect() {
     let silent = Silent::start().await;
-    let short = Duration::from_millis(200);
+    let short = Duration::from_millis(50);
     let long = Duration::from_secs(600);
     let times_out = async |connect_timeout, timeout| {
         let s = silent

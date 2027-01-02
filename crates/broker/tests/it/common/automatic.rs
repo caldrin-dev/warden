@@ -117,7 +117,7 @@ pub(crate) async fn sign_reviewed_rule(
     key: &impl Credential,
     request: &CreateRequest,
 ) -> (Id, Value, TestResponse) {
-    let mut authenticator = broker.enroll_soft_passkey().await;
+    broker.enroll_default().await;
     let first = create(broker, key, request).await;
     assert_eq!(first.automatic, None);
     let token = CapturingNotifier::token(&broker.capture.next().await);
@@ -133,7 +133,7 @@ pub(crate) async fn sign_reviewed_rule(
         "rule":{"agent":AGENT,"repositories":repositories,"cap":"15m","extras":null,"expires_at":null,"replace":null}
     });
     let begun = begin(broker, &input, &review).await;
-    let (ceremony, credential) = TestBroker::sign(&mut authenticator, &begun);
+    let (ceremony, credential) = broker.sign_with_default(&begun).await;
     let finish = json!({"input":input,"ceremony":ceremony,"credential":credential});
     (first.id, finish, review)
 }

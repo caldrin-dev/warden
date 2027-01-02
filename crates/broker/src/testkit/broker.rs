@@ -570,7 +570,9 @@ impl TestBroker {
     /// Stop this broker and start another on the same database, audit log,
     /// clock, policy source and passkey. Everything held in memory is lost,
     /// as in a process restart: begun ceremonies, long polls, listeners and
-    /// captured doorbells.
+    /// captured doorbells. Its idle database sessions go on, as new ones but
+    /// for the statements that they prepared, as [`TestScenes::next`] keeps
+    /// them, unless the operator has a login of its own.
     ///
     /// The ports it served on stay held, so that nothing else can take them:
     /// until [`TestBroker::spawn_behind_serve_at`] serves on them again, each
@@ -607,6 +609,9 @@ impl TestBroker {
         }
         let ports = std::mem::take(&mut self.ports).down();
         let login = self.state.pool.connect_options();
+        if self.operator.is_none() {
+            store::warm::keep(&self.state.pool, &store::fixture::deployment(&self.db_path));
+        }
         self.state.pool.close().await;
         let passkey = self.default_passkey.clone();
         let operator = self.operator.take();
