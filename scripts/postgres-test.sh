@@ -179,7 +179,8 @@ start_cluster_per_slot() {
     local slots=${NEXTEST_TEST_THREADS:-} slot triple wal starting=()
     [[ $slots =~ ^[1-9][0-9]{0,2}$ ]] || slots=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)
     export NEXTEST_TEST_THREADS=$slots
-    # All the logs together may take what one server would keep by default.
+    # Each server has one test, so a quarter of the default cache will do. All the logs
+    # together may take what one server would keep by default.
     wal=$((1024 / slots))
     ((wal >= 64)) || wal=64
     "$bindir/pg_ctl" -D "$data" -w stop >/dev/null
@@ -189,7 +190,7 @@ start_cluster_per_slot() {
     for ((slot = 0; slot < slots; slot++)); do
         mkdir "$root/$slot"
         start_cluster "$data$( ((slot == 0)) || echo ".$slot")" "$root/$slot" \
-            "-c min_wal_size=32MB -c max_wal_size=${wal}MB" &
+            "-c shared_buffers=32MB -c min_wal_size=32MB -c max_wal_size=${wal}MB" &
         starting+=($!)
     done
     for slot in "${starting[@]}"; do
