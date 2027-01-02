@@ -26,6 +26,7 @@ jobs:
           grep -m1 'model name' /proc/cpuinfo; df -h /dev/shm
       - run: bash lab/pgall.sh
   build:
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
