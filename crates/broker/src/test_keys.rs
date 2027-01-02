@@ -4,17 +4,16 @@
 //! feature, which warden does not ask for. These helpers do both with the
 //! `p256` crate.
 
-use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::io::{Read as _, Write as _};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use p256::ecdsa::SigningKey;
 use p256::ecdsa::signature::Signer as _;
 use ssh_encoding::{Decode as _, Decoder, Encode as _};
 use ssh_key::private::{EcdsaKeypair, KeypairData};
-use ssh_key::{Algorithm, EcdsaCurve, HashAlg, LineEnding, Mpint, PrivateKey, Signature, SshSig};
+use ssh_key::{Algorithm, EcdsaCurve, HashAlg, Mpint, PrivateKey, Signature, SshSig};
 
 /// `ecdsa-sha2-nistp256`.
 pub const P256: Algorithm = Algorithm::Ecdsa {
@@ -147,38 +146,25 @@ pub fn nested_certificate(depth: usize) -> Vec<u8> {
     out
 }
 
-/// Load `key` into the `ssh-agent` at `socket` with OpenSSH's `ssh-add`, from
-/// a private temporary file.
+/// Load `key` into the OpenSSH `ssh-agent` at `socket`, as `ssh-add` does, without starting a
+/// program for it.
 ///
 /// # Panics
-/// If `ssh-add` is missing or fails.
+/// If the agent cannot be reached or does not take the key.
 pub fn ssh_add(key: &PrivateKey, socket: &Path) {
-    let dir = tempfile::tempdir().expect("temporary directory");
-    let path = dir.path().join("key");
-    write_private(key, &path);
-    let status = Command::new("ssh-add")
-        .arg("-q")
-        .arg(&path)
-        .env("SSH_AUTH_SOCK", socket)
-        .stdin(Stdio::null())
-        .status()
-        .expect("ssh-add (OpenSSH) is needed for this test");
-    assert!(status.success(), "ssh-add failed: {status}");
-}
-
-/// Write `key` to `path`, readable only by its owner. `ssh-add` refuses it
-/// otherwise, and `ssh-key` only writes files with its `std` feature, which
-/// stays off (see the workspace manifest).
-fn write_private(key: &PrivateKey, path: &Path) {
-    let text = key.to_openssh(LineEnding::LF).expect("encode key");
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .expect("create key file")
-        .write_all(text.as_bytes())
-        .expect("write key file");
+    /// `SSH_AGENTC_ADD_IDENTITY` and `SSH_AGENT_SUCCESS`, draft-ietf-sshm-ssh-agent.
+    const ADD: u8 = 17;
+    const SUCCESS: u8 = 6;
+    let mut request = vec![ADD];
+    key.key_data().encode(&mut request).expect("encode key");
+    key.comment().encode(&mut request).expect("encode comment");
+    let mut framed = Vec::new();
+    request.encode(&mut framed).expect("encode request");
+    let mut agent = UnixStream::connect(socket).expect("reach ssh-agent");
+    agent.write_all(&framed).expect("send the key to ssh-agent");
+    let mut answer = [0; 5];
+    agent.read_exact(&mut answer).expect("ssh-agent answers");
+    assert_eq!(answer, [0, 0, 0, 1, SUCCESS], "ssh-agent refused the key");
 }
 
 #[cfg(test)]
