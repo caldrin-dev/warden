@@ -1,6 +1,6 @@
 //! The calls to AWS that an agent asks for ahead, by the service and the name of their operation.
-//! A rule covers a call only if it holds exactly what [`within`] finds for it, so this makes a call
-//! of each form that a tool can give the operation, and has [`within`] say what they are. Nothing
+//! A rule covers a call only if it holds exactly what [`named`] finds for it, so this makes a call
+//! of each form that a tool can give the operation, and has [`named`] say what they are. Nothing
 //! that the agent says of their credential or their danger is read.
 
 use http::uri::PathAndQuery;
@@ -11,16 +11,14 @@ use warden_broker_proto::aws::{AskedCalls, DOMAIN, RoleArn};
 use warden_broker_proto::operation::{Provider, Request, Transport};
 use warden_broker_proto::permissions::OperationPermission;
 
-use super::{
-    Classification, GLOBAL_REGION, Limits, SCOPE_REGION, SCOPE_SERVICE, s3, shown, within,
-};
+use super::{GLOBAL_REGION, Limits, Named, SCOPE_REGION, SCOPE_SERVICE, named, s3, shown};
 use crate::operation::permission::{Action, Permission, Place};
 use crate::policy::AwsTarget;
 
 /// The action of an [`OperationPermission`] for AWS.
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum Named {
+enum Asked {
     Aws(AskedCalls),
 }
 
@@ -86,7 +84,7 @@ fn derived(
     region: &str,
     target: Limits<'_>,
 ) -> Result<(Permission, Place), String> {
-    let Named::Aws(asked) = Named::deserialize(&wanted.action).map_err(|_| {
+    let Asked::Aws(asked) = Asked::deserialize(&wanted.action).map_err(|_| {
         "name the calls by their service and their operation, such as ec2:DescribeInstances"
             .to_owned()
     })?;
@@ -110,7 +108,7 @@ fn derived(
     let mut found: Vec<(Permission, Place)> = Vec::new();
     let mut refused = None;
     for call in Sample::each(service, name)? {
-        match call.classified(service, region, target) {
+        match call.named(service, region, target) {
             Ok(call) => {
                 let place = call.permission.action.place(&call.provider);
                 let one = (call.permission, place);
@@ -347,12 +345,7 @@ impl Sample {
     }
 
     /// What this is at the host of `service` in `region`.
-    fn classified(
-        self,
-        service: &Service,
-        region: &str,
-        target: Limits<'_>,
-    ) -> Result<Classification, String> {
+    fn named(self, service: &Service, region: &str, target: Limits<'_>) -> Result<Named, String> {
         let (host, region) = match service.global_host.filter(|_| service.global) {
             Some(host) => (host.to_owned(), GLOBAL_REGION),
             None => (format!("{}.{region}.{DOMAIN}", service.prefix), region),
@@ -369,6 +362,6 @@ impl Sample {
             headers: &headers,
             body: call.body.as_bytes(),
         };
-        within(request, target)
+        named(request, target)
     }
 }

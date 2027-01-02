@@ -186,6 +186,19 @@ pub(super) fn classify(request: Request<'_>, provider: Provider) -> Result<Class
     })
 }
 
+/// Whether `text` holds `token` in any mix of upper and lower case. An empty token is in every text.
+/// Only where its first character stands is the rest compared.
+fn holds(text: &[u8], token: &[u8]) -> bool {
+    let Some(first) = token.first() else {
+        return true;
+    };
+    let cases = (first.to_ascii_lowercase(), first.to_ascii_uppercase());
+    memchr::memchr2_iter(cases.0, cases.1, text).any(|at| {
+        text.get(at..at + token.len())
+            .is_some_and(|part| part.eq_ignore_ascii_case(token))
+    })
+}
+
 struct Session<'a, 'b> {
     guard: &'a Guard<'b>,
     expiry: i64,
@@ -219,10 +232,7 @@ impl Session<'_, '_> {
     // Nomad JSON wraps each chunk in a separate base64 envelope.
     fn check(&mut self, data: &[u8]) -> Option<()> {
         self.tail.extend_from_slice(data);
-        if self
-            .tail
-            .windows(self.token.len())
-            .any(|part| part.eq_ignore_ascii_case(self.token.as_bytes()))
+        if holds(&self.tail, self.token.as_bytes())
             || crate::proxy::redact(
                 &self.tail,
                 &crate::proxy::Needles::new(&self.token, &self.token),
@@ -318,3 +328,6 @@ async fn carry(
         result=tokio::time::timeout(deadline,run)=>result.ok()?,
     }
 }
+
+#[cfg(test)]
+mod tests;

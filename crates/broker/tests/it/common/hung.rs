@@ -1,19 +1,26 @@
 //! An audit log whose appends hang in the database itself, as on a disk that has stalled.
 //! Unlike `AuditLog::stall_appends`, this goes through the real append: it holds the write
-//! lock, and only the limits that warden sets end it.
+//! lock until the database ends it: by the limit that warden sets, or sooner where a test ends
+//! it with [`HungLog::end_one`]. That limit is checked either way.
 
 use std::time::Duration;
 
 use sqlx::{PgPool, Postgres, Transaction};
+use warden_broker::audit::AuditLog;
 use warden_broker::testkit::wait::within_hang;
 
 /// How long a writer waits for the write lock, in milliseconds.
 const LOCK_WAIT_MS: i64 = 5_000;
 
-/// How long a statement on a log that hangs may take in these tests, by
-/// `AuditLog::set_statement_wait`: shorter than the real 2 s or 30 s, and ended by the database
-/// in the same way.
-pub(crate) const SHORT_STATEMENT: Duration = Duration::from_millis(100);
+/// The real limit on a statement of an append, in milliseconds.
+const APPEND_LIMIT_MS: i64 = 2_000;
+
+/// How long a statement may take on a log that hangs, for the appends that no test waits for: a
+/// slow one can end before it gets as far as its insert.
+const SHORT_STATEMENT: Duration = Duration::from_millis(15);
+
+/// The real limit on a statement, which is shorter for one of an append.
+pub(crate) const USUAL_STATEMENT: Duration = Duration::from_secs(30);
 
 /// Whether a writer waits for the write lock.
 const IS_LOCK_AWAITED: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks, \
@@ -121,7 +128,7 @@ impl HungLog {
             .unwrap()
     }
 
-    /// End the append that hangs now, with the error that its limit would end it with.
+    /// End the append that hangs now, in the way that its limit would.
     pub(crate) async fn end_one(&self) {
         let ended: Vec<bool> = sqlx::query_scalar(CANCEL_HOLDER)
             .fetch_all(&self.pool)
@@ -130,18 +137,55 @@ impl HungLog {
         assert_eq!(ended, [true], "one append hangs with the write lock");
     }
 
-    /// Let the appends through from now on. Each that hung had a limit so short that a
-    /// writer gets the lock although two before it hang for all of theirs.
+    /// Have `ending` meet the one append that hangs now, and has the write lock: end that
+    /// append once `ending` is seen waiting for the lock.
+    pub(crate) async fn end_one_before<T>(&self, ending: impl Future<Output = T>) -> T {
+        let before = self.count().await;
+        assert!(
+            !is_lock_awaited(&self.pool).await,
+            "only the ending is to wait"
+        );
+        let meeting = async {
+            until_lock_awaited(&self.pool).await;
+            assert_eq!(self.count().await, before, "one append hangs");
+            self.end_one().await;
+        };
+        tokio::join!(ending, meeting).0
+    }
+
+    /// End the append that hangs now, the last one that a test waits for. Those after it, such
+    /// as the next try to write what waits, hang for a short time only.
+    pub(crate) async fn end_last(&self, audit: &AuditLog) {
+        // An append reads its limit once it has the write lock.
+        audit.set_statement_wait(SHORT_STATEMENT);
+        self.end_one().await;
+    }
+
+    /// [`Self::end_one_before`], for an `ending` that appends to the log in its own transaction:
+    /// that append hangs too, and is the last that a test waits for.
+    pub(crate) async fn end_both_before<T>(
+        &self,
+        audit: &AuditLog,
+        ending: impl Future<Output = T>,
+    ) -> T {
+        let own = self.count().await + 1;
+        let own_append = async {
+            self.until_hung(own).await;
+            self.end_last(audit).await;
+        };
+        tokio::join!(self.end_one_before(ending), own_append).0
+    }
+
+    /// Let the appends through from now on. The database would have ended each that hung by the
+    /// real limit, or sooner. That limit is so short that a writer gets the lock although two
+    /// before it hang for all of theirs.
     pub(crate) async fn let_go(self) {
         let longest: i64 = sqlx::query_scalar("SELECT last_value FROM longest_append")
             .fetch_one(&self.pool)
             .await
             .unwrap();
-        assert!(longest > 0, "no append hung");
-        assert!(
-            2 * longest < LOCK_WAIT_MS,
-            "an append may hang for {longest} ms with the write lock"
-        );
+        assert_eq!(longest, APPEND_LIMIT_MS, "the longest limit of an append");
+        assert!(2 * longest < LOCK_WAIT_MS);
         self.holder.rollback().await.unwrap();
     }
 }
