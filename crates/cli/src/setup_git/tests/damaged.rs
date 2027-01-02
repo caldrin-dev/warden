@@ -3,10 +3,10 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
-use super::undo::{OLDER, all_in, file, run, run_on, succeeded, warden_cli, with_grant};
-use super::{Machine, text};
+use super::machine::{Machine, all_in, file, run, run_by, run_on, succeeded, text};
+use super::undo::OLDER;
+use crate::fake_git::make_repository;
 
 const OWN: &str = "[user]\n\tsigningkey = ABCDEF\n[gpg]\n\tformat = openpgp\n\
                    [commit]\n\tgpgsign = false\n";
@@ -22,10 +22,9 @@ const FINISHED: &str = "warden.gpg.ssh.program.finished";
 
 const REPLACED_SIGN: &str = "warden.commit.gpgsign.replaced";
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_damaged_record_is_refused_before_anything_is_changed() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_damaged_record_is_refused_before_anything_is_changed() {
+    let machine = &Machine::new();
     for scope in ["--global", "--local"] {
         let config = file(machine, scope);
         let start = fs::read_to_string(&config).unwrap_or_default();
@@ -88,12 +87,12 @@ async fn a_damaged_record_is_refused_before_anything_is_changed() {
 
 /// Checks that setup and undo refuse `contents`, damaged at `key`, as the configuration of
 /// `scope`, and that an undo works once `key` is removed. It has files of its own, by `name`,
-/// as most of the time goes to starting git, and so many run at once.
+/// so that many run at once.
 fn check_damaged(machine: &Machine, scope: &str, name: &str, key: &str, contents: &str) {
     let (repo, global, config, local);
     if scope == "--local" {
         repo = machine.root.path().join(format!("repo-{name}"));
-        machine.git_ok(&["init", "-q", repo.to_str().unwrap()]);
+        make_repository(&repo);
         global = file(machine, "--global");
         config = repo.join(".git/config");
         local = &["--local"][..];
@@ -105,10 +104,9 @@ fn check_damaged(machine: &Machine, scope: &str, name: &str, key: &str, contents
     }
     fs::write(&config, contents).unwrap();
     let run = |extra: &[&str]| {
-        let mut cmd = machine.warden();
-        cmd.args(["setup", "git"]).args(local).args(extra);
-        cmd.env("GIT_CONFIG_GLOBAL", &global).current_dir(&repo);
-        cmd.output().unwrap()
+        let host = machine.host(Some(&global), &repo);
+        let extra = [local, extra].concat();
+        run_by(machine, &host, &machine.program("warden"), &extra)
     };
     for extra in [&[][..], &["--undo"]] {
         let out = run(extra);
@@ -131,10 +129,9 @@ fn check_damaged(machine: &Machine, scope: &str, name: &str, key: &str, contents
 }
 
 /// A program called warden is warden's, also where the record that it wrote it was removed.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_warden_without_its_record_is_undone() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_warden_without_its_record_is_undone() {
+    let machine = &Machine::new();
     let config = file(machine, "--global");
     for (gone, again) in [
         (&[WROTE_PROGRAM][..], false),
@@ -203,26 +200,16 @@ fn commands_of_refusal(machine: &Machine, config: &Path) -> Vec<String> {
     setup
 }
 
-/// Has a shell run `command` as it was printed.
-fn paste(machine: &Machine, config: &Path, command: &str) {
-    let mut cmd = Command::new("sh");
-    machine.env(&mut cmd);
-    let cmd = cmd.args(["-c", command]).env("GIT_CONFIG_GLOBAL", config);
-    let out = cmd.output().unwrap();
-    assert!(out.status.success(), "{command}: {}", text(&out.stderr));
-}
-
 /// Without the record, a program called something else, or one of several, is warden's or
 /// someone's own: setup and undo change nothing until someone says which. Each command they
 /// print, pasted as it is, makes an undo take out that program, and with it any other called
 /// warden, also after another setup. The one for none of them makes it leave them all.
-#[tokio::test(flavor = "multi_thread")]
-async fn another_program_without_its_record_is_refused_until_someone_says_whose_it_is() {
+#[test]
+fn another_program_without_its_record_is_refused_until_someone_says_whose_it_is() {
     const OTHER: &str = "/opt/my tools/it's \"$HOME\" `cli`";
     const MINE: &str = "/opt/mine/warden";
     const BEFORE: &str = "/opt/bin/other-signer";
-    let s = with_grant().await;
-    let machine = &s.machine;
+    let machine = &Machine::new();
     let config = file(machine, "--global");
     fs::write(&config, OWN_PROGRAM).unwrap();
     succeeded(&run(machine, &[]));
@@ -234,7 +221,7 @@ async fn another_program_without_its_record_is_refused_until_someone_says_whose_
         let commands = commands_of_refusal(machine, &config);
         // One for each value, and one for none of them.
         assert_eq!(commands.len(), values.len() + 1, "{commands:?}");
-        paste(machine, &config, &commands[pick]);
+        machine.paste(&config, &commands[pick]);
         if again {
             succeeded(&run_on(machine, &config, &[]));
         }
@@ -278,10 +265,9 @@ async fn another_program_without_its_record_is_refused_until_someone_says_whose_
 
 /// All that the refusal says is about the scope that it was run for: to follow it word for word
 /// changes that one, and not a setup in the other.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_refusal_names_the_commands_of_its_own_scope() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn the_refusal_names_the_commands_of_its_own_scope() {
+    let machine = &Machine::new();
     let global = file(machine, "--global");
     let repository = file(machine, "--local").canonicalize().unwrap();
     for (scope, setup, config, other) in [
@@ -294,8 +280,9 @@ async fn the_refusal_names_the_commands_of_its_own_scope() {
         let untouched = fs::read_to_string(other).unwrap();
         // As a shell would, of a command without quotes.
         let warden = |command: &str| {
-            let args = command.split(' ').skip(1);
-            machine.warden().args(args).output().unwrap()
+            let args: Vec<&str> = command.split(' ').collect();
+            assert_eq!(args[..3], ["warden", "setup", "git"]);
+            run(machine, &args[3..])
         };
         let undo = format!("{setup} --undo");
         let expected = format!(
@@ -319,7 +306,7 @@ async fn the_refusal_names_the_commands_of_its_own_scope() {
             assert!(said.ends_with(&expected), "{said}\n{expected}");
         }
         let none = format!("git config {scope} {FINISHED} undone");
-        paste(machine, &global, &none);
+        machine.paste(&global, &none);
         for command in [setup, &undo] {
             succeeded(&warden(command));
         }
@@ -336,10 +323,9 @@ async fn the_refusal_names_the_commands_of_its_own_scope() {
 
 /// Undo does not take a program that it left in its own file for warden's in another one, and
 /// still names one that is.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_program_called_warden_that_undo_leaves_is_not_said_to_be_wardens() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_program_called_warden_that_undo_leaves_is_not_said_to_be_wardens() {
+    let machine = &Machine::new();
     let start = fs::read_to_string(file(machine, "--local")).unwrap();
     for scope in ["--global", "--local"] {
         fs::write(file(machine, "--local"), &start).unwrap();
@@ -377,10 +363,9 @@ async fn a_program_called_warden_that_undo_leaves_is_not_said_to_be_wardens() {
 }
 
 /// No command is given for a program that is not safe to paste.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_program_that_is_not_safe_to_paste_is_in_no_command() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_program_that_is_not_safe_to_paste_is_in_no_command() {
+    let machine = &Machine::new();
     let config = file(machine, "--global");
     succeeded(&run(machine, &[]));
     lose_the_record(machine, &config, &["/opt/\u{1b}[2Jcli"], false);
@@ -396,16 +381,14 @@ async fn a_program_that_is_not_safe_to_paste_is_in_no_command() {
 }
 
 /// The program that runs is warden, whatever it is called: it is never taken for someone's own.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_program_that_runs_is_known_without_its_record() {
-    let s = with_grant().await;
-    let machine = &s.machine;
-    let program = warden_cli(machine);
+#[test]
+fn the_program_that_runs_is_known_without_its_record() {
+    let machine = &Machine::new();
+    let program = machine.program("warden-cli");
     let config = file(machine, "--global");
     let run = |extra: &[&str]| {
-        let mut cmd = Command::new(&program);
-        machine.env(&mut cmd);
-        succeeded(&cmd.args(["setup", "git"]).args(extra).output().unwrap())
+        let host = machine.host(Some(&config), &machine.repo());
+        succeeded(&run_by(machine, &host, &program, extra))
     };
     for again in [false, true] {
         fs::write(&config, OWN_PROGRAM).unwrap();
@@ -422,16 +405,15 @@ async fn the_program_that_runs_is_known_without_its_record() {
 
 /// Where an older version's setup came first, an undo does not list a program that it left as
 /// removed.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_program_left_after_an_older_versions_setup_is_not_listed_as_removed() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_program_left_after_an_older_versions_setup_is_not_listed_as_removed() {
+    let machine = &Machine::new();
     let config = file(machine, "--global");
     fs::write(&config, OLDER).unwrap();
     succeeded(&run(machine, &[]));
     lose_the_record(machine, &config, &["/opt/bin/my-signer"], false);
     let commands = commands_of_refusal(machine, &config);
-    paste(machine, &config, commands.last().unwrap());
+    machine.paste(&config, commands.last().unwrap());
     let said = succeeded(&run(machine, &["--undo"]));
     let left = programs(machine, &config);
     assert_eq!(left, ["gpg.ssh.program=/opt/bin/my-signer"], "{said}");
@@ -448,10 +430,9 @@ async fn a_program_left_after_an_older_versions_setup_is_not_listed_as_removed()
 }
 
 /// A setting whose record was removed is left, which undo says, with what it was before.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_setting_without_its_record_is_left_and_named() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_setting_without_its_record_is_left_and_named() {
+    let machine = &Machine::new();
     let config = file(machine, "--global");
     for (name, before) in [
         ("gpg.format", "openpgp"),
@@ -475,10 +456,9 @@ async fn a_setting_without_its_record_is_left_and_named() {
 }
 
 /// Every way to write a boolean that git accepts is one.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_boolean_is_put_back_however_it_was_recorded() {
-    let s = with_grant().await;
-    let machine = &s.machine;
+#[test]
+fn a_boolean_is_put_back_however_it_was_recorded() {
+    let machine = &Machine::new();
     let config = file(machine, "--global");
     for (spelled, put_back) in [
         ("true", "commit.gpgsign"),

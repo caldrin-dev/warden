@@ -6,6 +6,7 @@ use warden_broker_proto::output::{Stream, println};
 use warden_broker_proto::{Id, SecretName, TargetName};
 
 use crate::client::CallError;
+use crate::git_settings::At;
 use crate::{
     EXIT_CALL_STOPPED, EXIT_HTTP_FAIL, EXIT_NO_GRANT, EXIT_REVOKED, Exit, agent, client, guidance,
     http, local_time, recover, setup_git, ssh, unix_now,
@@ -18,7 +19,7 @@ pub(crate) async fn run_setup_git(local: bool) -> Result<()> {
     } else {
         setup_git::Scope::Global
     };
-    setup_git::run(&client, scope).await
+    setup_git::run(&client, At::here(scope)).await
 }
 
 pub(crate) fn run_ssh(target: &TargetName, command: &[String]) -> Result<()> {

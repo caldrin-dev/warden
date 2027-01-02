@@ -8,6 +8,8 @@ mod commands;
 mod config;
 mod doctor;
 mod exe_path;
+#[cfg(test)]
+mod fake_git;
 mod git_credential;
 mod git_settings;
 mod git_signing;
@@ -27,6 +29,7 @@ mod launch_links;
 mod list;
 mod login;
 mod needs;
+mod pause;
 mod pin;
 mod prime;
 mod recover;
@@ -342,15 +345,15 @@ async fn run(cmd: Cmd) -> Result<()> {
 
 /// `warden setup`: points a program of this machine at warden.
 async fn run_setup(what: SetupWhat) -> Result<()> {
-    use crate::git_settings::Scope;
+    use crate::git_settings::{At, Scope};
     match what {
         SetupWhat::Git { local, undo } => match (local, undo) {
-            (true, true) => setup_git::undo(Scope::Local),
-            (false, true) => setup_git::undo(Scope::Global),
+            (true, true) => setup_git::undo(At::here(Scope::Local)),
+            (false, true) => setup_git::undo(At::here(Scope::Global)),
             (_, false) => run_setup_git(local).await,
         },
         SetupWhat::Github { local, undo } => match (local, undo) {
-            (true, true) => setup_github::settings::undo(Scope::Local),
+            (true, true) => setup_github::settings::undo(At::here(Scope::Local)),
             (false, true) => setup_github::undo(),
             (true, false) => setup_github::local::run(),
             (false, false) => setup_github::run(),
