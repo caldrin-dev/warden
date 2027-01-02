@@ -1,7 +1,6 @@
 //! Notifiers for tests: one that records every doorbell, and two that always fail.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
@@ -17,9 +16,23 @@ pub struct CapturingNotifier {
     is_held: watch::Sender<bool>,
     rung: watch::Sender<Vec<Doorbell>>,
     tx: mpsc::UnboundedSender<Doorbell>,
-    rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<Doorbell>>,
-    /// How many doorbells of each agent [`Self::next_of`] returned.
-    returned: Mutex<HashMap<String, usize>>,
+    rx: tokio::sync::Mutex<Untaken>,
+}
+
+/// The doorbells that no test took yet.
+struct Untaken {
+    /// Those that [`CapturingNotifier::next_of`] passed over, which came before the others.
+    passed: VecDeque<Doorbell>,
+    rx: mpsc::UnboundedReceiver<Doorbell>,
+}
+
+impl Untaken {
+    async fn arrival(&mut self) -> Doorbell {
+        tokio::time::timeout(HANG, self.rx.recv())
+            .await
+            .expect("no doorbell arrived")
+            .expect("capture channel closed")
+    }
 }
 
 impl CapturingNotifier {
@@ -33,8 +46,10 @@ impl CapturingNotifier {
             is_held: watch::Sender::new(false),
             rung: watch::Sender::new(Vec::new()),
             tx,
-            rx: tokio::sync::Mutex::new(rx),
-            returned: Mutex::default(),
+            rx: tokio::sync::Mutex::new(Untaken {
+                passed: VecDeque::new(),
+                rx,
+            }),
         }
     }
 
@@ -75,35 +90,32 @@ impl CapturingNotifier {
     /// # Panics
     /// If none arrives within [`HANG`].
     pub async fn next(&self) -> Doorbell {
-        let mut rx = self.rx.lock().await;
-        tokio::time::timeout(HANG, rx.recv())
-            .await
-            .expect("no doorbell arrived")
-            .expect("capture channel closed")
+        let mut untaken = self.rx.lock().await;
+        match untaken.passed.pop_front() {
+            Some(earlier) => earlier,
+            None => untaken.arrival().await,
+        }
     }
 
-    /// Wait for the next doorbell that `agent` rang and that this did not return yet, whatever
-    /// other agents ring and [`Self::next`] returns. For a broker that several agents use at once.
+    /// Like [`Self::next`], for one whose title says that it is about `agent`. The others
+    /// stay, so that several agents can ask at once.
     ///
     /// # Panics
     /// If none arrives within [`HANG`].
     pub async fn next_of(&self, agent: &str) -> Doorbell {
-        let title = format!("warden: {agent} wants ");
-        let is_theirs = |bell: &&Doorbell| bell.title.starts_with(&title);
-        let returned = {
-            let mut returned = self.returned.lock().expect("doorbell lock poisoned");
-            let count = returned.entry(agent.to_owned()).or_default();
-            *count += 1;
-            *count - 1
-        };
-        let mut rung = self.rung.subscribe();
-        let arrived = rung.wait_for(|log| log.iter().filter(is_theirs).count() > returned);
-        let log = tokio::time::timeout(HANG, arrived)
-            .await
-            .expect("no doorbell of the agent arrived")
-            .expect("the sender lives as long as `self`");
-        let next = log.iter().filter(is_theirs).nth(returned);
-        next.expect("it was waited for").clone()
+        let about = format!("warden: {agent} ");
+        let mut untaken = self.rx.lock().await;
+        let passed = &mut untaken.passed;
+        if let Some(nth) = passed.iter().position(|d| d.title.starts_with(&about)) {
+            return passed.remove(nth).expect("it was just found");
+        }
+        loop {
+            let arrived = untaken.arrival().await;
+            if arrived.title.starts_with(&about) {
+                return arrived;
+            }
+            untaken.passed.push_back(arrived);
+        }
     }
 
     /// The approval token at the end of a doorbell's link.
