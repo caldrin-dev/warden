@@ -1,17 +1,16 @@
 set -uo pipefail
 out=$RUNNER_TEMP/out; mkdir -p "$out"; lscpu > "$out/cpu.txt"; grep 'Model name' "$out/cpu.txt"
-group='test(/^launcher::/) - test(/lab::|endings|::cut::/)'
-go() { # name threads
+hang=$(paste -sd'|' lab/hang.txt)
+group="test(/^launcher::/) - test(/lab::|endings|::cut::/) - test(/^($hang)\$/)"
+busy() { awk '/^cpu /{print $2+$3+$4+$6+$7+$8}' /proc/stat; }
+go() {
+  local b=$(busy)
   bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked --no-fail-fast -E "$group" > "$out/$1.txt" 2>&1
-  echo "$1 $(grep -a Summary "$out/$1.txt" | tail -1)"; }
-G='-c plan_cache_mode=force_generic_plan'
-H="$G -c autovacuum=off -c max_parallel_maintenance_workers=0 -c max_parallel_workers_per_gather=0"
-M="$H -c wal_level=minimal -c max_wal_senders=0 -c full_page_writes=off"
-for r in 1 2; do
-  for v in base g h m s2 s1 three threeh; do
-    [[ $r == 1 ]] || v=$(case $v in base) echo threeh;; g) echo three;; h) echo s1;; m) echo s2;; s2) echo m;; s1) echo h;; three) echo g;; threeh) echo base;; esac)
-    export NEXTEST_TEST_THREADS=4 LAB_PG=''; unset LAB_SESSIONS
-    case $v in g) LAB_PG=$G;; h) LAB_PG=$H;; m) LAB_PG=$M;; s2) export LAB_SESSIONS=2;; s1) export LAB_SESSIONS=1;; three) NEXTEST_TEST_THREADS=3;; threeh) NEXTEST_TEST_THREADS=3; LAB_PG=$H;; esac
-    go "$v-$r"
-  done
+  echo "$1 busy $(( $(busy) - b )) $(grep -a Summary "$out/$1.txt" | tail -1)" | tee -a "$out/busy.log"; }
+H='-c plan_cache_mode=force_generic_plan -c autovacuum=off -c max_parallel_maintenance_workers=0 -c max_parallel_workers_per_gather=0'
+r=0
+for v in base s1 s2 s3 h s2h  s2h h s3 s2 s1 base; do
+  r=$((r+1)); export LAB_PG=''; unset LAB_SESSIONS
+  case $v in s?) export LAB_SESSIONS=${v#s};; s2h) export LAB_SESSIONS=2 LAB_PG=$H;; h) LAB_PG=$H;; esac
+  go "$v-$((r>6?2:1))"
 done
