@@ -1,0 +1,42 @@
+name: lab-wvll32
+on:
+  push:
+    branches: ["lab/wvll32"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-wvll32
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [profile]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, path: lab}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.job != 'profile'
+        with: {persist-credentials: false, ref: main, path: main}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, ref: warden-wvll-32-standalone, path: mine}
+      - run: |
+          cd mine && scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with: {tool: cargo-nextest@0.9.151, fallback: none}
+      - if: matrix.job == 'profile'
+        run: python3 lab/lab/profile.py mine
+      - run: |
+          for v in main mine; do [ ! -d $v ] || (cd $v && cargo nextest run -p warden-broker --all-features --locked --no-run); done
+      - run: bash lab/lab/run.sh ${{ matrix.job }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: {name: "out-${{ matrix.job }}", path: "${{ runner.temp }}/out", retention-days: 3}
