@@ -117,6 +117,7 @@ mod tests {
     use super::{AuditLogProbe, check, probe};
     use crate::audit::{AuditEvent, AuditLog};
     use crate::store;
+    use crate::testkit::ready_database;
 
     struct Files {
         _dir: tempfile::TempDir,
@@ -128,7 +129,7 @@ mod tests {
     async fn three_entries() -> Files {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("warden.db");
-        let pool = store::open(&db).await.unwrap();
+        let pool = ready_database(&db).await;
         let audit = AuditLog::open(&pool).await.unwrap();
         for _ in 0..3 {
             let entry = AuditEvent::Denied {
@@ -188,141 +189,76 @@ mod tests {
         assert_eq!(check(AuditLogProbe::Whole).status, Status::Pass);
     }
 
-    /// What leaves a database as if a migration was not applied, its file and the section that
-    /// says how to apply it.
-    const LACKING: [(&str, &str, &str); 20] = [
-        (
-            "ALTER TABLE unwritten_audit DROP COLUMN counted",
-            "0009_audit_cutover.sql",
-            "The audit log moves to PostgreSQL",
-        ),
-        (
-            "DROP TABLE audit_entries",
-            "0008_audit_entries.sql",
-            "The audit log moves to PostgreSQL",
-        ),
+    /// The version of a database without a migration, its file and the section that says how to
+    /// apply it.
+    const LACKING: [(i64, &str, &str); 18] = [
         // All of 0010 but its end, as when it was cut off.
+        (2, "0010_one_approval_path.sql", "Upgrading from 0.36.0"),
+        (3, "0011_request_sets.sql", "Upgrading from 0.37.0"),
+        (4, "0012_operation_not_sent.sql", "Upgrading from 0.38.0"),
+        (5, "0014_approvers.sql", "Upgrading from 0.38.0"),
+        (6, "0015_tailscale_children.sql", "Upgrading from 0.38.0"),
+        (7, "0016_approver_devices.sql", "Upgrading from 0.38.0"),
+        (8, "0017_approvals_by_device.sql", "Upgrading from 0.38.0"),
+        (9, "0018_launcher_enrolment.sql", "Upgrading from 0.38.0"),
+        (10, "0019_app_launches.sql", "Upgrading from 0.38.0"),
+        (11, "0020_launch_calls.sql", "Upgrading from 0.38.0"),
+        (12, "0021_launch_call_uses.sql", "Upgrading from 0.39.0"),
+        (13, "0022_launcher_rules.sql", "Upgrading from 0.41.0"),
+        (14, "0023_cloudflare_tokens.sql", "Upgrading from 0.41.0"),
+        (15, "0025_left_calls.sql", "Upgrading from 0.44.0"),
+        (16, "0026_launch_asks.sql", "Upgrading from 0.44.0"),
+        (17, "0027_dedupe_key_index.sql", "Upgrading from 0.45.0"),
         (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 2",
-            "0010_one_approval_path.sql",
-            "Upgrading from 0.36.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 3",
-            "0011_request_sets.sql",
-            "Upgrading from 0.37.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 4",
-            "0012_operation_not_sent.sql",
-            "Upgrading from 0.38.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 5",
-            "0014_approvers.sql",
-            "Upgrading from 0.38.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 6",
-            "0015_tailscale_children.sql",
-            "Upgrading from 0.38.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 7",
-            "0016_approver_devices.sql",
-            "Upgrading from 0.38.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 8",
-            "0017_approvals_by_device.sql",
-            "Upgrading from 0.38.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 9",
-            "0018_launcher_enrolment.sql",
-            "Upgrading from 0.38.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 10",
-            "0019_app_launches.sql",
-            "Upgrading from 0.38.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 11",
-            "0020_launch_calls.sql",
-            "Upgrading from 0.38.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 12",
-            "0021_launch_call_uses.sql",
-            "Upgrading from 0.39.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 13",
-            "0022_launcher_rules.sql",
-            "Upgrading from 0.41.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 14",
-            "0023_cloudflare_tokens.sql",
-            "Upgrading from 0.41.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 15",
-            "0025_left_calls.sql",
-            "Upgrading from 0.44.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 16",
-            "0026_launch_asks.sql",
-            "Upgrading from 0.44.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 17",
-            "0027_dedupe_key_index.sql",
-            "Upgrading from 0.45.0",
-        ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 18",
+            18,
             "0028_agent_launch_credentials.sql",
             "Upgrading from 0.45.0",
         ),
-        (
-            "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                 UPDATE broker_identity SET version = 19",
-            "0029_request_limits.sql",
-            "Upgrading from 0.46.0",
-        ),
+        (19, "0029_request_limits.sql", "Upgrading from 0.46.0"),
     ];
 
     /// Without 0009 or 0010 the log itself is whole, and a server does not start.
     #[tokio::test]
     async fn a_migration_that_was_not_applied_fails_and_is_named() {
-        for (undo, file, section) in LACKING {
-            let files = three_entries().await;
-            sqlx::raw_sql(undo).execute(&files.pool).await.unwrap();
-            let check = check(probe(&store::fixture::deployment(&files.db)).await);
+        let files = three_entries().await;
+        let deployment = store::fixture::deployment(&files.db);
+        let named = async |file: &str, section: &str| {
+            let check = check(probe(&deployment).await);
             assert_eq!(check.status, Status::Fail, "{check:?}");
             assert!(check.detail.contains(file), "{check:?}");
             let action = check.action.unwrap();
             assert!(action.contains(&format!("\"{section}\"")), "{action}");
+        };
+        let any = "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check";
+        sqlx::raw_sql(any).execute(&files.pool).await.unwrap();
+        let current: i64 = sqlx::query_scalar("SELECT version FROM broker_identity")
+            .fetch_one(&files.pool)
+            .await
+            .unwrap();
+        let set = async |version: i64| {
+            sqlx::query("UPDATE broker_identity SET version = $1")
+                .bind(version)
+                .execute(&files.pool)
+                .await
+                .unwrap();
+        };
+        for (version, file, section) in LACKING {
+            set(version).await;
+            named(file, section).await;
+        }
+        set(current).await;
+        assert_eq!(probe(&deployment).await, AuditLogProbe::Whole);
+        // What 0009 and 0008 add, which the version does not tell of.
+        let section = "The audit log moves to PostgreSQL";
+        for (undo, file) in [
+            (
+                "ALTER TABLE unwritten_audit DROP COLUMN counted",
+                "0009_audit_cutover.sql",
+            ),
+            ("DROP TABLE audit_entries", "0008_audit_entries.sql"),
+        ] {
+            sqlx::raw_sql(undo).execute(&files.pool).await.unwrap();
+            named(file, section).await;
         }
     }
 

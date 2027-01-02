@@ -91,10 +91,8 @@ impl SecretBackend for FakeBackend {
         name: &TargetName,
     ) -> Result<crate::policy::NomadManagement, PolicyError> {
         let missing = || PolicyError::NotFound(name.to_string());
-        let fields = self.nomad.lock().map_err(|_| missing())?;
-        if name.as_str() != "cluster" || fields.is_empty() {
-            return Err(missing());
-        }
+        let targets = self.nomad.lock().map_err(|_| missing())?;
+        let fields = targets.get(name.as_str()).ok_or_else(missing)?;
         crate::policy::NomadTarget::parse(name, "fixture", None, false, |label| {
             fields.get(label).cloned().ok_or_else(missing)
         })

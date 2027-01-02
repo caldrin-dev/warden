@@ -22,7 +22,7 @@ use warden_broker_proto::{
     Window,
 };
 
-use crate::common::hung::HungLog;
+use crate::common::hung::{HungLog, SHORT_STATEMENT};
 
 async fn audit_events(broker: &TestBroker) -> Vec<Value> {
     broker
@@ -597,10 +597,6 @@ async fn assert_no_write_lock_while_log_waits<T: Send + 'static>(
         "the work wrote {held} entries to the audit log, not the {appends} it must"
     );
 }
-
-/// How long a statement on a log that hangs may take in these tests: shorter than the
-/// real 2 s, and given up in the same way.
-const SHORT_STATEMENT: Duration = Duration::from_secs(1);
 
 /// Have each append hang in the database, with the write lock held.
 async fn hang_the_log(broker: &TestBroker) -> HungLog {

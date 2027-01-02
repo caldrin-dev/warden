@@ -19,7 +19,7 @@ use warden_broker::agents;
 use warden_broker::load::{MAX_UNVERIFIED_BODIES_PER_KEY, PRE_SIGNATURE_BODY_SHARE};
 use warden_broker::signed::BodyReadTimeout;
 use warden_broker::test_keys::random_key;
-use warden_broker::testkit::wait::HANG;
+use warden_broker::testkit::wait::{HANG, pass};
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::signing::NAMESPACE;
 
@@ -255,9 +255,9 @@ async fn one_key_has_a_bounded_number_of_bodies_being_read() {
 /// out, and when its client goes away.
 #[tokio::test]
 async fn a_place_comes_back_however_reading_the_body_ends() {
-    // Long enough that no body times out before the test polls it again.
+    // Long enough that no body times out before the test has this time pass.
     let timeout = BodyReadTimeout {
-        floor: Duration::from_secs(1),
+        floor: Duration::from_secs(10),
         bytes_per_sec: NonZeroU64::MAX,
     };
     let broker = &TestBroker::with_body_read_timeout(timeout).await;
@@ -290,13 +290,14 @@ async fn a_place_comes_back_however_reading_the_body_ends() {
         let ending = held.pop().unwrap();
         // A body that is sent ends there, with its sender; one that is not
         // stays open.
-        let open = match chunk {
-            Some(chunk) => {
-                let body = ending.body;
-                body.send(chunk).unwrap();
-                None
-            }
-            None => Some(ending.body),
+        let open = if let Some(chunk) = chunk {
+            let body = ending.body;
+            body.send(chunk).unwrap();
+            None
+        } else {
+            // The others keep their places: only what is polled finds its time over.
+            pass(timeout.floor).await;
+            Some(ending.body)
         };
         let resp = tokio::time::timeout(HANG, ending.answer)
             .await
@@ -427,20 +428,20 @@ async fn send_stalled(
 
 #[tokio::test]
 async fn stalled_body_times_out_before_verification() {
-    // At 4 MiB/s, a 16 KiB limit takes 4 ms (so the 100 ms floor applies)
-    // and the 2 MiB limit of a proxied call 500 ms.
+    // At 16 MiB/s, a 16 KiB limit takes 1 ms (so the 50 ms floor applies)
+    // and the 2 MiB limit of a proxied call 125 ms.
     let timeout = BodyReadTimeout {
-        floor: Duration::from_millis(100),
-        bytes_per_sec: NonZeroU64::new(4 * 1024 * 1024).unwrap(),
+        floor: Duration::from_millis(50),
+        bytes_per_sec: NonZeroU64::new(16 * 1024 * 1024).unwrap(),
     };
     let broker = TestBroker::with_body_read_timeout(timeout).await;
     let key = broker.add_signing_agent("bot", Algorithm::Ed25519).await;
 
     for (target, expected) in [
-        ("/v1/requests", Duration::from_millis(100)),
+        ("/v1/requests", Duration::from_millis(50)),
         (
             "/v1/grants/0b8f4c1e9d2a47f3a5c6e7d8f9a0b1c2/http",
-            Duration::from_millis(500),
+            Duration::from_millis(125),
         ),
     ] {
         let (status, body, waited) = send_stalled(&broker, &key, target).await;

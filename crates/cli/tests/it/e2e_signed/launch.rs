@@ -53,28 +53,24 @@ fn setup(cli: &SignedCli, broker: &HttpsUpstream) -> PathBuf {
     profile(cli, broker.origin().as_str(), broker.ca_pem().as_bytes())
 }
 
+/// A new repository at `dir` with the remote `origin`, as git leaves one in all that matters to
+/// the launcher, which reads it with the real git.
+fn make_repository(dir: &std::path::Path, origin: &str) {
+    for sub in ["objects", "refs"] {
+        fs::create_dir_all(dir.join(".git").join(sub)).unwrap();
+    }
+    fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let config = format!(
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\
+         [remote \"origin\"]\n\turl = {origin}\n\
+         \tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+    );
+    fs::write(dir.join(".git/config"), config).unwrap();
+}
+
 fn profile(cli: &SignedCli, origin: &str, certificate: &[u8]) -> PathBuf {
     let checkout = cli.root.path().join("checkout");
-    fs::create_dir(&checkout).unwrap();
-    for args in [
-        vec!["init", "-q"],
-        vec![
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/example/service",
-        ],
-    ] {
-        assert!(
-            Command::new("/usr/bin/git")
-                .env_clear()
-                .current_dir(&checkout)
-                .args(args)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
+    make_repository(&checkout, "https://github.com/example/service");
     let profile = cli.config_path().parent().unwrap().to_owned();
     fs::create_dir_all(&profile).unwrap();
     let ca = profile.join("ca.pem");

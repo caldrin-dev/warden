@@ -60,18 +60,27 @@ pub(crate) fn make_repository(dir: &Path) {
     fs::write(dir.join(".git/config"), config).unwrap();
 }
 
-/// `text` as git reads it. Each is built once, which takes longer than all else here.
-fn pattern(text: &str) -> Regex {
-    static BUILT: Mutex<BTreeMap<String, Regex>> = Mutex::new(BTreeMap::new());
+/// Such a repository whose `origin` is `url`, in place of any that `dir` had.
+pub(crate) fn make_repository_of(dir: &Path, url: &str) {
+    make_repository(dir);
+    let config = dir.join(".git/config");
+    let mut config = fs::File::options().append(true).open(config).unwrap();
+    writeln!(config, "[remote \"origin\"]\n\turl = {url}").unwrap();
+}
+
+/// `text` as git reads it. Each is built once and kept, as building one takes longer than all else
+/// here, and so does the first match of each copy.
+fn pattern(text: &str) -> &'static Regex {
+    static BUILT: Mutex<BTreeMap<String, &'static Regex>> = Mutex::new(BTreeMap::new());
     let mut built = BUILT.lock().unwrap();
-    let pattern = built.entry(text.to_owned()).or_insert_with(|| {
-        RegexBuilder::new(text)
+    built.entry(text.to_owned()).or_insert_with(|| {
+        let pattern = RegexBuilder::new(text)
             .unicode(false)
             .dot_matches_new_line(true)
             .build()
-            .unwrap()
-    });
-    pattern.clone()
+            .unwrap();
+        Box::leak(Box::new(pattern))
+    })
 }
 
 /// One entry as git lists it.
@@ -479,7 +488,8 @@ impl Host for Machine {
             ] {
                 git.env_remove(name);
             }
-            git.envs(&self.vars)
+            git.env("PATH", warden_broker::testkit::git::path())
+                .envs(&self.vars)
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .current_dir(&self.dir);
             return run_git(&mut git, call);

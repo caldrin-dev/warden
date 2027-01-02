@@ -17,7 +17,7 @@ use warden_broker::github_app::GithubApi;
 use warden_broker::policy::{GithubPermissionPolicy, Listing};
 use warden_broker::testkit::github_app::token_answer;
 use warden_broker::testkit::upstream::HttpsUpstream;
-use warden_broker::testkit::{FakeBackend, TestBroker, github_app_key};
+use warden_broker::testkit::{FakeBackend, TestBroker, git, github_app_key};
 use warden_broker_proto::github_permissions::PermissionSet;
 
 use crate::common::hasten;
@@ -113,7 +113,8 @@ impl Setup {
     }
 
     fn git_env(&self, cmd: &mut Command) {
-        cmd.env("GIT_CONFIG_GLOBAL", self.root.path().join("gitconfig"))
+        cmd.env("PATH", git::path())
+            .env("GIT_CONFIG_GLOBAL", self.root.path().join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE");
@@ -124,7 +125,7 @@ impl Setup {
         let dir = self.root.path().join("checkout");
         fs::create_dir(&dir).unwrap();
         for args in [
-            &["init", "-q"][..],
+            &["init", "-q", "--template="][..],
             &[
                 "remote",
                 "add",

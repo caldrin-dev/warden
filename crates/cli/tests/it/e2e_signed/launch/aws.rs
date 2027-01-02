@@ -58,18 +58,34 @@ fn signed(service: &str) -> Vec<String> {
 /// An agent whose checkout is enrolled for a cluster, which is not there, and for the role `build`.
 /// Its `aws` is a curl that is always quiet and sends the headers of `service`.
 async fn enrolled(service: &str) -> (Agent, FakeAws) {
+    enrolled_as("build-agent", "build", &started().await, service).await
+}
+
+async fn started() -> Arc<TestBroker> {
     let broker = TestBroker::new().await;
     broker.clock.follow_system();
+    Arc::new(broker)
+}
+
+/// [`enrolled`], for the agent `name` of `broker` and the role `target`. Each has an AWS of its own.
+async fn enrolled_as(
+    name: &str,
+    target: &str,
+    broker: &Arc<TestBroker>,
+    service: &str,
+) -> (Agent, FakeAws) {
     let fake = FakeAws::start_at(&issuer().jwks(None).unwrap(), broker.clock.clone()).await;
-    fake.role(ROLE, "warden:aws:build");
-    let key = broker.enroll_aws_launcher(fake.target("build")).await;
+    fake.role(ROLE, &format!("warden:aws:{target}"));
+    let key = broker
+        .enroll_aws_launcher(name, target, fake.target(target))
+        .await;
     // Nothing is reached by a name of its own here.
     let nowhere = Forward::start(([127, 0, 0, 1], 9).into(), None).await;
-    let agent = Agent::new(broker, &key, nowhere).await;
+    let agent = Agent::called(name, broker.clone(), &key, nowhere).await;
     let profile = agent.cli.config_path().with_file_name("launch.toml");
     let fixed = [vec!["-q".to_owned(), "-sS".to_owned()], signed(service)].concat();
     let text = fs::read_to_string(&profile).unwrap();
-    let text = text.replace("[tools]\n", "targets = ['build']\n[tools]\n");
+    let text = text.replace("[tools]\n", &format!("targets = ['{target}']\n[tools]\n"));
     let tool = format!("aws = {{ path = '/usr/bin/curl', args = {fixed:?} }}\n");
     fs::write(profile, text + &tool).unwrap();
     (agent, fake)
@@ -414,14 +430,14 @@ async fn the_size_of_an_object_is_the_one_of_aws() {
 async fn an_object_is_uploaded_and_downloaded() {
     let (agent, fake) = enrolled("s3").await;
     fake.answer_next(200, "");
-    let asking = launch(&agent, &["-X", "PUT", "--data-binary", "hello", OBJECT]);
+    let uploading = launch(&agent, &["-X", "PUT", "--data-binary", "hello", OBJECT]);
     agent.approve(&agent.rung().await, Window::M15).await;
-    let (_, said) = ended(asking, 0).await;
-    assert!(said.contains("PUT /bucket/key at AWS"));
-
+    // The download is asked for while the upload, which has read its configuration, goes on.
     let ask = ["request", "aws", "build", "s3:GetObject", "--goal", "Look"];
     let asking = agent.start(&[&ask[..], &["--for", "1h"]].concat());
     agent.approve(&agent.rung().await, Window::H1).await;
+    let (_, said) = ended(uploading, 0).await;
+    assert!(said.contains("PUT /bucket/key at AWS"));
     ended(asking, 0).await;
     fake.answer_next(200, "hello");
     let (answer, _) = ended(launch(&agent, &[OBJECT]), 0).await;
@@ -508,15 +524,21 @@ async fn a_caller_timeout_fails_the_launch_even_when_the_tool_exits_zero() {
 async fn a_call_that_was_not_answered_is_not_repeated_and_names_aws() {
     let args = ["--retry", "2", "-d", DESCRIBE, EC2];
     let too_large = "a".repeat(1024 * 1024 + 1);
+    let broker = started().await;
     let unanswered = [
-        (true, ["its outcome is unknown", "connection was lost"]),
         (
+            "lost",
+            true,
+            ["its outcome is unknown", "connection was lost"],
+        ),
+        (
+            "large",
             false,
             ["withheld: the answer is larger than 1 MiB", "smaller page"],
         ),
     ];
-    let unanswered = unanswered.map(async |(is_lost, causes)| {
-        let (agent, fake) = enrolled("ec2").await;
+    let unanswered = unanswered.map(async |(name, is_lost, causes)| {
+        let (agent, fake) = enrolled_as(name, name, &broker, "ec2").await;
         if is_lost {
             fake.cut_next();
         } else {
@@ -544,7 +566,7 @@ async fn a_call_that_was_not_answered_is_not_repeated_and_names_aws() {
     });
 
     let refused = async {
-        let (agent, fake) = enrolled("ec2").await;
+        let (agent, fake) = enrolled_as("refused", "refused", &broker, "ec2").await;
         fake.refuse_login(403);
         let asking = launch(&agent, &args);
         agent.approve(&agent.rung().await, Window::M15).await;

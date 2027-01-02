@@ -3,6 +3,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+use warden_broker::testkit::SHORT_LOCK_WAIT;
 
 use super::{
     LATER, PROJECT, add_request, api_rule, assert_refused, body, remove, run_sql, two_secrets,
@@ -121,12 +122,23 @@ enum End {
     Command([&'static str; 3]),
 }
 
-/// Each row of `cases` refuses the removal, with its words, until it is ended.
+/// Each row of `cases` refuses the removal, with its words, until it is ended. A refusal says all
+/// that stands in the way, so that of the next row tells that the one before it is over.
 async fn refused_until(deployment: &Deployment, cases: Vec<(String, &str, End)>) {
+    let mut before: Option<&str> = None;
     for (row, why, end) in cases {
+        if before == Some(why) {
+            // The next refusal could not tell the two apart.
+            revision(&remove(deployment, &[]));
+            before = None;
+        }
         run_sql(deployment, row).await;
         let refused = remove(deployment, &["--commit"]);
         assert_refused(&refused, why);
+        if let Some(before) = before {
+            assert!(!said(&refused).contains(before), "{}", said(&refused));
+        }
+        before = Some(why);
         assert_eq!(deployment.pinned().await, deployment.pin);
         match end {
             End::Sql(sql) => run_sql(deployment, sql.to_owned()).await,
@@ -137,8 +149,8 @@ async fn refused_until(deployment: &Deployment, cases: Vec<(String, &str, End)>)
                 assert!(ended.status.success(), "{}", said(&ended));
             }
         }
-        revision(&remove(deployment, &[]));
     }
+    revision(&remove(deployment, &[]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -324,7 +336,18 @@ async fn a_removal_is_of_the_approved_catalog_of_a_stopped_broker() {
             .execute(&mut *broker)
             .await
             .unwrap();
-        assert_refused(&remove(&deployment, &["--commit"]), "stop it first");
+        let refused = deployment.run_with(
+            &[(SHORT_LOCK_WAIT, "1")],
+            &[
+                "stage-catalog",
+                "--remove",
+                &deployment.pin,
+                "--item",
+                "api1",
+                "--commit",
+            ],
+        );
+        assert_refused(&refused, "stop it first");
         broker.rollback().await.unwrap();
     }
 
