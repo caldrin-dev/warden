@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::super::reason;
-use super::{Progress, Queue, Watch, agent_left, watchdog};
+use super::{Buffers, Progress, Queue, Watch, agent_left, watchdog};
 
 fn data(len: usize) -> russh::ChannelMsg {
     russh::ChannelMsg::Data {
@@ -269,4 +269,13 @@ async fn held_data_without_delivery_still_stalls() {
         after >= Duration::from_secs(60) && after < Duration::from_secs(62),
         "{after:?}"
     );
+}
+
+/// A target that echoes its input has room for all of it that can be ahead of the
+/// agent's window updates, which would else wait for the echo to be taken.
+#[test]
+fn the_output_queue_holds_more_than_the_input_ahead_of_a_window_update() {
+    let buffers = Buffers::default();
+    let ahead = buffers.upstream + usize::try_from(buffers.agent_window).unwrap();
+    assert!(buffers.downstream > ahead, "{buffers:?}");
 }

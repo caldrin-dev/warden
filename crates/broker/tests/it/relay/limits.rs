@@ -12,9 +12,9 @@ use warden_broker::testkit::wait::{self, HANG};
 
 use super::{
     OpenSsh, Setup, TARGET, WATCH_EVERY, approved_agent, assert_each_start_ended, await_events,
-    collect, connect, events_of, hold_session, key_target, key_target_daily, key_target_with,
-    login, pass_until, random_key, reply, run_here, russh_key, text, too_many,
-    without_grant_checks, without_refusal_pause,
+    collect, connect, connect_over, events_of, hold_session, key_target, key_target_daily,
+    key_target_with, log_in, login, pass_until, random_key, reply, run_here, russh_key, text,
+    too_many, without_grant_checks, without_refusal_pause,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -223,9 +223,7 @@ async fn logins_do_not_count_towards_the_pace() {
 /// the wait.
 #[tokio::test]
 async fn a_login_that_waited_for_its_turn_is_not_timed_out() {
-    let nearly = Duration::from_millis(3500);
-    let rest = Duration::from_millis(500);
-    let every = nearly + rest;
+    let every = Duration::from_secs(4);
     let s = key_target_with(&RelayLimits {
         auth_timeout: Duration::from_secs(3),
         grant_check_every: Duration::from_hours(1),
@@ -235,22 +233,17 @@ async fn a_login_that_waited_for_its_turn_is_not_timed_out() {
     let agent = approved_agent(&s.broker, "bot").await;
     let began = tokio::time::Instant::now();
     leave_without_login(s.relay).await;
-    let mut logging_in = Box::pin(login(&s.broker, s.relay, TARGET, &agent.key));
-    // Time passes up to half a second before its turn, once it had the time to begin to
-    // wait and with the time to log in if it were let in.
-    let moment = Duration::from_millis(10);
-    let waiting = async {
-        tokio::time::sleep(moment).await;
-        wait::pass(nearly).await;
-        tokio::time::sleep(moment).await;
-    };
-    tokio::select! {
-        _ = &mut logging_in => panic!("had its turn after {:?}", began.elapsed()),
-        () = waiting => {}
-    }
-    wait::pass(rest).await;
-    logging_in.await;
-    assert!(began.elapsed() >= every);
+    let socket = TcpStream::connect(s.relay).await.unwrap();
+    // The relay sends its banner at the turn of a connection, and nothing before.
+    let turn = tokio::spawn(async move {
+        assert_eq!(socket.peek(&mut [0]).await.unwrap(), 1);
+        (socket, began.elapsed())
+    });
+    pass_until("its turn", every, || turn.is_finished()).await;
+    let (socket, waited) = turn.await.unwrap();
+    assert!(waited >= every, "had its turn after {waited:?}");
+    let c = connect_over(&s.broker, socket).await;
+    log_in(c, TARGET, &agent.key).await;
 }
 
 /// Connections that wait for their turn neither hold up a stopping relay nor get the

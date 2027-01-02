@@ -33,8 +33,7 @@ fn soon_held() -> RelayLimits {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn large_transfers_both_ways() {
-    use sha2::{Digest as _, Sha256};
-    const SIZE: usize = 5 * 1024 * 1024;
+    const SIZE: usize = 5 * 1024 * 1024 + 512 * 1024;
     // All eight log in at once, from one address.
     let s = key_target_with(&RelayLimits {
         max_unauthenticated_per_ip: 10,
@@ -46,12 +45,15 @@ async fn large_transfers_both_ways() {
         approved_agent(&s.broker, "bot").await,
         approved_agent(&s.broker, "other").await,
     ];
-    // Eight sessions at once (four per grant), each sending 5 MiB of
+    // Eight sessions at once (four per grant), each sending 5.5 MiB of
     // incompressible bytes up through `cat` and reading them back: both
     // directions of every session run against full windows and queues at
     // the same time, which is when the two connections could stall each
-    // other. All the windows and queues on the way hold 5.75 MiB: 1.75 in
-    // the relay, and 2 in each of OpenSSH's ends.
+    // other. A transfer that fits whole into the windows and queues on the way
+    // never stalls. Those hold 4 MiB in OpenSSH (the windows of its two ends),
+    // 0.75 MiB in the relay's two windows and its queue of input, and its queue
+    // of output. So too small a queue of output shows up to 0.75 MiB, which is
+    // 6 MiB at the default sizes, where 4 MiB is too small.
     let mut transfers = Vec::new();
     for i in 0..8 {
         let ssh = OpenSsh::new(&s.broker, s.relay, &agents[i % 2].key);
@@ -61,7 +63,8 @@ async fn large_transfers_both_ways() {
             let out = ssh.run_as(TARGET, &[], &["cat"], &payload).await;
             assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
             assert_eq!(out.stdout.len(), payload.len());
-            assert_eq!(Sha256::digest(&out.stdout), Sha256::digest(&payload));
+            // Not `assert_eq`, which would print both.
+            assert!(out.stdout == payload, "other bytes came back");
         }));
     }
     for transfer in transfers {
@@ -500,7 +503,9 @@ async fn every_started_session_has_exactly_one_end() {
     // mismatch, and one the relay stops in the middle of. That one has a grant
     // of its own, as the first four are all that one grant may have at once.
     let last = approved_agent(&s.broker, "last").await;
-    let mut held = OpenSsh::new(&s.broker, s.relay, &last.key)
+    // Kept, as its files go with it, which `ssh` reads once it runs.
+    let last = OpenSsh::new(&s.broker, s.relay, &last.key);
+    let mut held = last
         .command(TARGET, &[], &[&s.sshd.hold_command()])
         .stdin(Stdio::null())
         .spawn()

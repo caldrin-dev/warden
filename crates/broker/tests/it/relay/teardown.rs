@@ -30,12 +30,10 @@ const CHECK_EVERY: Duration = Duration::from_millis(10);
 /// database). The test passes that time instead of waiting for it.
 ///
 /// The relay's timer runs from the last query that succeeded, which came up to
-/// one check interval (plus any delay of a tick or of the query on a loaded
-/// machine) before the test notices the outage. The test therefore requires
-/// only half the window (`FAIL_CLOSED_AFTER / 2`) to have passed: a relay that
-/// fails closed on the first failed query ends the session within a tick or
-/// two, in the first steps of the time that is passed, while a delay of 3 s or
-/// more would be needed to fail the bound by chance.
+/// one check interval (plus any delay of a tick) before the outage began. The
+/// test therefore allows for a second less than the window. Time passes only
+/// once the first query has failed: a relay that fails closed on that one ends
+/// the session at once, with next to nothing of the window gone.
 const FAIL_CLOSED_AFTER: Duration = Duration::from_secs(6);
 
 /// The window of the test that proves expiry needs no query: a tick runs
@@ -44,6 +42,12 @@ const FAIL_CLOSED_AFTER: Duration = Duration::from_secs(6);
 /// `FAIL_CLOSED_AFTER`, and only once the expiry was seen. Shorter than the 4 s
 /// for which the entry of the expired session waits for a connection.
 const EXPIRY_FIRST_WINDOW: Duration = Duration::from_secs(2);
+
+/// The longest a grant query may take in the test of a hung one, instead of
+/// 1.5 s: past it the query counts as failed and the next tick asks again. A
+/// quarter of `EXPIRY_FIRST_WINDOW`, so queries fail long before it is over, and
+/// well above a query that is not held up, which takes milliseconds.
+const HUNG_QUERY_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// The wait of a revocation for its audit entries in the test of held appends,
 /// instead of the 2 s of production.
@@ -472,6 +476,7 @@ async fn unstarted_authenticated_connection_is_closed() {
 
 #[tokio::test]
 async fn db_unreadable_fails_closed() {
+    let logs = Logs::capture();
     let s = key_target_with(&RelayLimits {
         fail_closed_after: FAIL_CLOSED_AFTER,
         grant_check_every: CHECK_EVERY,
@@ -491,14 +496,17 @@ async fn db_unreadable_fails_closed() {
         .execute(&s.broker.state().pool)
         .await
         .unwrap();
+    wait::until("a failed query of the grants", || {
+        logs.count("checking the grants of live sessions failed") > 0
+    })
+    .await;
     // The session ends, both sides closed ...
     assert_both_sides_close_in(&s, &running, 0, FAIL_CLOSED_AFTER).await;
     let ended_after = lost.elapsed();
-    // ... not before the state has been unreadable for the window: the last
-    // successful check came before `lost`, so only half the window is
-    // required (see `FAIL_CLOSED_AFTER`).
+    // ... not before the state has been unreadable for the window, but for what
+    // the last successful check came before `lost` (see `FAIL_CLOSED_AFTER`).
     assert!(
-        ended_after >= FAIL_CLOSED_AFTER / 2,
+        ended_after >= FAIL_CLOSED_AFTER.saturating_sub(Duration::from_secs(1)),
         "ended after {ended_after:?} of failures"
     );
     let out = collect(&mut running_channel).await;
@@ -563,6 +571,7 @@ async fn hung_grant_query_still_fails_closed_and_expires() {
     let s = key_target_with(&RelayLimits {
         fail_closed_after: EXPIRY_FIRST_WINDOW,
         grant_check_every: CHECK_EVERY,
+        grant_query_timeout: HUNG_QUERY_TIMEOUT,
         ..RelayLimits::default()
     })
     .await;
@@ -576,9 +585,8 @@ async fn hung_grant_query_still_fails_closed_and_expires() {
     );
 
     // Every connection of the pool taken: from now on a grant query waits
-    // for one (sqlx's 30 s acquire timeout), as on a hung disk. The last
-    // successful check came before this, so only half the window is required
-    // below (the reasoning at `FAIL_CLOSED_AFTER` holds for `EXPIRY_FIRST_WINDOW`).
+    // for one (sqlx's 30 s acquire timeout), as on a hung disk, and fails at its
+    // own timeout.
     let hung = Instant::now();
     let held = take_every_connection(&s.broker).await;
 
@@ -586,11 +594,12 @@ async fn hung_grant_query_still_fails_closed_and_expires() {
     s.broker.clock.advance(15 * 60 - 600 + 1);
     assert_both_sides_closed(&s, &ending, 1).await;
 
-    // `other`'s session ends once no query has succeeded for the window:
-    // not before half the window after the queries started hanging.
+    // `other`'s session ends once no query has succeeded for the window, and not
+    // at the first that failed or the next. The last successful check came up to
+    // one check interval (plus any delay of a tick) before `hung`.
     assert_both_sides_close_in(&s, &kept, 0, EXPIRY_FIRST_WINDOW).await;
     assert!(
-        hung.elapsed() >= EXPIRY_FIRST_WINDOW / 2,
+        hung.elapsed() >= EXPIRY_FIRST_WINDOW.saturating_sub(Duration::from_millis(250)),
         "failed closed too early: {:?}",
         hung.elapsed()
     );

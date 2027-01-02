@@ -22,6 +22,7 @@ use serde_json::Value;
 use ssh_key::{Algorithm, LineEnding, PrivateKey, PublicKey};
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt as _;
+use tokio::net::TcpStream;
 use warden_broker::policy::{Listing, RelayCredential, SshMode, SshTarget};
 use warden_broker::relay::{Buffers, RelayLimits};
 use warden_broker::testkit::TestBroker;
@@ -124,21 +125,23 @@ fn without_grant_checks() -> RelayLimits {
     }
 }
 
-/// Let `limit` pass for the timers of this runtime, which has one thread, in four steps,
-/// until `done` holds, then wait for `done`.
+/// Let `limit` pass for the timers of this runtime, which has one thread, until `done`
+/// holds, then wait for `done`.
 ///
-/// What `limit` ends is measured by the caller with [`tokio::time::Instant`]. Between the
-/// steps real time goes on for a moment, so that what ends before `limit` is seen to: `done`
+/// What `limit` ends is measured by the caller with [`tokio::time::Instant`]. Time passes in
+/// steps, each half of what is left and the last a 32nd of `limit`. Between them real time
+/// goes on for a moment, so that what ends before `limit`, even shortly, is seen to: `done`
 /// then holds with less than `limit` on the caller's clock.
 async fn pass_until(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
-    for _ in 0..4 {
+    let halves = [2, 4, 8, 16, 32].map(|part| limit / part);
+    for step in halves.into_iter().chain([limit / 32]) {
         for _ in 0..5 {
             if done() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        wait::pass(limit / 4).await;
+        wait::pass(step).await;
     }
     wait::until(what, done).await;
 }
@@ -421,6 +424,13 @@ pub(crate) struct Connected {
 
 /// Connect to the relay, without logging in yet.
 async fn connect(broker: &TestBroker, relay: SocketAddr) -> Connected {
+    connect_over(broker, TcpStream::connect(relay).await.unwrap()).await
+}
+
+/// [`connect`] over `socket`, already connected to the relay.
+async fn connect_over(broker: &TestBroker, socket: TcpStream) -> Connected {
+    // As OpenSSH does. Small messages would wait for the answer to the one before.
+    socket.set_nodelay(true).unwrap();
     let host_key =
         PublicKey::from_openssh(&broker.state().requests.relay().unwrap().host_key).unwrap();
     // The post-quantum key exchange takes most of the time of a login in a test build. The
@@ -433,13 +443,11 @@ async fn connect(broker: &TestBroker, relay: SocketAddr) -> Connected {
             kex: classical.collect(),
             ..usual.clone()
         },
-        // As OpenSSH does. Small messages would wait for the answer to the one before.
-        nodelay: true,
         ..client::Config::default()
     };
-    let connecting = Box::pin(client::connect(
+    let connecting = Box::pin(client::connect_stream(
         Arc::new(config),
-        relay,
+        socket,
         Client { host_key },
     ));
     let handle = wait::within_hang("connecting to the relay", connecting).await;
@@ -450,7 +458,11 @@ async fn connect(broker: &TestBroker, relay: SocketAddr) -> Connected {
 
 /// Connect and log in to target `user` with `key`.
 async fn login(broker: &TestBroker, relay: SocketAddr, user: &str, key: &PrivateKey) -> Connected {
-    let mut c = connect(broker, relay).await;
+    log_in(connect(broker, relay).await, user, key).await
+}
+
+/// Log in to target `user` with `key` over `c`.
+async fn log_in(mut c: Connected, user: &str, key: &PrivateKey) -> Connected {
     let logging_in = Box::pin(c.handle.authenticate_publickey(user, russh_key(key)));
     let auth = wait::within_hang("logging in to the relay", logging_in).await;
     assert!(matches!(auth, Ok(AuthResult::Success)), "{auth:?}");
