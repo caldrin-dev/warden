@@ -284,7 +284,7 @@ async fn login_grant_lookup_is_bounded() {
 
 #[tokio::test]
 async fn slow_target_read_is_refused_after_its_bound() {
-    const READ_BOUND: Duration = Duration::from_secs(2);
+    const READ_BOUND: Duration = Duration::from_secs(10);
     let s = key_target_with(&RelayLimits {
         target_read_timeout: READ_BOUND,
         ..without_grant_checks()

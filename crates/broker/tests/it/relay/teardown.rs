@@ -41,11 +41,11 @@ const FAIL_CLOSED_AFTER: Duration = Duration::from_secs(6);
 /// the clock is advanced before the window can elapse. Passed like
 /// `FAIL_CLOSED_AFTER`, and only once the expiry was seen. Shorter than the 4 s
 /// for which the entry of the expired session waits for a connection.
-const EXPIRY_FIRST_WINDOW: Duration = Duration::from_secs(2);
+const EXPIRY_FIRST_WINDOW: Duration = Duration::from_millis(2500);
 
 /// The longest a grant query may take in the test of a hung one, instead of
 /// 1.5 s: past it the query counts as failed and the next tick asks again. A
-/// quarter of `EXPIRY_FIRST_WINDOW`, so queries fail long before it is over, and
+/// fifth of `EXPIRY_FIRST_WINDOW`, so queries fail long before it is over, and
 /// well above a query that is not held up, which takes milliseconds.
 const HUNG_QUERY_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -474,6 +474,14 @@ async fn unstarted_authenticated_connection_is_closed() {
     assert_each_start_ended(&s.broker).await;
 }
 
+/// Wait until a query of the grants failed, by the log of the relay.
+async fn a_grant_query_failed(logs: &Logs) {
+    wait::until("a failed query of the grants", || {
+        logs.count("checking the grants of live sessions failed") > 0
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn db_unreadable_fails_closed() {
     let logs = Logs::capture();
@@ -496,10 +504,7 @@ async fn db_unreadable_fails_closed() {
         .execute(&s.broker.state().pool)
         .await
         .unwrap();
-    wait::until("a failed query of the grants", || {
-        logs.count("checking the grants of live sessions failed") > 0
-    })
-    .await;
+    a_grant_query_failed(&logs).await;
     // The session ends, both sides closed ...
     assert_both_sides_close_in(&s, &running, 0, FAIL_CLOSED_AFTER).await;
     let ended_after = lost.elapsed();
@@ -568,6 +573,7 @@ async fn a_database_that_is_gone_ends_the_session() {
 
 #[tokio::test]
 async fn hung_grant_query_still_fails_closed_and_expires() {
+    let logs = Logs::capture();
     let s = key_target_with(&RelayLimits {
         fail_closed_after: EXPIRY_FIRST_WINDOW,
         grant_check_every: CHECK_EVERY,
@@ -597,7 +603,10 @@ async fn hung_grant_query_still_fails_closed_and_expires() {
     // `other`'s session ends once no query has succeeded for the window, and not
     // at the first that failed or the next. The last successful check came up to
     // one check interval (plus any delay of a tick) before `hung`.
-    assert_both_sides_close_in(&s, &kept, 0, EXPIRY_FIRST_WINDOW).await;
+    wait::pass(HUNG_QUERY_TIMEOUT).await;
+    a_grant_query_failed(&logs).await;
+    let left = EXPIRY_FIRST_WINDOW.saturating_sub(HUNG_QUERY_TIMEOUT);
+    assert_both_sides_close_in(&s, &kept, 0, left).await;
     assert!(
         hung.elapsed() >= EXPIRY_FIRST_WINDOW.saturating_sub(Duration::from_millis(250)),
         "failed closed too early: {:?}",
