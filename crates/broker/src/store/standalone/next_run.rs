@@ -136,6 +136,35 @@ pub(crate) fn of_keys_to_correct(error: &impl fmt::Display) -> String {
     )
 }
 
+/// The same for a key, or the directory with the keys, that another user could read. To correct the
+/// mode does not take back a copy, and only the owner can judge whether there is one.
+pub(crate) fn of_keys_that_may_be_copied(error: &impl fmt::Display) -> String {
+    format!(
+        "{error}. Correct that, then start warden again. But another user may have read a key \
+         meanwhile, and the same keys stay in use. If one may have, treat the key as copied: only \
+         to start warden over makes new keys, and that forgets every phone and agent. Whether to \
+         do it is the owner's choice. To do it, {}",
+        to_start_over(None)
+    )
+}
+
+/// The same for a state directory that does not exist. Whether keys were in it is not known here,
+/// so this says nothing of starting over: if they were, the next start says that they are lost.
+pub(crate) fn of_missing_state_directory(error: &impl fmt::Display) -> String {
+    format!("{error}. Then start warden again")
+}
+
+/// `error` of the service, whose database was restored from an older copy.
+pub(crate) fn of_restored(error: &impl fmt::Display) -> String {
+    format!(
+        "{error}. What was ended since that copy would work again, so warden does not use it. \
+         Bring back the right database, or the state directory and the database from the same \
+         backup, and start warden again. Only if there is neither, start warden over, which \
+         forgets every phone and agent: {}",
+        to_start_over(None)
+    )
+}
+
 /// `error` of a start of the service, which lost the keys of its deployment.
 pub(crate) fn of_lost_keys(error: &impl fmt::Display) -> String {
     format!(
@@ -215,8 +244,8 @@ mod tests {
     use warden_broker_proto::Id;
 
     use super::{
-        InDoubt, SaysAll, of_faults, of_lost_keys, of_prepare, of_service, of_start_over,
-        of_unknown_keys, ways_back,
+        InDoubt, SaysAll, of_faults, of_keys_that_may_be_copied, of_lost_keys, of_prepare,
+        of_restored, of_service, of_start_over, of_unknown_keys, ways_back,
     };
     use crate::standalone::administrator::Administrator;
 
@@ -266,6 +295,8 @@ mod tests {
             ways_back(Some(&in_doubt()), &id, None, &role, &root),
             of_unknown_keys(&"these keys are not known", &id),
             of_lost_keys(&"a key is missing"),
+            of_keys_that_may_be_copied(&"a key is open to others"),
+            of_restored(&"the database lacks an entry"),
             of_service(&in_doubt()).to_string(),
             of_faults(&["it has DELETE".to_owned()]).to_string(),
         ] {

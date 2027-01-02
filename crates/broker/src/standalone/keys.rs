@@ -10,6 +10,9 @@
 //!   The next start checks the files and adds the row with its entry, which are one transaction.
 //! - While the directory of a former deployment is deleted, what is left of it under the same
 //!   name. The next start deletes that, with another entry.
+//!
+//! The [mark] is beside the keys. It is made with them, so a directory without one
+//! lost it.
 
 use std::fmt;
 use std::io;
@@ -28,12 +31,15 @@ use warden_broker_proto::Id;
 use zeroize::Zeroizing;
 
 use self::files::StateDirectory;
+use super::mark;
 use crate::approver::ReceiptKey;
-use crate::audit::{AuditError, AuditEvent, AuditLog, FormerSecretsRemoving, ServiceKeysMade};
+use crate::audit::{
+    AuditError, AuditEvent, AuditLog, FormerSecretsRemoving, Position, ServiceKeysMade,
+};
 use crate::requests::{begin, commit_recorded};
 use crate::store::Deployment;
 
-mod files;
+pub(super) mod files;
 
 /// How long one query may take.
 const QUERY_TAKES: Duration = Duration::from_secs(10);
@@ -125,17 +131,70 @@ struct Fingerprints {
     listener: String,
 }
 
+/// What is wrong with a file or directory of the service that can be corrected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fault {
+    says: &'static str,
+    remedy: Remedy,
+}
+
+/// What helps against a [`Fault`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Remedy {
+    /// To correct it, and no more.
+    Correct,
+    /// To correct it. But another user could read a key, which stays in use.
+    MayBeCopied,
+    /// To make the state directory, or to bring it back. Whether keys were in it is not known.
+    BringBack,
+}
+
+impl Fault {
+    const fn new(says: &'static str, remedy: Remedy) -> Self {
+        Self { says, remedy }
+    }
+
+    pub(super) const fn remedy(self) -> Remedy {
+        self.remedy
+    }
+}
+
+/// One that only has to be corrected.
+impl From<&'static str> for Fault {
+    fn from(says: &'static str) -> Self {
+        Self::new(says, Remedy::Correct)
+    }
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.says)
+    }
+}
+
+/// The former deployments whose deletion this process has put in the log. Each has how far the log
+/// had come right after its entry: the entry counts only for a log that still holds it.
+#[derive(Debug, Default)]
+pub struct Announced(Vec<(Id, Position)>);
+
 /// Why there are no keys. No text has a path, or anything from a file.
 #[derive(Debug, thiserror::Error)]
 pub enum KeysError {
     /// A file or directory is not as the service needs it, which can be corrected. No key is known
     /// to be lost.
     #[error("{0}")]
-    Refused(&'static str),
-    /// The keys of this deployment are missing, damaged or others than it had. Only a backup
-    /// brings them back, and without one warden has to be started over.
+    Refused(Fault),
+    /// The keys of this deployment are missing, damaged or others than it had, or the mark beside
+    /// them is missing or damaged. Only a backup brings them back, and without one warden has to
+    /// be started over.
     #[error("{0}")]
     Lost(&'static str),
+    /// The database does not hold the mark.
+    #[error(
+        "the database does not hold all that this service saw in it, so it was restored from an \
+         older copy"
+    )]
+    Restored,
     /// The state directory has the keys of a deployment that the database does not know.
     #[error(
         "the state directory has the keys of the deployment {0}, which the database does not know"
@@ -156,8 +215,11 @@ pub enum KeysError {
 /// the secrets of each deployment that was started over. The caller holds the lease of
 /// `deployment`, so nobody else does this at the same time.
 ///
-/// `announced` has the former deployments whose deletion the log has an entry of, by this process.
-/// Each gets one, also where the deletion fails and every try begins it again.
+/// Each former deployment gets one entry from a process, which `announced` is for, also where the
+/// deletion fails and every try begins it again.
+///
+/// Where there are keys, the database must hold the mark beside them before anything is deleted,
+/// added or loaded. At the end the mark is moved on.
 ///
 /// # Errors
 /// As [`KeysError`] says. No key was made in place of a lost one. A key that was made is used only
@@ -168,7 +230,7 @@ pub async fn open(
     deployment: &Deployment,
     pool: &PgPool,
     audit: &AuditLog,
-    announced: &mut Vec<Id>,
+    announced: &mut Announced,
 ) -> Result<Keys, KeysError> {
     let path = state_dir.to_owned();
     let state = Arc::new(blocking(move || StateDirectory::open(&path)).await?);
@@ -180,25 +242,39 @@ pub async fn open(
     if let Some(unknown) = former.iter().find(|id| !started_over.contains(id)) {
         return Err(KeysError::Unknown((*unknown).clone()));
     }
+    let is_there = there.contains(own);
+    // Nor is anything deleted on the word of one that was restored.
+    if is_there {
+        let id = own.clone();
+        let mark = on(&state, move |state| state.own(&id)?.mark()).await?;
+        if !mark::holds(pool, &mark).await? {
+            return Err(KeysError::Restored);
+        }
+    }
     on(&state, StateDirectory::remove_unfinished).await?;
     for id in former {
         let remove = StateDirectory::remove_former;
-        forget(&state, id.clone(), audit, announced, remove).await?;
+        forget(&state, id.clone(), pool, audit, announced, remove).await?;
     }
 
     let stored = stored(pool, own).await?;
     // Keys that are known and not there are lost, and to load them says so.
-    let (is_known, is_there) = (stored.is_some(), there.contains(own));
+    let is_known = stored.is_some();
+    let first_mark = if is_known || is_there {
+        None
+    } else {
+        Some(mark::position(pool).await?)
+    };
     let id = own.clone();
     // Also new ones are read back, so that the row is about what the disk has.
     let keys = on(&state, move |state| {
+        if let Some(mark) = first_mark {
+            state.make(&id, &mark)?;
+        }
         if !is_known {
-            if !is_there {
-                state.make(&id)?;
-            }
             state.sync()?;
         }
-        state.load(&id)
+        state.own(&id)?.keys()
     })
     .await?;
     let found = keys.fingerprints();
@@ -211,6 +287,7 @@ pub async fn open(
         }
         None => record(own, found, pool, audit).await?,
     }
+    mark::advance(state_dir, deployment, pool).await?;
     Ok(keys)
 }
 
@@ -227,26 +304,34 @@ pub(crate) async fn are_there(state_dir: &Path) -> Result<bool, KeysError> {
 }
 
 /// Delete the secrets of the deployment `id`, which was started over, once the log says so. That is
-/// once for each ID in this process, which `announced` has from then on. `remove` is
-/// [`StateDirectory::remove_former`], but in a test.
+/// once for each ID in this process, which `announced` has from then on, and once more if the
+/// database was restored from before that entry. `remove` is [`StateDirectory::remove_former`], but
+/// in a test.
 async fn forget(
     state: &Arc<StateDirectory>,
     id: Id,
+    pool: &PgPool,
     audit: &AuditLog,
-    announced: &mut Vec<Id>,
+    announced: &mut Announced,
     remove: impl FnOnce(&StateDirectory, &Id) -> Result<(), KeysError> + Send + 'static,
 ) -> Result<(), KeysError> {
     let former = id.clone();
     // What the service would not delete is refused before the entry, which would not be true.
     on(state, move |state| state.check_former(&former)).await?;
-    if !announced.contains(&id) {
+    let entry = announced.0.iter().find(|(known, _)| *known == id);
+    let has_entry = match entry {
+        Some((_, position)) => mark::holds(pool, position).await?,
+        None => false,
+    };
+    if !has_entry {
+        announced.0.retain(|(known, _)| *known != id);
         let event = FormerSecretsRemoving {
             deployment: id.clone(),
         };
         audit
             .append(AuditEvent::FormerSecretsRemoving(event))
             .await?;
-        announced.push(id.clone());
+        announced.0.push((id.clone(), mark::position(pool).await?));
     }
     on(state, move |state| remove(state, &id)).await
 }
@@ -322,7 +407,8 @@ async fn on<T: Send + 'static>(
     blocking(move || work(&state)).await
 }
 
-async fn blocking<T: Send + 'static>(
+/// Do `work`, which blocks, off the threads that answer.
+pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, KeysError> + Send + 'static,
 ) -> Result<T, KeysError> {
     tokio::task::spawn_blocking(work)

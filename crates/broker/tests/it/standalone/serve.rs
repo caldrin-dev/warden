@@ -99,12 +99,22 @@ impl Service {
         }
     }
 
-    async fn get(&self, path: &str) -> reqwest::Response {
+    /// Where its control socket is.
+    pub(super) fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// End it as a power cut does.
+    pub(super) async fn kill(&mut self) {
+        self.child.kill().await.unwrap();
+    }
+
+    pub(super) async fn get(&self, path: &str) -> reqwest::Response {
         let asked = self.client.get(url(path)).send();
         within_hang("an answer", asked).await.unwrap()
     }
 
-    async fn status(&self) -> Value {
+    pub(super) async fn status(&self) -> Value {
         self.get("/v1/status").await.json().await.unwrap()
     }
 
@@ -140,7 +150,7 @@ impl Service {
         self.child.id().expect("the service has not ended")
     }
 
-    fn is_alive(&mut self) -> bool {
+    pub(super) fn is_alive(&mut self) -> bool {
         self.child.try_wait().unwrap().is_none()
     }
 
@@ -182,6 +192,15 @@ async fn it_starts_with_nothing_and_says_so() {
             "started_at": status["started_at"],
             "service": {"state": "running"},
             "audit_log_takes_entries": true,
+            "setup": {
+                "state": "no_owner",
+                "had_owner": false,
+                "owner": false,
+                "secret_store": false,
+                "agent": false,
+                "granted": false,
+                "next": {"step": "link_phone", "needs": "administrator"},
+            },
             "you": "user",
         })
     );
@@ -483,7 +502,7 @@ async fn a_service_starts_after_one_that_was_killed() {
     let (database, role, _) = prepared().await;
     let role = role.to_string();
     let mut killed = Service::start(&database, &role).await;
-    killed.child.kill().await.unwrap();
+    killed.kill().await;
     assert!(killed.socket.exists());
     let _next = command(&database, &role, &killed.socket, &[])
         .stdout(Stdio::null())

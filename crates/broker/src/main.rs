@@ -334,7 +334,7 @@ async fn run(command: Command) -> Result<u8> {
     match command {
         Command::InitDatabase => server_cli::init_database().await?,
         Command::StageCatalog(args) => return catalog::run(args).await,
-        Command::Standalone(command) => standalone::run(command).await?,
+        Command::Standalone(command) => return standalone::run(command).await,
         Command::Agent(command) => agent(command).await?,
         Command::Delegate(command) => {
             let deployment = deployment()?;

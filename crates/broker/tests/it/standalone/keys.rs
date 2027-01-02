@@ -14,7 +14,7 @@ use sha2::{Digest as _, Sha256};
 use warden_broker::approver::new_receipt_file;
 use warden_broker::audit::AuditLog;
 use warden_broker::standalone::administrator::Word;
-use warden_broker::standalone::keys::{Keys, KeysError, open};
+use warden_broker::standalone::keys::{Announced, Keys, KeysError, open};
 use warden_broker::store::standalone::prepare::prepare;
 use warden_broker::store::standalone::start_over::{start_over, what_is_forgotten};
 use warden_broker::store::standalone::{Found, RoleName, look};
@@ -51,7 +51,7 @@ async fn opened_after(
 ) -> Result<Keys, KeysError> {
     let (pool, log) = log_of(database, role, deployment).await;
     then(&pool).await;
-    let keys = open(state, deployment, &pool, &log, &mut Vec::new()).await;
+    let keys = open(state, deployment, &pool, &log, &mut Announced::default()).await;
     pool.close().await;
     fixture::connect_with(database.options(None));
     keys
@@ -59,7 +59,7 @@ async fn opened_after(
 
 /// The state of `deployment` and its log, opened as the service does, as `role`. This process
 /// connects as `role` from then on.
-async fn log_of(
+pub(super) async fn log_of(
     database: &OwnDatabase,
     role: &RoleName,
     deployment: &Deployment,
@@ -188,6 +188,7 @@ async fn the_first_start_makes_both_keys_once() {
         [
             (PathBuf::from(id), "40700"),
             (Path::new(id).join("listener.key"), "100600"),
+            (Path::new(id).join("mark"), "100600"),
             (Path::new(id).join("receipt.key"), "100600"),
         ]
     );
@@ -232,6 +233,7 @@ async fn lost_keys_are_never_made_again() {
     let own = state.join(deployment.id().as_str());
     let (receipt, listener) = (own.join("receipt.key"), own.join("listener.key"));
     let good = (fs::read(&receipt).unwrap(), fs::read(&listener).unwrap());
+    let mark = (own.join("mark"), fs::read(own.join("mark")).unwrap());
     let elsewhere = tempfile::tempdir().unwrap();
     let elsewhere = elsewhere.path().canonicalize().unwrap();
     let before = rows(&database).await;
@@ -279,7 +281,10 @@ async fn lost_keys_are_never_made_again() {
     ];
     // Only the files change, so the log stays open. Each look at the keys is a new one.
     let (pool, log) = log_of(&database, &role, &deployment).await;
-    let look_again = async || open(&state, &deployment, &pool, &log, &mut Vec::new()).await;
+    let look_again = async || {
+        let mut announced = Announced::default();
+        open(&state, &deployment, &pool, &log, &mut announced).await
+    };
     for (what, lose) in cases {
         lose();
         // The hashes of a file that may not be read cannot be had.
@@ -309,7 +314,11 @@ async fn lost_keys_are_never_made_again() {
         chmod(&state, 0o700);
         fs::create_dir(&own).unwrap();
         chmod(&own, 0o700);
-        for (path, content) in [(&receipt, &good.0), (&listener, &good.1)] {
+        for (path, content) in [
+            (&receipt, &good.0),
+            (&listener, &good.1),
+            (&mark.0, &mark.1),
+        ] {
             fs::write(path, content).unwrap();
             chmod(path, 0o600);
         }
@@ -364,10 +373,18 @@ async fn a_first_start_that_was_cut_short_is_finished() {
     database
         .change("DELETE FROM warden_standalone.service_keys")
         .await;
-    let made = contents(&state);
+    // All but the mark, which moves on with the entry.
+    let but_the_mark = || {
+        let mut made = contents(&state);
+        let mark = state.join(id.as_str()).join("mark");
+        (made.remove(&mark).unwrap(), made)
+    };
+    let (mark, made) = but_the_mark();
     let again = opened(&database, &role, &deployment, &state).await.unwrap();
     assert_eq!(prints(&again), prints(&keys));
-    assert_eq!(contents(&state), made);
+    let (moved, now) = but_the_mark();
+    assert_eq!(now, made);
+    assert_ne!(moved, mark);
     let (receipt, listener) = prints(&keys);
     assert_eq!(rows(&database).await, [(id.to_string(), receipt, listener)]);
     let entries = events(&database, &deployment, "service_keys_made").await;
