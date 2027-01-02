@@ -272,7 +272,7 @@ async fn a_rule_reaches_what_it_says_and_no_further() {
         (PROJECT, other),
         (OTHER_PROJECT, REPOSITORY),
     ];
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
     let another = TestLauncher::stored(&broker, "other-app", &signs_in(&places)).await;
     let session = Id::random();
@@ -319,7 +319,7 @@ async fn a_right_is_covered_at_exactly_its_level() {
     let reads = github_payload("GET", pulls, "", "");
     let body = json!({"title": "Fix it", "head": "topic/a", "base": "main"}).to_string();
     let writes = github_payload("POST", pulls, "", &body);
-    let (broker, _upstream) = at_github(10).await;
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let rights = ["pull_requests:read", "pull_requests:write"];
     let (_launcher, launch) = launcher(&broker, APP, &rights).await;
     let mut scenes = broker.into_scenes().await;
@@ -479,7 +479,7 @@ async fn an_app_with_an_old_name_gets_nothing_of_the_old_one() {
 #[tokio::test]
 async fn a_rule_that_is_stopped_ends_what_it_approved() {
     let _sooner = warden_broker::testkit::look_at_calls_every(50);
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_app, launch) = fetcher(&broker, APP).await;
     let asked = fetching(&launch, ADVERTISE);
     always(&broker, &launch, &asked, "session").await;

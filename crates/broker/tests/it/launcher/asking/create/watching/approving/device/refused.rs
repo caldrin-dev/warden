@@ -22,7 +22,7 @@ async fn nothing_decided(broker: &TestBroker, what: &str) {
 /// do.
 #[tokio::test]
 async fn a_device_does_not_approve_a_call_that_changed_since_it_was_shown() {
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (screen, phone, launcher, _) = with_phone(&broker).await;
     for (what, why) in [
         ("withdrawn", NOT_ENROLLED),
@@ -146,7 +146,7 @@ async fn a_role_that_ends_right_before_a_devices_approval_is_stored_is_found() {
 
 #[tokio::test]
 async fn what_changes_right_before_a_devices_approval_is_stored_is_found() {
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (screen, phone, _, launch) = with_phone(&broker).await;
     let mut scenes = broker.into_scenes().await;
     for (what, change, why) in [

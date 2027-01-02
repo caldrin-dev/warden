@@ -282,7 +282,7 @@ async fn a_push_creates_a_branch_only_if_there_is_none() {
         &[(ZERO, NEW, &format!("refs/heads/{BRANCH}"))],
         CAPABILITIES,
     );
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = pusher(&broker, "desk-app").await;
     let mut scenes = broker.into_scenes().await;
     for exists in [false, true] {
@@ -319,7 +319,7 @@ async fn a_push_creates_a_branch_only_if_there_is_none() {
 /// The app gave the true hash of its bytes, and described another push than they make.
 #[tokio::test]
 async fn a_push_goes_to_the_described_branch_only() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = pusher(&broker, "desk-app").await;
     let bytes = pack();
     let other = "c".repeat(40);
@@ -376,7 +376,7 @@ async fn a_push_goes_to_the_described_branch_only() {
 
 #[tokio::test]
 async fn a_push_outside_the_prefixes_or_to_a_protected_branch_is_refused() {
-    let (broker, upstream) = at_github(20).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(20)).await;
     let launcher = TestLauncher::stored(&broker, "desk-app", &may_push(&["topic/"])).await;
     let launch = launcher.register(&Id::random()).await;
     let bytes = pack();

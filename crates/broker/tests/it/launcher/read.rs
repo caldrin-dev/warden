@@ -228,7 +228,7 @@ async fn a_launcher_lists_its_rules_and_requests() {
 
 #[tokio::test]
 async fn a_request_is_told_as_history_tells_it() {
-    let (broker, _upstream) = at_github(50).await;
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(50)).await;
     let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;
     let launch = app.register(&Id::random()).await;
     let phone = Phone::enrol(&broker, &app.app).await;

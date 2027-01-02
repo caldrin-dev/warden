@@ -324,7 +324,7 @@ async fn the_status_of_an_answered_call_says_what_its_approval_covers() {
 #[tokio::test]
 async fn the_status_of_an_answered_call_names_no_pass_that_is_over() {
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (_app, launch) = reader(&broker, &upstream).await;
     let mut scenes = broker.into_scenes().await;
     for what in ["time", "revoked", "approver"] {
