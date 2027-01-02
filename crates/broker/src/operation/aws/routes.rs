@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 
 use http::uri::PathAndQuery;
-use warden_broker_proto::aws::catalog::{Operation, Service, routes};
+use warden_broker_proto::aws::catalog::{Operation, Service, routes_with};
 
 /// How exactly a template says one part of a path, the least first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,19 +75,18 @@ pub(super) fn find(
     uri: &PathAndQuery,
 ) -> Result<Option<&'static Operation>, String> {
     // A server that takes the dots away reads another path.
-    let has_dots = |part: Vec<u8>| {
-        part.split(|byte| *byte == b'/')
-            .any(|part| part == b"." || part == b"..")
-    };
-    let mut parts = uri.path().split('/').filter_map(decoded);
-    if parts.any(has_dots) {
+    let decoded: Vec<_> = uri.path().split('/').filter_map(decoded).collect();
+    let pieces = decoded
+        .iter()
+        .flat_map(|part| part.split(|byte| *byte == b'/'));
+    if pieces.clone().any(|part| part == b"." || part == b"..") {
         return Err("the path has the parts . or .. after an escaped slash".to_owned());
     }
-    let given = routes(service).flat_map(|entry| {
-        let of_method = entry.routes.iter().filter(move |route| route.0 == method);
-        of_method.map(move |route| (entry, route.1))
-    });
-    choose(given, uri)
+    // Those with a literal that the path lacks cannot match, whether or not it is split at an
+    // escaped slash.
+    let given = routes_with(service, pieces).into_iter();
+    let given = given.filter(|route| route.method == method);
+    choose(given.map(|route| (route.operation, route.template)), uri)
 }
 
 /// [`find`] among the `given` operations, each with its template.
@@ -248,6 +247,9 @@ fn exact(template: &[&'static str], parts: &[Vec<u8>]) -> Option<Vec<Part>> {
 
 /// `part` of a path or a query without its percent escapes, or `None` if one is broken.
 pub(super) fn decoded(part: &str) -> Option<Vec<u8>> {
+    if !part.as_bytes().contains(&b'%') {
+        return Some(part.as_bytes().to_vec());
+    }
     let mut bytes = part.bytes();
     let digit = |byte: Option<u8>| char::from(byte?).to_digit(16);
     let mut out = Vec::with_capacity(part.len());

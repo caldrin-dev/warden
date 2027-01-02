@@ -105,10 +105,8 @@ async fn a_launch_does_not_share_the_places_of_a_relay_grant() {
     registration["generation"] = json!(agent.grant_id);
     let launch = launcher.register_as(&registration).await;
     // All that one grant may hold.
-    let mut held = Vec::new();
-    for _ in 0..RelayLimits::default().max_sessions_per_grant {
-        held.push(hold_session(&relay, &agent.key).await);
-    }
+    let places = 0..RelayLimits::default().max_sessions_per_grant;
+    let _held = join_all(places.map(|_| hold_session(&relay, &agent.key))).await;
     let (operation, bytes) = approved(&relay.broker, &launch, &user, "exit 0").await;
     let answer = hand_over(&relay.broker, &launch, operation.as_str(), bytes).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);

@@ -2,11 +2,20 @@
 //! The actions are what AWS says an operation may need. This is not an
 //! authorization decision.
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 /// A file that does not parse leaves no catalog, so every service is unknown.
 static SERVICES: LazyLock<Vec<Service>> =
     LazyLock::new(|| parse(include_str!("catalog.tsv")).unwrap_or_default());
+
+/// Each service with a global host, by that host.
+static GLOBAL_HOSTS: LazyLock<Vec<(&str, &Service)>> = LazyLock::new(|| {
+    let hosts = SERVICES.iter();
+    let mut hosts: Vec<_> = hosts.filter_map(|s| Some((s.global_host?, s))).collect();
+    // Of two with one host, the first in the catalog stays first.
+    hosts.sort_by_key(|(host, _)| *host);
+    hosts
+});
 
 /// How a request names its operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,6 +61,20 @@ pub struct Service {
     /// It takes a bearer token instead of a signature.
     pub bearer: bool,
     operations: &'static [Operation],
+    /// Made when a path is first looked for in it.
+    routes: &'static OnceLock<Vec<Route>>,
+}
+
+/// One of [`Operation::routes`].
+#[derive(Clone, Copy, Debug)]
+pub struct Route {
+    pub operation: &'static Operation,
+    pub method: &'static str,
+    pub template: &'static str,
+    /// The last part of its path that is no label. Empty if there is none.
+    literal: &'static str,
+    /// Its place in the order of the catalog.
+    place: usize,
 }
 
 /// An operation, by its name on the wire. APIs that share a host and need different
@@ -163,7 +186,9 @@ pub fn like(service: &Service, name: &str) -> Option<&'static str> {
 /// The service with this exact global host.
 #[must_use]
 pub fn service_of_host(host: &str) -> Option<&'static Service> {
-    SERVICES.iter().find(|s| s.global_host == Some(host))
+    let start = GLOBAL_HOSTS.partition_point(|(known, _)| *known < host);
+    let (known, service) = GLOBAL_HOSTS.get(start)?;
+    (*known == host).then_some(*service)
 }
 
 /// Every entry of `service` with this exact name: one, unless its APIs need
@@ -179,6 +204,46 @@ pub fn operations(service: &Service, name: &str) -> &'static [Operation] {
 /// The entries of `service` that a method and a path tell apart.
 pub fn routes(service: &Service) -> impl Iterator<Item = &'static Operation> + use<> {
     service.operations.iter().filter(|o| !o.routes.is_empty())
+}
+
+/// The routes of `service` that a path of `parts` can match, in the order of the catalog: those
+/// without a literal part, and those whose last one is among `parts`.
+pub fn routes_with<'a>(service: &Service, parts: impl Iterator<Item = &'a [u8]>) -> Vec<Route> {
+    let all = service.routes.get_or_init(|| by_literal(service));
+    let mut found: Vec<Route> = Vec::new();
+    for part in parts.filter(|part| !part.is_empty()).chain([&[][..]]) {
+        let start = all.partition_point(|route| route.literal.as_bytes() < part);
+        let same = all.iter().skip(start);
+        found.extend(same.take_while(|route| route.literal.as_bytes() == part));
+    }
+    // A path can have one part twice.
+    found.sort_unstable_by_key(|route| route.place);
+    found.dedup_by_key(|route| route.place);
+    found
+}
+
+/// Every route of `service`, by its last literal part.
+fn by_literal(service: &Service) -> Vec<Route> {
+    let all = routes(service).flat_map(|operation| {
+        let routes = operation.routes.iter();
+        routes.map(move |&(method, template)| (operation, method, template))
+    });
+    let mut all: Vec<_> = all
+        .enumerate()
+        .map(|(place, (operation, method, template))| {
+            let path = template.split_once('?').map_or(template, |(path, _)| path);
+            let is_literal = |part: &&str| !part.is_empty() && !part.starts_with('{');
+            Route {
+                operation,
+                method,
+                template,
+                literal: path.rsplit('/').find(is_literal).unwrap_or_default(),
+                place,
+            }
+        })
+        .collect();
+    all.sort_unstable_by_key(|route| route.literal);
+    all
 }
 
 /// Read the generated file, or nothing if any line is not as the generator writes it.
@@ -241,6 +306,7 @@ pub(super) fn parse(text: &'static str) -> Option<Vec<Service>> {
                     cbor_name: optional(written(cbor)?),
                     global_host: optional(written(host)?),
                     operations: &[],
+                    routes: Box::leak(Box::default()),
                 },
                 Vec::new(),
             )),

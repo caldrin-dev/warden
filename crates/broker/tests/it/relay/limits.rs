@@ -88,21 +88,21 @@ async fn concurrency_limits_enforced() {
         ..RelayLimits::default()
     })
     .await;
-    let a = approved_agent(&s.broker, "a").await;
-    let b = approved_agent(&s.broker, "b").await;
+    let (a, b) = tokio::join!(
+        approved_agent(&s.broker, "a"),
+        approved_agent(&s.broker, "b"),
+    );
 
     // 4 sessions per grant.
     let session = || hold_session(&s, &a.key);
     let (first, second, third, fourth) = tokio::join!(session(), session(), session(), session());
     let mut held = vec![first, second, third, fourth];
     let ssh_a = OpenSsh::new(&s.broker, s.relay, &a.key);
-    too_many(
-        &ssh_a.run(&["true"]).await,
-        "warden relay: too many sessions for this grant",
-    );
-
-    // 5 overall (configured): b gets one, then none.
-    held.push(hold_session(&s, &b.key).await);
+    // 5 overall (configured): a gets no fifth, whoever has it, and b gets one, then none.
+    let fifth = ["true"];
+    let (refused, of_b) = tokio::join!(ssh_a.run(&fifth), hold_session(&s, &b.key));
+    too_many(&refused, "warden relay: too many sessions for this grant");
+    held.push(of_b);
     let ssh_b = OpenSsh::new(&s.broker, s.relay, &b.key);
     too_many(
         &ssh_b.run(&["true"]).await,
@@ -290,8 +290,10 @@ async fn a_relay_grant_stops_at_its_daily_session_limit_and_the_owner_hears_once
     // start of the next day, which its window could not otherwise reach.
     let now = s.broker.clock.now();
     s.broker.clock.advance(86_400 - 60 - now.rem_euclid(86_400));
-    let agent = approved_agent(&s.broker, "late").await;
-    let other = approved_agent(&s.broker, "other").await;
+    let (agent, other) = tokio::join!(
+        approved_agent(&s.broker, "late"),
+        approved_agent(&s.broker, "other"),
+    );
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
     let two_sessions = async || {
         let (one, two) = tokio::join!(

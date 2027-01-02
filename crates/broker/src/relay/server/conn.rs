@@ -146,6 +146,11 @@ pub(super) async fn connection(
     // ignores the relay hanging up on it, or its event loop is stuck.
     let (socket, cut) = match with_cutoff(socket) {
         Ok((socket, cut)) => (socket, Arc::new(cut)),
+        // What macOS says about a socket whose peer is gone, which takes no login.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+            tracing::debug!(peer = %peer.ip(), "relay: gone before its connection was set up");
+            return;
+        }
         Err(e) => {
             tracing::warn!(peer = %peer.ip(), error = %e, "relay: cannot set up a connection");
             return;

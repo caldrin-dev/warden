@@ -98,8 +98,10 @@ impl Cutoff {
     }
 }
 
-/// `socket`, and a cutoff for it.
+/// `socket`, whose small writes (keystrokes and their echo) go out at once, and a cutoff
+/// for it. The SSH library sets that only on the sockets that it accepts itself.
 pub(crate) fn with_cutoff(socket: TcpStream) -> std::io::Result<(TcpStream, Cutoff)> {
+    socket.set_nodelay(true)?;
     let socket = socket.into_std()?;
     let cutoff = Cutoff(socket.try_clone()?);
     Ok((TcpStream::from_std(socket)?, cutoff))

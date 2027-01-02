@@ -321,10 +321,6 @@ pub(crate) async fn connect_with(
         let socket = tokio::net::TcpStream::connect((target.host.as_str(), target.port))
             .await
             .map_err(|_| OnwardError::Unreachable)?;
-        // Small writes (keystrokes) go out at once.
-        socket
-            .set_nodelay(true)
-            .map_err(|_| OnwardError::Unreachable)?;
         let (socket, cut) = with_cutoff(socket).map_err(|_| OnwardError::Unreachable)?;
         // russh starts a task before key exchange completes. On cancellation
         // the task can retain the socket, so actively shut it down.
