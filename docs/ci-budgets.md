@@ -17,6 +17,13 @@ up to 7.2 minutes and the required checks 10.5. The build runs doctests once. Th
 required `test` check requires the build and every part to pass. Only a release tag can reuse
 successful main CI on the exact commit. The new jobs have no measured p95 yet.
 
+`lint` was one job until 2027-01-01. By then it took up to 3.7 minutes with a cache, and
+four runs without one were stopped at its limit of 5. Two clippy and two rustdoc checks
+each work through the whole workspace, and the broker's source had more than doubled in ten
+days. None can use another's results: clippy keeps its results apart from the
+compiler's, and the checks differ in features or in rustdoc's arguments. So two jobs now
+share the checks, and the required `lint` passes only when both do.
+
 On pull requests, compare the merge commit with its first parent, counting
 both paths of a rename. Only the prose files listed in
 [`ci_scope.py`](../.github/scripts/ci_scope.py) can omit Rust compilation and tests.
@@ -72,7 +79,8 @@ The new workflow keeps the same analysis categories and default queries.
 
 | Workflow | Job | Budget (minutes) | Measured p95 (minutes) |
 |---|---|---:|---:|
-| ci | `lint` (required) | 5 | 2.2 |
+| ci | `lint-workspace`, `lint-shipped` | 5 | not yet measured; 2.2 was the p95 of the one job that they replaced |
+| ci | `lint` (required) | 5 | not measured, it only reads the results of the two above |
 | ci | `test-build` (includes doctests and upload) | 8 | not yet measured |
 | ci | `test part (*)` (includes download) | 8 | not yet measured |
 | ci | `test` (required) | 5 | not measured, it only reads the result of the parts |
