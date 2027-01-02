@@ -68,6 +68,7 @@ async fn a_removal_by_the_command_refuses_the_credentials_at_once() {
     let database = broker.directory().join("warden.db");
     let removed = Command::new(env!("CARGO_BIN_EXE_warden-server"))
         .args(["app", "remove", "desk-app"])
+        .envs(warden_broker::testkit::postgres_env())
         .env("WARDEN_DEPLOYMENT", store::fixture::setting(database))
         .env_remove("WARDEN_PUBLIC_URL")
         .output()
