@@ -362,11 +362,12 @@ async fn one_approved_deployment_binds_plan_run_and_monitor_in_order() {
         std::process::exit(nomad(&args).await);
     }
     all_at_once(
+        // The one with the most calls first, as the test lasts as long as that one.
         [
-            Case::Unsorted,
             Case::Follow,
-            Case::FailedMonitor,
+            Case::Unsorted,
             Case::Complete,
+            Case::FailedMonitor,
             Case::OtherWorkflow,
             Case::ChangedInput,
             Case::OtherParent,
