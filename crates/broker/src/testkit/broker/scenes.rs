@@ -131,14 +131,19 @@ impl TestScenes {
     /// # Panics
     /// If the database cannot be put back, or any part of the setup fails.
     pub async fn next(&mut self) -> TestBroker {
+        let _t = crate::testkit::timed("SCENE");
         let before = self.live.lock().expect("pool lock poisoned").clone();
         store::warm::keep(&before, &store::fixture::deployment(&self.db_path));
         before.close().await;
+        let t = crate::testkit::timed("SCENE_OPEN");
         let pool = store::open(&self.db_path).await.expect("open database");
+        drop(t);
+        let t = crate::testkit::timed("SCENE_PUT_BACK");
         sqlx::raw_sql(PUT_BACK)
             .execute(&pool)
             .await
             .expect("put back what was stored");
+        drop(t);
         self.clock.set(self.began);
         self.sources.fake.put_back(self.items.clone());
         let files = Files {

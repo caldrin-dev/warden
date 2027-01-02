@@ -24,6 +24,7 @@ const RESET: &str = "ROLLBACK; CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RES
 /// # Panics
 /// If another thread panicked while it held them.
 pub(crate) fn keep(pool: &PgPool, deployment: &Deployment) {
+    if std::env::var_os("LAB_COLD").is_some() { return; }
     let mut kept = KEPT.lock().expect("kept sessions poisoned");
     while let Some(session) = pool.try_acquire() {
         kept.push((deployment.schema().to_owned(), session.detach()));

@@ -131,6 +131,7 @@ impl<'a> TestLauncher<'a> {
     /// # Panics
     /// If that is refused.
     pub async fn enrol(&self, entries: &Value) {
+        let _t = crate::testkit::timed("enrol");
         let state = self.broker.state();
         let (input, clock) = (entries.to_string(), &*self.broker.clock);
         configure(

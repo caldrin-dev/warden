@@ -125,6 +125,7 @@ impl TestBroker {
     /// # Panics
     /// If the agent cannot be added.
     pub async fn add_agent(&self, name: &str) -> String {
+        let _t = crate::testkit::timed("add_agent");
         let name = AgentName::try_from(name.to_owned()).expect("valid agent name");
         agents::add(&self.state.pool, &name)
             .await
@@ -388,6 +389,7 @@ impl TestBroker {
         agent: &str,
         req: CreateRequest,
     ) -> (CreatedResponse, String) {
+        let _t = crate::testkit::timed("create_request");
         let agent = AgentName::try_from(agent.to_owned()).expect("valid agent name");
         let created = self
             .state
@@ -404,6 +406,7 @@ impl TestBroker {
     /// # Panics
     /// If the router or body fails.
     pub async fn send(&self, req: Request<Body>) -> TestResponse {
+        let _t = crate::testkit::timed(format!("UI {} {}", req.method(), req.uri().path()));
         read(
             self.router
                 .clone()
@@ -445,6 +448,7 @@ impl TestBroker {
     /// # Panics
     /// If the router or body fails.
     pub async fn api_send(&self, req: Request<Body>) -> TestResponse {
+        let _t = crate::testkit::timed(format!("API {} {}", req.method(), req.uri().path()));
         read(self.api_stream(req).await).await
     }
 

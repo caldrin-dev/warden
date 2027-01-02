@@ -14,6 +14,21 @@ const SAID: &str = "Not sent: one of warden's checks refused the call, or warden
 
 /// What ended the call of `operation` by the ledger, the audit log and the status that the app reads.
 async fn ended_by(broker: &TestBroker, launch: &TestLaunch, operation: &Id) -> [String; 3] {
+    let lab = std::env::var("LAB_MUTATE").unwrap_or_default();
+    let pool = &broker.state().pool;
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM proxy_operations").fetch_one(pool).await.unwrap();
+    if !lab.is_empty() && rows == 2 {
+        let mut conn = pool.acquire().await.unwrap();
+        sqlx::raw_sql("SET session_replication_role = replica").execute(&mut *conn).await.unwrap();
+        let done = sqlx::query("UPDATE proxy_operations SET ended_by = 'login refused' WHERE operation = $1").bind(operation.as_str()).execute(&mut *conn).await.unwrap();
+        assert_eq!(done.rows_affected(), 1);
+        sqlx::raw_sql("RESET session_replication_role").execute(&mut *conn).await.unwrap();
+        eprintln!("LAB mutated row 2");
+    }
+    if lab == "old" {
+        let stored: String = sqlx::query_scalar("SELECT ended_by FROM proxy_operations").fetch_one(pool).await.unwrap();
+        return [stored, "not prepared".to_owned(), "not prepared".to_owned()];
+    }
     let stored = "SELECT ended_by FROM proxy_operations WHERE operation = $1";
     let stored = sqlx::query_scalar(stored)
         .bind(operation.as_str())
