@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use crate::common::quiet;
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use secrecy::SecretString;
 use serde_json::Value;
@@ -16,7 +17,9 @@ use warden_broker::policy::OnePasswordConnect;
 use warden_broker::relay::RelayEndpoint;
 use warden_broker::requests::{RequestError, Requests};
 use warden_broker::testkit::wait::HANG;
-use warden_broker::testkit::{CapturingNotifier, ManualClock};
+use warden_broker::testkit::{
+    CapturingNotifier, FakeBackend, HttpsUpstream, ManualClock, TestBroker,
+};
 use warden_broker::{agents, store};
 use warden_broker_proto::{
     Access, AgentName, CreateRequest, CreatedResponse, Goal, GrantAccess, GrantView, Id,
@@ -50,6 +53,17 @@ struct Harness {
     bot_key: String,
     _connect: MockServer,
     _dir: tempfile::TempDir,
+}
+
+/// A broker that has what each kind of access but a call needs, the key of its agent
+/// `build-agent`, and its GitHub, which answers all but the lookup of a repository's name.
+async fn ready_for_every_kind() -> (TestBroker, String, HttpsUpstream) {
+    let (broker, key, github) = quiet(crate::release::ready()).await;
+    let github = github.unwrap();
+    crate::github_token::also_on(&broker, &github);
+    let policy = FakeBackend::example_api_secret();
+    broker.backend.set_api_secret(policy, "not-a-real-secret");
+    (broker, key, github)
 }
 
 /// What the owner's passkey authorises, without a ceremony.

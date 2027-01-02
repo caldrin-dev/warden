@@ -96,7 +96,7 @@ async fn a_body_that_was_not_shown_is_sent_if_it_is_the_one() {
 /// Each of these can be asked for and approved, as only the bytes show the lie.
 #[tokio::test]
 async fn a_lie_about_a_body_that_was_not_shown_sends_nothing() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = launcher(&broker, "desk-app", &RIGHTS).await;
     let other = launch.asking(&broker, &issue("a new two")).await;
     let size = json!(other)["call"]["body"]["bytes"].as_u64().unwrap() + 1;
@@ -189,10 +189,11 @@ async fn a_body_of_rest_has_a_limit_of_its_own() {
 /// The page says that Warden checks it before the call is sent, with the body and without.
 #[tokio::test]
 async fn what_a_body_names_must_be_in_the_approved_repository() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, "desk-app", &RIGHTS).await;
     for is_hidden in [false, true] {
         for (id, repository) in [("I_one", "example/other"), ("I_two", REPOSITORY)] {
-            let (broker, upstream) = at_github(10).await;
-            let (_, launch) = launcher(&broker, "desk-app", &RIGHTS).await;
+            upstream.forget();
             let payload = comments();
             let mut asked = launch.asking(&broker, &payload).await;
             if is_hidden {
@@ -220,6 +221,8 @@ async fn a_credential_for_anything_else_is_not_used() {
     let read = [("issues", "read")];
     let more = [("issues", "read"), ("contents", "read")];
     let write = [("issues", "write")];
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+    let (_, launch) = launcher(&broker, "desk-app", &RIGHTS).await;
     for (what, repositories, permissions) in [
         ("another name", vec![(1001, "example/renamed")], &read[..]),
         ("another ID", vec![(2002, REPOSITORY)], &read[..]),
@@ -232,8 +235,7 @@ async fn a_credential_for_anything_else_is_not_used() {
         ("another level", vec![(1001, REPOSITORY)], &write[..]),
         ("no permission", vec![(1001, REPOSITORY)], &[][..]),
     ] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = launcher(&broker, "desk-app", &RIGHTS).await;
+        upstream.forget();
         let operation = approved(&broker, &launch, &reading()).await;
         let ends = broker.clock.now() + 3_600;
         let wrong = token_answer(MINTED, ends, &repositories, permissions, "selected");

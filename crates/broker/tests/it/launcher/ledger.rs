@@ -12,7 +12,7 @@ use warden_broker::testkit::{TestBroker, TrustedAppKey};
 use warden_broker_proto::operation::{Operation, Principal, Provider, Request, Scope, Transport};
 use warden_broker_proto::{AppRole, Id};
 
-use super::{AGENT, open_means_not_closed, trust};
+use super::{AGENT, open_means_not_closed, trust, trusted};
 
 mod removal;
 
@@ -47,7 +47,7 @@ fn agent() -> Principal {
 /// A new key trusted as the launcher `name` for an hour.
 async fn launcher(broker: &TestBroker, name: &str) -> Principal {
     let app = TrustedAppKey::new(broker, name);
-    trust(broker, &app, AppRole::Launcher).await;
+    trusted(broker, &app, AppRole::Launcher).await;
     principal_of(broker, &app).await
 }
 
@@ -110,6 +110,25 @@ async fn launch_as(broker: &TestBroker, who: &Principal, generation: &Id) {
         .execute(&broker.state().pool)
         .await
         .unwrap();
+}
+
+/// Each of `who` with a launch whose lease starts now.
+async fn with_launches(broker: &TestBroker, who: [Principal; 2]) -> Vec<(Principal, Id)> {
+    let mut launches = Vec::new();
+    for who in who {
+        let generation = launch(broker, &who).await;
+        launches.push((who, generation));
+    }
+    launches
+}
+
+/// An approved call of each of `launches`.
+async fn all_approved(broker: &TestBroker, launches: &[(Principal, Id)]) -> Vec<Operation> {
+    let mut calls = Vec::new();
+    for (who, generation) in launches {
+        calls.push(approved(broker, who, generation).await);
+    }
+    calls
 }
 
 /// A call of `who`'s launch `generation` that nothing but the end of that launch ends soon.
@@ -294,20 +313,19 @@ enum Loss {
 
 #[tokio::test]
 async fn an_app_without_its_role_has_no_live_launch() {
+    let (broker, key) = with_agent().await;
+    let app = launcher(&broker, "desk-app").await;
+    // Its lease is not over when the role, which has an hour, is.
+    broker.clock.advance(3600 - 10);
+    let other = launcher(&broker, "other-app").await;
+    let generation = launch(&broker, &app).await;
+    let idle = launch(&broker, &app).await;
+    let others = with_launches(&broker, [agent(), other]).await;
+    let mut scenes = broker.into_scenes().await;
     for loss in [Loss::AppRemoved, Loss::RoleRemoved, Loss::RoleOver] {
-        let (broker, key) = with_agent().await;
-        let app = launcher(&broker, "desk-app").await;
-        // Its lease is not over when the role, which has an hour, is.
-        broker.clock.advance(3600 - 10);
-        let other = launcher(&broker, "other-app").await;
-        let generation = launch(&broker, &app).await;
+        let broker = scenes.next().await;
         let op = approved(&broker, &app, &generation).await;
-        let idle = launch(&broker, &app).await;
-        let mut kept = Vec::new();
-        for who in [agent(), other] {
-            let generation = launch(&broker, &who).await;
-            kept.push(approved(&broker, &who, &generation).await);
-        }
+        let kept = all_approved(&broker, &others).await;
         broker.clock.advance(9);
         assert_eq!(sweep(&broker).await, 0, "{loss:?}");
         assert_eq!(status(&broker, &op).await, Status::Approved, "{loss:?}");
@@ -349,7 +367,7 @@ async fn an_app_without_its_role_has_no_live_launch() {
 async fn a_launch_that_was_swept_does_not_come_back_with_the_role() {
     let (broker, _) = with_agent().await;
     let app = TrustedAppKey::new(&broker, "desk-app");
-    trust(&broker, &app, AppRole::Launcher).await;
+    trusted(&broker, &app, AppRole::Launcher).await;
     let who = principal_of(&broker, &app).await;
     // Its lease is not over when the role, which has an hour, is.
     broker.clock.advance(3600 - 10);
@@ -394,14 +412,11 @@ async fn a_name_shared_with_a_removed_app_shares_no_launch() {
 /// The lease of each counts for itself.
 #[tokio::test]
 async fn an_agent_and_an_app_with_one_generation_share_no_launch() {
-    for app_first in [true, false] {
-        let (broker, _) = with_agent().await;
-        let app = launcher(&broker, "desk-app").await;
-        let (first, second) = if app_first {
-            (app, agent())
-        } else {
-            (agent(), app)
-        };
+    let (broker, _) = with_agent().await;
+    let app = launcher(&broker, "desk-app").await;
+    let mut scenes = broker.into_scenes().await;
+    for (first, second) in [(app.clone(), agent()), (agent(), app)] {
+        let broker = scenes.next().await;
         let generation = launch(&broker, &first).await;
         let early = approved(&broker, &first, &generation).await;
         broker.clock.advance(LEASE / 2);
@@ -457,14 +472,16 @@ async fn the_sweep_closes_the_idle_launches_of_apps_in_batches() {
 /// The launches of an app end with its role, also if it gets the role again before a sweep.
 #[tokio::test]
 async fn a_role_given_again_after_a_gap_revives_no_launch() {
+    let (broker, key) = Box::pin(TestBroker::with_sessions(2, with_agent())).await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    trusted(&broker, &app, AppRole::Launcher).await;
+    let who = principal_of(&broker, &app).await;
+    // Its lease is not over when the role, which has an hour, is.
+    broker.clock.advance(3600 - 10);
+    let other = launcher(&broker, "other-app").await;
+    let mut scenes = broker.into_scenes().await;
     for is_removed in [true, false] {
-        let (broker, key) = with_agent().await;
-        let app = TrustedAppKey::new(&broker, "desk-app");
-        trust(&broker, &app, AppRole::Launcher).await;
-        let who = principal_of(&broker, &app).await;
-        // Its lease is not over when the role, which has an hour, is.
-        broker.clock.advance(3600 - 10);
-        let other = launcher(&broker, "other-app").await;
+        let broker = scenes.next().await;
         let mut ended = Vec::new();
         for _ in 0..2 {
             let generation = launch(&broker, &who).await;
@@ -472,7 +489,7 @@ async fn a_role_given_again_after_a_gap_revives_no_launch() {
         }
         let idle = launch(&broker, &who).await;
         let mut kept = Vec::new();
-        for who in [agent(), other] {
+        for who in [agent(), other.clone()] {
             let generation = launch(&broker, &who).await;
             kept.push(approved(&broker, &who, &generation).await);
         }
@@ -520,7 +537,7 @@ async fn a_role_given_again_after_a_gap_revives_no_launch() {
 async fn a_corrected_clock_revives_no_launch_across_a_gap_in_the_role() {
     let (broker, _) = with_agent().await;
     let app = TrustedAppKey::new(&broker, "desk-app");
-    trust(&broker, &app, AppRole::Launcher).await;
+    trusted(&broker, &app, AppRole::Launcher).await;
     let who = principal_of(&broker, &app).await;
     // No sweep found it, and its lease has been over for more than a day at the end.
     let forgotten = launch(&broker, &who).await;
@@ -556,7 +573,7 @@ async fn a_corrected_clock_revives_no_launch_across_a_gap_in_the_role() {
 async fn a_role_that_ends_while_it_is_given_again_revives_no_launch() {
     let (broker, _) = with_agent().await;
     let app = TrustedAppKey::new(&broker, "desk-app");
-    trust(&broker, &app, AppRole::Launcher).await;
+    trusted(&broker, &app, AppRole::Launcher).await;
     let who = principal_of(&broker, &app).await;
     broker.clock.advance(3600 - 1);
     let generation = launch(&broker, &who).await;
@@ -565,7 +582,7 @@ async fn a_role_that_ends_while_it_is_given_again_revives_no_launch() {
     let stall = broker
         .state()
         .audit
-        .stall_appends(|event| matches!(event, AuditEvent::TrustedAppEnabled { .. }));
+        .stall_appends(|event| matches!(event, AuditEvent::TrustedAppEnabled(_)));
     tokio::join!(trust(&broker, &app, AppRole::Launcher), async {
         stall.until_holding(1).await;
         broker.clock.advance(1);
@@ -582,7 +599,7 @@ async fn a_role_that_ends_while_it_is_given_again_revives_no_launch() {
 async fn a_role_that_goes_on_or_another_one_ends_no_launch() {
     let (broker, _) = with_agent().await;
     let app = TrustedAppKey::new(&broker, "desk-app");
-    trust(&broker, &app, AppRole::Launcher).await;
+    trusted(&broker, &app, AppRole::Launcher).await;
     let who = principal_of(&broker, &app).await;
     broker.clock.advance(3600 - 1);
     let generation = launch(&broker, &who).await;
@@ -622,6 +639,7 @@ async fn an_apps_call_needs_a_launch_that_is_known() {
 /// A call that is being sent when its app loses the role.
 #[tokio::test]
 async fn a_call_under_way_is_cut_when_the_role_of_its_app_ends() {
+    let _sooner = warden_broker::testkit::look_at_calls_every(50);
     let (broker, _) = with_agent().await;
     let app = launcher(&broker, "desk-app").await;
     let generation = launch(&broker, &app).await;

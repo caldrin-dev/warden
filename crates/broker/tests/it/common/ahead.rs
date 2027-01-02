@@ -13,11 +13,16 @@ pub(crate) fn need(access: &Value, secs: i64) -> Value {
     json!({"needs": [{"access": access, "secs": secs}]})
 }
 
-/// The one answer of `response`.
-pub(crate) fn answer(response: &TestResponse) -> Answer {
+/// The answers of `response`, in the order of what was asked.
+pub(crate) fn answers(response: &TestResponse) -> Vec<Answer> {
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
     let parsed: CheckResponse = serde_json::from_value(response.json()).unwrap();
-    let [answer] = <[Answer; 1]>::try_from(parsed.answers).unwrap();
+    parsed.answers
+}
+
+/// The one answer of `response`.
+pub(crate) fn answer(response: &TestResponse) -> Answer {
+    let [answer] = <[Answer; 1]>::try_from(answers(response)).unwrap();
     answer
 }
 
@@ -42,18 +47,21 @@ pub(crate) async fn stored(broker: &TestBroker) -> Vec<(String, String)> {
     .await
     .unwrap();
     assert!(tables.len() > 20, "{tables:?}");
-    // PostgreSQL quoted both identifiers above. Send all reads together.
-    // Each aggregate returns one row, even for an empty table, in statement order.
-    let batch = tables
+    // PostgreSQL quoted both identifiers above. One statement reads all tables, so that a
+    // connection plans it once for all the times that a test asks.
+    // Each aggregate returns one row, even for an empty table.
+    let all = tables
         .iter()
-        .map(|(_, table)| {
+        .enumerate()
+        .map(|(n, (_, table))| {
             format!(
-                r"SELECT coalesce(string_agg(t::text, E'\n' ORDER BY t::text), '') FROM {table} t"
+                r"SELECT coalesce(string_agg(t::text, E'\n' ORDER BY t::text), ''), {n} AS place
+                  FROM {table} t"
             )
         })
         .collect::<Vec<_>>()
-        .join(";");
-    let rows = sqlx::raw_sql(AssertSqlSafe(batch))
+        .join(" UNION ALL ");
+    let rows = sqlx::query(AssertSqlSafe(format!("{all} ORDER BY place")))
         .fetch_all(pool)
         .await
         .unwrap();

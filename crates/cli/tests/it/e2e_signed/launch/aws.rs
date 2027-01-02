@@ -7,6 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use futures_util::future::join_all;
 use http_body_util::Full;
 use hyper::{
     Request, Response,
@@ -30,6 +31,7 @@ use super::{
     relay::Forward,
     stream,
 };
+use crate::common::all_at_once;
 
 const EC2: &str = "https://ec2.eu-west-1.amazonaws.com/";
 const OBJECT: &str = "https://s3.eu-west-1.amazonaws.com/bucket/key";
@@ -56,18 +58,34 @@ fn signed(service: &str) -> Vec<String> {
 /// An agent whose checkout is enrolled for a cluster, which is not there, and for the role `build`.
 /// Its `aws` is a curl that is always quiet and sends the headers of `service`.
 async fn enrolled(service: &str) -> (Agent, FakeAws) {
+    enrolled_as("build-agent", "build", &started().await, service).await
+}
+
+async fn started() -> Arc<TestBroker> {
     let broker = TestBroker::new().await;
     broker.clock.follow_system();
+    Arc::new(broker)
+}
+
+/// [`enrolled`], for the agent `name` of `broker` and the role `target`. Each has an AWS of its own.
+async fn enrolled_as(
+    name: &str,
+    target: &str,
+    broker: &Arc<TestBroker>,
+    service: &str,
+) -> (Agent, FakeAws) {
     let fake = FakeAws::start_at(&issuer().jwks(None).unwrap(), broker.clock.clone()).await;
-    fake.role(ROLE, "warden:aws:build");
-    let key = broker.enroll_aws_launcher(fake.target("build")).await;
+    fake.role(ROLE, &format!("warden:aws:{target}"));
+    let key = broker
+        .enroll_aws_launcher(name, target, fake.target(target))
+        .await;
     // Nothing is reached by a name of its own here.
     let nowhere = Forward::start(([127, 0, 0, 1], 9).into(), None).await;
-    let agent = Agent::new(broker, &key, nowhere).await;
+    let agent = Agent::called(name, broker.clone(), &key, nowhere).await;
     let profile = agent.cli.config_path().with_file_name("launch.toml");
     let fixed = [vec!["-q".to_owned(), "-sS".to_owned()], signed(service)].concat();
     let text = fs::read_to_string(&profile).unwrap();
-    let text = text.replace("[tools]\n", "targets = ['build']\n[tools]\n");
+    let text = text.replace("[tools]\n", &format!("targets = ['{target}']\n[tools]\n"));
     let tool = format!("aws = {{ path = '/usr/bin/curl', args = {fixed:?} }}\n");
     fs::write(profile, text + &tool).unwrap();
     (agent, fake)
@@ -158,101 +176,109 @@ async fn a_hidden_target_is_named_like_any_other() {
 /// The name that the tool is enrolled as is the owner's choice, and the same tool calls R2.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_target_decides_whether_a_launch_is_of_aws() {
-    let (agent, fake) = enrolled("ec2").await;
-    let profile = agent.cli.config_path().with_file_name("launch.toml");
-    let text = fs::read_to_string(&profile).unwrap();
-    fs::write(&profile, text.replace("\naws = ", "\ncloud = ")).unwrap();
-    let cloud = [
-        "launch", "--goal", "Look", "--target", "build", "--", "cloud",
-    ];
-    let args = ["--profile", "build", "-d", DESCRIBE, EC2];
-    fake.answer_next(200, "<Instances/>");
-    let asking = agent.start(&[&cloud[..], &args].concat());
-    agent.approve(&agent.rung().await, Window::M15).await;
-    assert_eq!(ended(asking, 0).await.0, "<Instances/>");
-    let args = ["--profile", "other", "-d", DESCRIBE, EC2];
-    let (_, said) = ended(agent.start(&[&cloud[..], &args].concat()), EXIT_USAGE).await;
-    assert!(said.contains("not the target build"), "{said}");
-    agent.end().await;
-
-    // A broker that has read them keeps them for a minute, so this is another.
-    let (agent, _fake) = enrolled("ec2").await;
-    let down = PolicyError::Unavailable("down".to_owned());
-    agent.broker.backend.set_aws_fault(down);
-    let at = |target| {
-        [
-            "launch", "--goal", "Look", "--target", target, "--", "aws", EC2,
-        ]
+    let named = async {
+        let (agent, fake) = enrolled("ec2").await;
+        let profile = agent.cli.config_path().with_file_name("launch.toml");
+        let text = fs::read_to_string(&profile).unwrap();
+        fs::write(&profile, text.replace("\naws = ", "\ncloud = ")).unwrap();
+        let cloud = [
+            "launch", "--goal", "Look", "--target", "build", "--", "cloud",
+        ];
+        let args = ["--profile", "build", "-d", DESCRIBE, EC2];
+        fake.answer_next(200, "<Instances/>");
+        let asking = agent.start(&[&cloud[..], &args].concat());
+        agent.approve(&agent.rung().await, Window::M15).await;
+        assert_eq!(ended(asking, 0).await.0, "<Instances/>");
+        let args = ["--profile", "other", "-d", DESCRIBE, EC2];
+        let (_, said) = ended(agent.start(&[&cloud[..], &args].concat()), EXIT_USAGE).await;
+        assert!(said.contains("not the target build"), "{said}");
+        agent.end().await;
     };
-    for (target, is_said) in [("build", true), ("cluster", false)] {
-        let (_, said) = ended(agent.start(&at(target)), 1).await;
-        assert_eq!(said.contains("cannot read"), is_said, "{target}: {said}");
-    }
-    agent.end().await;
+    let unread = async {
+        // A broker that has read them keeps them for a minute, so this is another.
+        let (agent, _fake) = enrolled("ec2").await;
+        let down = PolicyError::Unavailable("down".to_owned());
+        agent.broker.backend.set_aws_fault(down);
+        let at = |target| {
+            [
+                "launch", "--goal", "Look", "--target", target, "--", "aws", EC2,
+            ]
+        };
+        for (target, is_said) in [("build", true), ("cluster", false)] {
+            let (_, said) = ended(agent.start(&at(target)), 1).await;
+            assert_eq!(said.contains("cannot read"), is_said, "{target}: {said}");
+        }
+        agent.end().await;
+    };
+    tokio::join!(named, unread);
 }
 
 /// The broker fails to say which targets are of AWS, once. Nothing else tells that the command does
 /// not mean the target of a launch that names none, which would get its calls.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_launch_whose_target_is_not_known_does_not_start() {
-    for (tool, profile, is_started) in [
-        ("aws", &[][..], false),
-        ("aws", &[("AWS_PROFILE", "other")], false),
-        // It names one that the checkout is enrolled for.
-        ("aws", &[("AWS_PROFILE", "build")], true),
-        // Under another name it can be a tool of anything, until the broker says where it goes.
-        ("cloud", &[("AWS_PROFILE", "other")], false),
-    ] {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let seen = calls.clone();
-        let (serve, cli, dir) = stream::server(move |req: Request<Incoming>| {
-            let mut seen = seen.lock().unwrap();
-            let path = req.uri().path().to_owned();
-            let is_first = !seen.contains(&path);
-            let (status, told) = match path.as_str() {
-                "/v1/offers" if is_first => (503, json!({"error":"down"})),
-                "/v1/offers" => (200, json!({"aws_launches":["build", "cluster"]})),
-                "/v1/launch/register" => (
-                    200,
-                    json!({"origin":"https://amazonaws.com","end_before":now() + 300,
+    all_at_once(
+        [
+            ("aws", &[][..], false),
+            ("aws", &[("AWS_PROFILE", "other")], false),
+            // It names one that the checkout is enrolled for.
+            ("aws", &[("AWS_PROFILE", "build")], true),
+            // Under another name it can be a tool of anything, until the broker says where it goes.
+            ("cloud", &[("AWS_PROFILE", "other")], false),
+        ],
+        |(tool, profile, is_started)| async move {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let seen = calls.clone();
+            let (serve, cli, dir) = stream::server(move |req: Request<Incoming>| {
+                let mut seen = seen.lock().unwrap();
+                let path = req.uri().path().to_owned();
+                let is_first = !seen.contains(&path);
+                let (status, told) = match path.as_str() {
+                    "/v1/offers" if is_first => (503, json!({"error":"down"})),
+                    "/v1/offers" => (200, json!({"aws_launches":["build", "cluster"]})),
+                    "/v1/launch/register" => (
+                        200,
+                        json!({"origin":"https://amazonaws.com","end_before":now() + 300,
                         "credential":CREDENTIAL.as_str()}),
-                ),
-                "/v1/launch/close" => (204, json!(null)),
-                _ => (404, json!({"error":"not found"})),
-            };
-            seen.push(path);
-            let body = if status == 204 {
-                String::new()
-            } else {
-                told.to_string()
-            };
-            let answer = Response::builder().status(status);
-            let answer = answer.body(Full::new(Bytes::from(body))).unwrap();
-            async { Ok::<_, Infallible>(answer) }
-        })
-        .await;
-        let config = cli.config_path().with_file_name("launch.toml");
-        let text = fs::read_to_string(&config).unwrap();
-        let text = text.replace("[tools]\n", "targets = ['build']\n[tools]\n");
-        fs::write(&config, format!("{text}{tool} = '/usr/bin/curl'\n")).unwrap();
-        let output = Command::from(cli.command())
-            .current_dir(dir)
-            .kill_on_drop(true)
-            .env_remove("AWS_PROFILE")
-            .envs(profile.iter().copied())
-            .args(["launch", "--goal", "Look", "--", tool, "--version"])
-            .output();
-        let output = within_hang("the launch", output).await.unwrap();
-        serve.abort();
-        let said = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(output.status.code(), Some(1), "{said}");
-        let is_told = said.contains("did not say which targets are of AWS");
-        assert_eq!(is_told, !is_started, "{tool} {profile:?}: {said}");
-        let calls = calls.lock().unwrap();
-        // The other tool has to register to learn where it goes, and then makes no call.
-        let has_registered = calls.iter().any(|path| path == "/v1/launch/register");
-        assert_eq!(has_registered, is_started || tool == "cloud", "{calls:?}");
-    }
+                    ),
+                    "/v1/launch/close" => (204, json!(null)),
+                    _ => (404, json!({"error":"not found"})),
+                };
+                seen.push(path);
+                let body = if status == 204 {
+                    String::new()
+                } else {
+                    told.to_string()
+                };
+                let answer = Response::builder().status(status);
+                let answer = answer.body(Full::new(Bytes::from(body))).unwrap();
+                async { Ok::<_, Infallible>(answer) }
+            })
+            .await;
+            let config = cli.config_path().with_file_name("launch.toml");
+            let text = fs::read_to_string(&config).unwrap();
+            let text = text.replace("[tools]\n", "targets = ['build']\n[tools]\n");
+            fs::write(&config, format!("{text}{tool} = '/usr/bin/curl'\n")).unwrap();
+            let output = Command::from(cli.command())
+                .current_dir(dir)
+                .kill_on_drop(true)
+                .env_remove("AWS_PROFILE")
+                .envs(profile.iter().copied())
+                .args(["launch", "--goal", "Look", "--", tool, "--version"])
+                .output();
+            let output = within_hang("the launch", output).await.unwrap();
+            serve.abort();
+            let said = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(1), "{said}");
+            let is_told = said.contains("did not say which targets are of AWS");
+            assert_eq!(is_told, !is_started, "{tool} {profile:?}: {said}");
+            let calls = calls.lock().unwrap();
+            // The other tool has to register to learn where it goes, and then makes no call.
+            let has_registered = calls.iter().any(|path| path == "/v1/launch/register");
+            assert_eq!(has_registered, is_started || tool == "cloud", "{calls:?}");
+        },
+    )
+    .await;
 }
 
 /// The tool may read all of its folder, so one beside the checkout is not started.
@@ -326,7 +352,7 @@ async fn a_launch_makes_the_calls_that_were_approved_ahead() {
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_that_cannot_be_asked_for_ahead_exit_64_saying_why() {
     let (agent, _fake) = enrolled("ec2").await;
-    for (call, flags, named) in [
+    let calls = [
         (
             "ec2:DescribeInstances",
             ["--region", "us-west-2"],
@@ -357,7 +383,8 @@ async fn calls_that_cannot_be_asked_for_ahead_exit_64_saying_why() {
             ["--region", "eu-west-1"],
             "Did you mean ec2:DescribeInstances?",
         ),
-    ] {
+    ];
+    join_all(calls.map(async |(call, flags, named)| {
         let check = [&["check", "aws", "build", call][..], &flags].concat();
         let (said, why) = agent.run(&check, EXIT_USAGE).await;
         assert!(said.contains(named), "{said}");
@@ -370,7 +397,8 @@ async fn calls_that_cannot_be_asked_for_ahead_exit_64_saying_why() {
         .concat();
         let (_, said) = agent.run(&ask, EXIT_USAGE).await;
         assert!(said.contains(named), "{said}");
-    }
+    }))
+    .await;
     let other = ["check", "aws", "other", "ec2:RunInstances"];
     let (said, _) = agent.run(&other, EXIT_NO_GRANT).await;
     assert!(said.contains("not possible"), "{said}");
@@ -402,14 +430,14 @@ async fn the_size_of_an_object_is_the_one_of_aws() {
 async fn an_object_is_uploaded_and_downloaded() {
     let (agent, fake) = enrolled("s3").await;
     fake.answer_next(200, "");
-    let asking = launch(&agent, &["-X", "PUT", "--data-binary", "hello", OBJECT]);
+    let uploading = launch(&agent, &["-X", "PUT", "--data-binary", "hello", OBJECT]);
     agent.approve(&agent.rung().await, Window::M15).await;
-    let (_, said) = ended(asking, 0).await;
-    assert!(said.contains("PUT /bucket/key at AWS"));
-
+    // The download is asked for while the upload, which has read its configuration, goes on.
     let ask = ["request", "aws", "build", "s3:GetObject", "--goal", "Look"];
     let asking = agent.start(&[&ask[..], &["--for", "1h"]].concat());
     agent.approve(&agent.rung().await, Window::H1).await;
+    let (_, said) = ended(uploading, 0).await;
+    assert!(said.contains("PUT /bucket/key at AWS"));
     ended(asking, 0).await;
     fake.answer_next(200, "hello");
     let (answer, _) = ended(launch(&agent, &[OBJECT]), 0).await;
@@ -487,6 +515,9 @@ async fn a_caller_timeout_fails_the_launch_even_when_the_tool_exits_zero() {
     ];
     let (_, said) = ended(launch(&agent, &args), 1).await;
     assert!(!said.contains("tool failed"), "{said}");
+    // The call was under way: a curl that gives up before says something else.
+    let unanswered = "tool ended without an answer to one of its calls";
+    assert!(said.contains(unanswered), "{said}");
     assert_eq!(fake.calls().len(), 0);
     agent.end().await;
 }
@@ -494,17 +525,24 @@ async fn a_caller_timeout_fails_the_launch_even_when_the_tool_exits_zero() {
 /// Once each: neither the tool nor the launcher sends a call again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_that_was_not_answered_is_not_repeated_and_names_aws() {
-    let (agent, fake) = enrolled("ec2").await;
     let args = ["--retry", "2", "-d", DESCRIBE, EC2];
     let too_large = "a".repeat(1024 * 1024 + 1);
-    for (index, causes) in [
-        ["its outcome is unknown", "connection was lost"],
-        ["withheld: the answer is larger than 1 MiB", "smaller page"],
-    ]
-    .iter()
-    .enumerate()
-    {
-        if index == 0 {
+    let broker = started().await;
+    let unanswered = [
+        (
+            "lost",
+            true,
+            ["its outcome is unknown", "connection was lost"],
+        ),
+        (
+            "large",
+            false,
+            ["withheld: the answer is larger than 1 MiB", "smaller page"],
+        ),
+    ];
+    let unanswered = unanswered.map(async |(name, is_lost, causes)| {
+        let (agent, fake) = enrolled_as(name, name, &broker, "ec2").await;
+        if is_lost {
             fake.cut_next();
         } else {
             fake.answer_next(200, &too_large);
@@ -518,7 +556,7 @@ async fn a_call_that_was_not_answered_is_not_repeated_and_names_aws() {
             "the outcome is unknown for DescribeInstances at AWS",
         ]
         .iter()
-        .chain(causes)
+        .chain(&causes)
         {
             assert!(said.contains(part), "{part}: {said}");
         }
@@ -526,15 +564,20 @@ async fn a_call_that_was_not_answered_is_not_repeated_and_names_aws() {
         for part in ["launch state unavailable", "only reads)"] {
             assert!(!said.contains(part), "{part}: {said}");
         }
-        assert_eq!(sent(&fake, "ec2").len(), index + 1);
-    }
+        assert_eq!(sent(&fake, "ec2").len(), 1);
+        agent.end().await;
+    });
 
-    fake.refuse_login(403);
-    let asking = launch(&agent, &args);
-    agent.approve(&agent.rung().await, Window::M15).await;
-    let (_, said) = ended(asking, 1).await;
-    let refused = "Not sent: AWS refused warden's own login (403)";
-    assert!(said.contains(refused), "{said}");
-    assert_eq!(sent(&fake, "ec2").len(), 2);
-    agent.end().await;
+    let refused = async {
+        let (agent, fake) = enrolled_as("refused", "refused", &broker, "ec2").await;
+        fake.refuse_login(403);
+        let asking = launch(&agent, &args);
+        agent.approve(&agent.rung().await, Window::M15).await;
+        let (_, said) = ended(asking, 1).await;
+        let refused = "Not sent: AWS refused warden's own login (403)";
+        assert!(said.contains(refused), "{said}");
+        assert_eq!(sent(&fake, "ec2").len(), 0);
+        agent.end().await;
+    };
+    tokio::join!(join_all(unanswered), refused);
 }

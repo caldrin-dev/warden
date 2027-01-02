@@ -5,7 +5,7 @@ use serde_json::json;
 use super::super::endings::{Cause, happen};
 use super::super::github::{at_github, issue, launcher};
 use super::super::launches::renew;
-use super::super::rules::{APP, always};
+use super::super::rules::{APP, always, stop};
 use super::*;
 
 /// Most ends that a stream is told of at once, as `docs/approver-devices.md` says.
@@ -13,15 +13,17 @@ const ENDS_TOLD: usize = 256;
 
 #[tokio::test]
 async fn every_way_to_end_is_told() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+    let (app, _) = reader(&broker, &upstream).await;
+    let mut asks = app.asks().await;
     for (cause, status, by) in [
         (Cause::Cancelled, "cancelled", "agent"),
         (Cause::LaunchClosed, "cancelled", "launch closed"),
         (Cause::Denied, "denied", "owner"),
     ] {
-        let broker = TestBroker::new().await;
-        let (app, launch) = reader(&broker, &upstream).await;
-        let mut asks = app.asks().await;
+        let launch = app.register(&Id::random()).await;
         let call = waits(&broker, &launch, &reading(&launch).0).await;
         expect(&mut asks, "waiting", &call.request).await;
         happen(cause, &app, &broker, (&launch, &call.operation), None).await;
@@ -36,6 +38,7 @@ async fn every_way_to_end_is_told() {
 /// It was told as approved, and then as taken back. What took it back is only in the ledger.
 #[tokio::test]
 async fn an_approval_that_is_taken_back_is_told() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
@@ -59,6 +62,7 @@ async fn an_approval_that_is_taken_back_is_told() {
 /// Nobody can answer it from the moment its time is over, but it has no end until the sweep stores one.
 #[tokio::test]
 async fn an_ask_expires_with_the_sweep() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
@@ -88,16 +92,24 @@ async fn an_ask_expires_with_the_sweep() {
 
 #[tokio::test]
 async fn an_end_says_how_far_the_rule_reaches() {
+    let _soon = read_asks_again_soon();
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+    let (app, launch) = launcher(&broker, APP, &["issues:write"]).await;
     for reach in ["session", "repository", "project", "all_sessions"] {
-        let (broker, _upstream) = at_github(10).await;
-        let (app, launch) = launcher(&broker, APP, &["issues:write"]).await;
         let asked = launch.asking(&broker, &issue("a new one")).await;
         always(&broker, &launch, &asked, reach).await;
         let end = app.asks().await.next().await.unwrap();
         assert_eq!(end.name, "ended", "{reach}");
         assert_eq!(end.data["status"], "approved", "{reach}");
         assert_eq!(end.data["scope"], reach);
-        assert_eq!(end.data["rule"], json!(the_rule(&broker).await), "{reach}");
+        let rule = the_rule(&broker).await;
+        assert_eq!(end.data["rule"], json!(rule), "{reach}");
+        // The next stream begins with the next end, and no rule is for that call.
+        let request: Id = end.data["request"].as_str().unwrap().parse().unwrap();
+        let answer = app.app.ack(&broker, &request, "ended").await;
+        let said = &answer.body;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT, "{reach}: {said}");
+        stop(&broker, &rule, "delete").await;
     }
 }
 
@@ -105,6 +117,7 @@ async fn an_end_says_how_far_the_rule_reaches() {
 /// each ask that waits, however old.
 #[tokio::test]
 async fn only_ends_are_left_out_and_the_oldest_first() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;

@@ -7,7 +7,7 @@ use warden_broker::testkit::upstream::Gate;
 
 use super::super::git::limits::every_place_is_free;
 use super::super::git::may_fetch;
-use super::super::github::at_github;
+use super::super::github::{approved_at_once, at_github};
 use super::*;
 use crate::relay::{approved_agent, hold_session, key_target};
 
@@ -29,6 +29,23 @@ async fn approved(
     (approved_as(broker, launch, &asked).await, bytes)
 }
 
+/// As [`approved`], for the commands of several launches at once.
+async fn all_approved(
+    broker: &TestBroker,
+    user: &str,
+    commands: &[(&TestLaunch, &str)],
+) -> Vec<(Id, Vec<u8>)> {
+    let (calls, bytes): (Vec<_>, Vec<_>) = commands
+        .iter()
+        .map(|(launch, command)| {
+            let (asked, bytes) = running(launch, user, command, "");
+            ((*launch, asked), bytes)
+        })
+        .unzip();
+    let operations = approved_at_once(broker, &calls).await;
+    operations.into_iter().zip(bytes).collect()
+}
+
 /// That `launch` finds no place for the command `approved`, because of `why`, and can still use it.
 async fn finds_no_place(
     broker: &TestBroker,
@@ -46,7 +63,7 @@ async fn finds_no_place(
 /// The sessions of agents take places too, so there can be none before an app has its two commands.
 #[tokio::test]
 async fn a_command_without_a_free_session_keeps_its_approval() {
-    let broker = TestBroker::with_relay_sessions(1).await;
+    let broker = TestBroker::with_sessions(2, TestBroker::with_relay_sessions(1)).await;
     let host = Host::start();
     host.logs_in(&broker, host.here());
     let user = current_user();
@@ -81,18 +98,15 @@ async fn a_launch_does_not_share_the_places_of_a_relay_grant() {
     let host = Host::start();
     host.logs_in(&relay.broker, host.here());
     let user = current_user();
-    // Before the agent asks: how an app is trusted reads the oldest notification.
     let entries = json!([may_run(&user)]);
-    let launcher = TestLauncher::new(&relay.broker, APP, &entries).await;
+    let launcher = TestLauncher::stored(&relay.broker, APP, &entries).await;
     let agent = approved_agent(&relay.broker, "bot").await;
     let mut registration = launcher.registration(&Id::random());
     registration["generation"] = json!(agent.grant_id);
     let launch = launcher.register_as(&registration).await;
     // All that one grant may hold.
-    let mut held = Vec::new();
-    for _ in 0..RelayLimits::default().max_sessions_per_grant {
-        held.push(hold_session(&relay, &agent.key).await);
-    }
+    let places = 0..RelayLimits::default().max_sessions_per_grant;
+    let _held = join_all(places.map(|_| hold_session(&relay, &agent.key))).await;
     let (operation, bytes) = approved(&relay.broker, &launch, &user, "exit 0").await;
     let answer = hand_over(&relay.broker, &launch, operation.as_str(), bytes).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
@@ -106,25 +120,30 @@ async fn running_commands_leave_every_app_the_room_for_its_other_calls() {
     let host = Host::start();
     host.logs_in(&broker, host.here());
     let user = current_user();
-    // All before the first call: how an app is trusted reads the oldest notification.
     let (_, one) = commander_as("desk-app", &broker, &user, may_fetch()).await;
-    let (_, other) = commander_as("other-app", &broker, &user, may_fetch()).await;
-    let (_, third) = commander_as("third-app", &broker, &user, may_fetch()).await;
+    let ((_, other), (_, third)) = tokio::join!(
+        commander_as("other-app", &broker, &user, may_fetch()),
+        commander_as("third-app", &broker, &user, may_fetch()),
+    );
     let by = [&one, &one, &other, &other];
     let held = ["a", "b", "c", "d"].map(|name| Held::named(&host, name));
-    let mut commands = Vec::new();
-    for (launch, held) in by.into_iter().zip(&held) {
-        commands.push(approved(&broker, launch, &user, &held.command).await);
-    }
-    let of_one = approved(&broker, &one, &user, "exit 0").await;
-    let of_third = approved(&broker, &third, &user, "exit 0").await;
+    let of_held = by.into_iter().zip(&held);
+    let mut asked: Vec<_> = of_held
+        .map(|(launch, held)| (launch, held.command.as_str()))
+        .collect();
+    asked.extend([(&one, "exit 0"), (&third, "exit 0")]);
+    let mut commands = all_approved(&broker, &user, &asked).await;
+    let of_third = commands.pop().unwrap();
+    let of_one = commands.pop().unwrap();
 
     let meanwhile = async {
         join_all(held.iter().map(Held::started)).await;
         every_place_is_free(&broker, &upstream, &one).await;
         every_place_is_free(&broker, &upstream, &third).await;
-        finds_no_place(&broker, &one, &of_one, NO_PLACE).await;
-        finds_no_place(&broker, &third, &of_third, NO_PLACE).await;
+        tokio::join!(
+            finds_no_place(&broker, &one, &of_one, NO_PLACE),
+            finds_no_place(&broker, &third, &of_third, NO_PLACE),
+        );
         held.iter().for_each(Held::end);
     };
     let using = by
@@ -146,17 +165,20 @@ async fn running_commands_leave_every_app_the_room_for_its_other_calls() {
 /// One that ends and one that the owner cuts each leave one place.
 #[tokio::test]
 async fn a_command_gives_its_place_back_once() {
-    let broker = TestBroker::new().await;
+    let _sooner = warden_broker::testkit::look_at_calls_every(50);
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let host = Host::start();
     host.logs_in(&broker, host.here());
     let user = current_user();
     let (_launcher, launch) = commander(&broker, &user).await;
     let held = ["a", "b", "c", "d"].map(|name| Held::named(&host, name));
-    let mut commands = Vec::new();
-    for held in &held {
-        commands.push(approved(&broker, &launch, &user, &held.command).await);
-    }
-    let one_more = approved(&broker, &launch, &user, "exit 0").await;
+    let of_held = held.iter().map(|held| held.command.as_str());
+    let asked: Vec<_> = of_held
+        .chain(["exit 0"])
+        .map(|command| (&launch, command))
+        .collect();
+    let mut commands = all_approved(&broker, &user, &asked).await;
+    let one_more = commands.pop().unwrap();
     let is_full = || finds_no_place(&broker, &launch, &one_more, NO_PLACE);
     let answered = [(); 4].map(|()| Gate::new());
     let run = async |nth: usize| {
@@ -194,28 +216,41 @@ async fn a_command_gives_its_place_back_once() {
 }
 
 /// The app is not given a part of the output as if it were all of it. The last command writes
-/// without end, so it is over only because the broker closed its connection.
+/// without end, so it is over only because the broker closed its connection. They run at once, and
+/// an app has two places.
 #[tokio::test]
 async fn a_command_that_says_too_much_is_uncertain() {
-    for (command, whole) in [
-        (format!("head -c {MOST} /dev/zero"), true),
-        (format!("head -c {MOST} /dev/zero; printf x >&2"), false),
-        ("exec yes".to_owned(), false),
-    ] {
-        let broker = TestBroker::new().await;
-        let host = Host::start();
-        let between = Between::before(&host).await;
-        host.logs_in(&broker, host.at(between.port()));
-        let user = current_user();
-        let (_launcher, launch) = commander(&broker, &user).await;
-        let (asked, bytes) = running(&launch, &user, &command, "");
-        let operation = approved_as(&broker, &launch, &asked).await;
-        let passes = async {
-            closed(between.pass(between.connected().await).await).await;
-        };
-        let using = hand_over(&broker, &launch, operation.as_str(), bytes);
-        let (answer, ()) = tokio::join!(using, passes);
-        if whole {
+    let broker = TestBroker::new().await;
+    let (host, user) = (Host::start(), current_user());
+    let (_, launch) = commander(&broker, &user).await;
+    let (_, other) = commander_as("other-app", &broker, &user, may(&["issues:write"])).await;
+    let between = Between::before(&host).await;
+    host.logs_in(&broker, host.at(between.port()));
+    let whole = format!("head -c {MOST} /dev/zero");
+    let one_more = format!("head -c {MOST} /dev/zero; printf x >&2");
+    let rows = [
+        (&launch, whole.as_str(), true),
+        (&launch, one_more.as_str(), false),
+        (&other, "exec yes", false),
+    ];
+    let asked = rows.map(|(launch, command, _)| (launch, command));
+    let commands = all_approved(&broker, &user, &asked).await;
+    let using = rows
+        .iter()
+        .zip(&commands)
+        .map(async |((launch, ..), (operation, bytes))| {
+            hand_over(&broker, launch, operation.as_str(), bytes.clone()).await
+        });
+    let passes = async {
+        let mut passing = Vec::new();
+        for _ in rows {
+            passing.push(between.pass(between.connected().await).await);
+        }
+        join_all(passing.into_iter().map(closed)).await;
+    };
+    let (answers, ()) = tokio::join!(join_all(using), passes);
+    for (((_, command, whole), (operation, _)), answer) in rows.iter().zip(&commands).zip(answers) {
+        if *whole {
             assert_eq!(answer.status, StatusCode::OK, "{command}");
             let said = answer.json()["stdout_b64"].as_str().unwrap().to_owned();
             assert_eq!(STANDARD.decode(said).unwrap().len(), MOST);
@@ -229,6 +264,6 @@ async fn a_command_that_says_too_much_is_uncertain() {
             "{command}: {why}"
         );
         let left = ("consumed".to_owned(), None);
-        assert_eq!(kept(&broker).await, left, "{command}");
+        assert_eq!(kept_of(&broker, operation).await, left, "{command}");
     }
 }

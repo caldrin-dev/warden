@@ -27,7 +27,7 @@ async fn of_every_kind<'a>(
     ] {
         all.extend(more.as_array().unwrap().iter().cloned());
     }
-    let app = TestLauncher::new(broker, APP, &entries).await;
+    let app = TestLauncher::stored(broker, APP, &entries).await;
     let launch = app.register(&Id::random()).await;
     (app, launch)
 }
@@ -43,7 +43,7 @@ async fn states(broker: &TestBroker, app: Signer<'_>) -> Vec<(Value, Value)> {
 
 #[tokio::test]
 async fn a_rule_of_each_kind_and_reach_is_told() {
-    let (broker, _github) = at_github(10).await;
+    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
     let service = HttpsUpstream::start().await;
     let (app, launch) = of_every_kind(&broker, &service).await;
     let me = (APP, &app.app);
@@ -202,7 +202,7 @@ async fn a_call_of_each_kind_is_told() {
 #[tokio::test]
 async fn a_damaged_row_is_no_part_of_a_list() {
     let (broker, _github) = at_github(10).await;
-    let app = TestLauncher::new(&broker, APP, &may(&["issues:write"])).await;
+    let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;
     let launch = app.register(&Id::random()).await;
     let asked = launch.asking(&broker, &issue("mine")).await;
     always(&broker, &launch, &asked, "session").await;

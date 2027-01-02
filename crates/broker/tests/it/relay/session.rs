@@ -10,8 +10,8 @@ use warden_broker::testkit::wait::{self, HANG};
 #[cfg(target_os = "linux")]
 use super::password_target;
 use super::{
-    OpenSsh, TARGET, approved_agent, await_events, collect, key_target, login, reply,
-    reply_keeping_stderr, sshd_connections, text,
+    Agent, OpenSsh, Setup, TARGET, approved_agent, await_events, collect, key_target, login, reply,
+    reply_keeping_stderr, run_here, sshd_connections, text,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -20,22 +20,29 @@ async fn relay_works_with_key_target() {
     let agent = approved_agent(&s.broker, "bot").await;
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
 
-    let out = ssh.run(&["echo", "ok"]).await;
+    // A command, one that reads stdin, an interactive shell on a pty and one that
+    // prints variables, at once.
+    let (out, fed, shell, environment) = tokio::join!(
+        ssh.run(&["echo", "ok"]),
+        ssh.run_as(TARGET, &[], &["cat; echo done >&2"], b"hello relay\n"),
+        ssh.run_as(TARGET, &["-tt"], &[], b"echo shell-$((40+2)); exit 3\n"),
+        ssh.run_as(
+            TARGET,
+            &["-o", "SetEnv=LANG=C LC_TIME=C EVIL=1"],
+            &["echo \"${LANG:-unset}/${LC_TIME:-unset}/${EVIL:-unset}\""],
+            b"",
+        ),
+    );
     assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "ok\n");
 
     // stdin reaches the target and its EOF ends `cat`; stderr comes back.
-    let out = ssh
-        .run_as(TARGET, &[], &["cat; echo done >&2"], b"hello relay\n")
-        .await;
+    let out = fed;
     assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "hello relay\n");
     assert!(text(&out.stderr).contains("done"), "{}", text(&out.stderr));
 
-    // An interactive shell on a pty.
-    let out = ssh
-        .run_as(TARGET, &["-tt"], &[], b"echo shell-$((40+2)); exit 3\n")
-        .await;
+    let out = shell;
     assert!(
         text(&out.stdout).contains("shell-42"),
         "{}",
@@ -44,14 +51,7 @@ async fn relay_works_with_key_target() {
     assert_eq!(out.status.code(), Some(3), "stderr: {}", text(&out.stderr));
 
     // Only LANG, LC_* and TERM are passed on.
-    let out = ssh
-        .run_as(
-            TARGET,
-            &["-o", "SetEnv=LANG=C LC_TIME=C EVIL=1"],
-            &["echo \"${LANG:-unset}/${LC_TIME:-unset}/${EVIL:-unset}\""],
-            b"",
-        )
-        .await;
+    let out = environment;
     assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "C/C/unset\n");
 }
@@ -63,28 +63,36 @@ async fn relay_shell_and_exec_work_with_password_target() {
     let agent = approved_agent(&broker, "bot").await;
     let ssh = OpenSsh::new(&broker, relay, &agent.key);
 
-    let out = ssh.run(&["echo", "ok"]).await;
+    let (out, shell) = tokio::join!(
+        ssh.run(&["echo", "ok"]),
+        ssh.run_as(TARGET, &["-tt"], &[], b"echo shell-$((40+2)); exit 4\n"),
+    );
     assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "ok\n");
 
-    let out = ssh
-        .run_as(TARGET, &["-tt"], &[], b"echo shell-$((40+2)); exit 4\n")
-        .await;
+    let out = shell;
     assert!(
         text(&out.stdout).contains("shell-42"),
         "{}",
         text(&out.stdout)
     );
     assert_eq!(out.status.code(), Some(4), "stderr: {}", text(&out.stderr));
-    assert!(sshd.log().contains("Accepted password"), "{}", sshd.log());
+    let accepted = sshd.log().matches("Accepted password").count();
+    assert_eq!(accepted, 2, "{}", sshd.log());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn window_change_and_signals_are_forwarded() {
     let s = key_target().await;
     let agent = approved_agent(&s.broker, "bot").await;
-    let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
+    tokio::join!(
+        Box::pin(window_change_is_forwarded(&s, &agent)),
+        Box::pin(signal_is_forwarded(&s, &agent)),
+    );
+}
 
+async fn window_change_is_forwarded(s: &Setup, agent: &Agent) {
+    let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
     let mut channel = c.handle.channel_open_session().await.unwrap();
     channel
         .request_pty(true, "xterm", 80, 24, 0, 0, &[])
@@ -96,7 +104,7 @@ async fn window_change_and_signals_are_forwarded() {
     channel
         .exec(
             true,
-            "while [ \"$(stty size)\" = '24 80' ]; do sleep 0.05; done; stty size",
+            "while [ \"$(stty size)\" = '24 80' ]; do sleep 0.01; done; stty size",
         )
         .await
         .unwrap();
@@ -108,7 +116,9 @@ async fn window_change_and_signals_are_forwarded() {
         "{}",
         text(&out.stdout)
     );
+}
 
+async fn signal_is_forwarded(s: &Setup, agent: &Agent) {
     let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
     let mut channel = c.handle.channel_open_session().await.unwrap();
     channel
@@ -206,20 +216,24 @@ async fn exit_status_propagates() {
     let s = key_target().await;
     let agent = approved_agent(&s.broker, "bot").await;
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
-    let out = ssh.run(&["exit", "7"]).await;
-    assert_eq!(out.status.code(), Some(7), "{}", text(&out.stderr));
-    let ended = await_events(&s.broker, "relay_session_ended", 1).await;
-    assert_eq!(ended[0]["exit_status"], 7);
-    assert_eq!(ended[0]["reason"], "exited");
-
     // A command killed by a signal reports the signal.
-    let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
-    let mut channel = c.handle.channel_open_session().await.unwrap();
-    channel.exec(true, "kill -TERM $$").await.unwrap();
-    assert!(reply(&mut channel).await);
-    let out = collect(&mut channel).await;
-    assert!(matches!(out.exit_signal, Some(Sig::TERM)), "{out:?}");
-    assert_eq!(out.exit_status, None, "{out:?}");
+    let killed = async {
+        let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
+        let mut channel = c.handle.channel_open_session().await.unwrap();
+        channel.exec(true, "kill -TERM $$").await.unwrap();
+        assert!(reply(&mut channel).await);
+        collect(&mut channel).await
+    };
+    let (exited, killed) = tokio::join!(ssh.run(&["exit", "7"]), killed);
+    assert_eq!(exited.status.code(), Some(7), "{}", text(&exited.stderr));
+    assert!(matches!(killed.exit_signal, Some(Sig::TERM)), "{killed:?}");
+    assert_eq!(killed.exit_status, None, "{killed:?}");
+
+    let ended = await_events(&s.broker, "relay_session_ended", 2).await;
+    // Either may have ended first.
+    let of_exited: Vec<_> = ended.iter().filter(|e| e["exit_status"] == 7).collect();
+    assert_eq!(of_exited.len(), 1, "{ended:?}");
+    assert_eq!(of_exited[0]["reason"], "exited");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -233,7 +247,7 @@ async fn session_audited_start_before_bytes_and_end() {
     let dir = tempfile::tempdir().unwrap();
     let (running, go) = (dir.path().join("running"), dir.path().join("go"));
     let command = format!(
-        "cat >/dev/null; cd '{}'; touch running; until [ -e go ]; do sleep 0.05; done; echo done",
+        "cat >/dev/null; cd '{}'; touch running; until [ -e go ]; do sleep 0.01; done; echo done",
         dir.path().display()
     );
     let arguments = [command.as_str()];
@@ -268,26 +282,32 @@ async fn session_audited_start_before_bytes_and_end() {
 
     // A shell session is audited without a command, and a long command is
     // cut to 200 characters.
-    let out = ssh.run_as(TARGET, &["-tt"], &[], b"exit 0\n").await;
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let long = format!("true {}", "x".repeat(300));
-    let out = ssh.run(&[&long]).await;
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    let started = await_events(&s.broker, "relay_session_started", 3).await;
+    let (shell, cut) = tokio::join!(
+        ssh.run_as(TARGET, &["-tt"], &[], b"exit 0\n"),
+        run_here(&s, &agent.key, &long),
+    );
+    assert_eq!(shell.status.code(), Some(0), "{}", text(&shell.stderr));
+    assert_eq!(cut.exit_status, Some(0), "{cut:?}");
+    let mut started = await_events(&s.broker, "relay_session_started", 3).await;
+    // Either may have started first.
+    started[1..].sort_by_key(|event| !event["command"].is_null());
     assert!(started[1]["command"].is_null());
     let cut = started[2]["command"].as_str().unwrap();
     assert_eq!(cut.chars().count(), 201);
     assert!(cut.ends_with('…'));
 
     // If the start cannot be recorded, as another writer holds the write lock for longer
-    // than an append waits, nothing reaches the target.
+    // than an append waits, nothing reaches the target. The ends of the sessions before are
+    // recorded first: one still to come would wait for the lock as long as usual.
+    await_events(&s.broker, "relay_session_ended", 3).await;
     let before = sshd_connections(&s.sshd);
-
     let holder = warden_broker::testkit::hold_write_lock(&s.broker.state().pool).await;
-
-    let out = ssh.run(&["echo", "unrecorded"]).await;
+    let soon = warden_broker::testkit::give_up_on_the_lock_soon();
+    let out = run_here(&s, &agent.key, "echo unrecorded").await;
     holder.rollback().await.unwrap();
-    assert_ne!(out.status.code(), Some(0));
+    drop(soon);
+    assert_ne!(out.exit_status, Some(0));
     assert_eq!(out.stdout, [] as [u8; 0]);
     assert!(
         text(&out.stderr).contains("warden relay: the session could not be recorded"),

@@ -11,10 +11,10 @@ use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
-use warden_broker::audit::AuditEvent;
+use warden_broker::audit::{AuditEvent, ProxyCall};
 use warden_broker::proxy::{CallEnd, CallInfo, GrantChecks, ProxyLimits};
 use warden_broker::requests::{AuditOutcome, Clock as _, unwritten_entries};
-use warden_broker::testkit::wait::HANG;
+use warden_broker::testkit::wait::{HANG, pass};
 use warden_broker::testkit::{HttpsUpstream, TestBroker, TestResponse};
 use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
 
@@ -37,6 +37,18 @@ struct Setup {
 
 async fn setup() -> Setup {
     setup_with(ProxyLimits::default()).await
+}
+
+/// [`setup`], with the grant of a call checked every 20 ms instead of each second.
+async fn setup_checked_often() -> Setup {
+    setup_with(ProxyLimits {
+        grant_checks: GrantChecks {
+            every: Duration::from_millis(20),
+            ..GrantChecks::default()
+        },
+        ..ProxyLimits::default()
+    })
+    .await
 }
 
 async fn setup_with(limits: ProxyLimits) -> Setup {
@@ -293,7 +305,7 @@ async fn revoking_an_agent_stops_its_calls_only() {
 /// another process, and only changes the database) is found by the call's check.
 #[tokio::test]
 async fn a_revocation_by_another_process_stops_the_call() {
-    let s = setup().await;
+    let s = setup_checked_often().await;
     let (resp, ()) = tokio::join!(within("the call ending", get(&s, "/hang")), async {
         reached(&s, 1).await;
         warden_broker::requests::revoke_agent(
@@ -337,7 +349,7 @@ async fn an_answer_after_a_revocation_is_withheld() {
 /// The end of the window stops a call too, with no revocation.
 #[tokio::test]
 async fn expiry_stops_the_call() {
-    let s = setup().await;
+    let s = setup_checked_often().await;
     let (resp, ()) = tokio::join!(within("the call ending", get(&s, "/hang")), async {
         reached(&s, 1).await;
         s.broker.clock.advance(30 * 60);
@@ -350,22 +362,11 @@ async fn expiry_stops_the_call() {
     within("the connection closing", s.upstream.wait_for_abandoned(1)).await;
 }
 
-/// With nothing able to say the grant still holds, the call stops. The checks
-/// keep the broker's order, a period shorter than the time one check may take,
-/// which is shorter than the time without a good check after which the call
-/// stops (the broker's are 1 s, 1.5 s and 10 s), only with shorter times, so
-/// that one slow check cannot stop the call.
+/// With nothing able to say the grant still holds, the call stops once the broker's own 10 s
+/// without a good check are over.
 #[tokio::test]
 async fn a_grant_state_that_stays_unreadable_stops_the_call() {
-    let s = setup_with(ProxyLimits {
-        grant_checks: GrantChecks {
-            every: Duration::from_millis(20),
-            check_limit: Duration::from_millis(100),
-            lost_after: Duration::from_millis(300),
-        },
-        ..ProxyLimits::default()
-    })
-    .await;
+    let s = setup().await;
     let (resp, ()) = tokio::join!(within("the call ending", get(&s, "/hang")), async {
         reached(&s, 1).await;
         // Only the grants: the audit log is in the database as well.
@@ -373,6 +374,7 @@ async fn a_grant_state_that_stays_unreadable_stops_the_call() {
             .execute(&s.broker.state().pool)
             .await
             .unwrap();
+        pass(GrantChecks::default().lost_after).await;
     });
     assert_eq!(
         resp.status,
@@ -397,18 +399,11 @@ async fn a_grant_state_that_stays_unreadable_stops_the_call() {
 #[tokio::test]
 async fn a_database_that_is_gone_stops_the_call() {
     let logs = Logs::capture();
-    let s = setup_with(ProxyLimits {
-        grant_checks: GrantChecks {
-            every: Duration::from_millis(20),
-            check_limit: Duration::from_millis(100),
-            lost_after: Duration::from_millis(300),
-        },
-        ..ProxyLimits::default()
-    })
-    .await;
+    let s = setup().await;
     let (resp, ()) = tokio::join!(within("the call ending", get(&s, "/hang")), async {
         reached(&s, 1).await;
         s.broker.state().pool.close().await;
+        pass(GrantChecks::default().lost_after).await;
     });
     assert_eq!(
         resp.status,
@@ -515,7 +510,7 @@ async fn a_stalled_log_does_not_keep_a_call_going_or_lose_its_end() {
             let entries = unwritten_entries(&s.broker.state().pool).await.unwrap();
             if entries
                 .iter()
-                .any(|entry| matches!(entry, AuditEvent::ProxyCall { .. }))
+                .any(|entry| matches!(entry, AuditEvent::ProxyCall(_)))
             {
                 break entries;
             }
@@ -526,10 +521,10 @@ async fn a_stalled_log_does_not_keep_a_call_going_or_lose_its_end() {
     assert!(
         waiting.iter().any(|entry| matches!(
             entry,
-            AuditEvent::ProxyCall {
+            AuditEvent::ProxyCall(ProxyCall {
                 aborted: Some(CallEnd::Revoked),
                 ..
-            }
+            })
         )),
         "{waiting:?}"
     );

@@ -3,6 +3,9 @@ use super::{
     agent::{Agent, ended},
     relay::Forward,
 };
+use std::sync::Arc;
+
+use futures_util::future::join_all;
 use serde_json::json;
 use warden_broker::testkit::{
     TestBroker,
@@ -14,8 +17,17 @@ const ACCOUNT: &str = "11111111111111111111111111111111";
 const ZONE: &str = "22222222222222222222222222222222";
 
 async fn setup() -> (Agent, HttpsUpstream) {
+    enrolled("build-agent", "cloud", &started().await).await
+}
+
+async fn started() -> Arc<TestBroker> {
     let broker = TestBroker::new().await;
     broker.clock.follow_system();
+    Arc::new(broker)
+}
+
+/// The agent `name` of `broker`, enrolled for `target`. Each has a Cloudflare of its own.
+async fn enrolled(name: &str, target: &str, broker: &Arc<TestBroker>) -> (Agent, HttpsUpstream) {
     let api = HttpsUpstream::start().await;
     let named = Forward::start(
         api.origin()
@@ -27,19 +39,19 @@ async fn setup() -> (Agent, HttpsUpstream) {
     )
     .await;
     broker.backend.set_cloudflare(
-        "cloud",
+        target,
         &api,
         ACCOUNT,
         ZONE,
         "cfat_example_issuer_for_local_test_only",
     );
-    let key = broker.enroll_cloudflare_launcher().await;
-    let agent = Agent::new(broker, &key, named).await;
+    let key = broker.enroll_cloudflare_launcher(name, target).await;
+    let agent = Agent::called(name, broker.clone(), &key, named).await;
     let file = agent.cli.config_path().with_file_name("launch.toml");
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(
         file,
-        text.replace("[tools]", "targets = ['cloud']\n[tools]"),
+        text.replace("[tools]", &format!("targets = ['{target}']\n[tools]")),
     )
     .unwrap();
     (agent, api)
@@ -49,21 +61,25 @@ async fn setup() -> (Agent, HttpsUpstream) {
 // when the response has no body or only the last few bytes.
 #[tokio::test(flavor = "multi_thread")]
 async fn cloudflare_r2_metadata_reaches_curl() {
-    let (agent, api) = setup().await;
-    let tokens = format!("/client/v4/accounts/{ACCOUNT}/tokens");
-    for (args, answer, expected) in [
+    let tokens = &format!("/client/v4/accounts/{ACCOUNT}/tokens");
+    let broker = started().await;
+    let calls = [
         (
+            "head",
             vec!["--head"],
             Scripted::status(200).header("content-length", "6291473"),
             "content-length: 6291473",
         ),
         (
+            "range",
             vec!["-i", "--range", "6291470-"],
             Scripted::with_body(206, "end")
                 .header("content-range", "bytes 6291470-6291472/6291473"),
             "content-range: bytes 6291470-6291472/6291473",
         ),
-    ] {
+    ];
+    let calls = calls.map(async |(name, args, answer, expected)| {
+        let (agent, api) = enrolled(name, name, &broker).await;
         let group = json!({"name":"Workers R2 Storage Bucket Item Read","id":"66666666666666666666666666666666"});
         api.script_route(
             &format!("{tokens}/permission_groups"),
@@ -81,7 +97,7 @@ async fn cloudflare_r2_metadata_reaches_curl() {
         let mut command = vec![
             "launch",
             "--target",
-            "cloud",
+            name,
             "--goal",
             "read R2 metadata",
             "--",
@@ -102,8 +118,9 @@ async fn cloudflare_r2_metadata_reaches_curl() {
             out.lines().any(|line| line.eq_ignore_ascii_case(expected)),
             "{out}"
         );
-    }
-    agent.end().await;
+        agent.end().await;
+    });
+    join_all(calls).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -166,13 +183,23 @@ async fn sandboxed_curl_uses_the_approved_cloudflare_route() {
     ended(asking, 0).await;
     agent.run(&check, 0).await;
     assert_eq!(api.received().len(), 4);
-    for size in [5 * 1024 * 1024, 6 * 1024 * 1024 + 17] {
-        worker_upload(&agent, &api, &tokens, size).await;
-    }
     agent.end().await;
 }
 
-async fn worker_upload(agent: &Agent, api: &HttpsUpstream, tokens: &str, size: usize) {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_is_uploaded_as_it_was_approved() {
+    // The second is sent in more than one part.
+    let uploads = [
+        ("whole", 5 * 1024 * 1024),
+        ("in-parts", 6 * 1024 * 1024 + 17),
+    ];
+    let broker = &started().await;
+    join_all(uploads.map(|(name, size)| worker_upload(name, size, broker))).await;
+}
+
+async fn worker_upload(name: &str, size: usize, broker: &Arc<TestBroker>) {
+    let (agent, api) = enrolled(name, name, broker).await;
+    let tokens = format!("/client/v4/accounts/{ACCOUNT}/tokens");
     let before = api.received().len();
     let path = format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/example-{size}");
     api.script_route(&format!("{tokens}/permission_groups"),Scripted::with_body(200,json!({"success":true,"result":[{"name":"Workers Scripts Write","id":"55555555555555555555555555555555"}]}).to_string()));
@@ -191,7 +218,7 @@ async fn worker_upload(agent: &Agent, api: &HttpsUpstream, tokens: &str, size: u
     let mut child = agent.start(&[
         "launch",
         "--target",
-        "cloud",
+        name,
         "--goal",
         "upload Worker",
         "--input",
@@ -225,4 +252,5 @@ async fn worker_upload(agent: &Agent, api: &HttpsUpstream, tokens: &str, size: u
             .any(|call| call.method == "PUT" && call.body == bytes)
     );
     assert_eq!(sent.last().unwrap().method, "DELETE");
+    agent.end().await;
 }

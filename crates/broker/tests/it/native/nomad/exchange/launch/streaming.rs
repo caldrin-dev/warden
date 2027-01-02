@@ -50,7 +50,7 @@ pub(super) async fn open(f: &Fixture, addr: SocketAddr, sign: &str) -> WebSocket
         Some(shown) => f.shown(shown, "GET", &path, &Value::Null),
         None => f
             .broker
-            .signed_request(&f.key, "launcher", "GET", &path, Vec::new()),
+            .signed_request(&f.key, f.agent.as_str(), "GET", &path, Vec::new()),
     };
     let mut upgrade = format!("ws://{addr}{path}").into_client_request().unwrap();
     upgrade.headers_mut().extend(request.headers().clone());
@@ -142,6 +142,7 @@ async fn a_stream_ends_5_minutes_after_approval() {
 }
 
 async fn stalled_stream_ends_with(end: End) {
+    let _often = warden_broker::testkit::look_at_calls_every(50);
     let f = Fixture::new().await;
     let (addr, listener) = listener(&f).await;
     let (_, execute) = approved(&f, "http", LOGS).await;

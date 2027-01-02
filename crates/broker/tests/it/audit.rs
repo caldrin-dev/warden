@@ -4,6 +4,7 @@ use std::future::poll_fn;
 use std::pin::pin;
 use std::task::Poll;
 
+use futures_util::future::join_all;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{ConnectOptions as _, PgPool};
 use tempfile::TempDir;
@@ -366,11 +367,13 @@ async fn an_export_verifies_and_imports_to_the_same_log() {
 
     // The database may have recorded none of the file's entries, or one before its last,
     // as a crash of the version that wrote the file could leave it.
-    for recorded in [
+    let cases = [
         None,
         Some(entry_on(&exported, 1)),
         Some(entry_on(&exported, 2)),
-    ] {
+    ];
+    // At once, each in a database of its own.
+    let imported = cases.each_ref().map(async |recorded| {
         let (_dir, empty) = recorded_only(recorded.as_ref()).await;
         assert_eq!(import(&empty, &file).await.unwrap(), end);
         assert_eq!(audit_text(&empty).await, exported);
@@ -378,7 +381,8 @@ async fn an_export_verifies_and_imports_to_the_same_log() {
         let log = AuditLog::open(&empty).await.unwrap();
         log.append(denied()).await.unwrap();
         assert_eq!(verify(&empty).await.unwrap().seq, 4);
-    }
+    });
+    join_all(imported).await;
 }
 
 /// The number and hash of the entry on line `index` of `log`.
@@ -429,9 +433,10 @@ async fn an_import_that_is_refused_leaves_the_database_as_it_was() {
         ),
     ];
     let file = dir.path().join("audit.jsonl");
+    // Each leaves the database as it was for the next.
+    let (_dir, pool) = recorded_only(Some(&last)).await;
     for (case, content, is_expected) in cases {
         std::fs::write(&file, content).unwrap();
-        let (_dir, pool) = recorded_only(Some(&last)).await;
         let refused = import(&pool, &file).await.unwrap_err();
         assert!(is_expected(&refused), "{case}: {refused:?}");
         assert_eq!(audit_text(&pool).await, "", "{case}");

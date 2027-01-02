@@ -19,8 +19,8 @@ use super::StatusCode;
 use super::git::{ADVERTISE, fetcher, fetching, ledger, may_fetch};
 use super::github::held::owner_revokes;
 use super::github::{
-    REPOSITORY, approve, approved_as, at_github, calls, hand_over, handing_over, mints, told,
-    wait_for_owner,
+    REPOSITORY, approve, approved_as, approved_at_once, at_github, calls, hand_over, handing_over,
+    mints, told, wait_for_owner,
 };
 use super::launches::{PROJECT, refused};
 
@@ -59,7 +59,7 @@ pub(super) async fn pusher<'a>(
     broker: &'a TestBroker,
     name: &str,
 ) -> (TestLauncher<'a>, TestLaunch) {
-    let launcher = TestLauncher::new(broker, name, &may_push(&["topic/"])).await;
+    let launcher = TestLauncher::stored(broker, name, &may_push(&["topic/"])).await;
     let launch = launcher.register(&Id::random()).await;
     (launcher, launch)
 }
@@ -169,22 +169,32 @@ async fn use_push(
     hand_over(broker, launch, operation.as_str(), bytes.to_vec()).await
 }
 
-/// That `bytes` are refused as those of `asked`, which the owner approved, with nothing sent and the
-/// approval as it was.
-async fn is_not_taken(
-    what: &str,
+/// What a push is called in a failure, its description, and the bytes that are sent as it.
+type Sent = (&'static str, CreateCall, Vec<u8>);
+
+/// That none of `pushes`, which the owner approved as they are described, is taken with its bytes.
+async fn are_not_taken(
     broker: &TestBroker,
     upstream: &HttpsUpstream,
     launch: &TestLaunch,
-    (asked, bytes): (&CreateCall, &[u8]),
+    pushes: &[Sent],
 ) {
-    let operation = approved_as(broker, launch, asked).await;
-    let answer = use_push(broker, launch, &operation, bytes).await;
-    assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{what}");
-    assert_eq!(answer.json()["code"], "invalid", "{what}");
-    assert!(upstream.received().is_empty(), "{what}");
-    let status = told(broker, launch, &operation).await;
-    assert_eq!(status["status"], "approved", "{what}");
+    // No more calls of one launch than these wait together.
+    for pushes in pushes.chunks(8) {
+        let calls: Vec<_> = pushes
+            .iter()
+            .map(|(_, asked, _)| (launch, asked.clone()))
+            .collect();
+        let operations = approved_at_once(broker, &calls).await;
+        for ((what, _, bytes), operation) in pushes.iter().zip(operations) {
+            let answer = use_push(broker, launch, &operation, bytes).await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{what}");
+            assert_eq!(answer.json()["code"], "invalid", "{what}");
+            assert!(upstream.received().is_empty(), "{what}");
+            let status = told(broker, launch, &operation).await;
+            assert_eq!(status["status"], "approved", "{what}");
+        }
+    }
 }
 
 /// That the project of `launch` may not ask for `asked`, and nobody was asked.
@@ -272,9 +282,12 @@ async fn a_push_creates_a_branch_only_if_there_is_none() {
         &[(ZERO, NEW, &format!("refs/heads/{BRANCH}"))],
         CAPABILITIES,
     );
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+    let (_, launch) = pusher(&broker, "desk-app").await;
+    let mut scenes = broker.into_scenes().await;
     for exists in [false, true] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = pusher(&broker, "desk-app").await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let asked = with(&pushing(&launch, &bytes), "old", json!(ZERO));
         let operation = approved_as(&broker, &launch, &asked).await;
         if exists {
@@ -306,10 +319,11 @@ async fn a_push_creates_a_branch_only_if_there_is_none() {
 /// The app gave the true hash of its bytes, and described another push than they make.
 #[tokio::test]
 async fn a_push_goes_to_the_described_branch_only() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = pusher(&broker, "desk-app").await;
     let bytes = pack();
     let other = "c".repeat(40);
+    let mut pushes = Vec::new();
     let true_pack = json!(pushing(&launch, &bytes))["call"]["pack"].take();
     for (field, value) in [
         ("branch", json!("topic/b")),
@@ -323,7 +337,7 @@ async fn a_push_goes_to_the_described_branch_only() {
         ("pack", json!({"bytes": 32, "sha256": Digest::of(b"other")})),
     ] {
         let asked = with(&pushing(&launch, &bytes), field, value);
-        is_not_taken(field, &broker, &upstream, &launch, (&asked, &bytes)).await;
+        pushes.push((field, asked, bytes.clone()));
     }
     let reference = format!("refs/heads/{BRANCH}");
     for (what, update) in [
@@ -334,7 +348,7 @@ async fn a_push_goes_to_the_described_branch_only() {
     ] {
         let sent = commands(&[update], CAPABILITIES);
         let asked = pushing(&launch, &sent);
-        is_not_taken(what, &broker, &upstream, &launch, (&asked, &sent)).await;
+        pushes.push((what, asked, sent));
     }
     // Nor do other bytes than those that were described make it, or those of another kind.
     let fetch = b"rpc\n0014command=ls-refs\n00010000".as_slice();
@@ -355,14 +369,15 @@ async fn a_push_goes_to_the_described_branch_only() {
             fetch,
         ),
     ] {
-        is_not_taken(what, &broker, &upstream, &launch, (&asked, sent)).await;
+        pushes.push((what, asked, sent.to_vec()));
     }
+    are_not_taken(&broker, &upstream, &launch, &pushes).await;
 }
 
 #[tokio::test]
 async fn a_push_outside_the_prefixes_or_to_a_protected_branch_is_refused() {
-    let (broker, upstream) = at_github(20).await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &may_push(&["topic/"])).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(20)).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &may_push(&["topic/"])).await;
     let launch = launcher.register(&Id::random()).await;
     let bytes = pack();
     let asked = pushing(&launch, &bytes);
@@ -402,7 +417,7 @@ async fn a_push_outside_the_prefixes_or_to_a_protected_branch_is_refused() {
     // bytes are refused too is tested where they are read.
     let (topic, second) = ("refs/heads/topic/a", "refs/heads/topic/b");
     let with_options = format!("{CAPABILITIES} push-options");
-    for (what, sent) in [
+    let pushes = [
         (
             "a tag",
             commands(&[(OLD, NEW, "refs/tags/topic/a")], CAPABILITIES),
@@ -419,10 +434,9 @@ async fn a_push_outside_the_prefixes_or_to_a_protected_branch_is_refused() {
             "a push option",
             commands(&[(OLD, NEW, topic)], &with_options),
         ),
-    ] {
-        let asked = pushing(&launch, &sent);
-        is_not_taken(what, &broker, &upstream, &launch, (&asked, &sent)).await;
-    }
+    ]
+    .map(|(what, sent)| (what, pushing(&launch, &sent), sent));
+    are_not_taken(&broker, &upstream, &launch, &pushes).await;
 
     // GitHub is asked about the branch before it gets the pack.
     let free = json!({"name": BRANCH, "protected": false, "commit": {"sha": OLD}});
@@ -434,8 +448,7 @@ async fn a_push_outside_the_prefixes_or_to_a_protected_branch_is_refused() {
         ("a protected branch", "main", "[]", &protected),
         ("a moved old commit", "main", "[]", &moved),
     ] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = pusher(&broker, "desk-app").await;
+        upstream.forget();
         let operation = approved_as(&broker, &launch, &pushing(&launch, &bytes)).await;
         mints(&broker, &upstream, &[("contents", "write")]);
         says(&upstream, default, rules, branch);
@@ -558,9 +571,12 @@ async fn revoking_a_push_does_not_say_that_the_branch_is_as_it_was() {
 #[tokio::test]
 async fn a_push_that_git_does_not_answer_as_git_may_have_been_done() {
     let bytes = pack();
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = pusher(&broker, "desk-app").await;
+    let mut scenes = broker.into_scenes().await;
     for answer in [Scripted::with_body(403, "no"), Scripted::unanswered()] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = pusher(&broker, "desk-app").await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let operation = approved_as(&broker, &launch, &pushing(&launch, &bytes)).await;
         takes(&broker, &upstream, answer);
         let answer = use_push(&broker, &launch, &operation, &bytes).await;

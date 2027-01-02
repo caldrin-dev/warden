@@ -15,27 +15,46 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 use crate::requests::Clock;
 
-use crate::relay::read_ahead::AgentGone;
+use crate::relay::onward::TARGET_WINDOW_BYTES;
+use crate::relay::read_ahead::{AGENT_WINDOW_BYTES, AgentGone};
 
 use super::live::Registration;
 use super::{Outcome, reason};
 
-/// Bytes of the agent's input held between the agent's connection and the
-/// target's; past it the relay stops reading the agent's connection.
-const UPSTREAM_QUEUE_BYTES: usize = 2 * 1024 * 1024;
+/// How much of a session's data the relay takes in before it is delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Buffers {
+    /// The SSH window granted to the agent (2 MiB). What the relay reads ahead of the
+    /// SSH library has room for this much, so it may be less and not more.
+    pub agent_window: u32,
+    /// Bytes of the agent's input held between the agent's connection and the
+    /// target's (2 MiB); past it the relay stops reading the agent's connection.
+    pub upstream: usize,
+    /// The SSH window granted to the target (2 MiB).
+    pub target_window: u32,
+    /// Bytes of the target's output held between the two connections (8 MiB); past it
+    /// the relay stops reading the target's connection. Larger than `upstream` plus
+    /// `agent_window`, so a target echoing its input never fills it while the agent's
+    /// window updates wait behind the input queued ahead of them.
+    pub downstream: usize,
+}
 
-/// Bytes of the target's output held between the two connections; past it
-/// the relay stops reading the target's connection. Larger than
-/// [`UPSTREAM_QUEUE_BYTES`] plus the SSH window the relay grants the agent
-/// (2 MiB), so a target echoing its input never fills it while the agent's
-/// window updates wait behind the input queued ahead of them.
-const DOWNSTREAM_QUEUE_BYTES: usize = 8 * 1024 * 1024;
+impl Default for Buffers {
+    fn default() -> Self {
+        Self {
+            agent_window: AGENT_WINDOW_BYTES,
+            upstream: 2 * 1024 * 1024,
+            target_window: TARGET_WINDOW_BYTES,
+            downstream: 8 * 1024 * 1024,
+        }
+    }
+}
 
 /// What a message other than data counts for in a queue.
 const CONTROL_MESSAGE_BYTES: usize = 64;
 
-/// When a session that stopped making progress ends, and how long one ended
-/// by force gets to close.
+/// When a session that stopped making progress ends, and how long one that ended
+/// gets to close.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Watch {
     /// A direction holding data that nothing delivers for this long (an
@@ -60,14 +79,12 @@ pub(crate) struct Watch {
     /// Longest a session ended by force (see [`reason::forced`]) gets to
     /// close gracefully before both connections are cut.
     pub forced_close: Duration,
+    /// Longest each side gets to take the relay's close at the end of any other
+    /// session before its connection is cut.
+    pub close: Duration,
+    /// How often the session checks for progress.
+    pub every: Duration,
 }
-
-/// How often the session checks for progress.
-const WATCH_EVERY: Duration = Duration::from_millis(250);
-
-/// Longest each side gets to take the relay's close at the end before its
-/// connection is cut.
-const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 /// Cuts a connection off: shuts its socket down under the SSH library,
 /// whose reads then end, whatever state its event loop is in.
@@ -81,8 +98,10 @@ impl Cutoff {
     }
 }
 
-/// `socket`, and a cutoff for it.
+/// `socket`, whose small writes (keystrokes and their echo) go out at once, and a cutoff
+/// for it. The SSH library sets that only on the sockets that it accepts itself.
 pub(crate) fn with_cutoff(socket: TcpStream) -> std::io::Result<(TcpStream, Cutoff)> {
+    socket.set_nodelay(true)?;
     let socket = socket.into_std()?;
     let cutoff = Cutoff(socket.try_clone()?);
     Ok((TcpStream::from_std(socket)?, cutoff))
@@ -217,10 +236,10 @@ impl Queued {
     }
 }
 
-/// Carry the session until either side closes it (the agent also when it
-/// leaves with its input held up, see [`agent_left`]), it stops making
-/// progress or sits idle, the relay must end it (`live`: revoked or
-/// expired), or `stop` fires; then close both channels, cutting a
+/// Carry the session, holding what `buffers` says, until either side closes it
+/// (the agent also when it leaves with its input held up, see [`agent_left`]),
+/// it stops making progress or sits idle, the relay must end it (`live`: revoked
+/// or expired), or `stop` fires; then close both channels, cutting a
 /// connection that does not take its close in time. A session ended by
 /// force has both connections cut after [`Watch::forced_close`]. The agent's
 /// data, EOF, window changes and signals go to the target; the target's
@@ -234,6 +253,7 @@ pub(crate) async fn relay(
     live: &mut Registration,
     mut stop: watch::Receiver<bool>,
     limits: Watch,
+    buffers: Buffers,
     clock: &dyn Clock,
 ) -> Outcome {
     let Ends {
@@ -251,6 +271,8 @@ pub(crate) async fn relay(
     let (mut from_target, to_target) = target.split();
     let (up_progress, down_progress) =
         (Arc::new(Progress::default()), Arc::new(Progress::default()));
+    let up_queue = Queue::new(buffers.upstream, Arc::clone(&up_progress));
+    let down_queue = Queue::new(buffers.downstream, Arc::clone(&down_progress));
     let (to_target_bytes, from_target_bytes) = live.counters();
     let mut up = Delivered::new(to_target_bytes);
     let mut down = Delivered::new(from_target_bytes);
@@ -261,10 +283,10 @@ pub(crate) async fn relay(
     let (ended, left) = {
         let own = async {
             tokio::select! {
-                ended = upstream(&mut from_agent, &to_target, Arc::clone(&up_progress), &mut up) => (ended, false),
-                ended = downstream(&mut from_target, early, &to_agent, &agent_handle, agent_id, Arc::clone(&down_progress), &mut down) => (ended, false),
+                ended = upstream(&mut from_agent, &to_target, up_queue, &mut up) => (ended, false),
+                ended = downstream(&mut from_target, early, &to_agent, &agent_handle, agent_id, down_queue, &mut down) => (ended, false),
                 ended = watchdog(&up_progress, &down_progress, limits, moved) => (ended, false),
-                () = agent_left(agent_gone, &up_progress, limits.left) => (reason::CLIENT_CLOSED, true),
+                () = agent_left(agent_gone, &up_progress, limits) => (reason::CLIENT_CLOSED, true),
             }
         };
         // Pinned here, not moved into `first_end`, which would hold it twice.
@@ -311,7 +333,7 @@ pub(crate) async fn relay(
         // loop is held up anyway: its connection is cut, the target's
         // closed.
         agent_cut.now();
-        if tokio::time::timeout(CLOSE_WAIT, to_target.close())
+        if tokio::time::timeout(limits.close, to_target.close())
             .await
             .is_err()
         {
@@ -319,8 +341,8 @@ pub(crate) async fn relay(
         }
     } else {
         let (agent_closed, target_closed) = tokio::join!(
-            tokio::time::timeout(CLOSE_WAIT, to_agent.close()),
-            tokio::time::timeout(CLOSE_WAIT, to_target.close()),
+            tokio::time::timeout(limits.close, to_agent.close()),
+            tokio::time::timeout(limits.close, to_target.close()),
         );
         // A connection whose event loop is held up cannot take the close.
         if agent_closed.is_err() {
@@ -381,8 +403,8 @@ pub(super) async fn first_end(
 }
 
 /// Resolves once the agent's connection is closed and the agent's input
-/// has been held up, nothing of it delivered to the target, for `grace`
-/// ([`Watch::left`]).
+/// has been held up, nothing of it delivered to the target, for
+/// [`Watch::left`].
 ///
 /// While the relay reads the agent's channel, the SSH library sees the
 /// agent leave itself, after what the agent sent before leaving, which is
@@ -393,18 +415,18 @@ pub(super) async fn first_end(
 /// to see what it would have done.
 /// Only it and the session's counters are looked at: nothing here waits
 /// on either connection.
-async fn agent_left(mut gone: AgentGone, up: &Progress, grace: Duration) {
+async fn agent_left(mut gone: AgentGone, up: &Progress, limits: Watch) {
     gone.wait().await;
     let mut delivered = up.delivered.load(Ordering::Acquire);
     let mut held_since = tokio::time::Instant::now();
     loop {
-        tokio::time::sleep(WATCH_EVERY).await;
+        tokio::time::sleep(limits.every).await;
         let now = tokio::time::Instant::now();
         let count = up.delivered.load(Ordering::Acquire);
         if count != delivered || !up.waiting.load(Ordering::Acquire) {
             delivered = count;
             held_since = now;
-        } else if now.duration_since(held_since) >= grace {
+        } else if now.duration_since(held_since) >= limits.left {
             return;
         }
     }
@@ -426,7 +448,7 @@ async fn watchdog(up: &Progress, down: &Progress, limits: Watch, moved: impl Fn(
     let mut received = 0_u64;
     let mut quiet_since = tokio::time::Instant::now();
     loop {
-        tokio::time::sleep(WATCH_EVERY).await;
+        tokio::time::sleep(limits.every).await;
         let now = tokio::time::Instant::now();
         let read = up
             .received
@@ -504,10 +526,10 @@ impl Delivered {
 async fn upstream(
     from_agent: &mut ChannelReadHalf,
     to_target: &ChannelWriteHalf<client::Msg>,
-    progress: Arc<Progress>,
+    (queue, mut queued): (Queue, mpsc::UnboundedReceiver<Queued>),
     delivered: &mut Delivered,
 ) -> &'static str {
-    let (queue, mut queued) = Queue::new(UPSTREAM_QUEUE_BYTES, Arc::clone(&progress));
+    let progress = Arc::clone(&queue.progress);
     let read = async move {
         loop {
             let msg = match from_agent.wait().await {
@@ -574,10 +596,10 @@ async fn downstream(
     to_agent: &ChannelWriteHalf<server::Msg>,
     agent_handle: &server::Handle,
     agent_id: ChannelId,
-    progress: Arc<Progress>,
+    (queue, mut queued): (Queue, mpsc::UnboundedReceiver<Queued>),
     delivered: &mut Delivered,
 ) -> &'static str {
-    let (queue, mut queued) = Queue::new(DOWNSTREAM_QUEUE_BYTES, Arc::clone(&progress));
+    let progress = Arc::clone(&queue.progress);
     let read = async move {
         let mut early = early;
         loop {

@@ -77,6 +77,9 @@ if [[ $OSTYPE == darwin* && ${1:-} == cargo && ${2:-} == nextest ]]; then
     if [[ -z ${NEXTEST_TEST_THREADS:-} ]] && (( $(sysctl -n hw.ncpu) > 10 )); then
         export NEXTEST_TEST_THREADS=10
     fi
+    # /usr/bin/git stands for the one of the developer tools. The system looks that up once
+    # after a start, which takes over half a second of whichever tests first run git.
+    /usr/bin/env -i /usr/bin/git --version >/dev/null
 fi
 if [[ $workspace == true ]] && /usr/sbin/diskutil image create blank --help >/dev/null 2>&1; then
     mkdir "$root/volume"
@@ -91,10 +94,17 @@ if [[ $workspace == true ]] && /usr/sbin/diskutil image create blank --help >/de
 fi
 "$bindir/initdb" -D "$data" -U "$PGUSER" --auth-host=reject --auth-local=trust \
     -E UTF8 --no-locale >/dev/null
-# Start the cluster in $1 with its socket in $2.
+# Start the cluster in $1 with its socket in $2. Where PostgreSQL has a compiler, as on the hosted
+# runner, it compiles a query that it expects to be costly. It knows nothing of tables that were
+# just made, so it expects that of joins over a few rows, and can compile for over a second.
+# By default it also plans a prepared statement anew for each of its first five uses, which takes
+# longer than running it over a few rows. The tables of a test are too small and too short-lived
+# to be vacuumed, or for workers to build an index of one.
 start_cluster() {
     "$bindir/pg_ctl" -D "$1" -l "$root/log" \
-        -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 ${3:-}" \
+        -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 -c jit=off \
+            -c plan_cache_mode=force_generic_plan -c autovacuum=off \
+            -c max_parallel_maintenance_workers=0 ${3:-}" \
         -w start >/dev/null
 }
 start_cluster "$data" "$root"
@@ -202,8 +212,25 @@ start_cluster_per_slot() {
     triple=$(tr 'a-z-' 'A-Z_' <<<"$triple")
     export "CARGO_TARGET_${triple}_RUNNER=$PWD/scripts/postgres-slot.sh"
 }
+# On Linux each HTTP client reads every certificate that the system trusts when it is made, and
+# parses it: some 140, twice. A test makes several clients, and so does each program that it
+# starts. None of them reaches a public server, so the first certificate stands for all of them.
+# scripts/postgres-slot.sh names the file for the tests alone: cargo may have to download.
+trust_one_certificate() {
+    local bundle
+    for bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
+        [[ -r $bundle ]] || continue
+        awk '/BEGIN CERTIFICATE/ { found = 1 } found { print } /END CERTIFICATE/ { exit }' \
+            "$bundle" >"$root/ca.pem"
+        return
+    done
+}
 if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run ]]; then
     start_cluster_per_slot
+    # The tests keep their own files there too, each synced as it is stored: on the disk of a
+    # hosted runner, which still writes what was unpacked before, that can take seconds.
+    [[ $base != /dev/shm ]] || mkdir "$root/tmp"
+    [[ $OSTYPE != linux* ]] || trust_one_certificate
     # Every test has the same limit, here, in CI and on the remote workers.
     python3 -IB scripts/nextest_budget.py "${@:4}"
 else

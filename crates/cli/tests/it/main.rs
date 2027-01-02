@@ -19,7 +19,9 @@ mod e2e_github_token;
 mod e2e_hook;
 #[cfg(test)]
 mod e2e_http;
-#[cfg(all(test, target_os = "macos"))]
+// On two lines, as clippy takes its helpers for test code only after this exact attribute.
+#[cfg(test)]
+#[cfg(target_os = "macos")]
 mod e2e_launch;
 #[cfg(test)]
 mod e2e_leftover_grants;

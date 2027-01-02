@@ -94,6 +94,7 @@ async fn sender(initial: &str) -> impl AsyncFnMut(&str, Scripted, &str) -> (bool
 
 #[tokio::test]
 async fn revocation_stops_stalled_log_stream() {
+    let _often = warden_broker::testkit::look_at_calls_every(50);
     let mut send = sender(LOGS).await;
     let mut response = Scripted::status(200);
     response.stall_body = true;
@@ -262,8 +263,10 @@ async fn logs_forward_only_bounded_data_and_reject_split_credentials() {
     assert!(
         matches!(frames.as_slice(),[Frame::Head{status:200,..},Frame::Data(data),Frame::End] if data==b"{\"Data\":\"aGk=\"}\n")
     );
+    // A whole record still takes several chunks, and the largest body many.
+    let chunks = |body: String| Scripted::with_body(200, body).in_chunks_of(16 * 1024);
     let full = "x".repeat(65536);
-    let (ok, frames) = send(LOGS, Scripted::with_body(200, encoded(&full)).chunked(), "").await;
+    let (ok, frames) = send(LOGS, chunks(encoded(&full)), "").await;
     assert!(ok);
     let [
         Frame::Head { .. },
@@ -282,14 +285,19 @@ async fn logs_forward_only_bounded_data_and_reject_split_credentials() {
         full.as_bytes()
     );
     let split = encoded(&TOKEN[..15]) + &encoded(&TOKEN[15..]);
+    // Only its last byte is in the second record, and what comes before it does not fit in what
+    // is kept of the first.
+    let (most, last) = TOKEN.split_at(TOKEN.len() - 1);
+    let late = encoded(&("x".repeat(1024) + most)) + &encoded(last);
     for (path, body) in [
         (LOGS, split),
+        (LOGS, late),
         (LOGS, encoded(&"x".repeat(65537))),
         (LOGS, "{".to_owned()),
         (&plain, TOKEN.to_owned()),
         (&plain, "x".repeat(1024 * 1024 + 1)),
     ] {
-        let (ok, frames) = send(path, Scripted::with_body(200, body).chunked(), "").await;
+        let (ok, frames) = send(path, chunks(body), "").await;
         assert!(!ok);
         assert!(!matches!(frames.last(), Some(Frame::End)));
     }

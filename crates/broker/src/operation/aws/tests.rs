@@ -1,8 +1,8 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use http::uri::PathAndQuery;
 use http::{HeaderName, HeaderValue, Method};
-use warden_broker_proto::aws::catalog::{Keys, Operation};
+use warden_broker_proto::aws::catalog::{self, Keys, Operation};
 use warden_broker_proto::operation::{Provider, Request, Transport};
 use zeroize::Zeroizing;
 
@@ -35,14 +35,22 @@ pub(crate) fn target_with(whole_role: &str) -> AwsTarget {
     target_in("eu-west-1", whole_role)
 }
 
-/// The target `build` in `regions`, with `whole_role` if it is not empty.
-pub(crate) fn target_in(regions: &str, whole_role: &str) -> AwsTarget {
+/// What signs the logins of every target here and what sends them. Most calls are read against a
+/// target of their own, and checking an RSA key takes milliseconds. Nothing is sent, so the
+/// client trusts nobody, and does not read the CAs of the system.
+static LOGIN: LazyLock<(Arc<Issuer>, reqwest::Client)> = LazyLock::new(|| {
     let issuer = Issuer::parse("issuer", |label| {
         Ok(Zeroizing::new(match label {
             "issuer" => "https://issuer.example.org".to_owned(),
             _ => String::from_utf8(RSA2048_PKCS8.to_vec()).unwrap(),
         }))
     });
+    let client = reqwest::Client::builder().tls_certs_only([]).build();
+    (Arc::new(issuer.unwrap()), client.unwrap())
+});
+
+/// The target `build` in `regions`, with `whole_role` if it is not empty.
+pub(crate) fn target_in(regions: &str, whole_role: &str) -> AwsTarget {
     let make = AwsTarget::parse(&"build".parse().unwrap(), "item", |label| {
         let value = match label {
             "role_arn" => "arn:aws:iam::123456789012:role/warden-build",
@@ -53,7 +61,8 @@ pub(crate) fn target_in(regions: &str, whole_role: &str) -> AwsTarget {
         };
         Ok(Some(Zeroizing::new(value.to_owned())))
     });
-    make.unwrap()(Arc::new(issuer.unwrap()), reqwest::Client::new())
+    let (issuer, client) = &*LOGIN;
+    make.unwrap()(Arc::clone(issuer), client.clone())
 }
 
 fn target() -> AwsTarget {
@@ -573,6 +582,53 @@ fn rest_prefers_the_longest_literal_match() {
     for uri in ["/a", "/a/", "/a//"] {
         assert_eq!(chosen(&["/a/{x+}"], uri), Ok(None), "{uri}");
     }
+}
+
+/// Only the routes that share a literal part with the path are compared with it. That finds what
+/// comparing all of them does, also where the path is read in two ways.
+#[test]
+fn a_path_means_the_same_among_all_the_routes_of_its_service() {
+    let mut meant = 0;
+    // IoT and the data of MediaStore have greedy labels and templates without a literal part, or
+    // with a slash at their end. Each service comes with a literal part of one of its routes.
+    for (prefix, literal) in [
+        ("iot", "jobs"),
+        ("lambda", "functions"),
+        ("data.mediastore", "x"),
+    ] {
+        let service = catalog::service(prefix).unwrap();
+        let all = || {
+            catalog::routes(service).flat_map(|entry| {
+                let routes = entry.routes.iter();
+                routes.map(move |(method, template)| (entry, *method, *template))
+            })
+        };
+        for (_, method, template) in all() {
+            let (path, query) = template.split_once('?').unwrap_or((template, ""));
+            let with = |value: &str| {
+                let parts = path.split('/');
+                let parts = parts.map(|part| if part.starts_with('{') { value } else { part });
+                parts.collect::<Vec<_>>().join("/")
+            };
+            let plain = with("x-1");
+            for path in [
+                with("x%2Fy"),
+                with(literal),
+                format!("{plain}/"),
+                format!("{plain}%2F{}", plain.trim_start_matches('/')),
+                plain,
+            ] {
+                let uri: PathAndQuery = format!("{path}?{query}").parse().unwrap();
+                let of_method = all().filter(|route| route.1 == method);
+                let among_all = routes::choose(of_method.map(|route| (route.0, route.2)), &uri);
+                let name = |found: Option<&Operation>| found.map(|entry| entry.name);
+                let found = routes::find(service, method, &uri).map(name);
+                assert_eq!(found, among_all.map(name), "{method} {uri}");
+                meant += usize::from(found.is_ok_and(|name| name.is_some()));
+            }
+        }
+    }
+    assert!(meant > 300, "{meant}");
 }
 
 #[test]

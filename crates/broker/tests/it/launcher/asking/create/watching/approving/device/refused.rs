@@ -22,6 +22,8 @@ async fn nothing_decided(broker: &TestBroker, what: &str) {
 /// do.
 #[tokio::test]
 async fn a_device_does_not_approve_a_call_that_changed_since_it_was_shown() {
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+    let (screen, phone, launcher, _) = with_phone(&broker).await;
     for (what, why) in [
         ("withdrawn", NOT_ENROLLED),
         ("given again", NOT_ENROLLED),
@@ -29,8 +31,12 @@ async fn a_device_does_not_approve_a_call_that_changed_since_it_was_shown() {
         ("closed", "Its launch ended before you answered."),
         ("cancelled", "Cancelled by the launcher."),
     ] {
-        let broker = TestBroker::new().await;
-        let (screen, phone, launcher, launch) = with_phone(&broker).await;
+        // What changed for the last call is not why this one is refused.
+        let same = json!([may_ask(PROJECT, "example/service", "issues:write")]);
+        launcher.enrol(&same).await;
+        let github = warden_broker::testkit::github_app_key().0;
+        broker.backend.set_github_app(Some(github));
+        let launch = launcher.register(&Id::random()).await;
         let (operation, request, _) = rung(&broker, &launch).await;
         let display = display_line(&shown(&show(&broker, &screen, &request).await));
         let begun = begin(&broker, &screen, &phone, (&request, "none")).await;
@@ -39,7 +45,6 @@ async fn a_device_does_not_approve_a_call_that_changed_since_it_was_shown() {
             "withdrawn" => launcher.enrol(&other).await,
             "given again" => {
                 launcher.enrol(&other).await;
-                let same = json!([may_ask(PROJECT, "example/service", "issues:write")]);
                 launcher.enrol(&same).await;
             }
             "another App" => {
@@ -106,15 +111,24 @@ async fn an_outage_is_no_final_answer_to_a_device() {
 async fn is_found_before_it_is_stored(what: &str, change: &'static str, why: &str) {
     let broker = TestBroker::new().await;
     let (screen, phone, _, launch) = with_phone(&broker).await;
-    let (_, request, _) = rung(&broker, &launch).await;
-    let begun = begin(&broker, &screen, &phone, (&request, "none")).await;
-    let decision = decide(&broker, &screen, &phone, &begun);
-    let answer = overtaken(&broker, decision, async |lock| {
+    is_found_by(&broker, (&screen, &phone, &launch), (what, change, why)).await;
+}
+
+/// As [`is_found_before_it_is_stored`], on `broker` with a phone and a launch.
+async fn is_found_by(
+    broker: &TestBroker,
+    (screen, phone, launch): (&TrustedAppKey, &Phone, &TestLaunch),
+    (what, change, why): (&str, &'static str, &str),
+) {
+    let (_, request, _) = rung(broker, launch).await;
+    let begun = begin(broker, screen, phone, (&request, "none")).await;
+    let decision = decide(broker, screen, phone, &begun);
+    let answer = overtaken(broker, decision, async |lock| {
         let changed = sqlx::query(change).execute(lock).await.unwrap();
         assert_ne!(changed.rows_affected(), 0, "{what}");
     });
-    assert_refused_with(&phone, &begun, &answer.await, why);
-    nothing_decided(&broker, what).await;
+    assert_refused_with(phone, &begun, &answer.await, why);
+    nothing_decided(broker, what).await;
 }
 
 #[tokio::test]
@@ -132,6 +146,9 @@ async fn a_role_that_ends_right_before_a_devices_approval_is_stored_is_found() {
 
 #[tokio::test]
 async fn what_changes_right_before_a_devices_approval_is_stored_is_found() {
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+    let (screen, phone, _, launch) = with_phone(&broker).await;
+    let mut scenes = broker.into_scenes().await;
     for (what, change, why) in [
         (
             "withdrawn",
@@ -155,7 +172,8 @@ async fn what_changes_right_before_a_devices_approval_is_stored_is_found() {
             "already decided",
         ),
     ] {
-        is_found_before_it_is_stored(what, change, why).await;
+        let broker = scenes.next().await;
+        is_found_by(&broker, (&screen, &phone, &launch), (what, change, why)).await;
     }
 }
 

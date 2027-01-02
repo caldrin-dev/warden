@@ -45,7 +45,7 @@ async fn reader<'a>(
     upstream: &HttpsUpstream,
 ) -> (TestLauncher<'a>, TestLaunch) {
     serves(broker, upstream);
-    let app = TestLauncher::new(broker, APP, &may_call(&[("GET", "/v1/status")])).await;
+    let app = TestLauncher::stored(broker, APP, &may_call(&[("GET", "/v1/status")])).await;
     let launch = app.register(&Id::random()).await;
     (app, launch)
 }
@@ -153,16 +153,18 @@ async fn once_found(
 #[tokio::test]
 async fn a_rule_that_is_stopped_once_it_was_found_leaves_nothing_waiting() {
     let (upstream, elsewhere) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+    let (_app, launch) = reader(&broker, &upstream).await;
+    let (asked, _) = reading(&launch);
+    always(&broker, &launch, &asked, "session").await;
+    let rule = the_rule(&broker).await;
+    let mut scenes = broker.into_scenes().await;
     for (how, state) in [
         ("pause", "paused"),
         ("delete", "deleted"),
         ("another destination", "needs_review"),
     ] {
-        let broker = TestBroker::new().await;
-        let (_app, launch) = reader(&broker, &upstream).await;
-        let (asked, _) = reading(&launch);
-        always(&broker, &launch, &asked, "session").await;
-        let rule = the_rule(&broker).await;
+        let broker = scenes.next().await;
         let before = left(&broker).await;
         let change = async || match state {
             "needs_review" => serves(&broker, &elsewhere),

@@ -7,6 +7,7 @@ use warden_broker::requests::Clock as _;
 use warden_broker::testkit::tailscale::{TAILNET, TOKEN_PREFIX, issuer};
 
 use super::calls::{Calls, DEVICES, SCOPES, auth_key, bearer, devices, request};
+use crate::common::request_limits::lower_new_requests;
 
 const KEYS: &str = "/api/v2/tailnet/-/keys";
 
@@ -131,23 +132,27 @@ async fn an_answer_that_cannot_be_passed_on_whole_is_withheld() {
     let short = json!({"devices":[]});
     let long = json!({"devices":"a".repeat(1024 * 1024)});
     let twice = [("etag", "\"a\""), ("etag", "\"b\"")];
+    let calls = Calls::new(SCOPES).await;
+    let told = async || {
+        let history = calls.history().await;
+        history.matches("Call started, no answer yet").count()
+    };
     for (what, headers, body) in [
         ("too long", &[][..], &long),
         ("encoded", &[("content-encoding", "gzip")], &short),
         ("a header twice", &twice, &short),
         ("the token in a header", &[("etag", "\"<token>\"")], &short),
     ] {
-        let calls = Calls::new(SCOPES).await;
+        let (sent_before, told_before) = (calls.sent(DEVICES).len(), told().await);
         calls
             .fake
             .answer_next_with_headers("/devices", headers, body);
         let sent = calls.run(&devices()).await;
         assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE, "{what}");
         assert!(!sent.body.contains(TOKEN_PREFIX), "{what}");
-        assert_eq!(calls.sent(DEVICES).len(), 1, "{what}");
+        assert_eq!(calls.sent(DEVICES).len(), sent_before + 1, "{what}");
         calls.childless().await;
-        let history = calls.history().await;
-        assert!(history.contains("Call started, no answer yet"), "{what}");
+        assert!(told().await > told_before, "{what}");
     }
 }
 
@@ -358,10 +363,11 @@ async fn the_limits_hold_before_a_registration_reads_an_unreadable_target() {
     let mut calls = Calls::new(SCOPES).await;
     // Nothing is remembered after that.
     calls.broker = calls.broker.restart().await;
+    lower_new_requests(&calls.broker, 6).await;
     let backend = &calls.broker.backend;
     backend.set_tailscale_outage(Some("connect down"));
     let mut refused = 0;
-    for _ in 0..62 {
+    for _ in 0..8 {
         let answer = calls.register().await;
         refused += usize::from(answer.status == StatusCode::TOO_MANY_REQUESTS);
     }
@@ -372,9 +378,10 @@ async fn the_limits_hold_before_a_registration_reads_an_unreadable_target() {
 #[tokio::test]
 async fn the_limits_hold_before_an_unknown_target_is_read() {
     let calls = Calls::unread(SCOPES).await;
+    lower_new_requests(&calls.broker, 6).await;
     calls.broker.backend.set_tailscale("tailnet-01", None);
     let mut refused = 0;
-    for _ in 0..62 {
+    for _ in 0..8 {
         let answer = calls.create(&devices()).await;
         refused += usize::from(answer.status == StatusCode::TOO_MANY_REQUESTS);
     }

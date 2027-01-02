@@ -1,6 +1,7 @@
 //! A tag that cannot be put in place: refused before the owner is asked and before the
 //! step is used when the broker can tell, and otherwise with what to do next.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -38,11 +39,13 @@ async fn tag_step_used(h: &Harness, release: &warden_broker::requests::ActiveRel
 
 #[tokio::test]
 async fn a_tag_git_cannot_hold_is_refused_before_the_owner_is_asked() {
-    for (tag, held) in CLASHES {
-        let h = harness(Shape::Everything).await;
+    let h = harness(Shape::Everything).await;
+    for (name, (tag, held)) in ["cli", "server"].into_iter().zip(CLASHES) {
+        // Each name clashes only with itself.
+        let (tag, held) = (&*tag.replace("cli", name), held.replace("cli", name));
         h.upstream
             .github_release()
-            .add_lightweight_tag(&repo(REPO), held, PARENT);
+            .add_lightweight_tag(&repo(REPO), &held, PARENT);
         let request = TestBroker::release_request("Release", REPO, tag, HEAD, Window::D1);
         let agent = "build-agent".parse().unwrap();
         match h.broker.state().requests.create(&agent, request).await {
@@ -57,11 +60,13 @@ async fn a_tag_git_cannot_hold_is_refused_before_the_owner_is_asked() {
 /// The other tag appeared after the approval: the step is still there once it is gone.
 #[tokio::test]
 async fn a_tag_git_can_no_longer_hold_does_not_use_the_step() {
-    for (tag, held) in CLASHES {
-        let h = harness(Shape::Everything).await;
+    let h = quiet(harness(Shape::Everything)).await;
+    for (name, (tag, held)) in ["cli", "server"].into_iter().zip(CLASHES) {
+        // Each name clashes only with itself.
+        let (tag, held) = (&*tag.replace("cli", name), held.replace("cli", name));
         let release = approved_at(&h, tag, HEAD).await;
         let github = h.upstream.github_release();
-        github.add_lightweight_tag(&repo(REPO), held, PARENT);
+        github.add_lightweight_tag(&repo(REPO), &held, PARENT);
         let refused = call(&h, "tag", tag).await;
         assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
         assert!(
@@ -81,19 +86,29 @@ async fn a_tag_git_can_no_longer_hold_does_not_use_the_step() {
 /// write. The message leads to the end of the release without another approval.
 #[tokio::test]
 async fn a_ref_github_refuses_is_recovered_with_the_signed_tag() {
-    for status in [403, 404, 422] {
-        let h = harness(Shape::Everything).await;
-        let release = approved_at(&h, TAG, SIDE).await;
-        let github = h.upstream.github_release();
+    let h = quiet(harness(Shape::Everything)).await;
+    let github = h.upstream.github_release();
+    for (earlier, (status, version)) in [(403, "1.2.3"), (404, "1.2.4"), (422, "1.2.5")]
+        .into_iter()
+        .enumerate()
+    {
+        let tag = &*format!("v{version}");
+        let release = approved_at(&h, tag, SIDE).await;
         let repository = repo(REPO);
         github.answer_path_with(
             "/git/refs",
             Scripted::with_body(status, r#"{"message":"marker"}"#.to_owned()),
         );
-        let refused = call(&h, "tag", TAG).await;
+        let refused = call(&h, "tag", tag).await;
         assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
-        let started = h.broker.audit_events("release_step_started").await;
-        let object = started[0]["signed"].as_str().unwrap().to_owned();
+        let tags_started = async || {
+            let mut started = h.broker.audit_events("release_step_started").await;
+            started.retain(|entry| entry["step"] == "tag");
+            started
+        };
+        let started = tags_started().await;
+        assert_eq!(started.len(), earlier + 1);
+        let object = started[earlier]["signed"].as_str().unwrap().to_owned();
         assert_eq!(
             error(&refused),
             format!(
@@ -105,28 +120,28 @@ async fn a_ref_github_refuses_is_recovered_with_the_signed_tag() {
             )
         );
         let failed = h.broker.audit_events("release_step_failed").await;
-        assert_eq!(failed[0]["reason"], error(&refused));
+        assert_eq!(failed.len(), earlier + 1);
+        assert_eq!(failed[earlier]["reason"], error(&refused));
         assert!(tag_step_used(&h, &release).await);
 
         // The same call again: the same way out, and nothing asked of GitHub.
         let asked = github.record().len();
-        let again = call(&h, "tag", TAG).await;
+        let again = call(&h, "tag", tag).await;
         assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
         assert_eq!(error(&again), error(&refused));
         assert_eq!(github.record().len(), asked);
-        let started = h.broker.audit_events("release_step_started").await;
-        assert_eq!(started.len(), 1);
+        assert_eq!(tags_started().await.len(), earlier + 1);
 
         // The owner does as the message says, and the grant's other steps work.
         github.answer_normally();
         let raw = github.tag_object(&repository, &object).unwrap();
-        assert_eq!(github.add_annotated_tag(&repository, TAG, &raw), object);
-        let draft = github.add_release(&repository, TAG, true);
-        let content = format!("{}  warden-1.2.3-linux-amd64.tar.gz\n", "0".repeat(64));
+        assert_eq!(github.add_annotated_tag(&repository, tag, &raw), object);
+        let draft = github.add_release(&repository, tag, true);
+        let content = format!("{}  warden-{version}-linux-amd64.tar.gz\n", "0".repeat(64));
         let manifest = json!({
             "repository": REPO,
-            "tag": TAG,
-            "name": "warden-1.2.3-SHA256SUMS",
+            "tag": tag,
+            "name": format!("warden-{version}-SHA256SUMS"),
             "content_b64": STANDARD.encode(content.as_bytes()),
         });
         let signed = h
@@ -134,7 +149,7 @@ async fn a_ref_github_refuses_is_recovered_with_the_signed_tag() {
             .api_post_json(&h.agent_key, "/v1/release/manifest", &manifest)
             .await;
         assert_eq!(signed.status, StatusCode::OK, "{}", signed.body);
-        let published = call(&h, "publish", TAG).await;
+        let published = call(&h, "publish", tag).await;
         assert_eq!(published.status, StatusCode::OK, "{}", published.body);
         assert!(!github.release(&repository, draft).unwrap().draft);
     }
@@ -145,7 +160,9 @@ async fn a_ref_github_refuses_is_recovered_with_the_signed_tag() {
 #[tokio::test]
 async fn a_ref_github_may_have_made_is_not_called_refused() {
     let answer = |status| Scripted::with_body(status, "{}".to_owned());
-    for (case, scripted) in [
+    let h = quiet(harness(Shape::Everything)).await;
+    let github = h.upstream.github_release();
+    let cases = [
         ("500", answer(500)),
         ("429", answer(429)),
         ("unreadable", answer(201)),
@@ -155,20 +172,20 @@ async fn a_ref_github_may_have_made_is_not_called_refused() {
             "no call left",
             answer(403).header("x-ratelimit-remaining", "0"),
         ),
-    ] {
-        let h = harness(Shape::Everything).await;
-        approved_at(&h, TAG, HEAD).await;
-        h.upstream
-            .github_release()
-            .answer_path_with("/git/refs", scripted);
-        let failed = call(&h, "tag", TAG).await;
+    ];
+    for (patch, (case, scripted)) in cases.into_iter().enumerate() {
+        let tag = &*format!("v1.3.{patch}");
+        approved_at(&h, tag, HEAD).await;
+        github.answer_path_with("/git/refs", scripted);
+        let failed = call(&h, "tag", tag).await;
         assert_eq!(failed.status, StatusCode::CONFLICT, "{}", failed.body);
         assert!(
             error(&failed).starts_with("GitHub could not complete the step"),
             "{case}: {}",
             failed.body
         );
-        assert_eq!(error(&call(&h, "tag", TAG).await), STEP_USED, "{case}");
+        assert_eq!(error(&call(&h, "tag", tag).await), STEP_USED, "{case}");
+        github.answer_normally();
     }
 }
 
@@ -261,7 +278,7 @@ async fn an_answer_too_large_to_read_is_not_worth_another_try() {
 #[tokio::test]
 async fn a_tag_too_long_for_the_names_of_the_manifest_is_refused() {
     let fits = 255 - "warden--SHA256SUMS.sig".len();
-    let h = harness(Shape::Everything).await;
+    let h = quiet(harness(Shape::Everything)).await;
     let agent = "build-agent".parse().unwrap();
     let requests = &h.broker.state().requests;
     let request = |length: usize| {
@@ -275,7 +292,7 @@ async fn a_tag_too_long_for_the_names_of_the_manifest_is_refused() {
     }
     assert!(requests.create(&agent, request(fits)).await.is_ok());
 
-    let h = harness(Shape::TagOnly).await;
+    let h = quiet(harness(Shape::TagOnly)).await;
     let requests = &h.broker.state().requests;
     assert!(requests.create(&agent, request(245)).await.is_ok());
 }

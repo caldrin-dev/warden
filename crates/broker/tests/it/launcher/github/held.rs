@@ -13,11 +13,16 @@ pub(in crate::launcher) async fn until_called(upstream: &HttpsUpstream) {
 }
 
 /// Have GitHub hold its answer to the call that creates an issue until the gate opens.
-pub(in crate::launcher) fn holds_the_call(broker: &TestBroker, upstream: &HttpsUpstream) -> Gate {
+fn holds_the_call(broker: &TestBroker, upstream: &HttpsUpstream) -> Gate {
     let gate = Gate::new();
-    mints(broker, upstream, &[("issues", "write")]);
-    upstream.script_route(ISSUES, Scripted::with_body(201, "{}").held_by(&gate));
+    holds_by(&gate, broker, upstream);
     gate
+}
+
+/// As [`holds_the_call`], for one more call, until `gate` opens.
+pub(in crate::launcher) fn holds_by(gate: &Gate, broker: &TestBroker, upstream: &HttpsUpstream) {
+    mints(broker, upstream, &[("issues", "write")]);
+    upstream.script_route(ISSUES, Scripted::with_body(201, "{}").held_by(gate));
 }
 
 /// That nobody knows what became of the spent call `operation`, and nothing sends it again.
@@ -48,9 +53,12 @@ pub(in crate::launcher) async fn owner_revokes(
 
 #[tokio::test]
 async fn an_owner_who_revokes_a_call_under_way_is_not_told_that_it_was_not_sent() {
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+    let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+    let mut scenes = broker.into_scenes().await;
     for (held, sent) in [("the mint", 0), ("the call", 1)] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let payload = issue("a new one");
         let operation = approved(&broker, &launch, &payload).await;
         let gate = if held == "the mint" {
@@ -79,7 +87,7 @@ async fn an_owner_who_revokes_a_call_under_way_is_not_told_that_it_was_not_sent(
         refused(&answer, StatusCode::BAD_GATEWAY, "uncertain");
         uncertain(&broker, &launch, &operation).await;
         assert_eq!(calls(&upstream).len(), sent, "{held}");
-        let outcomes = became(&broker).await;
+        let outcomes = became(&broker, &operation).await;
         let outcomes: Vec<_> = outcomes.iter().map(|(what, _)| what.as_str()).collect();
         assert_eq!(outcomes, ["consumed", "stopped"], "{held}");
     }
@@ -110,9 +118,12 @@ async fn a_launch_that_lapses_during_the_mint_stops_its_call() {
 /// again.
 #[tokio::test]
 async fn a_call_whose_app_or_broker_goes_away_is_uncertain() {
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+    let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+    let mut scenes = broker.into_scenes().await;
     for is_restarted in [false, true] {
-        let (mut broker, upstream) = at_github(10).await;
-        let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+        let mut broker = scenes.next().await;
+        upstream.forget();
         let payload = issue("a new one");
         let operation = approved(&broker, &launch, &payload).await;
         let gate = holds_the_call(&broker, &upstream);

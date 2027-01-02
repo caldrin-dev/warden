@@ -246,15 +246,20 @@ impl Drop for DisconnectGuard {
 /// Connect to `target`, verify its host key, and log in as `user` with
 /// `credential`. Each step (connecting and the handshake, logging in,
 /// opening the channel) must finish within `timeout`. The credential is
-/// sent only after the host key matched, and dropped (wiped) on return.
+/// sent only after the host key matched, and dropped (wiped) on return. The
+/// target gets an SSH window of `window` bytes.
 pub(crate) async fn connect(
     target: &SshTarget,
     user: &UnixUser,
     credential: RelayCredential,
     timeout: Duration,
+    window: u32,
 ) -> Result<Onward, OnwardError> {
-    connect_with(target, user, Login::Relay(credential), timeout).await
+    connect_with(target, user, Login::Relay(credential), timeout, window).await
 }
+
+/// The SSH window granted to a target's session channel (russh's default).
+pub(crate) const TARGET_WINDOW_BYTES: u32 = 2 * 1024 * 1024;
 
 /// Offer the target `credential` for `user`, once.
 async fn log_in(
@@ -288,6 +293,7 @@ pub(crate) async fn connect_with(
     user: &UnixUser,
     credential: Login,
     timeout: Duration,
+    window: u32,
 ) -> Result<Onward, OnwardError> {
     let host_key_algorithms = host_key_algorithms(&target.host_keys);
     if host_key_algorithms.is_empty() {
@@ -304,6 +310,7 @@ pub(crate) async fn connect_with(
         inactivity_timeout: None,
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
+        window_size: window,
         preferred: russh::Preferred {
             key: host_key_algorithms.into(),
             ..russh::Preferred::default()
@@ -313,10 +320,6 @@ pub(crate) async fn connect_with(
     let connected = tokio::time::timeout(timeout, async {
         let socket = tokio::net::TcpStream::connect((target.host.as_str(), target.port))
             .await
-            .map_err(|_| OnwardError::Unreachable)?;
-        // Small writes (keystrokes) go out at once.
-        socket
-            .set_nodelay(true)
             .map_err(|_| OnwardError::Unreachable)?;
         let (socket, cut) = with_cutoff(socket).map_err(|_| OnwardError::Unreachable)?;
         // russh starts a task before key exchange completes. On cancellation

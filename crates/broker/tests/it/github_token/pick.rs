@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::requests::Clock as _;
@@ -129,11 +130,14 @@ async fn warden_47s_mint_only_narrows_to_a_supported_level() {
 
 #[tokio::test]
 async fn new_permission_reaches_only_the_exact_approved_mint() {
-    for (name, level) in [
+    let (broker, key, upstream) = configured_on_fake().await;
+    for ((name, level), minted) in [
         ("project_data_v2", "write"),
         ("repository_projects", "admin"),
-    ] {
-        let (broker, key, upstream) = configured_on_fake().await;
+    ]
+    .into_iter()
+    .zip(1..)
+    {
         let right = format!("{name}:{level}");
         allow(&broker, DEFAULT, &right);
         let grant =
@@ -145,7 +149,7 @@ async fn new_permission_reaches_only_the_exact_approved_mint() {
         assert_eq!(asked(&upstream), json!({(name):level,"metadata":"read"}));
         let denied = mint(&broker, &key, Some("other_name:write")).await;
         assert_eq!(denied.status, StatusCode::FORBIDDEN);
-        assert_eq!(mint_calls(&upstream).len(), 1);
+        assert_eq!(mint_calls(&upstream).len(), minted);
     }
 }
 
@@ -543,15 +547,17 @@ async fn unreadable_grant_extras_refuse() {
 /// once the owner has revoked the damaged grant.
 #[tokio::test]
 async fn a_damaged_grant_refuses_its_agents_mints_until_it_is_revoked() {
+    let (broker, key, upstream, everyday, _) = quiet(everyday_and_sensitive()).await;
+    let helper = broker.add_agent("helper").await;
+    approve(&broker, &upstream, "helper", Window::D30).await;
+    let waiting = TestBroker::github_token_request("push the fix", Window::H1, &[REPO]);
+    let (_, token) = broker.create_request("bot", waiting).await;
+    let mut scenes = Arc::into_inner(broker).unwrap().into_scenes().await;
     for sql in [
         "UPDATE grants SET view = 'planted' WHERE id = $1",
         "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = $1",
     ] {
-        let (broker, key, upstream, everyday, _) = everyday_and_sensitive().await;
-        let helper = broker.add_agent("helper").await;
-        approve(&broker, &upstream, "helper", Window::D30).await;
-        let waiting = TestBroker::github_token_request("push the fix", Window::H1, &[REPO]);
-        let (_, token) = broker.create_request("bot", waiting).await;
+        let broker = scenes.next().await;
         sqlx::query(sql)
             .bind(everyday.as_str())
             .execute(&broker.state().pool)

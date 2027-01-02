@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use sqlx::Row as _;
@@ -60,7 +61,7 @@ async fn opened_token(broker: &TestBroker, id: &Id) -> String {
 
 #[tokio::test]
 async fn one_request_cannot_crowd_out_other_approvals_or_enrollment() {
-    let (broker, created, _) = pending().await;
+    let (broker, created, _) = quiet(pending()).await;
     let mut auth = broker.enroll_soft_passkey().await;
     broker.add_agent("bot-2").await;
     let (_, other_token) = broker
@@ -73,8 +74,10 @@ async fn one_request_cannot_crowd_out_other_approvals_or_enrollment() {
     let mut token = String::new();
     for _ in 0..40 {
         token = opened_token(&broker, &created.id).await;
+        let target = broker.page_target_digest(&token).await;
         for _ in 0..3 {
-            let begin = broker.begin_approval(&token, Window::M15).await;
+            let begin = broker.begin_approval_for(&token, Window::M15, &target);
+            let begin = begin.await;
             assert_eq!(begin.status, StatusCode::OK, "{}", begin.body);
         }
     }
@@ -166,7 +169,7 @@ async fn many_enrollments_cannot_crowd_out_approvals() {
 
 #[tokio::test]
 async fn approval_ceremonies_as_a_whole_are_bounded_without_touching_enrollment() {
-    let broker = TestBroker::new().await;
+    let broker = quiet(TestBroker::new()).await;
     broker.enroll_soft_passkey().await;
     let binding = || ApprovalBinding {
         request_id: Id::random(),

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
+use crate::common::quiet;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use sqlx::Row as _;
@@ -307,13 +308,13 @@ async fn public_key_bound_once_across_agents() {
 /// and the keys that can be read stay bound.
 #[tokio::test]
 async fn a_damaged_request_refuses_no_other_key() {
+    let h = harness().await;
+    let bound = ed25519_public();
+    let first = ssh_request("pi", "alice", Window::M30, &ed25519_public());
+    let (first, _) = create_notified(&h, "bot", first).await;
+    let second = ssh_request("nas", "backup", Window::M30, &bound);
+    create_notified(&h, "bot", second).await;
     for damaged in ["planted", "{}", r#"{"access":{"kind":"ssh"}}"#] {
-        let h = harness().await;
-        let bound = ed25519_public();
-        let first = ssh_request("pi", "alice", Window::M30, &ed25519_public());
-        let (first, _) = create_notified(&h, "bot", first).await;
-        let second = ssh_request("nas", "backup", Window::M30, &bound);
-        create_notified(&h, "bot", second).await;
         sqlx::query("UPDATE requests SET body = $1 WHERE id = $2")
             .bind(damaged)
             .bind(first.id.as_str())
@@ -327,7 +328,10 @@ async fn a_damaged_request_refuses_no_other_key() {
         };
         let taken = ask(&bound).await.unwrap_err();
         assert!(matches!(taken, RequestError::KeyInUse), "{taken:?}");
-        ask(&ed25519_public()).await.unwrap();
+        let asked = ask(&ed25519_public()).await.unwrap();
+        // The next one is a new request too.
+        let other = agent("other");
+        h.requests.cancel(&other, &asked.id).await.unwrap();
     }
 }
 
@@ -400,7 +404,7 @@ async fn same_agent_reuse_for_other_target_refused() {
 
 #[tokio::test]
 async fn connect_down_fails_request_without_notifying() {
-    let down = harness_with(broken_connect().await, None).await;
+    let down = quiet(harness_with(broken_connect().await, None)).await;
     let err = down
         .requests
         .create(&agent("bot"), pi_request())
@@ -415,7 +419,7 @@ async fn connect_down_fails_request_without_notifying() {
         [] as [warden_broker::notify::Doorbell; 0]
     );
 
-    let h = harness().await;
+    let h = quiet(harness()).await;
     let err = h
         .requests
         .create(

@@ -5,8 +5,9 @@ use warden_broker::{store, testkit::wait::within_hang};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn standby_waits_for_the_outgoing_session_and_rechecks_promotion() {
-    for withdrawn in [false, true] {
-        handover(withdrawn).await;
+    // At once, each on a deployment of its own.
+    for one in [false, true].map(|withdrawn| tokio::spawn(handover(withdrawn))) {
+        one.await.unwrap();
     }
 }
 
@@ -44,7 +45,7 @@ async fn handover(withdrawn: bool) {
                 {
                     break;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         })
         .await;

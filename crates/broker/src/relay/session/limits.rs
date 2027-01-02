@@ -725,33 +725,47 @@ mod tests {
 
     /// With the waiting room full, however its places are spread over addresses, the wait
     /// stays well inside the 10 s that clients commonly allow.
-    #[tokio::test(start_paused = true)]
-    async fn the_longest_wait_is_four_seconds() {
-        for (addresses, each) in [(20, 1), (4, 5), (2, 10), (1, 20)] {
-            let limiter = default_limiter();
-            use_up_the_burst(&limiter);
-            let had = Arc::new(AtomicU32::new(0));
-            let mut tasks = JoinSet::new();
-            // These come first.
-            for n in 2..2 + addresses {
-                looping(&mut tasks, &limiter, peer(n), each, &had);
+    #[test]
+    fn the_longest_wait_is_four_seconds() {
+        // Each on a clock of its own.
+        std::thread::scope(|scope| {
+            for (addresses, each) in [(20, 1), (4, 5), (2, 10), (1, 20)] {
+                scope.spawn(move || {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_time()
+                        .start_paused(true)
+                        .build()
+                        .unwrap()
+                        .block_on(longest_wait(addresses, each));
+                });
             }
-            tokio::task::yield_now().await;
-            looping(&mut tasks, &limiter, peer(1), 19, &had);
-            tokio::task::yield_now().await;
-            let mut longest = Duration::ZERO;
-            for n in 0..20 {
-                let began = Instant::now();
-                let permit = admitted(&limiter, peer(1)).await;
-                assert!(permit.is_some(), "{addresses} addresses, login {n}");
-                longest = longest.max(began.elapsed());
-            }
-            // As long as the documentation says.
-            assert!(
-                (3900..=4100).contains(&longest.as_millis()),
-                "{addresses} addresses: {longest:?}"
-            );
+        });
+    }
+
+    async fn longest_wait(addresses: u16, each: usize) {
+        let limiter = default_limiter();
+        use_up_the_burst(&limiter);
+        let had = Arc::new(AtomicU32::new(0));
+        let mut tasks = JoinSet::new();
+        // These come first.
+        for n in 2..2 + addresses {
+            looping(&mut tasks, &limiter, peer(n), each, &had);
         }
+        tokio::task::yield_now().await;
+        looping(&mut tasks, &limiter, peer(1), 19, &had);
+        tokio::task::yield_now().await;
+        let mut longest = Duration::ZERO;
+        for n in 0..20 {
+            let began = Instant::now();
+            let permit = admitted(&limiter, peer(1)).await;
+            assert!(permit.is_some(), "{addresses} addresses, login {n}");
+            longest = longest.max(began.elapsed());
+        }
+        // As long as the documentation says.
+        assert!(
+            (3900..=4100).contains(&longest.as_millis()),
+            "{addresses} addresses: {longest:?}"
+        );
     }
 
     /// Those waiting when every place to log in is taken are refused one turn at a time,

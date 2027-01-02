@@ -119,11 +119,14 @@ async fn ended(broker: &TestBroker, client: &Client, end: End) -> Id {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_cause_reads_the_same_everywhere() {
+    let broker = TestBroker::new().await;
+    let key = broker.add_agent("bot").await;
+    let urls = broker.spawn_behind_serve().await;
+    let client = Client::new(&urls.api, Auth::Bearer(Zeroizing::new(key)), None).unwrap();
+    // One after the other, so that what is new in History is of this end.
+    let mut before = broker.get("/history").await.body;
     for (end, by, said, history, kind) in CAUSES {
-        let broker = TestBroker::new().await;
-        let key = broker.add_agent("bot").await;
-        let urls = broker.spawn_behind_serve().await;
-        let client = Client::new(&urls.api, Auth::Bearer(Zeroizing::new(key)), None).unwrap();
+        assert!(!before.contains(history), "{end:?}: {before}");
         let id = ended(&broker, &client, end).await;
 
         let answer = client.status(&id, 0).await.unwrap();
@@ -135,8 +138,8 @@ async fn every_cause_reads_the_same_everywhere() {
         } else {
             assert_eq!(request_ended(&answer.status, Some(cause)), said, "{end:?}");
         }
-        let page = broker.get("/history").await;
-        assert!(page.body.contains(history), "{end:?}: {}", page.body);
+        before = broker.get("/history").await.body;
+        assert!(before.contains(history), "{end:?}: {before}");
         let entries = broker.wait_for_audit_kind(kind, 1).await;
         assert_eq!(entries.len(), 1, "{end:?}: {entries:?}");
         let named = if matches!(end, End::NoRepositories) {

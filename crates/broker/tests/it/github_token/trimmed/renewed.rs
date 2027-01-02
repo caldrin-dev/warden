@@ -3,6 +3,7 @@
 //! there is one.
 
 use super::*;
+use crate::common::quiet;
 
 /// Ask for `REPO_A` with `extras`, approve it whole, and return the grant's id.
 pub(super) async fn approve_extra(asked: &mut Asked, extras: &str) -> String {
@@ -16,7 +17,7 @@ pub(super) async fn approve_extra(asked: &mut Asked, extras: &str) -> String {
         .approve_with(&mut asked.passkey, &token, Window::H1)
         .await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
-    super::super::approved_grant(&asked.broker, "bot", &id).await
+    super::super::approved_grant(&asked.broker, &asked.agent, &id).await
 }
 
 /// Mint for `REPO_A` naming `wanted`, which must give exactly `granted`, and return the
@@ -99,7 +100,7 @@ pub(super) async fn renewed(asked: &mut Asked, grant: &Value) -> Value {
 #[tokio::test]
 async fn a_default_permission_left_out_stays_out_over_every_renewal() {
     const LEFT_OUT: &str = "issues:write,pull_requests:write";
-    let mut asked = Asked::new().await;
+    let mut asked = quiet(Asked::new()).await;
     let mut grant = asked
         .approve(&choice(&[1], &["contents:write", "checks:read"]))
         .await;
@@ -159,7 +160,7 @@ async fn a_default_permission_left_out_stays_out_over_every_renewal() {
 /// The page does not offer it, and neither does the route behind the button.
 #[tokio::test]
 async fn a_renewal_without_part_of_the_default_cannot_become_a_rule() {
-    let mut asked = Asked::new().await;
+    let mut asked = quiet(Asked::new()).await;
     let grant = asked
         .approve(&choice(&[1], &["contents:write", "checks:read"]))
         .await;
@@ -225,7 +226,7 @@ async fn an_extra_left_out_stays_out_of_a_renewal() {
 
 #[tokio::test]
 async fn an_extra_left_out_that_joined_the_default_stays_out() {
-    let mut asked = Asked::new().await;
+    let mut asked = quiet(Asked::new()).await;
     let grant = asked
         .approve(&choice(&[1], &["contents:write", "issues:write"]))
         .await;
@@ -364,14 +365,17 @@ async fn a_grant_cut_down_does_not_take_over_from_the_everyday_one() {
             .approve_with(&mut asked.passkey, &token, Window::H1)
             .await;
         assert_eq!(done.status, StatusCode::OK, "{}", done.body);
-        super::super::approved_grant(&asked.broker, "bot", &id).await
+        super::super::approved_grant(&asked.broker, &asked.agent, &id).await
     };
     let kept = choice(
         &[1],
         &["checks:read", "issues:write", "pull_requests:write"],
     );
+    let mut asked = quiet(Asked::new()).await;
     for part_is_newer in [true, false] {
-        let mut asked = Asked::new().await;
+        if !part_is_newer {
+            asked = asked.by_another("bot-2", "/v1/requests?partial=1").await;
+        }
         let whole = if part_is_newer {
             let whole = everyday(&mut asked).await;
             asked.broker.clock.advance(60);
@@ -400,7 +404,7 @@ async fn a_grant_cut_down_does_not_take_over_from_the_everyday_one() {
 /// that names what the part holds takes the part, which has the fewest permissions.
 #[tokio::test]
 async fn a_mint_naming_nothing_passes_over_a_part_of_another_grant() {
-    let mut asked = Asked::new().await;
+    let mut asked = quiet(Asked::new()).await;
     let mut part = asked.approve(&choice(&[1], &["contents:write"])).await;
     let full = approve_extra(&mut asked, "checks:read").await;
 

@@ -16,6 +16,8 @@ use warden_broker::testkit::upstream::BINARY_BODY;
 use warden_broker::testkit::{CapturingNotifier, HttpsUpstream, TestBroker};
 use warden_broker_proto::Window;
 
+use crate::common::hasten;
+
 mod closed_output;
 
 mod collect;
@@ -52,7 +54,8 @@ impl Cli {
 
     fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_warden"));
-        cmd.env("XDG_CONFIG_HOME", self.root.path().join("config"))
+        hasten(&mut cmd, self.root.path())
+            .env("XDG_CONFIG_HOME", self.root.path().join("config"))
             .env("XDG_STATE_HOME", self.root.path().join("state"))
             .env("TMPDIR", self.root.path().join("tmp"))
             .env("WARDEN_AGENT_KEY", &self.key)
@@ -89,11 +92,24 @@ impl Cli {
 struct Setup {
     broker: TestBroker,
     upstream: HttpsUpstream,
+    /// Where the CLI reaches the broker.
+    api: url::Url,
     cli: Cli,
 }
 
+impl Setup {
+    /// From now on the CLI is that of a new agent called `name`, on a machine of its own.
+    async fn change_agent(&mut self, name: &str) {
+        let key = self.broker.add_agent(name).await;
+        self.cli = Cli::new(&self.api, name, key);
+    }
+}
+
 async fn setup() -> Setup {
-    let broker = TestBroker::new().await;
+    setup_on(TestBroker::new().await).await
+}
+
+async fn setup_on(broker: TestBroker) -> Setup {
     let upstream = HttpsUpstream::start().await;
     broker
         .backend
@@ -104,6 +120,7 @@ async fn setup() -> Setup {
     Setup {
         broker,
         upstream,
+        api: urls.api,
         cli,
     }
 }

@@ -17,9 +17,23 @@ use crate::release;
 
 const AGENT: &str = "build-agent";
 
+async fn with_agent() -> TestBroker {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    broker
+}
+
 /// A waiting `request` of [`AGENT`], its token, and an approver device that decided about it.
 async fn decided(broker: &TestBroker, request: CreateRequest) -> (Id, String, Id, DeviceProof) {
     broker.add_agent(AGENT).await;
+    decided_again(broker, request).await
+}
+
+/// [`decided`], once the agent is there.
+async fn decided_again(
+    broker: &TestBroker,
+    request: CreateRequest,
+) -> (Id, String, Id, DeviceProof) {
     let (created, token) = broker.create_request(AGENT, request).await;
     let (id, device) = (created.id, Id::random());
     let proof = DeviceProof::by_test_device(&broker.state().pool, &device, &id).await;
@@ -96,28 +110,35 @@ async fn a_grant_by_the_passkey_names_no_device() {
 #[tokio::test]
 async fn a_device_removed_before_the_commit_records_nothing() {
     let removing = "UPDATE approver_devices SET removed_at = 5";
-    Box::pin(refused_once(removing, "approver device was removed")).await;
+    let broker = with_agent().await;
+    Box::pin(refused_once(
+        &broker,
+        removing,
+        "approver device was removed",
+    ))
+    .await;
 }
 
 /// The app carried the decision while it was an approval screen, and is none any more.
 #[tokio::test]
 async fn an_app_without_its_role_at_the_commit_records_nothing() {
+    let mut scenes = with_agent().await.into_scenes().await;
     for ending in [
         "UPDATE trusted_app_roles SET removed_at = 5",
         "UPDATE trusted_app_roles SET ends_at = 2",
         "UPDATE trusted_app_roles SET role = 'launcher'",
         "UPDATE trusted_apps SET removed_at = 5",
     ] {
-        Box::pin(refused_once(ending, "no approval screen any more")).await;
+        let broker = scenes.next().await;
+        Box::pin(refused_once(&broker, ending, "no approval screen any more")).await;
     }
 }
 
 /// A decision is refused with `reason`, as `change` was made while it waited for the write lock,
 /// in the transaction that held it.
-async fn refused_once(change: &'static str, reason: &str) {
-    let broker = TestBroker::new().await;
+async fn refused_once(broker: &TestBroker, change: &'static str, reason: &str) {
     let request = TestBroker::pi_request("Check the disks", Window::M15);
-    let (id, token, _, proof) = decided(&broker, request).await;
+    let (id, token, _, proof) = decided_again(broker, request).await;
     let pool = &broker.state().pool;
     let mut lock = hold_write_lock(pool).await;
     let removal = async {
@@ -147,7 +168,7 @@ async fn refused_once(change: &'static str, reason: &str) {
     assert_eq!(status, StatusCode::FORBIDDEN, "{why}");
     assert!(why.contains(reason), "{why}");
     assert!(why.contains("nothing was changed"), "{why}");
-    assert_nothing_approved(&broker, &id).await;
+    assert_nothing_approved(broker, &id).await;
 }
 
 #[tokio::test]
@@ -163,10 +184,9 @@ async fn a_decision_about_another_request_approves_nothing() {
 }
 
 /// Why a grant of `access` is not stored for an approver device. Nothing is.
-async fn not_stored(access: GrantAccess) -> RequestError {
-    let broker = TestBroker::new().await;
+async fn not_stored(broker: &TestBroker, access: GrantAccess) -> RequestError {
     let request = TestBroker::pi_request("Check the disks", Window::M15);
-    let (id, token, _, proof) = decided(&broker, request).await;
+    let (id, token, _, proof) = decided_again(broker, request).await;
     let now = broker.clock.now();
     let grant = GrantView {
         grant_id: Id::random(),
@@ -178,14 +198,18 @@ async fn not_stored(access: GrantAccess) -> RequestError {
     let requests = &broker.state().requests;
     let stored = requests.mark_approved(&token, Window::M15, grant, proof, &[]);
     let refused = stored.await.unwrap_err();
-    assert_nothing_approved(&broker, &id).await;
+    assert_nothing_approved(broker, &id).await;
+    // It would answer the next request for the same.
+    broker.state().requests.deny_pending(&id).await.unwrap();
     refused
 }
 
 /// The function that stores a grant refuses it by itself, whatever was checked before.
 #[tokio::test]
 async fn a_release_is_not_stored_for_a_device() {
-    let refused = not_stored(GrantAccess::Release(ReleaseGrant {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let release = GrantAccess::Release(ReleaseGrant {
         repository: "example-owner/repo-a".to_owned().try_into().unwrap(),
         tag: "v1.2.3".to_owned().try_into().unwrap(),
         commit: "2".repeat(40).try_into().unwrap(),
@@ -197,8 +221,8 @@ async fn a_release_is_not_stored_for_a_device() {
             publish: true,
         },
         digest: "0".repeat(64),
-    }))
-    .await;
+    });
+    let refused = not_stored(&broker, release).await;
     assert!(matches!(refused, RequestError::PasskeyOnly), "{refused}");
 }
 
@@ -235,16 +259,18 @@ async fn sensitive_github_tokens_are_not_stored_for_a_device() {
         });
         GrantAccess::GithubToken(serde_json::from_value(grant).unwrap())
     };
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
     for sensitive in [
         "administration:write",
         "contents:read,secrets:read",
         "issues:admin",
         "of_a_later_broker:read",
     ] {
-        let refused = not_stored(with(sensitive)).await;
+        let refused = not_stored(&broker, with(sensitive)).await;
         assert!(matches!(refused, RequestError::PasskeyOnly), "{refused}");
     }
-    let refused = not_stored(with("contents:write")).await;
+    let refused = not_stored(&broker, with("contents:write")).await;
     assert!(!matches!(refused, RequestError::PasskeyOnly), "{refused}");
 }
 

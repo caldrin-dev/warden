@@ -23,9 +23,11 @@ async fn still_waits(broker: &TestBroker, request: &Id, what: &str) {
     );
 }
 
-/// The prefixes of the only rule.
-async fn prefixes(broker: &TestBroker) -> Value {
-    let scope: String = sqlx::query_scalar("SELECT scope FROM automatic_rule_versions")
+/// The prefixes of `rule`, which has one version.
+async fn prefixes(broker: &TestBroker, rule: &str) -> Value {
+    let of = "SELECT scope FROM automatic_rule_versions WHERE rule_id = $1";
+    let scope: String = sqlx::query_scalar(of)
+        .bind(rule)
         .fetch_one(&broker.state().pool)
         .await
         .unwrap();
@@ -33,36 +35,51 @@ async fn prefixes(broker: &TestBroker) -> Value {
     scope["target"]["call"]["permission"]["prefixes"].clone()
 }
 
+/// Each scope is chosen for a call of a session of its own, so no rule is for the call of another.
 #[tokio::test]
 async fn the_rule_is_the_one_that_was_displayed() {
     let two = ["topic/", "fix/"];
+    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
+    let app = TestLauncher::stored(&broker, APP, &may_push(&two)).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
+    let mut launches = Vec::new();
+    for scope in ["once", "session", "repository"] {
+        launches.push((scope, app.register(&Id::random()).await));
+    }
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for (what, before, after) in [
         ("a prefix more", &two[..1], &two[..]),
         ("a prefix less", &two[..], &two[..1]),
     ] {
-        for scope in ["once", "session", "repository"] {
-            let (broker, _github) = at_github(10).await;
-            let app = TestLauncher::new(&broker, APP, &may_push(before)).await;
-            let phone = Phone::enrol(&broker, &app.app).await;
-            let launch = app.register(&Id::random()).await;
-            let (request, _) = waiting(&broker, &launch, &pushing(&launch, &pack())).await;
-            let display = hex::encode(hash_of(&broker, &app.app, &request).await);
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
+        app.enrol(&may_push(before)).await;
+        let mut shown = Vec::new();
+        for (scope, launch) in &launches {
+            let (request, _) = waiting(&broker, launch, &pushing(launch, &pack())).await;
             let begun = begin_for(&broker, &app.app, &phone, (&request, "none", scope)).await;
-            app.enrol(&may_push(after)).await;
+            shown.push((*scope, request, begun));
+        }
+        app.enrol(&may_push(after)).await;
 
-            let answer = decide(&broker, &app.app, &phone, &begun).await;
-            assert_refused_with(&phone, &begun, &answer, "reads differently now");
-            still_waits(&broker, &request, what).await;
+        for (scope, request, begun) in &shown {
+            let answer = decide(&broker, &app.app, &phone, begun).await;
+            assert_refused_with(&phone, begun, &answer, "reads differently now");
+            still_waits(&broker, request, what).await;
             let asked = json!({"device": phone.id, "request": request, "window": "none",
-                               "scope": scope, "display": display});
+                               "scope": scope, "display": begun.value("display")});
             let answer = challenge(&broker, &app.app, &asked).await;
             refused(&answer, StatusCode::CONFLICT, "display_changed");
-            // Shown again, it can be approved.
-            choose(&broker, (&app.app, &phone), (&request, scope)).await;
-            if scope != "once" {
+        }
+        // Shown again, each can be approved.
+        for (scope, request, _) in &shown {
+            let outcome = choose(&broker, (&app.app, &phone), (request, scope)).await;
+            if *scope != "once" {
                 let mut now = after.to_vec();
                 now.sort_unstable();
-                assert_eq!(prefixes(&broker).await, json!(now), "{what}");
+                let rule = line(&outcome, "rule");
+                assert_eq!(prefixes(&broker, rule).await, json!(now), "{what}");
             }
         }
     }
@@ -72,16 +89,20 @@ async fn the_rule_is_the_one_that_was_displayed() {
 async fn nothing_is_saved_for_a_call_that_goes_elsewhere_or_is_not_enrolled_any_more() {
     let (upstream, other) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
     let entries = may_call(&[("GET", "/v1/status")]);
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+    serves(&broker, &upstream);
+    let app = TestLauncher::stored(&broker, APP, &entries).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
+    let launch = app.register(&Id::random()).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for (what, why) in [
         ("destination", "the service that this call goes to"),
         ("withdrawn", "what this project may ask for changed"),
         ("given again", "what this project may ask for changed"),
     ] {
-        let broker = TestBroker::new().await;
-        serves(&broker, &upstream);
-        let app = TestLauncher::new(&broker, APP, &entries).await;
-        let phone = Phone::enrol(&broker, &app.app).await;
-        let launch = app.register(&Id::random()).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         let (request, _) = waiting(&broker, &launch, &reading(&launch).0).await;
         let begun = begin_for(&broker, &app.app, &phone, (&request, "none", "project")).await;
         if what == "destination" {
@@ -103,6 +124,11 @@ async fn nothing_is_saved_for_a_call_that_goes_elsewhere_or_is_not_enrolled_any_
 /// After all checks, while the approval waits to be stored.
 #[tokio::test]
 async fn what_changes_right_before_the_rule_is_stored_is_found() {
+    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
+    let (app, launch) = pusher(&broker, APP).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for (what, change, why) in [
         (
             "withdrawn",
@@ -125,9 +151,8 @@ async fn what_changes_right_before_the_rule_is_stored_is_found() {
             "approver device was removed",
         ),
     ] {
-        let (broker, _github) = at_github(10).await;
-        let (app, launch) = pusher(&broker, APP).await;
-        let phone = Phone::enrol(&broker, &app.app).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         let (request, _) = waiting(&broker, &launch, &pushing(&launch, &pack())).await;
         let begun = begin_for(&broker, &app.app, &phone, (&request, "none", "session")).await;
         let deciding = decide(&broker, &app.app, &phone, &begun);
@@ -162,7 +187,10 @@ async fn what_is_allowed_right_before_the_rule_is_stored_is_not_in_it() {
     .await;
     let (outcome, _) = receipt(&phone, &begun, &answer);
     assert_eq!(line(&outcome, "outcome"), "approved", "{outcome}");
-    assert_eq!(prefixes(&broker).await, json!(["topic/"]));
+    assert_eq!(
+        prefixes(&broker, the_rule(&broker).await.as_str()).await,
+        json!(["topic/"])
+    );
     let fix = but(&pushing(&launch, &pack()), &json!({"branch": "fix/a"}));
     assert!(!passes(&broker, &launch, &fix).await);
 }
@@ -171,7 +199,7 @@ async fn what_is_allowed_right_before_the_rule_is_stored_is_not_in_it() {
 #[tokio::test]
 async fn two_decisions_about_one_call_save_one_rule() {
     let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let launch = app.register(&Id::random()).await;
     let (request, _) = waiting(&broker, &launch, &a_commit(&launch).0).await;

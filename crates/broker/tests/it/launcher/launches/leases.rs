@@ -16,7 +16,7 @@ use crate::launcher::{StatusCode, delayed, lock_when_idle, trust};
 #[tokio::test]
 async fn the_credential_renews_its_own_lease_until_it_is_over() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     let idle = launcher.register(&Id::random()).await;
     let answer = launcher.post(RENEW, &json!({})).await;
@@ -55,7 +55,7 @@ async fn the_credential_renews_its_own_lease_until_it_is_over() {
 #[tokio::test]
 async fn a_launch_is_over_with_the_role_of_its_app() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     let left_open = launcher.register(&Id::random()).await;
     let name = "desk-app".parse().unwrap();
@@ -83,7 +83,7 @@ async fn a_launch_is_over_with_the_role_of_its_app() {
 #[tokio::test]
 async fn a_credential_opens_its_launch_and_nothing_else() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     let sibling = launcher.register(&Id::random()).await;
     let id = Id::random();
@@ -118,7 +118,7 @@ async fn a_credential_opens_its_launch_and_nothing_else() {
 #[tokio::test]
 async fn a_credential_comes_alone_and_whole() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     let shown = launch.credential.clone();
     let random = shown.strip_prefix("wdl_").unwrap();
@@ -196,8 +196,8 @@ async fn a_credential_comes_alone_and_whole() {
 async fn an_app_closes_its_own_launches_only() {
     let broker = TestBroker::new().await;
     let entries = commits_in(&[PROJECT]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
-    let other = TestLauncher::new(&broker, "other-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
+    let other = TestLauncher::stored(&broker, "other-app", &entries).await;
     let launch = launcher.register(&Id::random()).await;
     let body = json!({"generation": launch.generation});
     let answer = other.post(CLOSE, &body).await;
@@ -227,7 +227,7 @@ async fn an_app_closes_its_own_launches_only() {
 #[tokio::test]
 async fn what_ends_while_a_call_waits_gives_nothing() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     broker.clock.advance(60);
     let answer = delayed(&broker, LEASE - 60, renew(&broker, &launch)).await;
@@ -247,7 +247,7 @@ async fn what_ends_while_a_call_waits_gives_nothing() {
 #[tokio::test]
 async fn a_clock_set_back_while_a_renewal_waits_ends_nothing() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     broker.clock.advance(60);
     let answer = delayed(&broker, -120, renew(&broker, &launch)).await;
@@ -260,7 +260,7 @@ async fn a_clock_set_back_while_a_renewal_waits_ends_nothing() {
 #[tokio::test]
 async fn a_launch_closed_while_a_renewal_waits_is_over() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     broker.clock.advance(60);
     let mut lock = lock_when_idle(&broker).await;
@@ -293,7 +293,7 @@ async fn a_renewal_that_waits_while_its_app_stops_being_a_launcher_is_over() {
         "UPDATE trusted_apps SET removed_at = $1",
     ] {
         let broker = TestBroker::new().await;
-        let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+        let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
         let launch = launcher.register(&Id::random()).await;
         broker.clock.advance(60);
         let mut lock = lock_when_idle(&broker).await;
@@ -312,7 +312,7 @@ async fn a_renewal_that_waits_while_its_app_stops_being_a_launcher_is_over() {
 async fn a_restart_of_the_broker_keeps_launches() {
     let broker = TestBroker::new().await;
     let (launch, ended) = {
-        let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+        let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
         let launch = launcher.register(&Id::random()).await;
         (launch, launcher.register(&Id::random()).await)
     };
@@ -331,7 +331,7 @@ async fn a_restart_of_the_broker_keeps_launches() {
 #[tokio::test]
 async fn a_launch_needs_the_audit_log_and_its_end_does_not() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     let body = launcher.registration(&Id::random());
     broker.clock.advance(60);
@@ -357,7 +357,7 @@ async fn a_launch_needs_the_audit_log_and_its_end_does_not() {
 #[tokio::test]
 async fn a_launcher_is_told_what_may_have_been_made() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     let body = launcher.registration(&Id::random());
     broker.clock.advance(60);
@@ -379,7 +379,7 @@ async fn a_launcher_is_told_what_may_have_been_made() {
 #[tokio::test]
 async fn an_unusable_clock_gives_no_lease() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     let now = broker.clock.now();
     broker.clock.set(FAR_FUTURE);

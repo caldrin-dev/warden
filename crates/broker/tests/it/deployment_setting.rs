@@ -7,6 +7,7 @@ use std::process::{Command, Output, Stdio};
 use sqlx::PgPool;
 use sqlx::postgres::PgConnectOptions;
 
+use crate::common::pinned_deployment::Deployment;
 use crate::local_backend_support::Files;
 
 /// What a server that got past every check of its database says here: its port is taken.
@@ -432,6 +433,18 @@ async fn a_catalog_is_not_staged_or_verified_beside_another_deployment() {
             "{args:?}: {said}"
         );
     }
+}
+
+/// One session for the state and one for the catalog. Otherwise a login with room for just
+/// these waits for a third until the command gives up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_catalog_and_its_deployment_take_one_session_each() {
+    let mut deployment = Deployment::with(&[]).await;
+    deployment.give_to_an_owner().await;
+    deployment.limit_the_owner(2).await;
+    let output = deployment.run(&["stage-catalog", "--verify", &deployment.pin]);
+    let said = said(&output);
+    assert!(output.status.success(), "{said}");
 }
 
 /// The value may be known before the schema is there, as when both are restored.

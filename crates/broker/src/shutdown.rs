@@ -10,6 +10,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout_at};
 
+use crate::limit::Limit;
 use crate::requests::Requests;
 use crate::requests::revocation::WRITE_WAIT;
 
@@ -20,6 +21,9 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 /// How long [`run_server`] waits for blocking threads.
 const BLOCKING_GRACE: Duration = Duration::from_secs(2);
+
+/// [`BLOCKING_GRACE`] in milliseconds. A test whose thread does not end lowers it.
+static BLOCKING_GRACE_MS: Limit = Limit::new(BLOCKING_GRACE.as_secs() * 1000);
 
 /// How long closing the database may take when all before it took its full time. Otherwise
 /// it also has what they left.
@@ -79,7 +83,7 @@ struct EndsInTime(Option<Runtime>);
 impl Drop for EndsInTime {
     fn drop(&mut self) {
         if let Some(runtime) = self.0.take() {
-            runtime.shutdown_timeout(BLOCKING_GRACE);
+            runtime.shutdown_timeout(Duration::from_millis(BLOCKING_GRACE_MS.get()));
         }
     }
 }
@@ -168,6 +172,7 @@ mod tests {
     fn run_beside_a_stuck_thread(
         server: impl Future<Output = ()> + Send + 'static,
     ) -> std::thread::Result<()> {
+        let _sooner = BLOCKING_GRACE_MS.lower(50);
         let runtime = Runtime::new().unwrap();
         let (_never, held) = mpsc::channel::<()>();
         let (start, started) = mpsc::channel();

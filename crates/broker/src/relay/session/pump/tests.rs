@@ -7,12 +7,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::super::reason;
-use super::{Progress, Queue, Watch, agent_left, watchdog};
+use super::{Buffers, Progress, Queue, Watch, agent_left, watchdog, with_cutoff};
 
 fn data(len: usize) -> russh::ChannelMsg {
     russh::ChannelMsg::Data {
         data: vec![0_u8; len].into(),
     }
+}
+
+/// A keystroke, or its echo, does not wait for the answer to the one before.
+#[tokio::test]
+async fn small_writes_are_sent_at_once() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (_peer, accepted) =
+        tokio::try_join!(tokio::net::TcpStream::connect(address), listener.accept()).unwrap();
+    let (socket, _cut) = with_cutoff(accepted.0).unwrap();
+    assert!(socket.nodelay().unwrap());
 }
 
 // Paused time: the push below can only finish if room is freed, which nothing
@@ -49,7 +60,7 @@ async fn agent_left_ends_once_input_is_held_without_delivery() {
     let up = Progress::default();
     up.waiting.store(true, Ordering::Release);
     up.queued.store(10, Ordering::Release);
-    let left = agent_left(super::AgentGone::new(rx), &up, Duration::from_secs(2));
+    let left = agent_left(super::AgentGone::new(rx), &up, limits(60));
     tokio::pin!(left);
     // Held up, but the agent is still there: nothing ends.
     tokio::select! {
@@ -85,6 +96,8 @@ fn limits(stall_secs: u64) -> Watch {
         idle: Duration::from_mins(15),
         left: Duration::from_secs(2),
         forced_close: Duration::from_secs(1),
+        close: Duration::from_secs(2),
+        every: Duration::from_millis(250),
     }
 }
 
@@ -267,4 +280,13 @@ async fn held_data_without_delivery_still_stalls() {
         after >= Duration::from_secs(60) && after < Duration::from_secs(62),
         "{after:?}"
     );
+}
+
+/// A target that echoes its input has room for all of it that can be ahead of the
+/// agent's window updates, which would else wait for the echo to be taken.
+#[test]
+fn the_output_queue_holds_more_than_the_input_ahead_of_a_window_update() {
+    let buffers = Buffers::default();
+    let ahead = buffers.upstream + usize::try_from(buffers.agent_window).unwrap();
+    assert!(buffers.downstream > ahead, "{buffers:?}");
 }

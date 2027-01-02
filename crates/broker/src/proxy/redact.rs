@@ -310,7 +310,7 @@ fn match_len(needle: &[u8], data: &[u8], scratch: &mut Scratch) -> Option<usize>
 /// separate regions.
 ///
 /// Cost: one table lookup for each offset. Only an offset whose byte can start a
-/// needle tries each of them (about thirty), and each one that matches there walks
+/// needle looks at which of them (about thirty) can start there, and each of those walks
 /// on to its first difference. So the worst case is O(len × needle length), for data
 /// that keeps repeating the start of the secret. Data that holds a NUL byte is read
 /// twelve more times for the wide views, which hold four times its length in all.
@@ -372,21 +372,38 @@ fn redact_with(data: &[u8], needles: &NeedleSet) -> (Vec<u8>, u32) {
 )]
 fn occurrences(data: &[u8], needles: &[&[u8]]) -> Vec<Region> {
     let starts = starts(needles);
+    // Needles that start with the same byte can start at the same offsets.
+    let groups: Vec<(u8, &[&[u8]])> = needles
+        .chunk_by(|a, b| a.first() == b.first())
+        .filter_map(|group| Some((*group.first()?.first()?, group)))
+        .collect();
     let mut regions = Vec::new();
     let mut scratch = Scratch::default();
     for (at, &byte) in data.iter().enumerate() {
         if !starts[usize::from(byte)] {
             continue;
         }
-        let longest = needles
+        let rest = &data[at..];
+        let longest = groups
             .iter()
-            .filter_map(|needle| match_len(needle, &data[at..], &mut scratch))
+            .filter(|(first, _)| can_start(*first, byte, rest))
+            .flat_map(|(_, group)| *group)
+            .filter_map(|needle| match_len(needle, rest, &mut scratch))
             .max();
         if let Some(len) = longest {
             add_region(&mut regions, (at, at + len));
         }
     }
     regions
+}
+
+/// Whether `rest`, which starts with `byte`, starts with a spelling of `first`.
+fn can_start(first: u8, byte: u8, rest: &[u8]) -> bool {
+    if ESCAPES.contains(&byte) {
+        spellings(first, rest).iter().any(Option::is_some)
+    } else {
+        first == byte || (first, byte) == (b' ', b'+')
+    }
 }
 
 /// For each byte, whether an occurrence of one of `needles` can start with it.
@@ -439,7 +456,7 @@ mod tests {
     const QUOTED: &str = "abc\"def\\ghij12'<&>/ x";
 
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-        haystack.windows(needle.len()).any(|w| w == needle)
+        memchr::memmem::find(haystack, needle).is_some()
     }
 
     /// Every encoding the response may carry, computed independently of the

@@ -2,6 +2,7 @@
 //! registered, and with nothing else.
 
 use axum::body::Body;
+use futures_util::future::join_all;
 use futures_util::{SinkExt as _, StreamExt as _};
 use http::{Request, header};
 use tokio_tungstenite::tungstenite::Message;
@@ -452,15 +453,15 @@ async fn lose(f: &Fixture, what: Lost) {
     let state = f.broker.state();
     match what {
         Lost::Agent => {
-            let agent = "launcher".parse().unwrap();
             // In another process, so that nothing here is told.
-            agents::revoke(&state.pool, &agent, TEST_START)
+            agents::revoke(&state.pool, &f.agent, TEST_START)
                 .await
                 .unwrap();
         }
         Lost::Key => set_key(f, &random_key(Algorithm::Ed25519)).await,
         Lost::Policy => {
-            sqlx::query("DELETE FROM proxy_launcher_policy WHERE agent = 'launcher'")
+            sqlx::query("DELETE FROM proxy_launcher_policy WHERE agent = $1")
+                .bind(f.agent.as_str())
                 .execute(&state.pool)
                 .await
                 .unwrap();
@@ -469,8 +470,9 @@ async fn lose(f: &Fixture, what: Lost) {
             set_key(f, &random_key(Algorithm::Ed25519)).await;
             let changed = sqlx::query(
                 "UPDATE proxy_launcher_policy p SET fingerprint = a.key_fingerprint
-                 FROM agents a WHERE a.name = p.agent AND a.name = 'launcher'",
+                 FROM agents a WHERE a.name = p.agent AND a.name = $1",
             )
+            .bind(f.agent.as_str())
             .execute(&state.pool)
             .await
             .unwrap();
@@ -481,42 +483,55 @@ async fn lose(f: &Fixture, what: Lost) {
 
 #[tokio::test]
 async fn a_revoked_agent_or_a_new_key_ends_the_credential() {
-    for lost in [Lost::Agent, Lost::Key, Lost::Policy, Lost::PolicyKey] {
-        let f = Fixture::speaking(V3).await;
-        let (addr, listener) = listener(&f).await;
+    let _often = warden_broker::testkit::look_at_calls_every(50);
+    let rows = [Lost::Agent, Lost::Key, Lost::Policy, Lost::PolicyKey];
+    let launches = Fixture::all_speaking(&[V3; 4]).await;
+    let (addr, listener) = listener(&launches[0]).await;
+    let started = join_all(launches.iter().zip(rows).map(async |(f, lost)| {
         let (unsent, url, _) = f.propose().await;
         f.approve(&url).await;
-        let (_, exact) = streaming::approved(&f, "http", LOGS).await;
-        script_login(&f);
+        let (_, exact) = streaming::approved(f, "http", LOGS).await;
+        script_login(f);
         let mut stalled = Scripted::with_body(200, "");
         stalled.stall_body = true;
         f.upstream.script_route(LOGS, stalled);
         let exact = exact.to_string();
-        let mut ws = open(&f, addr, &exact).await;
+        let mut ws = open(f, addr, &exact).await;
         ws.send(Message::Text(exact.into())).await.unwrap();
         assert_eq!(control(&mut ws).await["status"], 200);
 
-        lose(&f, lost).await;
+        lose(f, lost).await;
         let send = json!({"operation_b64": unsent["operation_b64"], "request": request()});
-        for (action, body) in calls(&f, &send) {
+        for (action, body) in calls(f, &send) {
             // The agent is as it was, so it is still told what became of its calls.
             let is_told = action == "status" && matches!(lost, Lost::Policy);
             if !only_ends(action) && !is_told {
                 is_denied(&f.post(action, &body).await, &format!("{lost:?} {action}"));
             }
         }
-        f.broker.clock.advance(300);
-        is_denied(&f.post("renew", &json!({})).await, &format!("{lost:?}"));
-        assert_eq!(lease_end(&f).await, TEST_START + 900);
-        let cut = within_hang("the end of the stream", ws.next()).await;
-        assert!(
-            !matches!(cut, Some(Ok(Message::Text(_) | Message::Binary(_)))),
-            "{lost:?}"
-        );
-        // Ending it is still possible, and only takes access away.
-        close(&f).await;
-        listener.shutdown().await;
-    }
+        ws
+    }))
+    .await;
+    launches[0].broker.clock.advance(300);
+    join_all(
+        launches
+            .iter()
+            .zip(rows)
+            .zip(started)
+            .map(async |((f, lost), mut ws)| {
+                is_denied(&f.post("renew", &json!({})).await, &format!("{lost:?}"));
+                assert_eq!(lease_end(f).await, TEST_START + 900);
+                let cut = within_hang("the end of the stream", ws.next()).await;
+                assert!(
+                    !matches!(cut, Some(Ok(Message::Text(_) | Message::Binary(_)))),
+                    "{lost:?}"
+                );
+                // Ending it is still possible, and only takes access away.
+                close(f).await;
+            }),
+    )
+    .await;
+    listener.shutdown().await;
 }
 
 #[tokio::test]
@@ -627,6 +642,13 @@ async fn a_body_shown_with_a_credential_is_bounded() {
         let long = json!({"operation_b64": "A".repeat(limit)});
         let answer = f.post(action, &long).await;
         assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE, "{action}");
+    }
+    // A call of a megabyte is within them, signed or not.
+    let plan = super::requests::long_plan(520_000, 40_000);
+    for launch in [&f, &f.another("signer").await] {
+        let create = json!({"generation":launch.generation,"request":plan});
+        let created = launch.post("create", &create).await;
+        assert_eq!(created.status, StatusCode::OK, "{}", created.body);
     }
 }
 

@@ -1,17 +1,21 @@
 //! Full signed launcher → owner listener → local TLS Nomad service.
-use super::{Scripted, jobs, setup, token, token_at};
+use super::{Scripted, jobs, setup_with_sessions, token, token_at};
 use axum::body::Body;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futures_util::future::join_all;
 use http::{HeaderValue, Request, StatusCode, uri::PathAndQuery};
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
+use std::sync::Arc;
+use tokio::sync::{MappedMutexGuard, Mutex, MutexGuard};
+use warden_broker::notify::Doorbell;
 use warden_broker::operation::Ledger;
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{
-    CapturingNotifier, HttpsUpstream, TEST_START, TestBroker, TestResponse,
+    CapturingNotifier, HttpsUpstream, SoftAuthenticator, TEST_START, TestBroker, TestResponse,
 };
-use warden_broker_proto::{Id, Window, operation::Operation};
+use warden_broker_proto::{AgentName, Id, Window, operation::Operation};
 
 mod abandoned;
 mod access;
@@ -47,13 +51,19 @@ fn operation(encoded: &Value) -> Operation {
     Operation::decode(&bytes).unwrap()
 }
 
+/// A launch on a broker, which others of other agents can share ([`Fixture::another`]).
 pub(crate) struct Fixture {
-    catalog: wiremock::MockServer,
+    catalog: Arc<wiremock::MockServer>,
     /// The target's item in `catalog`.
     item: Value,
-    upstream: HttpsUpstream,
-    pub(crate) broker: TestBroker,
+    upstream: Arc<HttpsUpstream>,
+    pub(crate) broker: Arc<TestBroker>,
+    /// The agent with the key.
+    agent: AgentName,
     key: PrivateKey,
+    /// The passkey that approves for this launch. Launches whose answers are signed before any
+    /// of them is sent each need their own, as the answers of a passkey are numbered.
+    passkey: Arc<Mutex<Option<SoftAuthenticator>>>,
     generation: Id,
     /// What the launch was registered with, and is renewed with.
     registration: Value,
@@ -91,16 +101,82 @@ impl Fixture {
 
     /// The launch of an agent with a key whose launcher speaks `protocol`.
     async fn speaking(protocol: Option<u8>) -> Self {
+        Box::pin(Self::with_sessions(2, protocol)).await
+    }
+
+    /// [`Self::speaking`], at a broker with at most `sessions` connections to its database.
+    async fn with_sessions(sessions: u32, protocol: Option<u8>) -> Self {
         let path = PathAndQuery::from_static("/v1/jobs");
-        let (catalog, upstream, broker, scope, item) = setup(jobs(&path)).await;
-        let key = broker
-            .add_signing_agent("launcher", Algorithm::Ed25519)
-            .await;
+        let (catalog, upstream, broker, _, item) = setup_with_sessions(sessions, jobs(&path)).await;
+        let on = (Arc::new(catalog), Arc::new(upstream), Arc::new(broker));
+        Box::pin(Self::launched("launcher", protocol, item, on)).await
+    }
+
+    /// A launch on the same broker, of the new agent `agent` in a checkout of its own. What the
+    /// other launches have, such as rules and requests, is not for it.
+    async fn another(&self, agent: &str) -> Self {
+        self.another_speaking(agent, Some(2)).await
+    }
+
+    async fn another_speaking(&self, agent: &str, protocol: Option<u8>) -> Self {
+        let on = (
+            self.catalog.clone(),
+            self.upstream.clone(),
+            self.broker.clone(),
+        );
+        Box::pin(Self::launched(agent, protocol, self.item.clone(), on)).await
+    }
+
+    /// `count` launches on one broker.
+    async fn several(count: usize) -> Vec<Self> {
+        Self::all_speaking(&vec![Some(2); count]).await
+    }
+
+    /// [`Self::several`], approved with one passkey.
+    async fn several_with_a_passkey(count: usize) -> Vec<Self> {
+        let mut launches = Self::several(count).await;
+        let passkey = launches[0].passkey.clone();
+        for launch in &mut launches {
+            launch.passkey = passkey.clone();
+        }
+        launches
+    }
+
+    /// Launches on one broker whose launchers speak `protocols`.
+    async fn all_speaking(protocols: &[Option<u8>]) -> Vec<Self> {
+        let first = Box::pin(Self::speaking(protocols[0])).await;
+        let others = protocols
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(async |(nth, protocol)| {
+                let agent = format!("launcher-{}", nth + 1);
+                first.another_speaking(&agent, *protocol).await
+            });
+        let others = join_all(others).await;
+        // Their calls reach Nomad in any order.
+        first.upstream.answer_in_any_order();
+        std::iter::once(first).chain(others).collect()
+    }
+
+    async fn launched(
+        agent: &str,
+        protocol: Option<u8>,
+        item: Value,
+        (catalog, upstream, broker): (
+            Arc<wiremock::MockServer>,
+            Arc<HttpsUpstream>,
+            Arc<TestBroker>,
+        ),
+    ) -> Self {
+        let key = broker.add_signing_agent(agent, Algorithm::Ed25519).await;
+        let (generation, project) = (Id::random(), Id::random());
         sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
-            SELECT name,key_fingerprint,$1,'example/service','scheduler',$2 FROM agents WHERE name='launcher'")
-            .bind(scope.project.as_str()).bind(upstream.origin()).execute(&broker.state().pool).await.unwrap();
+            SELECT name,key_fingerprint,$1,'example/service','scheduler',$2 FROM agents WHERE name=$3")
+            .bind(project.as_str()).bind(upstream.origin()).bind(agent)
+            .execute(&broker.state().pool).await.unwrap();
         let mut registration = json!({
-            "session":scope.session,"generation":scope.generation,"project":scope.project,
+            "session":Id::random(),"generation":generation,"project":project,
             "repository":"example/service","target":"scheduler","goal":"check <script> status"
         });
         if let Some(protocol) = protocol {
@@ -111,8 +187,10 @@ impl Fixture {
             item,
             upstream,
             broker,
+            agent: agent.parse().unwrap(),
             key,
-            generation: scope.generation,
+            passkey: Arc::default(),
+            generation,
             registration,
             is_device: false,
             credential: None,
@@ -123,6 +201,27 @@ impl Fixture {
             fixture.renew().await;
         }
         fixture
+    }
+
+    /// The same launch once its broker has restarted, which no other launch shares.
+    async fn restarted(mut self) -> Self {
+        let broker = Arc::into_inner(self.broker).expect("a broker of its own");
+        self.broker = Arc::new(broker.restart().await);
+        self
+    }
+
+    /// Who launches, as the broker names it.
+    fn launcher(&self) -> &str {
+        if self.is_device {
+            device::NAME
+        } else {
+            self.agent.as_str()
+        }
+    }
+
+    /// The next notification about a request of this launcher.
+    async fn rung(&self) -> Doorbell {
+        self.broker.capture.next_of(self.launcher()).await
     }
 
     /// Register the launch, or renew its lease.
@@ -176,7 +275,7 @@ impl Fixture {
         self.broker
             .api_signed(
                 &self.key,
-                "launcher",
+                self.agent.as_str(),
                 "POST",
                 &format!("/v1/launch/{action}"),
                 &serde_json::to_vec(body).unwrap(),
@@ -187,7 +286,7 @@ impl Fixture {
     /// A signed call of the agent to the rest of the agent API.
     pub(crate) async fn api(&self, method: &str, path: &str) -> TestResponse {
         self.broker
-            .api_signed(&self.key, "launcher", method, path, b"")
+            .api_signed(&self.key, self.agent.as_str(), method, path, b"")
             .await
     }
 
@@ -200,11 +299,35 @@ impl Fixture {
             .collect()
     }
 
+    /// The passkey that approves for this launch, enrolled at its first use.
+    async fn passkey(&self) -> MappedMutexGuard<'_, SoftAuthenticator> {
+        let mut slot = self.passkey.lock().await;
+        if slot.is_none() {
+            *slot = Some(self.broker.enroll_soft_passkey().await);
+        }
+        MutexGuard::map(slot, |slot| slot.as_mut().unwrap())
+    }
+
     /// Approve the request at `url` as the owner does.
     pub(crate) async fn approve(&self, url: &str) {
         let token = url.strip_prefix("/approve/").unwrap();
-        let done = self.broker.approve(token, Window::M15).await;
+        self.approve_for(token, Window::M15).await;
+    }
+
+    /// Approve the request with the page of `token` for `window`.
+    async fn approve_for(&self, token: &str, window: Window) {
+        let mut passkey = self.passkey().await;
+        let done = self.broker.approve_with(&mut passkey, token, window).await;
         assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    }
+
+    /// The job that this launch deploys. Launches on one broker have different ones, so that
+    /// Nomad can answer each of them differently.
+    fn job(&self) -> String {
+        match self.launcher() {
+            "launcher" => "demo".to_owned(),
+            other => format!("demo-{other}"),
+        }
     }
 
     pub(crate) async fn status(&self, reference: &Value) -> String {
@@ -237,7 +360,7 @@ impl Fixture {
         let op = operation(&encoded);
         // 30 minutes for the owner, and five to send it.
         assert_eq!(op.scope().end_before - op.scope().issued, 2100);
-        let token = CapturingNotifier::token(&self.broker.capture.next().await);
+        let token = CapturingNotifier::token(&self.rung().await);
         assert!(!created.body.contains(&token));
         (
             json!({"operation_b64":encoded}),
@@ -257,7 +380,7 @@ async fn concurrent_proposals_share_pending_and_durable_rate_limits() {
     // warden-wnic.11: no ledger churn or provider reads past either limit.
     let f = rule_limits::limited_fixture().await;
     let body = json!({"generation":f.generation,"request":request()});
-    let proposals = futures_util::future::join_all((0..6).map(|_| f.post("create", &body))).await;
+    let proposals = join_all((0..6).map(|_| f.post("create", &body))).await;
     let mut accepted = Vec::new();
     for reply in proposals {
         match reply.status {

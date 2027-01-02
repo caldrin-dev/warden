@@ -4,7 +4,7 @@ use serde_json::json;
 use warden_broker::testkit::{TestBroker, TestLauncher};
 use warden_broker_proto::Id;
 
-use super::{BrokerLease, GIVING, LAUNCH_ASKS, NOT_FIRST, REMOVE_PASSKEY, Server, with_database};
+use super::{BrokerLease, GIVING, LAUNCH_ASKS, NOT_FIRST, REMOVE_PASSKEY, Server};
 
 const UNDO_LAUNCH_ASKS: &str = concat!(
     undo_agent_credentials!(),
@@ -18,14 +18,13 @@ const UNDO_LAUNCH_ASKS: &str = concat!(
 #[test]
 fn without_0026_a_change_that_gives_access_names_it_and_the_others_work() {
     let server = Server::new(&[UNDO_LAUNCH_ASKS]);
-    for args in GIVING {
-        server.names(args, "0026_launch_asks.sql");
-    }
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(&["app", "list"]);
-    server.succeeds(&["approver-device", "list"]);
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
+    server.all_name(&GIVING, "0026_launch_asks.sql");
+    server.all_succeed(&[
+        &["audit", "verify"],
+        &["app", "list"],
+        &["approver-device", "list"],
+    ]);
+    server.all_succeed(&[REMOVE_PASSKEY, &["agent", "revoke", "bot"]]);
     server.change(LAUNCH_ASKS);
     server.succeeds(&["agent", "add", "other"]);
 }
@@ -33,11 +32,9 @@ fn without_0026_a_change_that_gives_access_names_it_and_the_others_work() {
 #[test]
 fn the_database_refuses_0026_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::refuses_wrong_versions(LAUNCH_ASKS, "lacks migration 0025");
-
     let server = Server::new(&[UNDO_LAUNCH_ASKS]);
     // An earlier broker would serve on beside it until it loses its connections.
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses(LAUNCH_ASKS, "a broker");
         drop(running);
@@ -49,6 +46,8 @@ fn the_database_refuses_0026_where_it_does_not_belong() {
     let added = "SELECT count(*) FROM pg_class
                  WHERE relnamespace = current_schema()::regnamespace AND relname = 'launch_asks'";
     assert_eq!(server.count(added), 0);
+
+    server.refuses_wrong_versions(LAUNCH_ASKS, "lacks migration 0025");
 }
 
 /// A database that 0026 is applied to and one made with it have the same.

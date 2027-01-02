@@ -305,7 +305,17 @@ mod tests {
     }
 
     fn pattern(len: u32) -> Vec<u8> {
-        (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect()
+        let len = usize::try_from(len).unwrap();
+        // Copied in blocks: a byte at a time, 16 MiB take a tenth of a second in a test build.
+        let mut bytes = (0..251).collect::<Vec<u8>>().repeat(len / 251 + 1);
+        bytes.truncate(len);
+        bytes
+    }
+
+    /// What `chunks` hold, in order.
+    fn bytes_of(chunks: &[Chunk]) -> Vec<u8> {
+        let held: Vec<&[u8]> = chunks.iter().map(|c| &c.data[..]).collect();
+        held.concat()
     }
 
     #[tokio::test]
@@ -398,7 +408,7 @@ mod tests {
         assert_full(&chunks, LOGGED_IN_BYTES);
         // Once given back, the room is used again, and every byte arrives
         // in order.
-        let mut got: Vec<u8> = chunks.iter().flat_map(|c| c.data.clone()).collect();
+        let mut got = bytes_of(&chunks);
         drop(chunks);
         let (read, ()) = tokio::join!(stream.read_to_end(&mut got), async {
             let agent = writing.await.unwrap();
@@ -436,7 +446,7 @@ mod tests {
         let chunks = fill_leaving_under_a_chunk(&mut agent, &mut stream, &sent, BUDGET).await;
         agent.write_all(&sent[BUDGET - 50..]).await.unwrap();
         drop(agent);
-        let mut got: Vec<u8> = chunks.iter().flat_map(|c| c.data.clone()).collect();
+        let mut got = bytes_of(&chunks);
         drop(chunks);
         stream.read_to_end(&mut got).await.unwrap();
         assert!(got == sent, "{} bytes of {}", got.len(), sent.len());
@@ -459,7 +469,7 @@ mod tests {
         drop(agent);
         // Nothing is read: the raised budget alone takes it to the close.
         gone.wait().await;
-        let mut got: Vec<u8> = chunks.iter().flat_map(|c| c.data.clone()).collect();
+        let mut got = bytes_of(&chunks);
         drop(chunks);
         stream.read_to_end(&mut got).await.unwrap();
         assert!(got == sent, "{} bytes of {}", got.len(), sent.len());

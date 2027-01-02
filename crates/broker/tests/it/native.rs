@@ -226,8 +226,9 @@ async fn admission_budget_survives_withdrawal_and_never_blocks_cancellation() {
     let key = b.add_delegate("controller").await;
     configure(&b, &[json!({"kind":"commit"})]).await.unwrap();
     let first = request(&b, &key, &commit(&b, 1)).await;
-    for n in 2..=128 {
-        request(&b, &key, &commit(&b, n)).await;
+    let more: Vec<_> = (2..=128).map(|n| commit(&b, n)).collect();
+    for some in more.chunks(16) {
+        futures_util::future::join_all(some.iter().map(|i| request(&b, &key, i))).await;
     }
     assert_eq!(
         b.api_post_json(&key, CREATE, &commit(&b, 129)).await.status,
@@ -455,6 +456,7 @@ async fn an_unusable_clock_lets_a_delegate_end_access_but_not_give_it() {
 
 #[tokio::test]
 async fn api_grant_is_pinned_redacted_and_stops_while_waiting() {
+    let _often = warden_broker::testkit::look_at_calls_every(50);
     let b = TestBroker::with_proxy_limits(warden_broker::proxy::ProxyLimits {
         max_calls: 1,
         ..Default::default()

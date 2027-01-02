@@ -52,10 +52,14 @@ pub(super) async fn writing_to(
 /// The name of a repository can come to mean another one, which GitHub gives another ID.
 #[tokio::test]
 async fn another_repository_with_the_same_name_has_a_rule_of_its_own() {
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+    let app = TestLauncher::stored(&broker, APP, &in_each(&[(REPOSITORY, 1001)])).await;
+    let launch = app.register(&Id::random()).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for reach in ["session", "repository"] {
-        let (broker, _upstream) = at_github(10).await;
-        let app = TestLauncher::new(&broker, APP, &in_each(&[(REPOSITORY, 1001)])).await;
-        let launch = app.register(&Id::random()).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         let asked = || fetching_from(&launch, REPOSITORY);
         always(&broker, &launch, &asked(), reach).await;
         let old = the_rule(&broker).await;
@@ -75,12 +79,12 @@ async fn another_repository_with_the_same_name_has_a_rule_of_its_own() {
 #[tokio::test]
 async fn a_rule_stays_in_the_account_of_its_call() {
     let (same, other) = ("example/other", "example-org/service");
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+    two_accounts(&broker);
+    let places = in_each(&[(REPOSITORY, 1001), (same, 1002), (other, 2001)]);
+    let app = TestLauncher::stored(&broker, APP, &places).await;
+    let launch = app.register(&Id::random()).await;
     for reach in ["project", "all_sessions"] {
-        let (broker, _upstream) = at_github(10).await;
-        two_accounts(&broker);
-        let places = in_each(&[(REPOSITORY, 1001), (same, 1002), (other, 2001)]);
-        let app = TestLauncher::new(&broker, APP, &places).await;
-        let launch = app.register(&Id::random()).await;
         let writes = async |repository| writing_to(&broker, &launch, repository).await;
 
         always(&broker, &launch, &writes(REPOSITORY).await, reach).await;
@@ -103,7 +107,8 @@ async fn a_rule_stays_in_the_account_of_its_call() {
                 );
             }
         }
-        let states: Vec<String> = sqlx::query_scalar("SELECT state FROM automatic_rules")
+        let states = "SELECT state FROM automatic_rules WHERE state <> 'deleted'";
+        let states: Vec<String> = sqlx::query_scalar(states)
             .fetch_all(&broker.state().pool)
             .await
             .unwrap();
@@ -114,5 +119,6 @@ async fn a_rule_stays_in_the_account_of_its_call() {
             let said = format!("any repository of the GitHub account {account}{ends}");
             assert!(page.contains(&said), "{page}");
         }
+        remove_all(&broker).await;
     }
 }

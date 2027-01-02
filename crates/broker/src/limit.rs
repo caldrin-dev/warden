@@ -34,25 +34,32 @@ impl Limit {
         self.value
     }
 
-    /// Have the whole process use `value` until the result is dropped. nextest gives each
-    /// test a process of its own.
+    /// Have the whole process use `value` until the result is dropped, and then what it used
+    /// before. nextest gives each test a process of its own.
     #[cfg(feature = "testkit")]
     pub(crate) fn lower(&'static self, value: u64) -> Lowered {
         assert!(value < self.value, "{value} is not lower");
-        self.lowered.store(value, Ordering::Relaxed);
-        Lowered(self)
+        let before = self.lowered.swap(value, Ordering::Relaxed);
+        Lowered {
+            limit: self,
+            before,
+        }
     }
 }
 
 /// A limit is lowered while this lives.
 #[cfg(feature = "testkit")]
 #[must_use = "the limit is as before once this is dropped"]
-pub struct Lowered(&'static Limit);
+pub struct Lowered {
+    limit: &'static Limit,
+    /// What another one that is not dropped yet had set, or [`NOT_LOWERED`].
+    before: u64,
+}
 
 #[cfg(feature = "testkit")]
 impl Drop for Lowered {
     fn drop(&mut self) {
-        self.0.lowered.store(NOT_LOWERED, Ordering::Relaxed);
+        self.limit.lowered.store(self.before, Ordering::Relaxed);
     }
 }
 
@@ -65,6 +72,11 @@ mod tests {
         static LIMIT: Limit = Limit::new(10);
         assert_eq!(LIMIT.get(), 10);
         let lowered = LIMIT.lower(3);
+        assert_eq!(LIMIT.get(), 3);
+        // A helper that lowers it for itself leaves it as its caller had it.
+        let again = LIMIT.lower(2);
+        assert_eq!(LIMIT.get(), 2);
+        drop(again);
         assert_eq!(LIMIT.get(), 3);
         drop(lowered);
         assert_eq!(LIMIT.get(), 10);

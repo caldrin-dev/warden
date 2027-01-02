@@ -1,5 +1,7 @@
-use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, operation, request, token};
+use super::rules::always;
+use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, operation, request};
 use base64::Engine as _;
+use futures_util::future::join_all;
 
 pub(super) const EVAL: &str = "11111111-1111-4111-8111-111111111111";
 const ALLOC: &str = "22222222-2222-4222-8222-222222222222";
@@ -20,9 +22,10 @@ fn put(path: &str, body: &Value) -> Value {
 }
 
 fn deploy(f: &Fixture) -> Value {
-    let spec = json!({"ID":"demo","Name":"demo","Namespace":"default","Region":null});
+    let job = f.job();
+    let spec = json!({"ID":job,"Name":job,"Namespace":"default","Region":null});
     json!({"generation":f.generation,
-        "plan":put("/v1/job/demo/plan",&json!({"Job":spec,"Diff":true,"SecretID":"","Region":"","Namespace":""})),
+        "plan":put(&format!("/v1/job/{job}/plan"),&json!({"Job":spec,"Diff":true,"SecretID":"","Region":"","Namespace":""})),
         "run":put("/v1/jobs",&json!({"Job":spec,"EnforceIndex":true,"JobModifyIndex":8})),
         "cleanup":true,"logs":{"task":"app","stream":"stdout"}})
 }
@@ -32,7 +35,7 @@ async fn approve(f: &Fixture, deploy: &Value) -> Value {
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
     let encoded = response.json()["operation_b64"].clone();
     assert!(operation(&encoded).scope().deployment.is_some());
-    let url = f.broker.capture.next().await.url.path().to_owned();
+    let url = f.rung().await.url.path().to_owned();
     let page = f.broker.get(&url).await;
     assert!(page.body.contains("PUT /v1/jobs"));
     f.approve(&url).await;
@@ -73,12 +76,19 @@ async fn scripted(
 ) -> super::TestResponse {
     f.upstream.script_route(
         "/v1/acl/login",
-        Scripted::with_body(200, token().to_string()),
+        Scripted::with_body(200, f.token().to_string()),
     );
     f.upstream
         .script_route(raw["path_and_query"].as_str().unwrap(), reply);
     f.post("use", &json!({"operation_b64":encoded,"request":raw}))
         .await
+}
+
+/// What Nomad answers to the plan of the job of `f`.
+fn planned_change(f: &Fixture) -> Value {
+    let mut answer = plan(8);
+    answer["Diff"]["ID"] = json!(f.job());
+    answer
 }
 
 fn plan(index: u64) -> Value {
@@ -89,7 +99,7 @@ fn plan(index: u64) -> Value {
 pub(super) async fn planned(f: &Fixture) -> Value {
     let body = deploy(f);
     let encoded = approve(f, &body).await;
-    let done = execute(f, &encoded, &body["plan"], plan(8)).await;
+    let done = execute(f, &encoded, &body["plan"], planned_change(f)).await;
     assert_eq!(done, StatusCode::OK);
     body["run"].clone()
 }
@@ -257,8 +267,13 @@ async fn register(f: &Fixture, logs: bool, cleanup: bool) {
         body["logs"] = Value::Null;
     }
     let root = approve(f, &body).await;
+    register_approved(f, &root, &body).await;
+}
+
+/// Carry out the plan and the registration of `body`, which was approved as `root`.
+async fn register_approved(f: &Fixture, root: &Value, body: &Value) {
     assert_eq!(
-        execute(f, &root, &body["plan"], plan(8)).await,
+        execute(f, root, &body["plan"], planned_change(f)).await,
         StatusCode::OK
     );
     assert_eq!(
@@ -271,7 +286,7 @@ async fn register(f: &Fixture, logs: bool, cleanup: bool) {
 async fn result_ids_require_the_registered_job_revision_and_matching_evaluation() {
     let f = Fixture::new().await;
     registered(&f, false).await;
-    assert_eq!(propose(&f, &get(LIST)).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(propose(&f, &list(&f)).await.status, StatusCode::FORBIDDEN);
     let eval = get(&format!("/v1/evaluation/{EVAL}"));
     let next = get(&format!("/v1/evaluation/{NEXT}"));
     let deployment = get(&format!("/v1/deployment/{DEPLOYMENT}?index=3&wait=10s"));
@@ -449,43 +464,55 @@ async fn one_preflight_authorizes_one_exact_run_and_only_result_linked_monitorin
     assert_eq!(propose(&f, &eval).await.status, StatusCode::FORBIDDEN);
 }
 
-const LIST: &str = "/v1/jobs?per_page=20&prefix=demo";
-const DETAIL: &str = "/v1/job/demo?namespace=default";
-
-fn revision() -> Value {
-    json!({"ID":"demo","Namespace":"default","JobModifyIndex":9})
+/// The two reads that find the job to clean up.
+fn list(f: &Fixture) -> Value {
+    get(&format!("/v1/jobs?per_page=20&prefix={}", f.job()))
 }
 
-fn purge() -> Value {
-    let mut cleanup = get(
-        "/v1/job/demo?eval_priority=0&global=false&namespace=default&no_shutdown_delay=false&purge=true",
-    );
+fn detail(f: &Fixture) -> Value {
+    get(&format!("/v1/job/{}?namespace=default", f.job()))
+}
+
+fn revision(f: &Fixture) -> Value {
+    json!({"ID":f.job(),"Namespace":"default","JobModifyIndex":9})
+}
+
+fn delete(f: &Fixture, query: &str) -> Value {
+    let mut cleanup = get(&format!("/v1/job/{}?{query}", f.job()));
     cleanup["method"] = json!("DELETE");
     cleanup
 }
 
+fn purge(f: &Fixture) -> Value {
+    delete(
+        f,
+        "eval_priority=0&global=false&namespace=default&no_shutdown_delay=false&purge=true",
+    )
+}
+
 #[tokio::test]
 async fn both_purge_forms_require_independent_approval() {
-    let mut cleanup = get("/v1/job/demo?purge=true");
-    cleanup["method"] = json!("DELETE");
-    for request in [cleanup, purge()] {
-        let f = Fixture::new().await;
-        register(&f, false, true).await;
-        verify_cleanup(&f, request).await;
-    }
+    let launches = Fixture::several_with_a_passkey(2).await;
+    let forms = [delete(&launches[0], "purge=true"), purge(&launches[1])];
+    join_all(launches.iter().zip(forms).map(async |(f, request)| {
+        register(f, false, true).await;
+        verify_cleanup(f, request).await;
+    }))
+    .await;
 }
 
 async fn verify_cleanup(f: &Fixture, cleanup: Value) {
     for wrong in [
         get("/v1/jobs?per_page=20&prefix=dem"),
-        get(DETAIL),
+        detail(f),
         cleanup.clone(),
     ] {
         assert_eq!(propose(f, &wrong).await.status, StatusCode::FORBIDDEN);
     }
-    let list = get(LIST);
+    let list = list(f);
     let encoded = child(f, &list).await;
-    let rows = json!([{"ID":"demo-other","Namespace":"default","JobModifyIndex":9},revision()]);
+    let other = format!("{}-other", f.job());
+    let rows = json!([{"ID":other,"Namespace":"default","JobModifyIndex":9},revision(f)]);
     let reply = response(f, &encoded, &list, rows).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.json()["headers"], json!([]));
@@ -497,12 +524,12 @@ async fn verify_cleanup(f: &Fixture, cleanup: Value) {
     .unwrap();
     assert_eq!(
         data,
-        json!([{"ID":"demo","Namespace":"default","JobModifyIndex":9,"JobSummary":{"Namespace":"default"}}])
+        json!([{"ID":f.job(),"Namespace":"default","JobModifyIndex":9,"JobSummary":{"Namespace":"default"}}])
     );
     assert_eq!(propose(f, &list).await.status, StatusCode::FORBIDDEN);
     assert_eq!(propose(f, &cleanup).await.status, StatusCode::FORBIDDEN);
-    let detail = get(DETAIL);
-    let mut job = revision();
+    let detail = detail(f);
+    let mut job = revision(f);
     job["Name"] = json!("not-disclosed");
     let reply = response(f, &child(f, &detail).await, &detail, job).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -513,10 +540,9 @@ async fn verify_cleanup(f: &Fixture, cleanup: Value) {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(data, revision());
-    assert_eq!(propose(f, &get(DETAIL)).await.status, StatusCode::FORBIDDEN);
-    let mut wrong = cleanup.clone();
-    wrong["path_and_query"] = json!("/v1/job/demo?global=true&purge=true");
+    assert_eq!(data, revision(f));
+    assert_eq!(propose(f, &detail).await.status, StatusCode::FORBIDDEN);
+    let wrong = delete(f, "global=true&purge=true");
     assert_eq!(propose(f, &wrong).await.status, StatusCode::FORBIDDEN);
     assert_eq!(propose(f, &cleanup).await.json()["status"], "pending");
     assert_eq!(propose(f, &cleanup).await.status, StatusCode::FORBIDDEN);
@@ -524,40 +550,45 @@ async fn verify_cleanup(f: &Fixture, cleanup: Value) {
 
 #[tokio::test]
 async fn ambiguous_or_failed_lookup_cannot_advance_cleanup() {
-    for (path, reply) in [
-        (
-            LIST,
-            Scripted::with_body(200, json!([revision(), revision()]).to_string()),
-        ),
-        (LIST, Scripted::status(404)),
-        (DETAIL, Scripted::status(404)),
-    ] {
-        let f = Fixture::new().await;
-        register(&f, false, true).await;
-        if path == DETAIL {
-            assert_eq!(
-                step(&f, &get(LIST), json!([revision()])).await,
-                StatusCode::OK
-            );
-        }
-        let raw = get(path);
-        let encoded = child(&f, &raw).await;
-        assert_eq!(
-            scripted(&f, &encoded, &raw, reply).await.status,
-            StatusCode::BAD_GATEWAY
-        );
-        assert_eq!(
-            propose(&f, &get(DETAIL)).await.status,
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(propose(&f, &purge()).await.status, StatusCode::FORBIDDEN);
+    /// What the lookup that fails is, and what Nomad answers to it.
+    enum Failed {
+        Ambiguous,
+        NoList,
+        NoDetail,
     }
+    let rows = [Failed::Ambiguous, Failed::NoList, Failed::NoDetail];
+    let launches = Fixture::several_with_a_passkey(rows.len()).await;
+    join_all(launches.iter().zip(rows).map(async |(f, failed)| {
+        register(f, false, true).await;
+        let (raw, reply) = match failed {
+            Failed::Ambiguous => {
+                let twice = json!([revision(f), revision(f)]).to_string();
+                (list(f), Scripted::with_body(200, twice))
+            }
+            Failed::NoList => (list(f), Scripted::status(404)),
+            Failed::NoDetail => {
+                let listed = step(f, &list(f), json!([revision(f)])).await;
+                assert_eq!(listed, StatusCode::OK);
+                (detail(f), Scripted::status(404))
+            }
+        };
+        let encoded = child(f, &raw).await;
+        let answer = scripted(f, &encoded, &raw, reply).await;
+        assert_eq!(answer.status, StatusCode::BAD_GATEWAY);
+        for next in [detail(f), purge(f)] {
+            assert_eq!(propose(f, &next).await.status, StatusCode::FORBIDDEN);
+        }
+    }))
+    .await;
 }
 
 #[tokio::test]
 async fn a_launch_can_deploy_again_once_its_deployment_is_over() {
-    for cancelled in [true, false] {
-        let f = Fixture::new().await;
+    for (f, cancelled) in Fixture::several_with_a_passkey(2)
+        .await
+        .into_iter()
+        .zip([true, false])
+    {
         let body = deploy(&f);
         let root = approve(&f, &body).await;
         assert_ne!(f.post("deploy", &body).await.status, StatusCode::OK);
@@ -574,26 +605,51 @@ async fn a_launch_can_deploy_again_once_its_deployment_is_over() {
 // warden-wnic.20: both lookups must resolve the registered revision.
 #[tokio::test]
 async fn cleanup_rejects_other_jobs_and_revision_changes() {
-    for (field, value) in [
-        ("ID", json!("demo-other")),
-        ("Namespace", json!("other")),
-        ("JobModifyIndex", json!(10)),
-    ] {
-        for list in [true, false] {
-            let f = Fixture::new().await;
-            register(&f, false, true).await;
-            let mut wrong = revision();
-            wrong[field] = value.clone();
-            let status = if list {
-                step(&f, &get(LIST), json!([wrong])).await
-            } else {
-                assert_eq!(
-                    step(&f, &get(LIST), json!([revision()])).await,
-                    StatusCode::OK
-                );
-                step(&f, &get(DETAIL), wrong).await
-            };
-            assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let wrong = [
+        ("ID", None),
+        ("Namespace", Some(json!("other"))),
+        ("JobModifyIndex", Some(json!(10))),
+    ];
+    // Each in a deployment of its own: those with the wrong list in one launch, those with the
+    // wrong job in another, which go through them together. A rule that approves the first
+    // deployment of a launch approves its others.
+    let launches = Fixture::several_with_a_passkey(2).await;
+    let scenes = [(&launches[0], true), (&launches[1], false)];
+    for (nth, (field, value)) in wrong.iter().enumerate() {
+        if nth > 0 {
+            // The ones before are over.
+            launches[0].broker.clock.advance(300);
         }
+        join_all(scenes.map(async |(f, in_list)| {
+            let mut body = deploy(f);
+            body["cleanup"] = json!(true);
+            body["logs"] = Value::Null;
+            let root = if nth == 0 {
+                let (_, _, first) = Box::pin(always(f, "deploy", &body)).await;
+                first["operation_b64"].clone()
+            } else {
+                f.renew().await;
+                let again = f.post("deploy", &body).await;
+                assert_eq!(again.json()["status"], "approved", "{}", again.body);
+                again.json()["operation_b64"].clone()
+            };
+            register_approved(f, &root, &body).await;
+            let mut wrong = revision(f);
+            let other_job = || json!(format!("{}-other", f.job()));
+            wrong[field] = value.clone().unwrap_or_else(other_job);
+            let status = if in_list {
+                step(f, &list(f), json!([wrong])).await
+            } else {
+                let listed = step(f, &list(f), json!([revision(f)])).await;
+                assert_eq!(listed, StatusCode::OK);
+                step(f, &detail(f), wrong).await
+            };
+            assert_eq!(
+                status,
+                StatusCode::BAD_GATEWAY,
+                "{field}, in the list: {in_list}"
+            );
+        }))
+        .await;
     }
 }

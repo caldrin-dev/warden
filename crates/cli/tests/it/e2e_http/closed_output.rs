@@ -67,8 +67,11 @@ async fn request_unread(s: &Setup, stdout: impl Into<Stdio>, stderr_closed: bool
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_keeps_its_grant_when_its_output_is_closed() {
+    let mut s = setup().await;
     for stderr_closed in [false, true] {
-        let s = setup().await;
+        if stderr_closed {
+            s.change_agent("another").await;
+        }
         let out = request_unread(&s, closed(), stderr_closed).await;
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         assert!(!text(&out.stderr).contains("panicked"));

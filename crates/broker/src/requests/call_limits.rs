@@ -406,6 +406,36 @@ impl Requests {
         })
     }
 
+    /// How many more calls of `app` for its launch `generation` may wait, by taking a place for each
+    /// until [`CallLimit::Waiting`] refuses one. Every place is given back.
+    ///
+    /// # Errors
+    /// [`RequestError::CallLimited`] for another limit, or storage failures.
+    #[cfg(feature = "testkit")]
+    pub(crate) async fn call_places_left(
+        &self,
+        app: &Id,
+        generation: &Id,
+    ) -> Result<usize, RequestError> {
+        let mut conn = self.pool.acquire().await?;
+        let now = self.clock.now();
+        let taken = Taken::read(&mut conn, (app, generation), now).await?;
+        let mut held = Vec::new();
+        let limit = loop {
+            match self.call_places.take((app, generation), now, taken) {
+                Ok(place) => held.push(place),
+                Err(limit) => break limit,
+            }
+        };
+        for place in &held {
+            self.call_places.give_up(app, place);
+        }
+        match limit {
+            CallLimit::Waiting => Ok(held.len()),
+            other => Err(RequestError::CallLimited(other)),
+        }
+    }
+
     /// Record that `app` handed over bytes that do not make the call that was approved, and say
     /// whether to log that. An approval outlives such bytes, so its app can hand them over for as
     /// long as it lasts. These are counted apart from the calls that were refused, which cannot

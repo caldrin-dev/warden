@@ -1,5 +1,6 @@
 //! Real isolation and signed launcher against a scripted HTTPS broker.
 use super::{HANG, scope, stream};
+use crate::common::all_at_once;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http_body_util::{BodyExt as _, Full};
 use hyper::{
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 use std::{
     convert::Infallible,
     fs,
+    io::Read as _,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -243,95 +245,188 @@ async fn handle(
     )))
 }
 
-fn client(tmp: &tempfile::TempDir) -> PathBuf {
-    let binary = tmp.path().join("client");
-    assert!(
-        std::process::Command::new("/usr/bin/cc")
-            .args(["-lcurl", "-o"])
-            .arg(&binary)
-            .arg(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/it/e2e_signed/launch/client.c"
-            ))
-            .status()
-            .unwrap()
-            .success()
+/// What the stand-in for Nomad is started with before the arguments of the launcher.
+const STAND_IN: &str = "nomad-fixture";
+
+/// The enrollment of this program as `nomad`: it runs the one test that is then [`nomad`].
+fn enrolled() -> String {
+    let this = std::env::current_exe().unwrap().canonicalize().unwrap();
+    let test = concat!(
+        "e2e_signed::launch::deploy::",
+        "one_approved_deployment_binds_plan_run_and_monitor_in_order"
     );
-    binary
+    let args = ["--exact", "--nocapture", test, "--", STAND_IN];
+    format!(
+        "nomad = {{ path = '{}', args = {args:?} }}\n",
+        this.display()
+    )
 }
 
-#[tokio::test]
-async fn one_approved_deployment_binds_plan_run_and_monitor_in_order() {
-    let tmp = tempfile::tempdir().unwrap();
-    let binary = client(&tmp);
-    for case in [
-        Case::Unsorted,
-        Case::Follow,
-        Case::FailedMonitor,
-        Case::Complete,
-        Case::OtherWorkflow,
-        Case::ChangedInput,
-        Case::OtherParent,
-        Case::FailedPlan,
-        Case::NoAllocation,
-    ] {
-        let state = Arc::new(Mutex::new(Broker {
-            case,
-            ..Broker::default()
-        }));
-        let shared = state.clone();
-        let (serve, cli, dir) = stream::server(move |req| handle(shared.clone(), req)).await;
-        let input = dir.join("job.json");
-        fs::write(
-            &input,
-            if case == Case::Follow {
-                r#"{"Job":{"ID":"demo","Name":"follow-up"}}"#
-            } else {
-                JOB
-            },
-        )
-        .unwrap();
-        state.lock().unwrap().input = input.clone();
-        let profile = cli.config_path().with_file_name("launch.toml");
-        let original = fs::read_to_string(&profile).unwrap();
-        fs::write(
-            profile,
-            format!(
-                "{original}nomad = '{}'\n",
-                binary.canonicalize().unwrap().display()
-            ),
-        )
-        .unwrap();
-        let mut command = tokio::process::Command::from(cli.command());
-        command.current_dir(dir).kill_on_drop(true).args([
-            "launch",
-            "--goal",
-            "deploy fixture",
-            "--input",
-            "job.json",
-            "--deploy-index",
-            "0",
-            "--cleanup",
-        ]);
-        if matches!(case, Case::NoAllocation | Case::Follow | Case::Unsorted) {
-            command.args(["--logs", "app", "--stderr"]);
+/// Call `path` of the launcher as a tool with libcurl does, with `body` if it changes something.
+async fn call(path: &str, body: Option<&str>) {
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+    let (mut connection, address) = stream::connect(false).await;
+    let method = match body {
+        _ if path.contains("purge=true") => "DELETE",
+        Some(_) => "PUT",
+        None => "GET",
+    };
+    let form = body.map_or_else(String::new, |body| {
+        let length = body.len();
+        format!("Content-Length: {length}\r\nContent-Type: application/x-www-form-urlencoded\r\n")
+    });
+    let head = format!("{method} {path} HTTP/1.1\r\nHost: {address}\r\nAccept: */*\r\n{form}\r\n");
+    let sent = head + body.unwrap_or_default();
+    connection.write_all(sent.as_bytes()).await.unwrap();
+    connection.flush().await.unwrap();
+    let mut answer = BufReader::new(connection);
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        if answer.read_line(&mut head).await.unwrap_or(0) == 0 {
+            std::process::exit(2);
         }
-        command.args(["--", "nomad"]);
-        let result = tokio::time::timeout(HANG, command.output())
-            .await
-            .unwrap()
-            .unwrap();
-        serve.abort();
-        let state = state.lock().unwrap();
-        assert_eq!(
-            result.status.success(),
-            matches!(case, Case::Complete | Case::Follow | Case::Unsorted),
-            "{result:?} {:?}",
-            state.calls
-        );
-        assert_eq!((state.deployed, state.closed), (1, 1), "{result:?}");
-        verify_calls(case, &state, &result);
     }
+    let status: u16 = head.split(' ').nth(1).unwrap().parse().unwrap();
+    // `nomad operator api` ends well even after a refusal.
+    if status >= 400 && !path.contains("/v1/node/") {
+        std::process::exit(2);
+    }
+    let head = head.to_ascii_lowercase();
+    let length = head.split("content-length: ").nth(1);
+    let Some(length) = length.map(|rest| rest.lines().next().unwrap().parse().unwrap()) else {
+        // In chunks, whose last one is empty.
+        let mut line = String::new();
+        while line != "0\r\n" {
+            print!("{line}");
+            line.clear();
+            assert_ne!(answer.read_line(&mut line).await.unwrap(), 0);
+        }
+        return;
+    };
+    let mut body = vec![0; length];
+    answer.read_exact(&mut body).await.unwrap();
+    print!("{}", String::from_utf8(body).unwrap());
+}
+
+/// The stand-in for Nomad: makes the calls of the real one for `args`, and ends with its code.
+async fn nomad(args: &[&str]) -> i32 {
+    let mut input = String::new();
+    let mut read = || {
+        std::io::stdin().read_to_string(&mut input).unwrap();
+        input.clone()
+    };
+    match args {
+        ["operator", "api", "-X", "GET", path] => {
+            assert_eq!(read(), "");
+            call(path, None).await;
+        }
+        ["operator", "api", "-X", "PUT", path] => {
+            let body = read();
+            // This worker exercises a changed body from the sandboxed tool.
+            let is_changed = path.contains("/v1/node/33333333-");
+            call(path, Some(if is_changed { "{}" } else { &body })).await;
+        }
+        ["alloc", "logs", "-stderr", id, "app"] => {
+            let query = "follow=false&offset=0&origin=start&task=app&type=stderr";
+            call(&format!("/v1/client/fs/logs/{id}?{query}"), None).await;
+        }
+        ["job", "stop", "-purge", "-detach", "demo"] => {
+            call("/v1/jobs?per_page=20&prefix=demo", None).await;
+            call("/v1/job/demo?namespace=default", None).await;
+            call(PURGE, None).await;
+        }
+        ["job", "plan", "-json", .., "-"] => {
+            call("/v1/job/demo/plan", Some(&read())).await;
+            // A plan that proposes changes.
+            return 1;
+        }
+        ["job", "run", "-check-index=0", "-json", "-"] => {
+            let body = read();
+            call("/v1/jobs", Some(&body)).await;
+            let next = body.contains("follow-up").then_some(NEXT);
+            for id in [Some(EVAL), next].into_iter().flatten() {
+                call(&format!("/v1/evaluation/{id}?related=true"), None).await;
+                call(&format!("/v1/evaluation/{id}/allocations"), None).await;
+            }
+        }
+        _ => return 2,
+    }
+    0
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_approved_deployment_binds_plan_run_and_monitor_in_order() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(at) = args.iter().position(|arg| arg == STAND_IN) {
+        let args: Vec<&str> = args[at + 1..].iter().map(String::as_str).collect();
+        std::process::exit(nomad(&args).await);
+    }
+    all_at_once(
+        // The one with the most calls first, as the test lasts as long as that one.
+        [
+            Case::Follow,
+            Case::Unsorted,
+            Case::Complete,
+            Case::FailedMonitor,
+            Case::OtherWorkflow,
+            Case::ChangedInput,
+            Case::OtherParent,
+            Case::FailedPlan,
+            Case::NoAllocation,
+        ],
+        |case| async move {
+            let state = Arc::new(Mutex::new(Broker {
+                case,
+                ..Broker::default()
+            }));
+            let shared = state.clone();
+            let (serve, cli, dir) = stream::server(move |req| handle(shared.clone(), req)).await;
+            let input = dir.join("job.json");
+            fs::write(
+                &input,
+                if case == Case::Follow {
+                    r#"{"Job":{"ID":"demo","Name":"follow-up"}}"#
+                } else {
+                    JOB
+                },
+            )
+            .unwrap();
+            state.lock().unwrap().input = input.clone();
+            let profile = cli.config_path().with_file_name("launch.toml");
+            let original = fs::read_to_string(&profile).unwrap();
+            fs::write(profile, original + &enrolled()).unwrap();
+            let mut command = tokio::process::Command::from(cli.command());
+            command.current_dir(dir).kill_on_drop(true).args([
+                "launch",
+                "--goal",
+                "deploy fixture",
+                "--input",
+                "job.json",
+                "--deploy-index",
+                "0",
+                "--cleanup",
+            ]);
+            if matches!(case, Case::NoAllocation | Case::Follow | Case::Unsorted) {
+                command.args(["--logs", "app", "--stderr"]);
+            }
+            command.args(["--", "nomad"]);
+            let result = tokio::time::timeout(HANG, command.output())
+                .await
+                .unwrap()
+                .unwrap();
+            serve.abort();
+            let state = state.lock().unwrap();
+            assert_eq!(
+                result.status.success(),
+                matches!(case, Case::Complete | Case::Follow | Case::Unsorted),
+                "{result:?} {:?}",
+                state.calls
+            );
+            assert_eq!((state.deployed, state.closed), (1, 1), "{result:?}");
+            verify_calls(case, &state, &result);
+        },
+    )
+    .await;
 }
 
 fn verify_calls(case: Case, state: &Broker, result: &std::process::Output) {
@@ -413,99 +508,97 @@ async fn a_tailnet_takes_no_deployment() {
 }
 
 // warden-z6jh. The ordinary Nomad CLI requests the withheld inventory first.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn one_named_worker_call_needs_no_inventory() {
     const CHANGED: &str = "33333333-3333-4333-8333-333333333333";
-    let tmp = tempfile::tempdir().unwrap();
-    let binary = client(&tmp).canonicalize().unwrap();
-    for (action, id, method, suffix, expected) in [
-        ("status", FIRST, "GET", "?warden_status=1", ""),
-        ("status", NEXT, "GET", "?warden_status=1", ""),
-        (
-            "enable",
-            EVAL,
-            "PUT",
-            "/eligibility",
-            r#"{"Eligibility":"eligible"}"#,
-        ),
-        ("enable", CHANGED, "PUT", "/eligibility", ""),
-        (
-            "enable",
-            FIRST,
-            "PUT",
-            "/eligibility",
-            r#"{"Eligibility":"eligible"}"#,
-        ),
-        (
-            "disable",
-            FIRST,
-            "PUT",
-            "/eligibility",
-            r#"{"Eligibility":"ineligible"}"#,
-        ),
-        (
-            "drain",
-            FIRST,
-            "PUT",
-            "/drain",
-            r#"{"DrainSpec":{"Deadline":0}}"#,
-        ),
-        (
-            "cancel-drain",
-            FIRST,
-            "PUT",
-            "/drain",
-            r#"{"DrainSpec":null,"MarkEligible":false}"#,
-        ),
-    ] {
-        let state = Arc::new(Mutex::new(Broker::default()));
-        let shared = state.clone();
-        let (serve, cli, dir) = stream::server(move |req| handle(shared.clone(), req)).await;
-        let profile = cli.config_path().with_file_name("launch.toml");
-        let original = fs::read_to_string(&profile).unwrap();
-        fs::write(
-            profile,
-            format!("{original}nomad = '{}'\n", binary.display()),
-        )
-        .unwrap();
-        let result = tokio::time::timeout(
-            HANG,
-            tokio::process::Command::from(cli.command())
-                .current_dir(dir)
-                .kill_on_drop(true)
-                .args([
-                    "launch",
-                    "--goal",
-                    "maintain worker",
-                    "--",
-                    "nomad",
-                    "worker",
-                    action,
-                    id,
-                ])
-                .output(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        serve.abort();
-        let _ = serve.await;
-        let state = state.lock().unwrap();
-        assert_eq!(result.status.success(), id == FIRST, "{action}: {result:?}");
-        assert_eq!(state.calls, [] as [String; 0]);
-        assert_eq!(state.closed, 1);
-        if id == CHANGED {
-            assert!(state.node.is_none());
-            continue;
-        }
-        let request = state.node.as_ref().unwrap();
-        assert_eq!(request.method, method);
-        assert_eq!(request.path_and_query, format!("/v1/node/{id}{suffix}"));
-        assert_eq!(
-            STANDARD.decode(&request.body_b64).unwrap(),
-            expected.as_bytes()
-        );
-    }
+    all_at_once(
+        [
+            ("status", FIRST, "GET", "?warden_status=1", ""),
+            ("status", NEXT, "GET", "?warden_status=1", ""),
+            (
+                "enable",
+                EVAL,
+                "PUT",
+                "/eligibility",
+                r#"{"Eligibility":"eligible"}"#,
+            ),
+            ("enable", CHANGED, "PUT", "/eligibility", ""),
+            (
+                "enable",
+                FIRST,
+                "PUT",
+                "/eligibility",
+                r#"{"Eligibility":"eligible"}"#,
+            ),
+            (
+                "disable",
+                FIRST,
+                "PUT",
+                "/eligibility",
+                r#"{"Eligibility":"ineligible"}"#,
+            ),
+            (
+                "drain",
+                FIRST,
+                "PUT",
+                "/drain",
+                r#"{"DrainSpec":{"Deadline":0}}"#,
+            ),
+            (
+                "cancel-drain",
+                FIRST,
+                "PUT",
+                "/drain",
+                r#"{"DrainSpec":null,"MarkEligible":false}"#,
+            ),
+        ],
+        |(action, id, method, suffix, expected)| async move {
+            let state = Arc::new(Mutex::new(Broker::default()));
+            let shared = state.clone();
+            let (serve, cli, dir) = stream::server(move |req| handle(shared.clone(), req)).await;
+            let profile = cli.config_path().with_file_name("launch.toml");
+            let original = fs::read_to_string(&profile).unwrap();
+            fs::write(profile, original + &enrolled()).unwrap();
+            let result = tokio::time::timeout(
+                HANG,
+                tokio::process::Command::from(cli.command())
+                    .current_dir(dir)
+                    .kill_on_drop(true)
+                    .args([
+                        "launch",
+                        "--goal",
+                        "maintain worker",
+                        "--",
+                        "nomad",
+                        "worker",
+                        action,
+                        id,
+                    ])
+                    .output(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            serve.abort();
+            let _ = serve.await;
+            let state = state.lock().unwrap();
+            assert_eq!(result.status.success(), id == FIRST, "{action}: {result:?}");
+            assert_eq!(state.calls, [] as [String; 0]);
+            assert_eq!(state.closed, 1);
+            if id == CHANGED {
+                assert!(state.node.is_none());
+                return;
+            }
+            let request = state.node.as_ref().unwrap();
+            assert_eq!(request.method, method);
+            assert_eq!(request.path_and_query, format!("/v1/node/{id}{suffix}"));
+            assert_eq!(
+                STANDARD.decode(&request.body_b64).unwrap(),
+                expected.as_bytes()
+            );
+        },
+    )
+    .await;
 }
 
 #[tokio::test]

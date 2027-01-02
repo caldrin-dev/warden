@@ -2,6 +2,9 @@
 //! against an in-process broker holding a key generated for the test. Git runs in a
 //! throwaway `HOME`, with its global configuration in that directory and the system
 //! one off, so nothing here reads or changes the configuration of whoever runs it.
+//!
+//! What setup and its undo decide, whatever is there before them and wherever they are
+//! killed, is tested in `src/setup_git/tests`, on a git that is held to the real one.
 
 use std::fs;
 use std::io::Write as _;
@@ -12,15 +15,10 @@ use std::process::{Child, Command, Output, Stdio};
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
-use warden_broker::testkit::{CapturingNotifier, ClosedPort, TestBroker};
+use warden_broker::testkit::{CapturingNotifier, ClosedPort, TestBroker, git};
 use warden_broker_proto::Window;
 
-mod damaged;
-mod interrupted;
-mod other_signers;
-mod repeated;
-mod restored;
-mod undo;
+use crate::common::hasten;
 
 const AGENT: &str = "build-agent";
 const EMAIL: &str = "build-agent@example.com";
@@ -52,7 +50,7 @@ impl Machine {
             .unwrap();
         write!(f, "server = \"{server}\"\nagent = \"{AGENT}\"\n").unwrap();
         let machine = Self { root, key };
-        machine.git_ok(&["init", "-q"]);
+        machine.git_ok(&["init", "-q", "--template="]);
         machine
     }
 
@@ -61,7 +59,8 @@ impl Machine {
     }
 
     fn env(&self, cmd: &mut Command) {
-        cmd.env("HOME", self.root.path().join("home"))
+        hasten(cmd, self.root.path())
+            .env("HOME", self.root.path().join("home"))
             .env("GIT_CONFIG_GLOBAL", self.root.path().join("home/gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("XDG_CONFIG_HOME", self.root.path().join("config"))
@@ -99,6 +98,18 @@ impl Machine {
 
     fn setup(&self) -> Output {
         self.warden().args(["setup", "git"]).output().unwrap()
+    }
+
+    /// The configuration that `setup` writes, without running it: for a test of what comes
+    /// after it. `public` is the broker's key.
+    fn set_up_as_setup_does(&self, public: &ssh_key::PublicKey) {
+        let config = format!(
+            "[gpg]\n\tformat = ssh\n[commit]\n\tgpgsign = true\n[user]\n\tsigningkey = key::{}\n\
+             [gpg \"ssh\"]\n\tprogram = {}\n",
+            public.to_openssh().unwrap(),
+            env!("CARGO_BIN_EXE_warden")
+        );
+        fs::write(self.root.path().join("home/gitconfig"), config).unwrap();
     }
 
     fn commit(&self, message: &str) -> Output {
@@ -163,6 +174,15 @@ async fn get_grant(s: &Setup) -> Output {
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     out
+}
+
+/// A machine with a grant, and git set up to sign by it.
+async fn ready_to_sign() -> Setup {
+    let s = setup().await;
+    get_grant(&s).await;
+    let public = s.broker.backend.commit_signing_public_key();
+    s.machine.set_up_as_setup_does(&public);
+    s
 }
 
 async fn audit_entries(s: &Setup, kind: &str) -> Vec<serde_json::Value> {
@@ -280,11 +300,10 @@ async fn a_real_git_commit_is_signed_through_the_broker_and_verifies() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sha256_repository_gets_the_right_header_and_id() {
-    let s = setup().await;
-    get_grant(&s).await;
-    assert_eq!(s.machine.setup().status.code(), Some(0));
+    let s = ready_to_sign().await;
     fs::remove_dir_all(s.machine.repo().join(".git")).unwrap();
-    s.machine.git_ok(&["init", "-q", "--object-format=sha256"]);
+    s.machine
+        .git_ok(&["init", "-q", "--template=", "--object-format=sha256"]);
     let out = s.machine.commit("sha-256");
     assert!(out.status.success(), "{}", text(&out.stderr));
     let object = s.machine.git_ok(&["cat-file", "commit", "HEAD"]);
@@ -314,9 +333,7 @@ fn assert_commit_failed(s: &Setup, out: &Output, says: &str) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn no_grant_fails_the_commit_and_says_how_to_ask() {
-    let s = setup().await;
-    get_grant(&s).await;
-    assert_eq!(s.machine.setup().status.code(), Some(0));
+    let s = ready_to_sign().await;
     s.broker.clock.advance(30 * 86_400);
     let out = s.machine.commit("not signed");
     assert_commit_failed(&s, &out, "warden request signing");
@@ -327,7 +344,8 @@ async fn no_grant_fails_the_commit_and_says_how_to_ask() {
 async fn a_revoked_grant_fails_the_next_commit() {
     let s = setup().await;
     let granted = text(&get_grant(&s).await.stdout);
-    assert_eq!(s.machine.setup().status.code(), Some(0));
+    let public = s.broker.backend.commit_signing_public_key();
+    s.machine.set_up_as_setup_does(&public);
     let grant = granted
         .strip_prefix("approved: grant ")
         .and_then(|r| r.split_once(" until "))
@@ -350,9 +368,7 @@ async fn a_revoked_grant_fails_the_next_commit() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreachable_broker_fails_the_commit_and_says_so() {
-    let s = setup().await;
-    get_grant(&s).await;
-    assert_eq!(s.machine.setup().status.code(), Some(0));
+    let s = ready_to_sign().await;
     // Nothing listens there, so the connection is refused at once.
     let closed = ClosedPort::hold();
     fs::write(
@@ -366,9 +382,7 @@ async fn an_unreachable_broker_fails_the_commit_and_says_so() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rotated_key_fails_the_commit_until_setup_runs_again() {
-    let s = setup().await;
-    get_grant(&s).await;
-    assert_eq!(s.machine.setup().status.code(), Some(0));
+    let s = ready_to_sign().await;
     s.broker.backend.set_commit_signing_key(Some(
         ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), ssh_key::Algorithm::Ed25519).unwrap(),
     ));
@@ -378,9 +392,7 @@ async fn a_rotated_key_fails_the_commit_until_setup_runs_again() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_signing_program_refuses_a_tag_object_and_another_namespace() {
-    let s = setup().await;
-    get_grant(&s).await;
-    assert_eq!(s.machine.setup().status.code(), Some(0));
+    let s = ready_to_sign().await;
     let key_file = s.machine.root.path().join("signing.pub");
     let public = s.broker.backend.commit_signing_public_key();
     fs::write(&key_file, public.to_openssh().unwrap()).unwrap();
@@ -478,6 +490,88 @@ async fn setup_changes_only_the_throwaway_config_and_doctor_reads_it() {
         no_grant.contains("no active commit signing grant"),
         "{no_grant}"
     );
+}
+
+/// Someone's own settings.
+const OWN: &str = "[user]\n\tname = someone\n[gpg]\n\tformat = openpgp\n";
+
+/// [`OWN`] where setup wrote `program` and recorded it.
+fn set_up_with(program: &str) -> String {
+    format!(
+        "{OWN}[warden \"signers\"]\n\tfound = {{}}\n\
+         [warden \"gpg.ssh.program\"]\n\twrote = {program}\n\tfinished = true\n\
+         [gpg \"ssh\"]\n\tprogram = {program}\n"
+    )
+}
+
+/// What the binary does with what undo says and how it ends. The broker is not asked.
+#[test]
+fn undo_gives_the_configuration_back_and_refuses_a_damaged_record() {
+    let set_up = set_up_with("/opt/bin/warden");
+    let server = "http://127.0.0.1:1".parse().unwrap();
+    let machine = Machine::new(&server, String::new());
+    let config = machine.root.path().join("home/gitconfig");
+    let undo = || {
+        let mut cmd = machine.warden();
+        cmd.args(["setup", "git", "--undo"]).output().unwrap()
+    };
+    fs::write(&config, &set_up).unwrap();
+    let undone = undo();
+    assert_eq!(undone.status.code(), Some(0), "{}", text(&undone.stderr));
+    let said = text(&undone.stdout);
+    assert!(said.contains("gpg.ssh.program: removed"), "{said}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), OWN);
+
+    let damaged = set_up.replace("found = {}", "found = x");
+    fs::write(&config, &damaged).unwrap();
+    let refused = undo();
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(text(&refused.stdout), "");
+    let said = text(&refused.stderr);
+    assert!(said.contains("nothing was changed"), "{said}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), damaged);
+}
+
+/// Both files hold a setup, and an undo of the repository's leaves the one that every other
+/// repository goes by as it is, to the byte.
+#[test]
+fn a_local_undo_leaves_the_global_configuration_alone() {
+    let server = "http://127.0.0.1:1".parse().unwrap();
+    let machine = Machine::new(&server, String::new());
+    let global = machine.root.path().join("home/gitconfig");
+    let local = machine.repo().join(".git/config");
+    let start = fs::read_to_string(&local).unwrap();
+    let set_up = set_up_with("/opt/bin/warden");
+    fs::write(&global, &set_up).unwrap();
+    fs::write(&local, format!("{start}{set_up}")).unwrap();
+    let mut undo = machine.warden();
+    let undo = undo.args(["setup", "git", "--local", "--undo"]);
+    let undone = undo.output().unwrap();
+    assert_eq!(undone.status.code(), Some(0), "{}", text(&undone.stderr));
+    assert_eq!(fs::read(&global).unwrap(), set_up.as_bytes());
+    let left = fs::read_to_string(&local).unwrap();
+    assert_eq!(left, format!("{start}{OWN}"));
+}
+
+/// Nothing says any more that setup wrote the program, and it is not called warden: only the
+/// path that this one was started from tells that it is warden's.
+#[test]
+fn undo_knows_the_program_it_was_started_as_without_its_record() {
+    let server = "http://127.0.0.1:1".parse().unwrap();
+    let machine = Machine::new(&server, String::new());
+    let config = machine.root.path().join("home/gitconfig");
+    let (_dir, link) = linked_cli("warden-cli");
+    let program = link.to_str().unwrap();
+    let set_up = set_up_with(program).replace(&format!("\twrote = {program}\n"), "");
+    assert!(!set_up.contains("wrote"), "{set_up}");
+    fs::write(&config, set_up).unwrap();
+    let mut undo = Command::new(&link);
+    machine.env(&mut undo);
+    let undone = undo.args(["setup", "git", "--undo"]).output().unwrap();
+    assert_eq!(undone.status.code(), Some(0), "{}", text(&undone.stderr));
+    let said = text(&undone.stdout);
+    assert!(said.contains("gpg.ssh.program: removed"), "{said}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), OWN);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -608,7 +702,7 @@ fn refusal(dir: &Path) -> Option<String> {
     None
 }
 
-/// A directory with a symlink named `warden` to the built CLI. The parent is the first of
+/// A directory with a symlink of this name to the built CLI. The parent is the first of
 /// Cargo's per-target temporary directory and the system temporary directory whose whole
 /// chain of directories passes the rule warden applies; a link in a directory others can
 /// write, such as `/tmp`, is rightly not recorded. When neither passes, the test fails and
@@ -616,7 +710,7 @@ fn refusal(dir: &Path) -> Option<String> {
 ///
 /// Nor does warden record a link to a program below a directory that everyone can write, so
 /// a checkout in one fails the test here, which says so.
-fn linked_cli() -> (TempDir, PathBuf) {
+fn linked_cli(name: &str) -> (TempDir, PathBuf) {
     let built = fs::canonicalize(env!("CARGO_BIN_EXE_warden")).unwrap();
     for entry in built.ancestors() {
         assert!(
@@ -634,7 +728,7 @@ fn linked_cli() -> (TempDir, PathBuf) {
     for candidate in &candidates {
         if fs::create_dir_all(candidate).is_ok() {
             match refusal(candidate) {
-                None => return linked_cli_in(candidate),
+                None => return linked_cli_in(candidate, name),
                 Some(why) => refused.push(format!("{}: {why}", candidate.display())),
             }
         } else {
@@ -648,12 +742,12 @@ fn linked_cli() -> (TempDir, PathBuf) {
 }
 
 /// The same under `parent`, without checking it.
-fn linked_cli_in(parent: &Path) -> (TempDir, PathBuf) {
+fn linked_cli_in(parent: &Path, name: &str) -> (TempDir, PathBuf) {
     let dir = tempfile::Builder::new()
         .prefix("warden-link")
         .tempdir_in(parent)
         .unwrap();
-    let link = dir.path().join("warden");
+    let link = dir.path().join(name);
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_warden"), &link).unwrap();
     (dir, link)
 }
@@ -666,7 +760,7 @@ fn linked_cli_in(parent: &Path) -> (TempDir, PathBuf) {
 async fn setup_git_records_the_path_the_program_was_started_from() {
     let s = setup().await;
     get_grant(&s).await;
-    let (_dir, link) = linked_cli();
+    let (_dir, link) = linked_cli("warden");
     let mut cmd = Command::new(&link);
     s.machine.env(&mut cmd);
     let out = cmd.args(["setup", "git"]).output().unwrap();
@@ -680,9 +774,9 @@ async fn setup_git_records_the_path_the_program_was_started_from() {
 async fn setup_git_finds_a_program_started_by_name_in_path() {
     let s = setup().await;
     get_grant(&s).await;
-    let (dir, link) = linked_cli();
+    let (dir, link) = linked_cli("warden");
     let mut path = vec![dir.path().to_path_buf()];
-    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    path.extend(std::env::split_paths(&git::path()));
     let mut cmd = Command::new("warden");
     s.machine.env(&mut cmd);
     cmd.env("PATH", std::env::join_paths(path).unwrap());
@@ -698,7 +792,7 @@ async fn setup_git_finds_a_program_started_by_name_in_path() {
 async fn setup_git_records_the_resolved_path_for_a_link_others_can_replace() {
     let s = setup().await;
     get_grant(&s).await;
-    let (_dir, link) = linked_cli_in(Path::new("/tmp"));
+    let (_dir, link) = linked_cli_in(Path::new("/tmp"), "warden");
     let mut cmd = Command::new(&link);
     s.machine.env(&mut cmd);
     let out = cmd.args(["setup", "git"]).output().unwrap();

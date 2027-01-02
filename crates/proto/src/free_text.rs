@@ -20,9 +20,18 @@ use crate::ParseError;
 /// cannot drift apart.
 #[must_use]
 pub fn is_hidden_char(c: char) -> bool {
+    // Nearly all text is ASCII, for which the table need not be searched.
+    if c.is_ascii() {
+        return c.is_ascii_control();
+    }
+    is_hidden(c, c.general_category())
+}
+
+/// [`is_hidden_char`] for `c` of this category.
+fn is_hidden(c: char, category: GeneralCategory) -> bool {
     c.is_control()
         || matches!(
-            c.general_category(),
+            category,
             GeneralCategory::Format
                 | GeneralCategory::LineSeparator
                 | GeneralCategory::ParagraphSeparator
@@ -71,21 +80,22 @@ fn check_chars(
     Ok(())
 }
 
-/// Why stored text may not hold `c`, if it may not.
-fn stored_refusal(c: char) -> Option<&'static str> {
+/// Why stored text may not hold `c` of this category, if it may not.
+fn stored_refusal(c: char, category: GeneralCategory) -> Option<&'static str> {
     if c.is_control() {
         Some("must not contain control characters")
-    } else if c.general_category() == GeneralCategory::Format {
+    } else if category == GeneralCategory::Format {
         Some("must not contain invisible format characters")
     } else {
         None
     }
 }
 
-/// Why one-line text may not hold `c`, if it is a line or paragraph separator.
-fn separator_refusal(c: char) -> Option<&'static str> {
+/// Why one-line text may not hold a character of this category, if it is a line or paragraph
+/// separator.
+fn separator_refusal(category: GeneralCategory) -> Option<&'static str> {
     matches!(
-        c.general_category(),
+        category,
         GeneralCategory::LineSeparator | GeneralCategory::ParagraphSeparator
     )
     .then_some("must be one line")
@@ -96,13 +106,14 @@ fn separator_refusal(c: char) -> Option<&'static str> {
 /// answers are read with these, the rules of earlier versions, so that a request
 /// accepted then still loads.
 pub(crate) fn check_stored_free_text(what: &'static str, text: &str) -> Result<(), ParseError> {
-    check_chars(what, text, stored_refusal)
+    check_chars(what, text, |c| stored_refusal(c, c.general_category()))
 }
 
 /// The rules of [`check_stored_free_text`], and no line or paragraph separator.
 pub(crate) fn check_stored_line(what: &'static str, text: &str) -> Result<(), ParseError> {
     check_chars(what, text, |c| {
-        stored_refusal(c).or_else(|| separator_refusal(c))
+        let category = c.general_category();
+        stored_refusal(c, category).or_else(|| separator_refusal(category))
     })
 }
 
@@ -110,12 +121,6 @@ pub(crate) fn check_stored_line(what: &'static str, text: &str) -> Result<(), Pa
 /// long run draws over the lines around it. Everyday writing needs no more. Fully
 /// cantillated Hebrew can put five on a letter, and is refused.
 const MARK_RUN_MAX: usize = 4;
-
-/// Whether `c` is a space other than U+0020. A page does not collapse these, so
-/// they can lay one line out like several.
-fn is_odd_space(c: char) -> bool {
-    c != ' ' && c.general_category() == GeneralCategory::SpaceSeparator
-}
 
 /// Reads a line character by character with the rules for new text.
 ///
@@ -134,30 +139,37 @@ impl Line {
     /// Takes `c` as the next character, or says why the line may not hold it
     /// there: the line is then as if `c` had not been read.
     fn push(&mut self, c: char) -> Result<(), &'static str> {
-        if let Some(reason) = stored_refusal(c).or_else(|| separator_refusal(c)) {
+        // Nearly all text is this, and each look at the category searches a table.
+        if matches!(c, ' '..='~') {
+            self.marks = (c != ' ').then_some(0);
+            return Ok(());
+        }
+        let category = c.general_category();
+        if let Some(reason) = stored_refusal(c, category).or_else(|| separator_refusal(category)) {
             return Err(reason);
         }
         // Before the hidden characters, which count these in: the sender may see
         // one that only a newer version of the tables knows.
-        if c.general_category() == GeneralCategory::Unassigned {
+        if category == GeneralCategory::Unassigned {
             return Err("must not contain a character this version of warden does not know");
         }
-        if is_hidden_char(c) {
+        if is_hidden(c, category) {
             return Err("must not contain invisible or blank characters");
         }
         // Only the fonts at hand say how one is drawn, if at all.
-        if c.general_category() == GeneralCategory::PrivateUse {
+        if category == GeneralCategory::PrivateUse {
             return Err("must not contain private-use characters");
         }
-        if is_odd_space(c) {
+        // U+0020 was taken above. A page does not collapse the others, so they can lay one line
+        // out like several.
+        if category == GeneralCategory::SpaceSeparator {
             return Err("must not contain spaces other than the plain space");
         }
         let is_mark = matches!(
-            c.general_category(),
+            category,
             GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark
         );
         self.marks = match (c, self.marks) {
-            (' ', _) => None,
             (_, Some(0)) if is_presentation_selector(c) => Some(1),
             _ if is_presentation_selector(c) => {
                 return Err(

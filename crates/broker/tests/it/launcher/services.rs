@@ -80,7 +80,7 @@ pub(super) fn reading(launch: &TestLaunch) -> (CreateCall, Vec<u8>) {
 /// A broker with the service at `upstream`, and a launch that may read below `/v1/status`.
 async fn reader(broker: &TestBroker) -> (TestLauncher<'_>, TestLaunch) {
     let entries = may_call(&[("GET", "/v1/status")]);
-    let launcher = TestLauncher::new(broker, APP, &entries).await;
+    let launcher = TestLauncher::stored(broker, APP, &entries).await;
     let launch = launcher.register(&Id::random()).await;
     (launcher, launch)
 }
@@ -97,7 +97,7 @@ async fn a_named_service_is_called_with_its_credential_and_redacted() {
     serves(&broker, &upstream);
     let policy = other.policy("other-api");
     broker.backend.set_api_secret(policy, "canary-other");
-    let launcher = TestLauncher::new(&broker, APP, &may_call(&[("POST", "/echo")])).await;
+    let launcher = TestLauncher::stored(&broker, APP, &may_call(&[("POST", "/echo")])).await;
     let launch = launcher.register(&Id::random()).await;
     let headers = json!([["x-note", "a note"]]);
     let body = r#"{"state":"on"}"#;
@@ -218,9 +218,9 @@ async fn a_service_that_changed_after_the_approval_is_not_called() {
 #[tokio::test]
 async fn a_service_call_that_was_described_falsely_is_not_sent() {
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     serves(&broker, &upstream);
-    let launcher = TestLauncher::new(&broker, APP, &may_call(&[("POST", "/v1")])).await;
+    let launcher = TestLauncher::stored(&broker, APP, &may_call(&[("POST", "/v1")])).await;
     let launch = launcher.register(&Id::random()).await;
     let bytes = bytes_of("on=1", &json!([["x-note", "a note"]]), "a body");
     let size = "a body".len();
@@ -337,11 +337,13 @@ async fn a_service_that_warden_does_not_have_asks_nobody() {
 /// the approval as it is. Nothing but the look right before the call is left to find that.
 #[tokio::test]
 async fn a_service_that_changes_while_its_call_is_spent_gets_nothing() {
+    let (upstream, other) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+    serves(&broker, &upstream);
+    let (_launcher, launch) = reader(&broker).await;
+    let mut scenes = broker.into_scenes().await;
     for what in ["another address", "another way to send it", "gone"] {
-        let (upstream, other) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
-        let broker = TestBroker::new().await;
-        serves(&broker, &upstream);
-        let (_launcher, launch) = reader(&broker).await;
+        let broker = scenes.next().await;
         let (operation, bytes) = approved_reading(&broker, &launch).await;
         let using = hand_over(&broker, &launch, operation.as_str(), bytes.clone());
         let answer = overtaken(&broker, using, async |_| match what {
@@ -389,7 +391,7 @@ async fn a_service_that_is_not_reached_is_not_sent_the_call() {
     let mut stranger = other.policy(SERVICE);
     stranger.origin = upstream.policy(SERVICE).origin;
     for (what, policy) in [("no connection", refuses), ("no trust", stranger)] {
-        let broker = TestBroker::new().await;
+        let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
         broker.backend.set_api_secret(policy, CREDENTIAL);
         let (_launcher, launch) = reader(&broker).await;
         let (operation, bytes) = approved_reading(&broker, &launch).await;
@@ -439,14 +441,17 @@ async fn a_service_call_that_cannot_be_prepared_blames_no_connection() {
 /// The service had the whole request, so nobody knows what it did with it.
 #[tokio::test]
 async fn a_service_call_that_gets_no_whole_answer_is_uncertain() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    serves(&broker, &upstream);
+    let (_launcher, launch) = reader(&broker).await;
+    let mut scenes = broker.into_scenes().await;
     for (what, answer) in [
         ("no answer", Scripted::unanswered()),
         ("a part", Scripted::with_body(200, "a part").cut()),
     ] {
-        let upstream = HttpsUpstream::start().await;
-        let broker = TestBroker::new().await;
-        serves(&broker, &upstream);
-        let (_launcher, launch) = reader(&broker).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let (operation, bytes) = approved_reading(&broker, &launch).await;
         upstream.script_route(STATUS, answer);
         let answer = hand_over(&broker, &launch, operation.as_str(), bytes.clone()).await;
@@ -469,11 +474,11 @@ async fn an_app_without_a_free_place_keeps_its_approval() {
         max_calls_per_agent: 1,
         ..ProxyLimits::default()
     };
-    let broker = TestBroker::with_proxy_limits(one).await;
+    let broker = TestBroker::with_sessions(2, TestBroker::with_proxy_limits(one)).await;
     serves(&broker, &upstream);
     let (_launcher, launch) = reader(&broker).await;
     let entries = may_call(&[("GET", "/v1/status")]);
-    let neighbour = TestLauncher::new(&broker, "other-app", &entries).await;
+    let neighbour = TestLauncher::stored(&broker, "other-app", &entries).await;
     let neighbours = neighbour.register(&Id::random()).await;
     let (first, bytes) = approved_reading(&broker, &launch).await;
     let (second, _) = approved_reading(&broker, &launch).await;

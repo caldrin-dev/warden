@@ -19,15 +19,18 @@ use crate::policy::{
     ValueFormat,
 };
 
+mod kept;
 mod releases;
 mod secret_backend;
+
+pub(super) use kept::KeptItems;
 
 /// An in-memory [`SecretBackend`]: targets (with relay credentials) and API
 /// secrets can be changed at any time, the CA key is generated per backend,
 /// and target or CA lookups can be made to fail as if the backend were down.
 pub struct FakeBackend {
     cloudflare: Mutex<HashMap<String, crate::policy::cloudflare::Target>>,
-    nomad: Mutex<HashMap<String, Zeroizing<String>>>,
+    nomad: Mutex<HashMap<String, HashMap<String, Zeroizing<String>>>>,
     has_issuer: std::sync::atomic::AtomicBool,
     aws: Mutex<std::collections::BTreeMap<String, crate::policy::AwsTarget>>,
     aws_fault: Mutex<Option<PolicyError>>,
@@ -116,8 +119,8 @@ impl FakeBackend {
         target.client = crate::github_http::client(Some(upstream.ca_pem().as_bytes())).unwrap();
         self.cloudflare.lock().unwrap().insert(name.into(), target);
     }
-    pub(super) fn set_nomad(&self, fields: HashMap<String, Zeroizing<String>>) {
-        *self.nomad.lock().unwrap() = fields;
+    pub(super) fn set_nomad(&self, name: &str, fields: HashMap<String, Zeroizing<String>>) {
+        self.nomad.lock().unwrap().insert(name.to_owned(), fields);
     }
 
     /// Whether warden's own issuer is configured: that of [`super::tailscale::issuer`].

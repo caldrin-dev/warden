@@ -213,6 +213,47 @@ its test client would add an estimated 3 to 4 minutes to the `image` jobs, which
 minutes](ci-budgets.md) and already take 5.4. CI does check in every built image that there
 is nothing warden's user could write.
 
+### Tests that need macOS
+
+Linux runs every test. A routine run on a Mac has only the tests whose outcome can differ
+there, and [`scripts/macos-tests.json`](../scripts/macos-tests.json) lists them: the binary,
+patterns for the names and the reason. `scripts/macos_tests.py` turns the list into a filter
+for nextest. Run them on a Mac with:
+
+```sh
+bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked \
+  -E "$(python3 -I scripts/macos_tests.py)"
+```
+
+Add `--package warden-broker` to the script for a run that builds that package alone. The
+daily run of `server-macos.yml`, and one started by hand, have the broker's whole suite.
+
+**A new test that depends on macOS gets an entry**, in the same change. A test does if the
+code it runs, in the product or in what it checks, can behave differently there:
+
+- a branch on `target_os`, also in a function that it only reaches through others;
+- file modes, owners, links (`/tmp` and `/var` are links on a Mac), locks and syncs;
+- Unix sockets and who is at the other end, and connections that are refused, cut, stalled
+  or reset;
+- signals, process groups, terminals, and how a process ends;
+- `sandbox-exec`, the Keychain, and the system's `ssh`, `sshd`, `ssh-agent`, `ssh-keygen`,
+  `git`, `curl` and shell.
+
+If in doubt after reading the code, it does. Parsing, pages, SQL, and requests answered
+through PostgreSQL alone do not. Nor does a test only because it starts `warden` or
+`warden-server`: the branches that every command passes as it starts are for the tests that
+check them.
+
+`scripts/gate.sh scripts` fails for a pattern that matches no test, and for a branch on the
+operating system in a test that is not selected, or in a module with no selected test. That
+finds the likeliest omission, not every one: the script says what it cannot see. To check the
+patterns against what nextest finds on a Mac:
+
+```sh
+cargo nextest list --workspace --all-features --locked --message-format json > tests.json
+python3 -I scripts/macos_tests.py --check tests.json
+```
+
 ## Dependencies
 
 ### How they are chosen

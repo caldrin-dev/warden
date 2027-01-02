@@ -22,6 +22,15 @@ struct Carried<'a> {
 
 async fn carried<'a>(broker: &'a TestBroker, upstream: &HttpsUpstream) -> Carried<'a> {
     let (app, launch) = reader(broker, upstream).await;
+    carried_by(broker, app, launch).await
+}
+
+/// As [`carried`], for calls of `launch`.
+async fn carried_by<'a>(
+    broker: &'a TestBroker,
+    app: TestLauncher<'a>,
+    launch: TestLaunch,
+) -> Carried<'a> {
     let (asked, bytes) = reading(&launch);
     let answered = left(broker, &launch, &asked).await;
     approve(broker, &answered.link).await;
@@ -163,10 +172,15 @@ async fn revoking_the_answered_request_leaves_a_later_call_that_is_finished() {
 /// it is sent or as it is.
 #[tokio::test]
 async fn a_revoke_of_the_answer_and_a_send_at_once_stop_the_call() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for revoked_first in [true, false] {
-        let upstream = HttpsUpstream::start().await;
-        let broker = TestBroker::new().await;
-        let call = carried(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        upstream.forget();
+        let call = carried_by(&broker, app.on(&broker), launch.clone()).await;
         // So that the call cannot be over before the revocation has its turn.
         let _gate = holds_the_answer(&upstream);
         let (revoking, sending) = (revoke(&broker, &call), send(&broker, &call));
@@ -189,10 +203,13 @@ async fn a_revoke_of_the_answer_and_a_send_at_once_stop_the_call() {
 /// A retry that takes the pass as the owner revokes the answer.
 #[tokio::test]
 async fn a_revoke_and_a_retry_at_once_leave_nothing_to_send() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (_app, launch) = reader(&broker, &upstream).await;
+    let mut scenes = broker.into_scenes().await;
     for retried_first in [true, false] {
-        let upstream = HttpsUpstream::start().await;
-        let broker = TestBroker::new().await;
-        let (_app, launch) = reader(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let (asked, _) = reading(&launch);
         let call = left(&broker, &launch, &asked).await;
         approve(&broker, &call.link).await;
@@ -218,16 +235,21 @@ async fn a_revoke_and_a_retry_at_once_leave_nothing_to_send() {
 async fn a_removal_stops_the_call_that_has_the_approval() {
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
-    let call = carried(&broker, &upstream).await;
-    let named = (&call.launch, &call.operation);
-    happen(Cause::AppRemoved, &call.app, &broker, named, None).await;
-    assert_eq!(approved_operations(&broker).await, 0);
-    let answer = send(&broker, &call).await;
-    refused(&answer, StatusCode::GONE, "launch_over");
-    assert!(upstream.received().is_empty());
-
-    let broker = TestBroker::new().await;
-    let call = carried(&broker, &upstream).await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
+    {
+        let broker = scenes.next().await;
+        let call = carried_by(&broker, app.on(&broker), launch.clone()).await;
+        let named = (&call.launch, &call.operation);
+        happen(Cause::AppRemoved, &call.app, &broker, named, None).await;
+        assert_eq!(approved_operations(&broker).await, 0);
+        let answer = send(&broker, &call).await;
+        refused(&answer, StatusCode::GONE, "launch_over");
+        assert!(upstream.received().is_empty());
+    }
+    let broker = scenes.next().await;
+    let call = carried_by(&broker, app.on(&broker), launch).await;
     let passkey: String = sqlx::query_scalar("SELECT passkey_id FROM launch_passes")
         .fetch_one(&broker.state().pool)
         .await
@@ -264,7 +286,7 @@ async fn the_status_of_an_answered_call_says_what_its_approval_covers() {
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let entries = may_call(&[("GET", "/v1/status")]);
-    let other = TestLauncher::new(&broker, "other-app", &entries).await;
+    let other = TestLauncher::stored(&broker, "other-app", &entries).await;
     let (app, launch) = reader(&broker, &upstream).await;
     let (asked, _) = reading(&launch);
     let call = left(&broker, &launch, &asked).await;
@@ -302,9 +324,11 @@ async fn the_status_of_an_answered_call_says_what_its_approval_covers() {
 #[tokio::test]
 async fn the_status_of_an_answered_call_names_no_pass_that_is_over() {
     let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+    let (_app, launch) = reader(&broker, &upstream).await;
+    let mut scenes = broker.into_scenes().await;
     for what in ["time", "revoked", "approver"] {
-        let broker = TestBroker::new().await;
-        let (_app, launch) = reader(&broker, &upstream).await;
+        let broker = scenes.next().await;
         let (asked, _) = reading(&launch);
         let call = left(&broker, &launch, &asked).await;
         approve(&broker, &call.link).await;

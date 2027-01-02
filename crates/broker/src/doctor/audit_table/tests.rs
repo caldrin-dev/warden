@@ -8,7 +8,7 @@ use warden_broker_proto::doctor::{Check, Status};
 use super::{AuditTable, checks, probe, read};
 use crate::audit::{AuditEvent, AuditLog};
 use crate::store;
-use crate::testkit::{grant_documented, service_role};
+use crate::testkit::{grant_documented, ready_database, service_role};
 
 impl AuditTable {
     /// What a role with the documented grants finds.
@@ -39,7 +39,7 @@ struct Installation {
 impl Installation {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let admin = store::open(&dir.path().join("warden.db")).await.unwrap();
+        let admin = ready_database(&dir.path().join("warden.db")).await;
         let role = service_role(&admin).await;
         let schema = sqlx::query_scalar("SELECT current_schema()::text")
             .fetch_one(&admin)
@@ -85,23 +85,38 @@ impl Installation {
     /// it is a member of.
     async fn through_a_group() -> Self {
         let installation = Self::new().await;
+        installation.move_to_a_group().await;
         installation
-            .run(
-                0,
-                "ALTER ROLE {r} RENAME TO {g}; CREATE ROLE {r} LOGIN; GRANT {g} TO {r}",
-            )
-            .await;
-        let [access, _] = installation.judge().await;
+    }
+
+    async fn move_to_a_group(&self) {
+        self.run(
+            0,
+            "ALTER ROLE {r} RENAME TO {g}; CREATE ROLE {r} LOGIN; GRANT {g} TO {r}",
+        )
+        .await;
+        let [access, _] = self.judge().await;
         assert_eq!(access.status, Status::Pass, "{access:?}");
-        installation
+    }
+
+    /// Go on with another service role, which nothing was done to yet.
+    async fn take_another_role(&mut self) {
+        // One character, as PostgreSQL cuts a name at 63, and that of its group is longer.
+        self.role.push('_');
+        self.run(0, "CREATE ROLE {r} LOGIN").await;
+        grant_documented(&self.admin, &self.role).await;
     }
 
     /// The two checks, made by a session of the service role.
     async fn judge(&self) -> [Check; 2] {
         let pool = self.connect().await;
-        let table = read(&pool).await.unwrap();
+        let judged = Self::judge_by(&pool).await;
         pool.close().await;
-        checks(Ok(Some(table)))
+        judged
+    }
+
+    async fn judge_by(pool: &PgPool) -> [Check; 2] {
+        checks(Ok(Some(read(pool).await.unwrap())))
     }
 
     /// Run the statements that `failed` names. What is still wrong, if anything.
@@ -110,22 +125,28 @@ impl Installation {
         self.still_wrong(failed).await
     }
 
-    /// Judge again after the repair of `failed`, and add an entry to the log as the server does.
+    /// Judge again after the repair of `failed`, and add an entry to the log as the server does, both
+    /// in one new session.
     async fn still_wrong(&self, failed: &Check) -> Option<String> {
-        let [access, _] = self.judge().await;
+        let pool = self.connect().await;
+        let problem = Self::still_wrong_by(&pool, failed).await;
+        pool.close().await;
+        problem
+    }
+
+    async fn still_wrong_by(pool: &PgPool, failed: &Check) -> Option<String> {
+        let [access, _] = Self::judge_by(pool).await;
         if access.status != Status::Pass {
             return Some(format!("{failed:?}, repaired: {access:?}"));
         }
-        let pool = self.connect().await;
         let entry = AuditEvent::Denied {
             id: Id::random(),
             app: None,
         };
-        let added = match AuditLog::open(&pool).await {
+        let added = match AuditLog::open(pool).await {
             Ok(audit) => audit.append(entry).await.map_err(|e| format!("{e:?}")),
             Err(e) => Err(format!("{e:?}")),
         };
-        pool.close().await;
         added
             .err()
             .map(|e| format!("{failed:?}, repaired, but no entry can be added: {e}"))
@@ -354,21 +375,29 @@ async fn what_another_role_granted_is_taken_back_too() {
 /// again after its repair.
 async fn repair_each(cases: &[(&str, &str)]) {
     let installation = Installation::new().await;
+    // A change of rights holds at once in a session that is open.
+    let server = installation.connect().await;
     let mut wrong = Vec::new();
     for (case, (setup, reason)) in cases.iter().enumerate() {
-        installation.run(case, "CREATE ROLE {g}").await;
-        installation.run(case, setup).await;
-        let [access, _] = installation.judge().await;
+        installation
+            .run(case, &format!("CREATE ROLE {{g}}; {setup}"))
+            .await;
+        let [access, _] = Installation::judge_by(&server).await;
         let reason = reason.replace("{g}", &installation.group(case));
         if access.status != Status::Fail || !access.detail.contains(&reason) {
             wrong.push(format!("{setup}: {access:?}"));
             continue;
         }
-        if let Some(problem) = installation.repair(case, &access).await {
+        installation.run(case, repair(&access)).await;
+        if let Some(problem) = Installation::still_wrong_by(&server, &access).await {
             wrong.push(format!("{setup}: {problem}"));
         }
     }
+    server.close().await;
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // The server can also connect again after all the repairs.
+    let [access, _] = installation.judge().await;
+    assert_eq!(access.status, Status::Pass, "{access:?}");
 }
 
 /// The group keeps the rights that the server needs: only what is too much is taken away.
@@ -555,12 +584,14 @@ async fn an_upgraded_installation_passes() {
 /// Only the end of the membership helps here, and it takes every right along.
 #[tokio::test]
 async fn the_end_of_a_membership_says_that_its_rights_are_lost() {
+    let mut installation = Installation::new().await;
     for setup in [
         "ALTER ROLE {g} SUPERUSER",
         "GRANT pg_write_all_data TO {g}",
         "ALTER TABLE {t} OWNER TO {g}",
     ] {
-        let installation = Installation::through_a_group().await;
+        installation.take_another_role().await;
+        installation.move_to_a_group().await;
         installation.run(0, setup).await;
         let [access, _] = installation.judge().await;
         assert_eq!(access.status, Status::Fail, "{setup}: {access:?}");
@@ -662,11 +693,12 @@ async fn a_harmless_membership_passes() {
 /// No grant restricts an administrator, so the way out is another role and no `REVOKE`.
 #[tokio::test]
 async fn an_administrator_is_told_to_use_another_role() {
+    let mut installation = Installation::new().await;
     for (setup, reason) in [
         ("ALTER ROLE {r} SUPERUSER", "it is a superuser"),
         ("ALTER SCHEMA {s} OWNER TO {r}", "it owns the schema"),
     ] {
-        let installation = Installation::new().await;
+        installation.take_another_role().await;
         installation.run(0, setup).await;
         let [access, _] = installation.judge().await;
         assert_eq!(access.status, Status::Fail, "{access:?}");

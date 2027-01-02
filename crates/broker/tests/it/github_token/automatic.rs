@@ -8,6 +8,7 @@ mod trimmed;
 mod wider_default;
 
 use super::active_for;
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
@@ -115,7 +116,7 @@ async fn enable_review(
     form: Value,
     review: &TestResponse,
 ) -> Id {
-    let mut authenticator = broker.enroll_soft_passkey().await;
+    broker.enroll_default().await;
     if let Some(upstream) = upstream {
         resolved(broker, upstream, 1001);
     }
@@ -125,7 +126,7 @@ async fn enable_review(
             &json!({"input":form,"digest":digest(review)}),
         )
         .await;
-    let (ceremony, credential) = TestBroker::sign(&mut authenticator, &started);
+    let (ceremony, credential) = broker.sign_with_default(&started).await;
     if let Some(upstream) = upstream {
         resolved(broker, upstream, 1001);
     }
@@ -136,14 +137,15 @@ async fn enable_review(
         )
         .await;
     assert_eq!(finish.status, StatusCode::OK, "{}", finish.body);
-    serde_json::from_value(
-        broker.audit_events("automatic_rule_enabled").await[0]["rule_id"].clone(),
-    )
-    .unwrap()
+    let enabled = broker.audit_events("automatic_rule_enabled").await;
+    serde_json::from_value(enabled.last().unwrap()["rule_id"].clone()).unwrap()
 }
 
 #[tokio::test]
 async fn installation_approval_requires_the_whole_request_and_stops_when_paused() {
+    let (broker, upstream, key) = quiet(start()).await;
+    broker.enroll_default().await;
+    let mut scenes = broker.into_scenes().await;
     for (mode, extras, approved) in [
         ("all", "", true),
         ("selected", "pull_requests:write,issues:read", false),
@@ -153,7 +155,7 @@ async fn installation_approval_requires_the_whole_request_and_stops_when_paused(
             true,
         ),
     ] {
-        let (broker, upstream, key) = start().await;
+        let broker = scenes.next().await;
         let mut form = input();
         form["rule"]["repositories"] = json!([]);
         form["rule"]["installation"] = json!("example-owner");
@@ -350,7 +352,7 @@ async fn scheduled_reads_require_the_exact_rule_on_every_scan() {
 
 #[tokio::test]
 async fn scheduled_issue_reads_coexist_with_a_development_grant() {
-    let (broker, upstream, key) = start().await;
+    let (broker, upstream, key) = quiet(start()).await;
     super::extras::allow(&broker, super::extras::LEGACY, "checks:read");
     let development =
         super::approve_repositories(&broker, &upstream, AGENT, Window::H1, &[(1001, REPO)]).await;
@@ -616,7 +618,7 @@ async fn enabling_a_rule_for_an_agent_revoked_meanwhile_says_so() {
     let stall = broker
         .state()
         .audit
-        .stall_appends(|event| matches!(event, AuditEvent::AutomaticRuleEnabled { .. }));
+        .stall_appends(|event| matches!(event, AuditEvent::AutomaticRuleEnabled(_)));
     let finish = json!({"input":input(),"ceremony":ceremony,"credential":credential});
     let (refused, ()) = tokio::join!(broker.post_json("/automatic/finish", &finish), async {
         stall.until_holding(1).await;
@@ -743,7 +745,7 @@ async fn enrolled_device_reuses_reviewed_rule_without_a_local_key() {
 #[tokio::test]
 async fn automatic_rule_for_a_set_requires_the_whole_set() {
     const OTHER: &str = "example-owner/another-repo";
-    let (broker, upstream, key) = start().await;
+    let (broker, upstream, key) = quiet(start()).await;
     let mut authenticator = broker.enroll_soft_passkey().await;
     let app = warden_broker::testkit::github_app::app_with_permissions(
         warden_broker::policy::GithubPermissionPolicy {

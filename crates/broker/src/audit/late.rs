@@ -15,10 +15,11 @@ use super::ending::{commit_waiting, give_up};
 use super::limits::within;
 use super::waiting::{Keep, summary};
 use super::{AuditError, AuditEvent, AuditLog, Ending, KnownEntry, NotWritten};
+use crate::limit::Limit;
 use crate::requests::{FAR_FUTURE, WriteTx, begin, sha256_hex};
 
 /// The most entries kept in memory. Those past it are only counted.
-const MAX_QUEUED: usize = 1000;
+static MAX_QUEUED: Limit = Limit::new(1000);
 
 /// How long an entry can be under way before the server's log gets it: a crash after that
 /// leaves a trace of it. Far longer than a database that works takes, and under the 2 s that
@@ -144,12 +145,11 @@ impl Queue {
 /// log either way.
 fn push(waiting: &mut VecDeque<Queued>, late: Late) {
     late.tell();
-    let is_full = waiting
+    let queued = waiting
         .iter()
         .filter(|queued| matches!(queued, Queued::Entry(_)))
-        .count()
-        >= MAX_QUEUED;
-    if !is_full {
+        .count();
+    if u64::try_from(queued).is_ok_and(|queued| queued < MAX_QUEUED.get()) {
         waiting.push_back(Queued::Entry(Box::new(late)));
     } else if let Some(Queued::Dropped { count, .. }) = waiting.back_mut() {
         *count = count.saturating_add(1);

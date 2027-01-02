@@ -8,7 +8,7 @@ use warden_broker_proto::{AppName, AppRole, Id};
 use super::super::launches::{OfApp, end_launches_of_app};
 use super::super::revocation::{commit_ending, end_access};
 use super::super::{AuditOutcome, RequestError, Requests, StoredEntries, begin, detached, parse};
-use crate::audit::{AuditEvent, Log};
+use crate::audit::{AuditEvent, Log, TrustedAppRemoved};
 
 /// Which app to remove, or to take a role from. An ID can look like a name.
 #[derive(Clone, Copy)]
@@ -81,11 +81,11 @@ async fn remove_to(
         None | Some(AppRole::Launcher) => end_launches_of_app(&mut tx, &who, now).await?,
         Some(AppRole::ApprovalScreen) => OfApp::default(),
     };
-    let mut events = vec![AuditEvent::TrustedAppRemoved {
+    let mut events = vec![AuditEvent::TrustedAppRemoved(TrustedAppRemoved {
         app_id,
         app: app.clone(),
         role,
-    }];
+    })];
     events.append(&mut ended.events);
     let entries = commit_ending(&log, tx, events, now).await?;
     Ok(Removed {

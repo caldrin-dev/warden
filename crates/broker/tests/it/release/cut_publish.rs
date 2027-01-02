@@ -3,6 +3,7 @@
 
 use std::pin::Pin;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::audit::AuditEvent;
@@ -11,13 +12,14 @@ use warden_broker::testkit::upstream::Scripted;
 use warden_broker::testkit::wait::{HANG, within_hang};
 
 use super::publish_outcome::{KEEP_NO_ENTRY, UNCONFIRMED, execute, notice, ready, recorded, step};
-use super::{Harness, NOW, PARENT, REPO, Shape, TAG, approved, harness, repo};
+use super::untold::{TAGS, damage_one, told_of};
+use super::{Harness, NOW, PARENT, REPO, Shape, TAG, approved, approved_tag, harness, repo};
 
 pub(super) const NOTIFIED: &str = "release_publish_unconfirmed_notified";
 
 /// A broker that stopped right after it claimed the publish of its one grant.
 async fn cut_after_the_claim() -> Harness {
-    let h = harness(Shape::PublishOnly).await;
+    let h = quiet(harness(Shape::PublishOnly)).await;
     let release = approved(&h).await;
     let requests = &h.broker.state().requests;
     let claimed = requests.claim_step(&release, ReleaseStep::Publish, NOW);
@@ -69,57 +71,63 @@ async fn a_cut_publish_is_recorded_and_the_owner_told_once() {
 /// kept until a channel takes it, and not sent again after that.
 #[tokio::test]
 async fn a_cut_publish_whose_grant_cannot_be_read_is_reported_without_its_text() {
-    for damage in [
+    const DAMAGES: [&str; 4] = [
         // The broker does not start while a grant that has not ended has no JSON here.
-        "UPDATE grants SET view = 'planted', revoked_at = not_before",
-        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted')",
-        "UPDATE grants SET view = json_set(view, '$.access.repository', 'planted')",
+        "UPDATE grants SET view = 'planted', revoked_at = not_before WHERE id = $1",
+        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = $1",
+        "UPDATE grants SET view = json_set(view, '$.access.repository', 'planted') WHERE id = $1",
         "UPDATE grants SET view = \
-         json_set(view, '$.grant_id', '00000000000000000000000000000000')",
-    ] {
-        let h = harness(Shape::PublishOnly).await;
-        let release = approved(&h).await;
+         json_set(view, '$.grant_id', '00000000000000000000000000000000') WHERE id = $1",
+    ];
+    let h = quiet(harness(Shape::PublishOnly)).await;
+    let mut grants = Vec::new();
+    for tag in TAGS {
+        let release = approved_tag(&h, tag).await;
         let requests = &h.broker.state().requests;
         let claimed = requests.claim_step(&release, ReleaseStep::Publish, NOW);
         assert!(claimed.await.unwrap());
-        execute(&h, damage).await;
-
-        let h = restarted(h).await;
-        h.broker.capture.set_outage(true);
-        report(&h).await;
-        assert_eq!(recorded(&h, NOTIFIED).await, 0, "{damage}");
-        let errors = h.broker.audit_events("error").await;
-        let cut: Vec<_> = errors
-            .iter()
-            .filter(|entry| entry["context"] == "cut release publish")
-            .collect();
-        assert_eq!(cut.len(), 1, "{damage}: {errors:?}");
-        let said = cut[0]["message"].as_str().unwrap();
-        assert!(said.contains(release.grant_id().as_str()), "{said}");
-        assert!(!said.contains("planted"), "{said}");
-
-        let h = restarted(h).await;
-        report(&h).await;
-        let rung = h.broker.capture.rung();
-        assert_eq!(rung.len(), 1, "{damage}");
-        assert_eq!(rung[0].title, "warden: a release may need checking");
-        let message = &rung[0].message;
-        assert!(message.contains(release.grant_id().as_str()), "{message}");
-        assert!(message.contains("on GitHub"), "{message}");
-        assert!(!message.contains("planted"), "{message}");
-        assert_eq!(recorded(&h, NOTIFIED).await, 1, "{damage}");
-
-        let h = restarted(h).await;
-        report(&h).await;
-        assert_eq!(h.broker.capture.rung().len(), 0, "{damage}");
-        assert_eq!(recorded(&h, UNCONFIRMED).await, 0, "{damage}");
+        grants.push(release.grant_id().as_str().to_owned());
     }
+    for (grant, damage) in grants.iter().zip(DAMAGES) {
+        damage_one(&h, damage, grant).await;
+    }
+
+    let h = restarted(h).await;
+    h.broker.capture.set_outage(true);
+    report(&h).await;
+    assert_eq!(recorded(&h, NOTIFIED).await, 0);
+    let errors = h.broker.audit_events("error").await;
+    let cut: Vec<_> = errors
+        .iter()
+        .filter(|entry| entry["context"] == "cut release publish")
+        .map(|entry| entry["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(cut.len(), DAMAGES.len(), "{errors:?}");
+    for (grant, damage) in grants.iter().zip(DAMAGES) {
+        let said = cut.iter().filter(|said| said.contains(&**grant)).count();
+        assert_eq!(said, 1, "{damage}: {cut:?}");
+    }
+    assert!(!cut.iter().any(|said| said.contains("planted")), "{cut:?}");
+
+    let h = restarted(h).await;
+    report(&h).await;
+    assert_eq!(h.broker.capture.rung().len(), DAMAGES.len());
+    for (grant, damage) in grants.iter().zip(DAMAGES) {
+        let message = told_of(&h, grant);
+        assert!(!message.contains("planted"), "{damage}: {message}");
+    }
+    assert_eq!(recorded(&h, NOTIFIED).await, DAMAGES.len());
+
+    let h = restarted(h).await;
+    report(&h).await;
+    assert_eq!(h.broker.capture.rung().len(), 0);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
 }
 
 /// The outcome matters after the grant was revoked too.
 #[tokio::test]
 async fn a_cut_publish_of_a_revoked_grant_is_reported() {
-    let h = harness(Shape::PublishOnly).await;
+    let h = quiet(harness(Shape::PublishOnly)).await;
     let release = approved(&h).await;
     let requests = &h.broker.state().requests;
     let claimed = requests.claim_step(&release, ReleaseStep::Publish, NOW);
@@ -176,8 +184,8 @@ async fn a_report_that_cannot_be_stored_is_made_again() {
 /// them, without a second outcome, and the one after that does not.
 #[tokio::test]
 async fn a_notice_that_was_cut_is_sent_at_the_next_start() {
-    for is_public in [false, true] {
-        let h = harness(Shape::PublishOnly).await;
+    let is_sent_later = async |is_public: bool| {
+        let h = quiet(harness(Shape::PublishOnly)).await;
         let _draft = ready(&h).await;
         let github = h.upstream.github_release();
         let (event, title, says) = if is_public {
@@ -218,7 +226,12 @@ async fn a_notice_that_was_cut_is_sent_at_the_next_start() {
         report(&h).await;
         assert_eq!(h.broker.capture.rung().len(), 0);
         assert_eq!(recorded(&h, event).await, 1);
-    }
+    };
+    // Each at a broker of its own, so both go on at once.
+    tokio::join!(
+        Box::pin(is_sent_later(false)),
+        Box::pin(is_sent_later(true))
+    );
 }
 
 /// The release was recorded as published, and the broker stopped before it compared it:
@@ -265,7 +278,7 @@ async fn a_publish_with_an_outcome_is_not_reported() {
         (None, StatusCode::OK),
         (Some(Scripted::status(422)), StatusCode::CONFLICT),
     ] {
-        let h = harness(Shape::PublishOnly).await;
+        let h = quiet(harness(Shape::PublishOnly)).await;
         let _draft = ready(&h).await;
         if let Some(answer) = answer {
             h.upstream

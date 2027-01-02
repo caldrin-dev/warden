@@ -109,10 +109,9 @@ async fn a_launch_does_not_ask_for_what_was_approved_ahead() {
     assert!(said.starts_with("approved: nomad list_jobs"), "{said}");
     assert!(said.contains(", until "), "{said}");
 
-    let (said, _) = agent.run(&check, 0).await;
-    assert!(said.starts_with("allowed until "), "{said}");
-    let (said, _) = agent.run(&ASK, 0).await;
-    assert!(said.starts_with("allowed already: "), "{said}");
+    let ((checked, _), (asked, _)) = tokio::join!(agent.run(&check, 0), agent.run(&ASK, 0));
+    assert!(checked.starts_with("allowed until "), "{checked}");
+    assert!(asked.starts_with("allowed already: "), "{asked}");
     let (listed, _) = ended(list_jobs(&agent, &nomad), 0).await;
     assert_eq!(listed, "[]");
     assert_eq!(agent.broker.capture.rung().len(), 1);

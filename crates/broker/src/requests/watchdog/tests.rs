@@ -11,7 +11,7 @@ use crate::test_wait::{until, within_hang};
 use crate::testkit::TestBroker;
 
 /// Longest that work may be stuck in a test that waits for that in real time.
-const SOON_MS: u64 = 300;
+const SOON_MS: u64 = 60;
 
 fn works() -> [Arc<Work>; 3] {
     ["a", "b", "c"].map(|what| Arc::new(Work::new(what)))

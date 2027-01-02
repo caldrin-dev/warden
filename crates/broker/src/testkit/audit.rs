@@ -123,10 +123,30 @@ pub fn give_up_on_the_lock_soon() -> Lowered {
     crate::requests::LOCK_TIMEOUT_MS.lower(100)
 }
 
+/// Have storing and reading what the owner was told of the log give up on a database that
+/// hangs after 50 ms instead of 2 s, until the result is dropped. The owner is told all the
+/// same.
+pub fn give_up_on_the_notices_soon() -> Lowered {
+    crate::audit::DATABASE_WAIT_MS.lower(50)
+}
+
 /// Have `most` entries about what already happened wait in the database instead of 1000, until
 /// the result is dropped.
 pub fn let_fewer_entries_wait(most: u64) -> Lowered {
     crate::audit::MAX_WAITING.lower(most)
+}
+
+/// Have the broker look every `ms` milliseconds, instead of 200, whether a call that it is sending may
+/// go on, until the result is dropped. Each look reads the database, and many calls can be sent at
+/// once.
+pub fn look_at_calls_every(ms: u64) -> Lowered {
+    crate::operation::LOOK_AGAIN_MS.lower(ms)
+}
+
+/// Let an agent make `most` token calls a minute that the device cache may answer or that name no
+/// permissions, instead of 600, until the result is dropped. Call this before the broker is made.
+pub fn allow_fewer_token_calls(most: u64) -> Lowered {
+    crate::requests::TOKEN_CALLS.lower(most)
 }
 
 /// Hold the write lock of the database, as another writer does, until the result is

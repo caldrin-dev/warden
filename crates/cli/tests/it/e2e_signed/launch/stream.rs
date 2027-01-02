@@ -1,5 +1,6 @@
 //! Real macOS sandbox, curl, authenticated TLS and both WebSocket handshakes.
 use super::{CREDENTIAL, HANG, Scenario, SignedCli, approval, assert_caller, now, profile};
+use crate::common::all_at_once;
 use futures_util::{SinkExt as _, StreamExt as _};
 use http_body_util::{BodyExt as _, Full};
 use hyper::{
@@ -451,29 +452,38 @@ async fn simultaneous_log_streams_each_require_their_own_signed_use() {
     assert_eq!(result.stdout, b"loglog");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn exec_recreates_the_handshake_and_binds_the_input_choice() {
     if let Some(mode) = std::env::args().find(|s| s.ends_with("-fixture")) {
         client(&mode).await;
         return;
     }
-    let result = exercise(Case::Interactive).await;
-    assert!(result.status.success(), "{result:?}");
-    assert!(String::from_utf8_lossy(&result.stdout).contains("got exit"));
-    let result = exercise(Case::MissingEnd).await;
-    assert!(!result.status.success());
-    assert!(!String::from_utf8_lossy(&result.stdout).contains("got exit"));
-    assert!(String::from_utf8_lossy(&result.stderr).contains("uncertain"));
-    for device in [false, true] {
-        let result = exercise_login(Case::Exec, device).await;
-        assert!(result.status.success(), "{result:?}");
-        assert!(result.stdout[2..].starts_with(EXIT.as_bytes()));
-    }
-    let result = exercise(Case::Spoofed).await;
-    assert!(!result.status.success());
-    let result = exercise(Case::Blocked).await;
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("uncertain"));
+    let cases = [
+        (Case::Interactive, false),
+        (Case::MissingEnd, false),
+        (Case::Exec, false),
+        (Case::Exec, true),
+        (Case::Spoofed, false),
+        (Case::Blocked, false),
+    ];
+    all_at_once(cases, |(case, device)| async move {
+        let result = exercise_login(case, device).await;
+        let said = String::from_utf8_lossy(&result.stdout);
+        let errors = String::from_utf8_lossy(&result.stderr);
+        let is_answered = matches!(case, Case::Interactive | Case::Exec);
+        assert_eq!(result.status.success(), is_answered, "{result:?}");
+        match case {
+            Case::Interactive => assert!(said.contains("got exit")),
+            Case::MissingEnd => {
+                assert!(!said.contains("got exit"));
+                assert!(errors.contains("uncertain"));
+            }
+            Case::Exec => assert!(result.stdout[2..].starts_with(EXIT.as_bytes())),
+            Case::Blocked => assert!(errors.contains("uncertain")),
+            _ => {}
+        }
+    })
+    .await;
 }
 
 /// Connect a tool to its launcher, with a small buffer for what it receives if `is_narrow`.
@@ -541,19 +551,23 @@ async fn client(mode: &str) {
     println!("got exit");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn cancellation_and_invalid_streams_never_complete_or_retry() {
-    for case in [
-        Case::Lost,
-        Case::TooLarge,
-        Case::WrongHead,
-        Case::Interrupted,
-        Case::Left,
-        Case::Excess,
-    ] {
-        let result = exercise(case).await;
-        assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("uncertain"));
-        assert!(result.stdout.len() <= 1_048_576);
-    }
+    all_at_once(
+        [
+            Case::Lost,
+            Case::TooLarge,
+            Case::WrongHead,
+            Case::Interrupted,
+            Case::Left,
+            Case::Excess,
+        ],
+        |case| async move {
+            let result = exercise(case).await;
+            assert!(!result.status.success());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("uncertain"));
+            assert!(result.stdout.len() <= 1_048_576);
+        },
+    )
+    .await;
 }

@@ -1,6 +1,6 @@
 //! [`TestBroker`], an in-process broker: its state, construction and restart.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -38,10 +38,13 @@ mod inspect;
 mod operation;
 mod ports;
 mod requests;
+mod scenes;
 mod serve;
 
 pub use inspect::LiveHold;
 pub use requests::request_signature;
+use scenes::LivePool;
+pub use scenes::TestScenes;
 
 /// A response read in full. Must be checked: a test that ignores it
 /// silently passes when the call fails.
@@ -149,8 +152,10 @@ pub struct TestBroker {
     db_path: PathBuf,
     /// See [`Files::operator`].
     operator: Option<PgPool>,
+    /// See [`Files::live`].
+    live: LivePool,
 
-    default_passkey: tokio::sync::Mutex<Option<SoftAuthenticator>>,
+    default_passkey: Passkey,
     servers: Mutex<Vec<JoinHandle<()>>>,
     /// Every port the broker has served on, held across restarts.
     ports: ports::Ports,
@@ -160,6 +165,9 @@ pub struct TestBroker {
     /// `WARDEN_RELAY_PUBLIC_ADDR`, if the relay is configured.
     relay: Option<String>,
 }
+
+/// A broker's own passkey, once it is enrolled.
+type Passkey = Arc<tokio::sync::Mutex<Option<SoftAuthenticator>>>;
 
 /// The fake backend a test can change, and the backend the broker asks: the
 /// same one, unless built with [`TestBroker::with_secret_backend`].
@@ -186,6 +194,8 @@ struct Files {
     db_path: PathBuf,
     /// An administrator's connections, if the broker itself logs in as another role.
     operator: Option<PgPool>,
+    /// Where to note `pool`, if a broker on this database ran before.
+    live: Option<LivePool>,
 }
 
 impl Files {
@@ -194,13 +204,21 @@ impl Files {
         let dir = tempfile::tempdir().expect("temp dir");
         let db_path = dir.path().join("warden.db");
         Self {
-            pool: super::database::fresh_broker(&db_path).await,
+            pool: super::database::ready_database(&db_path).await,
 
             db_path,
             dir: Some(dir),
             operator: None,
+            live: None,
         }
     }
+}
+
+/// The database at `path`, with at most as many connections as `before` could have to it.
+async fn open_again(before: &PgPool, path: &Path) -> PgPool {
+    let sessions = before.options().get_max_connections();
+    let opened = store::FEWER_SESSIONS.scope(sessions, store::open(path));
+    opened.await.expect("open database")
 }
 
 impl Drop for TestBroker {
@@ -229,6 +247,13 @@ impl TestBroker {
         Self::with_proxy_limits(ProxyLimits::default()).await
     }
 
+    /// What `made` gives, with at most `sessions` connections to the database for each broker that
+    /// it starts, instead of 8. Two are enough for a change and a read at the same time. A test
+    /// that holds some itself needs more. A broker keeps its number when it is restarted.
+    pub async fn with_sessions<T>(sessions: u32, made: impl Future<Output = T>) -> T {
+        store::FEWER_SESSIONS.scope(sessions, made).await
+    }
+
     /// Like [`TestBroker::new`], on the database that the file `warden.db` in `dir` names, where
     /// the broker logs in as `role`. `operator` is an administrator's pool on it.
     ///
@@ -240,6 +265,7 @@ impl TestBroker {
             db_path: dir.path().join("warden.db"),
             dir: Some(dir),
             operator: Some(operator),
+            live: None,
         };
         let clock = Arc::new(ManualClock::new(TEST_START));
         Box::pin(Self::build(
@@ -346,7 +372,8 @@ impl TestBroker {
     /// Like [`TestBroker::new`], with the relay already running on an
     /// ephemeral loopback port that is also its public address: relay
     /// grants name where it really listens, so a client following a grant
-    /// (like the `warden` CLI) reaches it. Returns the relay's address too.
+    /// (like the `warden` CLI) reaches it. Returns the relay's address too. A session that
+    /// it ends by force has a tenth of the usual second to close gracefully.
     ///
     /// # Panics
     /// If any part of the setup fails.
@@ -356,7 +383,11 @@ impl TestBroker {
             .expect("bind relay listener");
         let addr = listener.local_addr().expect("relay listener address");
         let broker = Self::fresh(Limits::default(), Some(addr.to_string())).await;
-        broker.serve_relay(listener, &RelayLimits::default());
+        let limits = RelayLimits {
+            forced_close_wait: std::time::Duration::from_millis(100),
+            ..RelayLimits::default()
+        };
+        broker.serve_relay(listener, &limits);
         (broker, addr)
     }
 
@@ -433,6 +464,24 @@ impl TestBroker {
         Self::fresh(
             Limits {
                 proxy_calls_per_day,
+                ..Limits::default()
+            },
+            Some(format!("{RELAY_PUBLIC_HOST}:{RELAY_PUBLIC_PORT}")),
+        )
+        .await
+    }
+
+    /// Like [`TestBroker::new`], with a grant good for so many proxied calls, relay sessions or
+    /// signatures a day.
+    ///
+    /// # Panics
+    /// If any part of the setup fails.
+    pub async fn with_uses_per_day(calls: u32, sessions: u32, signatures: u32) -> Self {
+        Self::fresh(
+            Limits {
+                commit_signing_per_day: signatures,
+                proxy_calls_per_day: calls,
+                relay_sessions_per_day: sessions,
                 ..Limits::default()
             },
             Some(format!("{RELAY_PUBLIC_HOST}:{RELAY_PUBLIC_PORT}")),
@@ -535,7 +584,9 @@ impl TestBroker {
     /// Stop this broker and start another on the same database, audit log,
     /// clock, policy source and passkey. Everything held in memory is lost,
     /// as in a process restart: begun ceremonies, long polls, listeners and
-    /// captured doorbells.
+    /// captured doorbells. Its idle database sessions go on, as new ones but
+    /// for the statements that they prepared, as [`TestScenes::next`] keeps
+    /// them, unless the operator has a login of its own.
     ///
     /// The ports it served on stay held, so that nothing else can take them:
     /// until [`TestBroker::spawn_behind_serve_at`] serves on them again, each
@@ -572,18 +623,22 @@ impl TestBroker {
         }
         let ports = std::mem::take(&mut self.ports).down();
         let login = self.state.pool.connect_options();
+        if self.operator.is_none() {
+            store::warm::keep(&self.state.pool, &store::fixture::deployment(&self.db_path));
+        }
         self.state.pool.close().await;
-        let passkey = std::mem::take(self.default_passkey.get_mut());
+        let passkey = self.default_passkey.clone();
         let operator = self.operator.take();
         let pool = match &operator {
             Some(operator) => log_in_as(operator, login.get_username()).await,
-            None => store::open(&self.db_path).await.expect("open database"),
+            None => open_again(&self.state.pool, &self.db_path).await,
         };
         let files = Files {
             pool,
             dir: self.dir.take(),
             db_path: self.db_path.clone(),
             operator,
+            live: Some(self.live.clone()),
         };
         // Boxed, so that every test that restarts a broker stays small on the stack.
         let mut next = Box::pin(Self::build(
@@ -597,7 +652,7 @@ impl TestBroker {
             relay,
         ))
         .await;
-        *next.default_passkey.lock().await = passkey;
+        next.default_passkey = passkey;
         next.ports = ports;
         next
     }
@@ -608,6 +663,7 @@ impl TestBroker {
             pool,
             db_path,
             operator,
+            live,
         }: Files,
         clock: Arc<ManualClock>,
         sources: PolicySources,
@@ -618,6 +674,8 @@ impl TestBroker {
             fake: backend,
             asked: policy_source,
         } = sources;
+        let live = live.unwrap_or_else(|| Arc::new(Mutex::new(pool.clone())));
+        *live.lock().expect("pool lock poisoned") = pool.clone();
         let audit = AuditLog::open(&pool);
         let audit = Arc::new(audit.await.expect("open audit log"));
         audit.set_clock(clock.clone());
@@ -700,8 +758,9 @@ impl TestBroker {
             policy_source,
             db_path,
             operator,
+            live,
 
-            default_passkey: tokio::sync::Mutex::new(None),
+            default_passkey: Passkey::default(),
             servers: Mutex::new(Vec::new()),
             ports: ports::Ports::default(),
             relays: Mutex::new(Vec::new()),
@@ -724,14 +783,14 @@ fn passkey_service(
 }
 
 /// Where the relay of the broker whose data is in `directory` is reached, if it is configured.
-fn relay_endpoint(directory: &std::path::Path, config: &Config) -> Option<RelayEndpoint> {
+fn relay_endpoint(directory: &Path, config: &Config) -> Option<RelayEndpoint> {
     let addr = config.relay.public_addr.as_ref()?;
     let key = host_key::load(&super::relay_key_file(directory)).expect("relay host key");
     Some(RelayEndpoint::new(addr, &key).expect("relay endpoint"))
 }
 
 /// The receipt key of the broker whose data is in `directory`, if approver devices are on.
-fn approver_state(directory: &std::path::Path, is_on: bool) -> Arc<ApproverState> {
+fn approver_state(directory: &Path, is_on: bool) -> Arc<ApproverState> {
     let receipt = is_on.then(|| super::receipt_file(directory));
     Arc::new(ApproverState::load(receipt.as_deref()).expect("receipt key"))
 }

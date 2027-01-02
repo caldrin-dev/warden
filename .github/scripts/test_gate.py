@@ -75,6 +75,7 @@ SCRIPTS = [
     "python3 -I -m unittest discover -s .github/scripts -p test_*.py",
     "python3 -I -m unittest discover -s scripts -p test_aws_catalog.py",
     "python3 -I -m unittest discover -s scripts -p test_nextest_budget.py",
+    "python3 -I -m unittest discover -s scripts -p test_macos_tests.py",
 ]
 ZIZMOR = "uvx zizmor@1.31.1 ."
 

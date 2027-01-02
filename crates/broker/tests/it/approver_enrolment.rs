@@ -302,9 +302,27 @@ enum Loss {
 const LOSSES: [Loss; 3] = [Loss::RoleRemoved, Loss::RoleEnded, Loss::AppRemoved];
 
 impl Loss {
-    /// It happens to the only app, whose role was given for 15 minutes, 14 minutes ago.
-    async fn happen(self, broker: &TestBroker) {
-        let id: String = sqlx::query_scalar("SELECT id FROM trusted_apps")
+    /// The name of the app that it happens to.
+    const fn app(self) -> &'static str {
+        match self {
+            Self::RoleRemoved => "first-app",
+            Self::RoleEnded => "second-app",
+            Self::AppRemoved => "third-app",
+        }
+    }
+
+    /// Its app as an approval screen, whose role was given for 15 minutes, 14 minutes ago.
+    async fn screen(self, broker: &TestBroker) -> TrustedAppKey {
+        let app = TrustedAppKey::new(broker, self.app());
+        let app = app.into_screen(broker, AGENT, Window::M15).await;
+        broker.clock.advance(14 * 60);
+        app
+    }
+
+    /// It happens to `app`, which got its role as in [`Self::screen`] if that is to end.
+    async fn happen(self, broker: &TestBroker, app: &str) {
+        let id: String = sqlx::query_scalar("SELECT id FROM trusted_apps WHERE name = $1")
+            .bind(app)
             .fetch_one(&broker.state().pool)
             .await
             .unwrap();
@@ -323,14 +341,15 @@ impl Loss {
 
 #[tokio::test]
 async fn an_enrolment_needs_its_app_to_hold_the_role_when_confirmed() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
     for loss in LOSSES {
-        let (broker, app) = with_screen_for(Window::M15).await;
-        broker.clock.advance(14 * 60);
+        let app = loss.screen(&broker).await;
         let device = SoftDevice::new();
         let started = device.wait_for_owner(&broker, &app).await;
         let code = device.code(&started);
         let signed = broker.signed_device(&code).await;
-        loss.happen(&broker).await;
+        loss.happen(&broker, loss.app()).await;
         let refused = broker.post_json("/devices/enrol/finish", &signed).await;
         assert_eq!(refused.status, StatusCode::CONFLICT, "{loss:?}");
         assert!(refused.body.contains("no approval screen"), "{loss:?}");
@@ -343,12 +362,13 @@ async fn an_enrolment_needs_its_app_to_hold_the_role_when_confirmed() {
 
 #[tokio::test]
 async fn a_code_leads_nowhere_once_its_app_lost_the_role() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
     for loss in LOSSES {
-        let (broker, app) = with_screen_for(Window::M15).await;
-        broker.clock.advance(14 * 60);
+        let app = loss.screen(&broker).await;
         let device = SoftDevice::new();
         let started = device.wait_for_owner(&broker, &app).await;
-        loss.happen(&broker).await;
+        loss.happen(&broker, loss.app()).await;
         let refused = begin(&broker, &device.code(&started)).await;
         assert_eq!(refused.status, StatusCode::CONFLICT, "{loss:?}");
         assert!(refused.body.contains("no approval screen"), "{loss:?}");

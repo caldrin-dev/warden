@@ -117,7 +117,7 @@ impl Service {
                 if service["state"] == state && service["reason"].as_str() == reason {
                     break status;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
             }
         })
         .await

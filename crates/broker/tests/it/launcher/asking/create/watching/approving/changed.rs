@@ -82,21 +82,25 @@ async fn a_call_that_changed_since_it_was_shown_is_not_approved() {
         NoApp,
     }
     use Change::{AnotherApp, GivenAgain, NoApp, Withdrawn};
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+    let (launcher, launch) = with_calls(&broker, "desk-app").await;
+    let same = json!([may_ask(PROJECT, "example/service", "issues:write")]);
     for (what, change, why) in [
         ("withdrawn", Withdrawn, NOT_ENROLLED),
         ("given again", GivenAgain, NOT_ENROLLED),
         ("another App", AnotherApp, OTHER_APP),
         ("no App", NoApp, OTHER_APP),
     ] {
-        let broker = TestBroker::new().await;
-        let (launcher, launch) = with_calls(&broker, "desk-app").await;
+        // As it is before each change.
+        launcher.enrol(&same).await;
+        let github = warden_broker::testkit::github_app_key().0;
+        broker.backend.set_github_app(Some(github));
         let signed = signed(&broker, &launch).await;
         let other = json!([may_ask(PROJECT, "example/other", "issues:write")]);
         match change {
             Withdrawn => launcher.enrol(&other).await,
             GivenAgain => {
                 launcher.enrol(&other).await;
-                let same = json!([may_ask(PROJECT, "example/service", "issues:write")]);
                 launcher.enrol(&same).await;
             }
             AnotherApp => {
@@ -119,16 +123,24 @@ async fn a_call_that_changed_since_it_was_shown_is_not_approved() {
 /// What ends a launch or a call cancels the request with it, and the owner is told of that.
 #[tokio::test]
 async fn a_call_that_ended_since_it_was_shown_is_not_approved() {
+    let mut broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+    let mut launcher = with_calls(&broker, "desk-app").await.0.kept();
     for (what, why) in [
         ("closed", "launch"),
-        ("without the role", "launch"),
-        ("removed", "launch"),
         ("lapsed", "expired before it was approved"),
         ("withdrawn", "Cancelled by the launcher."),
+        ("without the role", "launch"),
+        ("removed", "launch"),
         ("restarted", "restarted"),
     ] {
-        let mut broker = TestBroker::new().await;
-        let (_, launch) = with_calls(&broker, "desk-app").await;
+        if what == "removed" {
+            remove(&broker, None).await;
+        }
+        if ["removed", "restarted"].contains(&what) {
+            // Only another app of that name has the role again.
+            launcher = with_calls(&broker, "desk-app").await.0.kept();
+        }
+        let launch = launcher.on(&broker).register(&Id::random()).await;
         let mut signed = signed(&broker, &launch).await;
         match what {
             "closed" => close(&broker, &launch).await,
@@ -175,6 +187,7 @@ async fn a_call_that_ended_since_it_was_shown_is_not_approved() {
 #[tokio::test]
 async fn what_changes_right_before_the_commit_is_found_in_it() {
     let policy = "proxy_launcher_policy";
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     for (what, change, why) in [
         ("withdrawn", format!("DELETE FROM {policy}"), NOT_ENROLLED),
         (
@@ -211,8 +224,9 @@ async fn what_changes_right_before_the_commit_is_found_in_it() {
             LAUNCH_OVER,
         ),
     ] {
-        let broker = TestBroker::new().await;
-        let (_, launch) = with_calls(&broker, "desk-app").await;
+        // Another app for each, as a change is of all that there are.
+        let name = format!("{}-app", what.replace(' ', "-"));
+        let (_, launch) = with_calls(&broker, &name).await;
         broker.clock.advance(1);
         let signed = signed(&broker, &launch).await;
         let answer = overtaken(&broker, signed.finish(&broker), async |lock| {
@@ -318,6 +332,9 @@ async fn status_of(broker: &TestBroker, request: &RequestId) -> String {
 #[tokio::test]
 async fn another_request_right_before_the_commit_is_not_approved() {
     let internal = "internal error";
+    let broker = TestBroker::new().await;
+    with_calls(&broker, "other-app").await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
     for (what, change, status, why) in [
         (
             "cancelled",
@@ -369,9 +386,6 @@ async fn another_request_right_before_the_commit_is_not_approved() {
             internal,
         ),
     ] {
-        let broker = TestBroker::new().await;
-        with_calls(&broker, "other-app").await;
-        let (_, launch) = with_calls(&broker, "desk-app").await;
         let signed = signed(&broker, &launch).await;
         let answer = overtaken(&broker, signed.finish(&broker), async |lock| {
             let change = format!("UPDATE requests SET {change} WHERE id = $1");
@@ -387,6 +401,11 @@ async fn another_request_right_before_the_commit_is_not_approved() {
         assert!(answer.body.contains(why), "{what}: {}", answer.body);
         nothing_approved(&broker, what).await;
         assert_ne!(status_of(&broker, &signed.request).await, "approved");
+        // The next one waits alone.
+        let end = "UPDATE requests SET status = 'cancelled', ended_by = 'agent', decided_at = 1
+                   WHERE id = $1 AND status = 'pending'";
+        let end = sqlx::query(end).bind(signed.request.as_str());
+        end.execute(broker.operator()).await.unwrap();
     }
 }
 

@@ -10,10 +10,12 @@ use super::*;
 #[tokio::test]
 async fn a_call_with_two_rights_needs_a_rule_for_both() {
     let reads = github_payload("GET", "/repos/example/service/pulls", "", "");
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+    let rights = ["issues:write", "pull_requests:read"];
+    let (_app, launch) = launcher(&broker, APP, &rights).await;
+    let mut scenes = broker.into_scenes().await;
     for (saved, is_covered) in [(issue("First"), false), (reads, false), (comment(), true)] {
-        let (broker, _upstream) = at_github(10).await;
-        let rights = ["issues:write", "pull_requests:read"];
-        let (_app, launch) = launcher(&broker, APP, &rights).await;
+        let broker = scenes.next().await;
         let asked = launch.asking(&broker, &saved).await;
         always(&broker, &launch, &asked, "session").await;
         let both = launch.asking(&broker, &comment()).await;
@@ -26,7 +28,7 @@ async fn a_call_with_two_rights_needs_a_rule_for_both() {
 #[tokio::test]
 async fn a_rule_ends_at_its_date() {
     let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let launch = app.register(&Id::random()).await;
     let end = broker.clock.now() + 100;
     let (asked, _) = a_commit(&launch);
@@ -60,7 +62,7 @@ async fn a_rule_ends_at_its_date() {
 #[tokio::test]
 async fn a_rule_gives_nothing_while_its_app_is_no_launcher() {
     let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let launch = app.register(&Id::random()).await;
     always(&broker, &launch, &a_commit(&launch).0, "all_sessions").await;
     let (operation, rule) = passed(&broker, &launch, &a_commit(&launch).0).await;
@@ -93,7 +95,7 @@ async fn a_rule_gives_nothing_while_its_app_is_no_launcher() {
 #[tokio::test]
 async fn a_rule_outlives_the_passkey_that_saved_it() {
     let broker = TestBroker::new().await;
-    let app = TestLauncher::new(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
     let launch = app.register(&Id::random()).await;
     let (asked, _) = a_commit(&launch);
     let by_owner = always_until(&broker, &launch, &asked, ("session", None)).await;

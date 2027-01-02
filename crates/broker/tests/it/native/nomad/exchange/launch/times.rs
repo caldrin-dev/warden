@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use warden_broker::agents;
 use warden_broker::testkit::{HungCommits, wait_for_audit_kind};
 
@@ -50,71 +51,117 @@ enum End {
 
 #[tokio::test]
 async fn a_late_approval_is_worth_nothing_once_its_launch_or_agent_ends() {
-    for end in [End::Closed, End::Lapsed, End::AgentRevoked, End::Restarted] {
-        let mut f = Fixture::new().await;
-        let (reference, url, _) = f.propose().await;
-        // Renewed for the last time after 15 minutes, approved after 27.
-        f.wait(15).await;
-        f.broker.clock.advance(750);
-        f.approve(&url).await;
-        let send = json!({"operation_b64":reference["operation_b64"],"request":request()});
-        match end {
-            End::Closed => {
-                let closed = f.post("close", &json!({"generation":f.generation})).await;
-                assert!(closed.status.is_success(), "{}", closed.body);
-            }
-            End::Lapsed => f.broker.clock.advance(150),
-            End::AgentRevoked => {
-                let pool = &f.broker.state().pool;
-                let agent = "launcher".parse().unwrap();
-                agents::revoke(pool, &agent, TEST_START).await.unwrap();
-            }
-            End::Restarted => f.broker = f.broker.restart().await,
-        }
-        answer(&f);
-        let answered = f.post("use", &send).await;
+    let launches = Fixture::several(4).await;
+    let proposed = join_all(launches.iter().map(Fixture::propose)).await;
+    // Renewed for the last time after 15 minutes, approved after 27.
+    let clock = launches[0].broker.clock.clone();
+    clock.advance(800);
+    join_all(launches.iter().map(Fixture::renew)).await;
+    clock.advance(100);
+    join_all(launches.iter().map(Fixture::renew)).await;
+    clock.advance(750);
+    let mut sends = Vec::new();
+    for (f, (reference, url, _)) in launches.iter().zip(&proposed) {
+        f.approve(url).await;
+        sends.push(json!({"operation_b64":reference["operation_b64"],"request":request()}));
+    }
+    let refused = async |f: &Fixture, send: &Value, end: End| {
+        answer(f);
+        let answered = f.post("use", send).await;
         assert!(!answered.status.is_success(), "{end:?}: {}", answered.body);
         assert!(f.upstream.received().is_empty(), "{end:?}");
-    }
+    };
+    let four: [Fixture; 4] = launches.try_into().ok().unwrap();
+    let [closed, revoked, lapsed, restarted] = four;
+    let done = closed
+        .post("close", &json!({"generation":closed.generation}))
+        .await;
+    assert!(done.status.is_success(), "{}", done.body);
+    refused(&closed, &sends[0], End::Closed).await;
+    agents::revoke(&revoked.broker.state().pool, &revoked.agent, TEST_START)
+        .await
+        .unwrap();
+    refused(&revoked, &sends[1], End::AgentRevoked).await;
+    // The approvals have 150 seconds left after this, and only one of the launches has.
+    restarted.renew().await;
+    clock.advance(150);
+    refused(&lapsed, &sends[2], End::Lapsed).await;
+    drop((closed, revoked, lapsed));
+    let reference = json!({"operation_b64":sends[3]["operation_b64"]});
+    assert_eq!(restarted.status(&reference).await, "approved");
+    let restarted = restarted.restarted().await;
+    refused(&restarted, &sends[3], End::Restarted).await;
 }
 
 /// The owner had their time and did not answer, whatever else happened before the sweep.
 #[tokio::test]
 async fn a_request_whose_time_was_over_expired_whatever_ends_it() {
-    for end in [End::Closed, End::Lapsed, End::AgentRevoked, End::Restarted] {
-        let mut f = Fixture::new().await;
-        let (_, url, _) = f.propose().await;
-        f.broker.clock.advance(1800);
-        let requests = f.broker.state().requests.clone();
-        match end {
-            End::Closed => {
-                let closed = f.post("close", &json!({"generation":f.generation})).await;
-                assert!(closed.status.is_success(), "{}", closed.body);
-            }
-            End::Lapsed => assert_eq!(requests.sweep_launches().await.unwrap(), 1),
-            End::AgentRevoked => {
-                let agent = "launcher".parse().unwrap();
-                requests.revoke_agent(&agent).await.unwrap();
-            }
-            End::Restarted => f.broker = f.broker.restart().await,
-        }
-        let ended_at_once = matches!(end, End::AgentRevoked | End::Restarted);
-        let swept = f.broker.state().requests.sweep_expired().await.unwrap();
-        assert_eq!(swept, u64::from(!ended_at_once), "{end:?}");
-
-        let stored: (String, String) = sqlx::query_as("SELECT status, ended_by FROM requests")
-            .fetch_one(&f.broker.state().pool)
-            .await
-            .unwrap();
-        assert_eq!(stored, ("expired".into(), "no answer".into()), "{end:?}");
-        let page = f.broker.get(&url).await;
-        let said = "You did not answer within 30 minutes.";
-        assert!(page.body.contains(said), "{end:?}: {}", page.body);
-        f.broker.state().requests.flush_waiting_entries().await;
-        assert_eq!(f.broker.audit_events("expired").await.len(), 1, "{end:?}");
-        let others = f.broker.audit_events("request_ended").await;
-        assert!(others.is_empty(), "{end:?}: {others:?}");
+    let launches = Fixture::several(3).await;
+    let proposed = join_all(launches.iter().map(Fixture::propose)).await;
+    let [closed, lapsed, revoked] = &launches[..] else {
+        unreachable!("three launches")
+    };
+    let state = closed.broker.state();
+    closed.broker.clock.advance(1800);
+    let done = closed
+        .post("close", &json!({"generation":closed.generation}))
+        .await;
+    assert!(done.status.is_success(), "{}", done.body);
+    state.requests.revoke_agent(&revoked.agent).await.unwrap();
+    assert_eq!(state.requests.sweep_launches().await.unwrap(), 1);
+    // The revoked agent's ended at once.
+    assert_eq!(stored(lapsed).await.0, "pending");
+    assert_eq!(stored(closed).await.0, "pending");
+    assert_eq!(stored(revoked).await.0, "expired");
+    assert_eq!(state.requests.sweep_expired().await.unwrap(), 2);
+    for ((f, (_, url, _)), end) in
+        launches
+            .iter()
+            .zip(&proposed)
+            .zip([End::Closed, End::Lapsed, End::AgentRevoked])
+    {
+        assert_unanswered(f, url, end).await;
     }
+
+    let last = closed.another("restarted").await;
+    let (_, url, _) = last.propose().await;
+    last.broker.clock.advance(1800);
+    drop(launches);
+    let last = last.restarted().await;
+    let requests = &last.broker.state().requests;
+    assert_eq!(requests.sweep_expired().await.unwrap(), 0);
+    assert_unanswered(&last, &url, End::Restarted).await;
+    assert_eq!(last.broker.audit_events("expired").await.len(), 4);
+    let others = last.broker.audit_events("request_ended").await;
+    assert!(others.is_empty(), "{others:?}");
+}
+
+/// The status of the one request of `f`, and what ended it.
+async fn stored(f: &Fixture) -> (String, Option<String>) {
+    sqlx::query_as("SELECT status, ended_by FROM requests WHERE agent = $1")
+        .bind(f.launcher())
+        .fetch_one(&f.broker.state().pool)
+        .await
+        .unwrap()
+}
+
+/// Assert that the one request of `f`, with its page at `url`, ended because the owner did not
+/// answer, although `end` came before the sweep.
+async fn assert_unanswered(f: &Fixture, url: &str, end: End) {
+    let expired = ("expired".to_owned(), Some("no answer".to_owned()));
+    assert_eq!(stored(f).await, expired, "{end:?}");
+    let page = f.broker.get(url).await;
+    let said = "You did not answer within 30 minutes.";
+    assert!(page.body.contains(said), "{end:?}: {}", page.body);
+    f.broker.state().requests.flush_waiting_entries().await;
+    let id: String = sqlx::query_scalar("SELECT id FROM requests WHERE agent = $1")
+        .bind(f.launcher())
+        .fetch_one(&f.broker.state().pool)
+        .await
+        .unwrap();
+    let entries = f.broker.audit_events("expired").await;
+    let entries = entries.iter().filter(|entry| entry["id"] == id);
+    assert_eq!(entries.count(), 1, "{end:?}");
 }
 
 #[tokio::test]
@@ -192,7 +239,8 @@ async fn until_a_change_waits(f: &Fixture) {
 
 #[tokio::test]
 async fn a_lease_renewed_in_its_last_second_is_not_ended() {
-    let f = Fixture::new().await;
+    // The renewal that hangs, the sweep and what looks at them each need a session.
+    let f = Box::pin(Fixture::with_sessions(4, Some(2))).await;
     f.broker.clock.advance(899);
     let (waiting, _, _) = f.propose().await;
     let state = f.broker.state();

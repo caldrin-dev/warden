@@ -1,6 +1,7 @@
 //! Reviewing a saved rule again: a destination that changed, a rule that a new request
 //! replaces, and how long each automatic approval may last (warden-49bn.7).
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
@@ -125,9 +126,9 @@ async fn stop_rule(broker: &TestBroker, key: &PrivateKey, request: &CreateReques
 }
 
 async fn save(broker: &TestBroker, review: &TestResponse, input: &Value) {
-    let mut authenticator = broker.enroll_soft_passkey().await;
+    broker.enroll_default().await;
     let begun = begin(broker, input, review).await;
-    let (ceremony, credential) = TestBroker::sign(&mut authenticator, &begun);
+    let (ceremony, credential) = broker.sign_with_default(&begun).await;
     let finish = json!({"input": input, "ceremony": ceremony, "credential": credential});
     let saved = broker.post_json("/automatic/finish", &finish).await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
@@ -135,6 +136,9 @@ async fn save(broker: &TestBroker, review: &TestResponse, input: &Value) {
 
 #[tokio::test]
 async fn review_and_enable_clears_a_changed_destination() {
+    let (broker, key) = quiet(start()).await;
+    let (broker, key) = (&broker, &key);
+    let host = broker.backend.target("pi");
     for kind in [
         Kind::SshHost,
         Kind::SshHostKey,
@@ -142,12 +146,17 @@ async fn review_and_enable_clears_a_changed_destination() {
         Kind::ApiHeaderAndCa,
         Kind::CommitSigning,
     ] {
-        let (broker, key) = start().await;
-        let (_, rule) = enable(&broker, &key, &kind.request("First")).await;
-        let shown = kind.change(&broker);
-        stop_rule(&broker, &key, &kind.request("Stopped")).await;
+        // Two kinds change the same destination, each from what it was at first.
+        broker.backend.set_target(host.clone());
+        broker
+            .backend
+            .set_api_secret(FakeBackend::example_api_secret(), API_SECRET);
 
-        let (review, input) = review_edit(&broker, &rule, "15m").await;
+        let (_, rule) = enable(broker, key, &kind.request("First")).await;
+        let shown = kind.change(broker);
+        stop_rule(broker, key, &kind.request("Stopped")).await;
+
+        let (review, input) = review_edit(broker, &rule, "15m").await;
         for text in shown {
             assert!(
                 review.body.contains(&text),
@@ -156,10 +165,16 @@ async fn review_and_enable_clears_a_changed_destination() {
             );
         }
         assert!(!review.body.contains(API_SECRET), "{kind:?}");
-        save(&broker, &review, &input).await;
+        save(broker, &review, &input).await;
 
-        let next = create(&broker, &key, &kind.request("Next")).await;
+        let next = create(broker, key, &kind.request("Next")).await;
         assert_eq!(next.automatic, Some(AutomaticApproval::Granted), "{kind:?}");
+
+        let enabled = broker.audit_events("automatic_rule_enabled").await;
+        let rule = enabled.last().unwrap()["rule_id"].as_str().unwrap();
+        let path = format!("/automatic/{rule}/delete");
+        let deleted = broker.post_json(&path, &json!({})).await;
+        assert_eq!(deleted.status, StatusCode::OK, "{kind:?}: {}", deleted.body);
     }
 }
 
@@ -207,7 +222,7 @@ async fn an_edit_of_an_enabled_rule_keeps_its_destination() {
 
 #[tokio::test]
 async fn replaces_a_rule_in_review_from_a_new_request() {
-    let (broker, key) = start().await;
+    let (broker, key) = quiet(start()).await;
     let kind = Kind::SshHost;
     let (_, rule) = enable(&broker, &key, &kind.request("First")).await;
     kind.change(&broker);

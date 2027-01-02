@@ -6,7 +6,6 @@ use std::sync::Mutex;
 use sqlx::postgres::PgPoolOptions;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::Barrier;
 
 use super::*;
 
@@ -86,11 +85,10 @@ enum Step {
     CheckEnd,
 }
 
-/// The result of `work`, whose connection dies as `dies_at` says. Once those of all that share
-/// `all_dead` are dead, the longest time that warden waits for an answer passes at once.
+/// The result of `work`, whose connection dies as `dies_at` says. Once it is dead, the longest
+/// time that warden waits for an answer passes at once.
 pub(super) fn outlast<T>(
     dies_at: &DiesAt,
-    all_dead: &Barrier,
     work: impl Future<Output = T>,
 ) -> impl Future<Output = T> {
     // Boxed before the `async` block: the future of a test holds this one by value.
@@ -99,26 +97,24 @@ pub(super) fn outlast<T>(
         let passing = async {
             let is_dead = || dies_at.lock().unwrap().is_none();
             crate::test_wait::until("the connection dying", is_dead).await;
-            if all_dead.wait().await.is_leader() {
-                crate::test_wait::pass(STATEMENT_WAIT + GRACE).await;
-            }
+            crate::test_wait::pass(STATEMENT_WAIT + GRACE).await;
         };
         in_time(async { tokio::join!(work, passing).0 }).await
     }
 }
 
-/// Do `step` on a connection that dies at `statement`. It gives up, and the next append
-/// works although the pool has room for one connection only.
-async fn gives_up(step: Step, statement: &'static str, all_dead: Arc<Barrier>) {
-    let (_dir, pool, log) = log().await;
-    log.append(denied()).await.unwrap();
-    // A short path: that of a socket has a small limit.
-    let sockets = tempfile::tempdir_in("/tmp").unwrap();
-    let dies_at = DiesAt::default();
-    let relayed = through_relay(&pool, sockets.path(), &dies_at).await;
-    let log = AuditLog::open(&relayed).await.unwrap();
+/// Do `step` on the connection of `log`, which dies at `statement` as `dies_at` says. It gives
+/// up, and the next append works although the pool has room for one connection only.
+async fn gives_up(
+    step: Step,
+    statement: &'static str,
+    pool: &PgPool,
+    log: &AuditLog,
+    dies_at: &DiesAt,
+) {
+    let before = verify(pool).await.unwrap().seq;
     *dies_at.lock().unwrap() = Some(statement);
-    let found = outlast(&dies_at, &all_dead, async {
+    let found = outlast(dies_at, async {
         match step {
             Step::Append => log.append(denied()).await,
             Step::Refused => {
@@ -138,14 +134,22 @@ async fn gives_up(step: Step, statement: &'static str, all_dead: Arc<Barrier>) {
     };
     assert!(is_expected, "{step:?} at {statement}: {found:?}");
 
-    log.set_max_line(MAX_LINE_BYTES);
+    log.set_max_line(max_line_bytes());
     log.append(denied()).await.unwrap();
     log.check_end().await.unwrap();
-    assert_eq!(verify(&pool).await.unwrap().seq, 2, "{statement}");
+    let written = verify(pool).await.unwrap().seq - before;
+    assert_eq!(written, 1, "{step:?} at {statement}");
 }
 
 #[tokio::test]
 async fn a_connection_that_dies_silently_holds_up_neither_the_log_nor_its_check() {
+    let (_dir, pool, log) = log().await;
+    log.append(denied()).await.unwrap();
+    // A short path: that of a socket has a small limit.
+    let sockets = tempfile::tempdir_in("/tmp").unwrap();
+    let dies_at = DiesAt::default();
+    let relayed = through_relay(&pool, sockets.path(), &dies_at).await;
+    let log = AuditLog::open(&relayed).await.unwrap();
     let steps = [
         (Step::Append, "BEGIN"),
         (Step::Append, "pg_advisory_xact_lock"),
@@ -161,12 +165,7 @@ async fn a_connection_that_dies_silently_holds_up_neither_the_log_nor_its_check(
         (Step::CheckEnd, "statement_timeout"),
         (Step::CheckEnd, "LEFT JOIN audit_head"),
     ];
-    let all_dead = Arc::new(Barrier::new(steps.len()));
-    // Boxed, as each is large.
-    let all = steps.map(|(step, statement)| {
-        tokio::spawn(Box::pin(gives_up(step, statement, Arc::clone(&all_dead))))
-    });
-    for one in all {
-        one.await.unwrap();
+    for (step, statement) in steps {
+        Box::pin(gives_up(step, statement, &pool, &log, &dies_at)).await;
     }
 }

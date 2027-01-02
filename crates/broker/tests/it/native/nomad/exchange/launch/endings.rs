@@ -3,6 +3,7 @@
 use base64::Engine as _;
 use warden_broker::operation::Ledger;
 use warden_broker::requests::{Clock as _, FAR_FUTURE};
+use warden_broker::testkit::look_at_calls_every;
 use warden_broker::testkit::upstream::Gate;
 use warden_broker::testkit::wait::until;
 use warden_broker_proto::operation::Principal;
@@ -12,6 +13,8 @@ use super::deploy::{EVAL, answered_with, child, execute, get, planned, step, unp
 use super::requests::{PATH, answer};
 use super::rules::{always, deployment, proposal, stop};
 use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, request, token};
+
+mod the_agent_history_and_the_audit_log_say_the_same_when;
 
 /// What happens to a call once the owner approved it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -404,6 +407,7 @@ async fn lose(f: &Fixture, send: &Value) {
 
 /// Send the approved call, whose launch ends before Nomad answers.
 async fn close_in_flight(f: &Fixture, send: &Value) {
+    let _often = look_at_calls_every(50);
     let login = Scripted::with_body(200, token().to_string());
     f.upstream.script_route("/v1/acl/login", login);
     // Never opened.
@@ -443,7 +447,7 @@ async fn deploy(mut f: Fixture, then: Then) -> Fixture {
             }
         }
         assert_none_listed(&f).await;
-        f.broker = f.broker.restart().await;
+        f = f.restarted().await;
         return f;
     }
     let run = planned(&f).await;
@@ -464,10 +468,10 @@ async fn deploy(mut f: Fixture, then: Then) -> Fixture {
     match then {
         Then::PlanThenClosed => close(&f).await,
         Then::PlanThenAgentRevoked => revoke_agent(&f).await,
-        Then::PlanThenRestarted => f.broker = f.broker.restart().await,
+        Then::PlanThenRestarted => f = f.restarted().await,
         Then::PlanThenClosedThenRestarted => {
             close(&f).await;
-            f.broker = f.broker.restart().await;
+            f = f.restarted().await;
         }
         _ => revoke(&f).await,
     }
@@ -565,10 +569,10 @@ async fn after(then: Then) -> Fixture {
             let ledger = Ledger::new(f.broker.state());
             ledger.close(&who, &f.generation).await.unwrap();
             f.broker.clock.set(now);
-            f.broker = f.broker.restart().await;
+            f = f.restarted().await;
         }
         Then::AgentRevoked => revoke_agent(&f).await,
-        Then::BrokerRestarted => f.broker = f.broker.restart().await,
+        Then::BrokerRestarted => f = f.restarted().await,
         Then::AnsweredThenClosed => {
             answer(&f);
             assert_eq!(f.post("use", &send).await.status, StatusCode::OK);
@@ -591,7 +595,7 @@ async fn after(then: Then) -> Fixture {
         }
         Then::LostThenRestarted => {
             lose(&f, &send).await;
-            f.broker = f.broker.restart().await;
+            f = f.restarted().await;
         }
         _ => {}
     }
@@ -692,59 +696,4 @@ async fn history_counts_the_reads_that_were_answered() {
     let page = history(&f).await;
     let said = "<span>Registration completed, then 1 read</span>";
     assert!(page.contains(said), "{page}");
-}
-
-/// One test for each ending. A test runs on one thread, and the broker gives each check of a call
-/// under way one second: with the brokers of all endings on that thread, a check waited for the
-/// work of the others, and on a slow machine the broker stopped the call.
-macro_rules! the_agent_history_and_the_audit_log_say_the_same_when {
-    ($($name:ident => $then:ident,)+) => {
-        mod the_agent_history_and_the_audit_log_say_the_same_when {
-            use super::{Then, assert_all_say_the_same};
-            $(
-                #[tokio::test]
-                async fn $name() {
-                    assert_all_say_the_same(Then::$then).await;
-                }
-            )+
-        }
-    };
-}
-
-the_agent_history_and_the_audit_log_say_the_same_when! {
-    nothing => Nothing,
-    expired => Expired,
-    expired_then_closed => ExpiredThenClosed,
-    revoked_by_owner => RevokedByOwner,
-    cancelled_by_agent => CancelledByAgent,
-    abandoned => Abandoned,
-    launch_closed => LaunchClosed,
-    launch_lapsed => LaunchLapsed,
-    closed_at_wrong_time_then_restarted => ClosedAtWrongTimeThenRestarted,
-    agent_revoked => AgentRevoked,
-    broker_restarted => BrokerRestarted,
-    rule_removed => RuleRemoved,
-    rule_removed_at_wrong_time => RuleRemovedAtWrongTime,
-    lost_then_rule_removed => LostThenRuleRemoved,
-    plan_then_rule_removed => PlanThenRuleRemoved,
-    answered_then_closed => AnsweredThenClosed,
-    closed_in_flight => ClosedInFlight,
-    lost_then_closed => LostThenClosed,
-    lost_then_expired_then_closed => LostThenExpiredThenClosed,
-    lost_then_revoked => LostThenRevoked,
-    lost_then_restarted => LostThenRestarted,
-    plan_revoked => PlanRevoked,
-    unsent_registration_revoked => UnsentRegistrationRevoked,
-    lost_registration_revoked => LostRegistrationRevoked,
-    registered_revoked => RegisteredRevoked,
-    plan_then_closed => PlanThenClosed,
-    plan_then_closed_then_restarted => PlanThenClosedThenRestarted,
-    plan_then_agent_revoked => PlanThenAgentRevoked,
-    plan_then_restarted => PlanThenRestarted,
-    refused => Refused,
-    failed => Failed,
-    plan_refused => PlanRefused,
-    plan_failed => PlanFailed,
-    registration_refused => RegistrationRefused,
-    registration_failed => RegistrationFailed,
 }

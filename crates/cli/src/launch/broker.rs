@@ -26,7 +26,7 @@ use warden_broker_proto::{
 use zeroize::Zeroizing;
 
 use super::{call::Call, provider::Rules, supervisor::controller::Channel};
-use crate::{config::Config, pin, sign::Signer, unix_now};
+use crate::{config::Config, pause::Pause, pin, sign::Signer, unix_now};
 mod offers;
 mod refused;
 pub(super) mod stream;
@@ -63,7 +63,7 @@ pub(super) const USE: Duration = Duration::from_secs(310);
 const ABANDON: Duration = Duration::from_secs(5);
 
 /// How often the broker is asked whether the owner has decided.
-const POLL: Duration = Duration::from_secs(1);
+const POLL: Pause = Pause::new(Duration::from_secs(1));
 
 /// Whether what failed may work when it is asked again: the broker was not reached, or could
 /// not answer.
@@ -210,7 +210,7 @@ impl Broker {
             login,
             agent: config.agent.clone(),
             controller,
-            poll: POLL,
+            poll: POLL.length(),
             registration,
             credential: OnceLock::new(),
             tailnet: OnceLock::new(),
@@ -253,8 +253,8 @@ impl Broker {
     }
 
     /// The request of the launch that posts `body` to `path`.
-    fn ready(&self, path: &str, body: &impl Serialize) -> Result<reqwest::RequestBuilder> {
-        let mut req = self.json(path, serde_json::to_vec(body)?)?;
+    fn ready(&self, path: &str, body: Vec<u8>) -> Result<reqwest::RequestBuilder> {
+        let mut req = self.json(path, body)?;
         if matches!(path, USE_PATH | UPLOAD_USE) {
             req = req.timeout(USE);
         }
@@ -283,12 +283,6 @@ impl Broker {
             .fold(req, |req, (name, value)| req.header(name, value)))
     }
 
-    async fn post(&self, path: &str, body: &impl Serialize) -> Result<reqwest::Response> {
-        let req = self.ready(path, body)?;
-        self.check_controller()?;
-        Self::send(req).await
-    }
-
     fn check_controller(&self) -> Result<()> {
         self.controller.as_ref().map_or(Ok(()), Channel::check)
     }
@@ -303,7 +297,14 @@ impl Broker {
     }
 
     async fn exchange<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T> {
-        Self::decode(self.post(path, body).await?).await
+        self.answered(path, serde_json::to_vec(body)?).await
+    }
+
+    /// What the broker answers the launch that posts `body` to `path`.
+    async fn answered<T: DeserializeOwned>(&self, path: &str, body: Vec<u8>) -> Result<T> {
+        let req = self.ready(path, body)?;
+        self.check_controller()?;
+        Self::decode(Self::send(req).await?).await
     }
 
     async fn decode<T: DeserializeOwned>(mut res: reqwest::Response) -> Result<T> {
@@ -434,7 +435,7 @@ impl Broker {
             generation: self.registration.generation.clone(),
         };
         let req = if self.credential.get().is_some() {
-            self.ready(path, &body)?
+            self.ready(path, serde_json::to_vec(&body)?)?
         } else {
             self.authenticated(path, &body).await?
         };
@@ -483,7 +484,7 @@ impl Broker {
         } else {
             "/v1/launch/create"
         };
-        let created: Entry = match self.exchange(path, &body).await {
+        let created: Entry = match self.answered(path, body.to_json()?).await {
             Err(why) if request.host.is_some() => return Err(self.unknown_host(why).await),
             created => created?,
         };
@@ -639,7 +640,7 @@ impl Broker {
         body: &Execute,
         upload: super::upload::Upload,
     ) -> Result<Use> {
-        let (length, bytes) = upload.body(serde_json::to_vec(body)?)?;
+        let (length, bytes) = upload.body(body.to_json()?)?;
         let path = warden_broker_proto::cloudflare::upload::PATH;
         let request = self
             .http
@@ -658,7 +659,7 @@ impl Broker {
         } else {
             USE_PATH
         };
-        let mut req = self.ready(path, body)?;
+        let mut req = self.ready(path, body.to_json()?)?;
         if self.cloudflare_account().is_some() && body.request.path_and_query.starts_with("/r2-s3/")
         {
             req = req.header(warden_broker_proto::cloudflare::r2::OPT_IN, "1");

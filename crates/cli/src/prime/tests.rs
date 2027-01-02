@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 use std::path::Path;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,6 +17,7 @@ use super::{
     UNUSABLE, brief_offers, kept, output, setup_from,
 };
 use crate::client::{Auth, Client};
+use crate::fake_git::make_repository_of;
 
 /// Words only the GitHub, signing, release, SSH and API sections hold.
 const GITHUB: &str = "### GitHub, if this machine uses warden for it";
@@ -124,23 +124,10 @@ fn ready(url: &url::Url) -> Setup {
 /// A git checkout whose origin is the GitHub repository `example-org/example-repo`.
 fn github_checkout() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    for args in [
-        &["init", "--quiet"][..],
-        &[
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/example-org/example-repo.git",
-        ],
-    ] {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(dir.path())
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(status.success(), "{args:?}");
-    }
+    make_repository_of(
+        dir.path(),
+        "https://github.com/example-org/example-repo.git",
+    );
     dir
 }
 

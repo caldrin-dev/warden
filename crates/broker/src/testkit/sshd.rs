@@ -12,17 +12,25 @@
 //! It accepts the environment variables `LANG`, `LC_*` and `EVIL` from
 //! clients, so tests can tell what the relay passes on, and allows no
 //! forwarding of its own.
+//!
+//! The home directory of its sessions is an empty one, so that a login shell runs none of the
+//! user's own start files: they are not what is tested, and can take most of a second.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{ErrorKind, Write as _};
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ssh_key::PublicKey;
+use getrandom::{SysRng, rand_core::UnwrapErr};
+use ssh_key::{Algorithm, LineEnding, PrivateKey, PublicKey};
 use tempfile::TempDir;
 
 use crate::test_wait::HANG;
@@ -53,24 +61,145 @@ pub enum HostKeyType {
     Ed25519,
     /// `ecdsa-sha2-nistp256`.
     EcdsaP256,
-    /// `ssh-rsa` (3072 bits), signing with SHA-2.
+    /// `ssh-rsa` (2048 bits), signing with SHA-2. Always the same key: to make one takes
+    /// up to a second.
     Rsa,
 }
 
 impl HostKeyType {
-    const fn keygen_args(self) -> &'static [&'static str] {
-        match self {
-            Self::Ed25519 => &["-t", "ed25519"],
-            Self::EcdsaP256 => &["-t", "ecdsa", "-b", "256"],
-            Self::Rsa => &["-t", "rsa", "-b", "3072"],
+    /// Write a key of this type to `path`, a new one unless it is RSA, and return its
+    /// public half. OpenSSH handles the RSA and ECDSA keys, never the test code.
+    ///
+    /// # Panics
+    /// If the file exists, or `ssh-keygen` is missing or fails.
+    #[must_use]
+    pub fn write_key(self, path: &Path) -> PublicKey {
+        let keygen = |args: &[&str]| {
+            let made = Command::new("ssh-keygen")
+                .args(args)
+                .arg("-f")
+                .arg(path)
+                .stdin(Stdio::null())
+                .stderr(Stdio::inherit())
+                .output()
+                .expect("run ssh-keygen");
+            assert!(made.status.success(), "ssh-keygen failed for {self:?}");
+            String::from_utf8(made.stdout).expect("ssh-keygen prints UTF-8")
+        };
+        let public = match self {
+            Self::Ed25519 => {
+                let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
+                    .expect("make a host key");
+                let text = key.to_openssh(LineEnding::LF).expect("encode a host key");
+                write_private(path, &text);
+                return key.public_key().clone();
+            }
+            Self::EcdsaP256 => {
+                keygen(&["-q", "-t", "ecdsa", "-b", "256", "-N", "", "-C", ""]);
+                fs::read_to_string(path.with_extension("pub")).expect("read host key")
+            }
+            Self::Rsa => {
+                let pem = str::from_utf8(super::github_app::RSA2048_PKCS8).expect("a PEM file");
+                write_private(path, pem);
+                keygen(&["-y"])
+            }
+        };
+        PublicKey::from_openssh(public.trim()).expect("parse host key")
+    }
+}
+
+/// A port where each connection gets an `sshd` of its own (`sshd -i`), killed on drop. A
+/// process that it started for the login ends with its connection.
+///
+/// `sshd` starts a new process for each connection also where it listens itself. Here it does
+/// not have to be waited for, no port has to be found for it, and its small writes go out at
+/// once: for a command without a terminal it leaves them to Nagle's algorithm, where each can
+/// wait 40 ms for the other side to acknowledge the one before.
+struct PerConnection {
+    port: u16,
+    stop: Arc<AtomicBool>,
+    accepting: Option<JoinHandle<()>>,
+}
+
+/// Killed and waited for on drop, also when the thread that has them panics.
+struct Running(Vec<Child>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        for child in &mut self.0 {
+            // One that has ended by itself is as good as killed.
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
 
-/// A running `sshd`, killed on drop.
+impl PerConnection {
+    /// With the configuration at `config`, logging to `log`.
+    fn start(config: PathBuf, log: PathBuf) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind a loopback port");
+        let port = listener.local_addr().expect("the bound address").port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let accepting = std::thread::spawn(move || {
+            let mut running = Running(Vec::new());
+            for socket in listener.incoming() {
+                if stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                let socket = match socket {
+                    // The client left before its turn.
+                    Err(e) if e.kind() == ErrorKind::ConnectionAborted => continue,
+                    socket => socket.expect("accept a connection for sshd"),
+                };
+                running.0.retain_mut(|child: &mut Child| {
+                    child.try_wait().expect("the status of an sshd").is_none()
+                });
+                running.0.push(serve(socket, &config, &log));
+            }
+        });
+        Self {
+            port,
+            stop,
+            accepting: Some(accepting),
+        }
+    }
+}
+
+impl Drop for PerConnection {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        // Wakes the thread, which otherwise waits for a connection. One that failed has ended.
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+        let ended = self.accepting.take().map(JoinHandle::join);
+        assert!(
+            std::thread::panicking() || !matches!(ended, Some(Err(_))),
+            "the sshd of a connection failed"
+        );
+    }
+}
+
+/// An `sshd` for the connection `socket` alone.
+fn serve(socket: TcpStream, config: &Path, log: &Path) -> Child {
+    // The client may have left.
+    let _ = socket.set_nodelay(true);
+    let output = socket.try_clone().expect("a second handle of a socket");
+    Command::new(SSHD)
+        .arg("-i")
+        .arg("-E")
+        .arg(log)
+        .arg("-f")
+        .arg(config)
+        .stdin(OwnedFd::from(socket))
+        .stdout(OwnedFd::from(output))
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot start {SSHD}: {e}"))
+}
+
+/// An `sshd` that takes connections, killed on drop.
 pub struct Sshd {
-    child: Child,
-    port: u16,
+    server: PerConnection,
     host_keys: Vec<PublicKey>,
     log: PathBuf,
     /// The `AuthorizedKeysFile` of a key login.
@@ -79,33 +208,38 @@ pub struct Sshd {
     hold: std::sync::OnceLock<fs::File>,
 }
 
-impl Drop for Sshd {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 impl Sshd {
     /// Start an `sshd` for the current user that accepts only `login`, with
     /// an Ed25519 host key.
     ///
     /// # Panics
-    /// If `sshd` is missing or does not start listening within [`HANG`].
+    /// If `sshd` is missing.
     #[must_use]
     pub fn start(login: &SshdLogin) -> Self {
         Self::start_with(login, &[HostKeyType::Ed25519])
     }
 
-    /// Like [`Sshd::start`], with a host key of each type in `host_keys`
-    /// (generated by `ssh-keygen`, so the test code never handles RSA or
-    /// ECDSA private keys).
+    /// Like [`Sshd::start`], with a host key of each type in `host_keys`.
     ///
     /// # Panics
-    /// If `sshd` or `ssh-keygen` is missing or fails, or `sshd` does not
-    /// start listening within [`HANG`].
+    /// If `sshd` is missing, or `ssh-keygen` is missing or fails.
     #[must_use]
     pub fn start_with(login: &SshdLogin, host_keys: &[HostKeyType]) -> Self {
+        Self::configured(login, host_keys, "")
+    }
+
+    /// Like [`Sshd::start`], talking only `cipher`, by its OpenSSH name.
+    ///
+    /// # Panics
+    /// As [`Sshd::start`]. With a `cipher` that it does not know, it takes no connection.
+    #[must_use]
+    pub fn start_with_cipher(login: &SshdLogin, cipher: &str) -> Self {
+        let only = format!("Ciphers {cipher}\n");
+        Self::configured(login, &[HostKeyType::Ed25519], &only)
+    }
+
+    /// Like [`Sshd::start_with`], with the lines `more` in its configuration.
+    fn configured(login: &SshdLogin, host_keys: &[HostKeyType], more: &str) -> Self {
         assert!(!host_keys.is_empty(), "an sshd needs a host key");
         assert!(
             Path::new(SSHD).exists(),
@@ -124,19 +258,17 @@ impl Sshd {
              AllowTcpForwarding no\nX11Forwarding no\nAllowAgentForwarding no\n\
              AcceptEnv LANG LC_* EVIL\n",
         );
+        config.push_str(more);
+        let home = dir.path().join("home");
+        fs::create_dir(&home).expect("create a home directory");
+        // Without one, zsh asks a new user what to put in it.
+        write_private(&home.join(".zshrc"), "");
+        writeln!(config, "SetEnv HOME={}", home.display())
+            .expect("writing to a String cannot fail");
         let mut public_keys = Vec::new();
         for (i, kind) in host_keys.iter().enumerate() {
             let path = dir.path().join(format!("host_key_{i}"));
-            let made = Command::new("ssh-keygen")
-                .args(kind.keygen_args())
-                .args(["-q", "-N", "", "-C", "", "-f"])
-                .arg(&path)
-                .stdin(Stdio::null())
-                .status()
-                .expect("run ssh-keygen");
-            assert!(made.success(), "ssh-keygen failed for {kind:?}");
-            let public = fs::read_to_string(path.with_extension("pub")).expect("read host key");
-            public_keys.push(PublicKey::from_openssh(public.trim()).expect("parse host key"));
+            public_keys.push(kind.write_key(&path));
             writeln!(config, "HostKey {}", path.display())
                 .expect("writing to a String cannot fail");
         }
@@ -177,10 +309,9 @@ impl Sshd {
         write_private(&config_path, &config);
         let log = dir.path().join("sshd.log");
 
-        let (child, port) = spawn_listening(&config_path, &log);
+        let server = PerConnection::start(config_path, log.clone());
         Self {
-            child,
-            port,
+            server,
             host_keys: public_keys,
             log,
             authorized_keys,
@@ -215,7 +346,7 @@ impl Sshd {
     /// The loopback port it listens on.
     #[must_use]
     pub const fn port(&self) -> u16 {
-        self.port
+        self.server.port
     }
 
     /// Its first host public key.
@@ -266,12 +397,14 @@ impl Sshd {
 /// If `id -un` fails.
 #[must_use]
 pub fn current_user() -> String {
-    let out = Command::new("id").arg("-un").output().expect("run id -un");
-    assert!(out.status.success(), "id -un failed");
-    String::from_utf8(out.stdout)
-        .expect("user name is UTF-8")
-        .trim()
-        .to_owned()
+    static USER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let user = USER.get_or_init(|| {
+        let out = Command::new("id").arg("-un").output().expect("run id -un");
+        assert!(out.status.success(), "id -un failed");
+        let name = String::from_utf8(out.stdout).expect("user name is UTF-8");
+        name.trim().to_owned()
+    });
+    user.clone()
 }
 
 /// The current user's login password, from [`LOGIN_PASSWORD_VAR`].
@@ -348,7 +481,7 @@ fn spawn_on(config: &Path, log: &Path, ports: impl IntoIterator<Item = u16>) -> 
                 let _ = child.wait();
                 panic!("sshd did not start listening: {}", said());
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
     panic!("every port tried for sshd was taken: {}", said());

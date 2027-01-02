@@ -1,12 +1,13 @@
 //! warden-umg: concurrent device clients share mints only within a live scope.
 
+use crate::common::quiet;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::github_app::minted_answer;
 use warden_broker::testkit::upstream::{Gate, Scripted};
-use warden_broker::testkit::{TestBroker, TestResponse};
+use warden_broker::testkit::{TestBroker, TestResponse, allow_fewer_token_calls};
 use warden_broker_proto::Window;
 use warden_broker_proto::github_token::{INSTALLATION_LOST, REPOSITORY_UNREACHABLE};
 
@@ -258,8 +259,9 @@ async fn a_reduced_plain_token_never_answers_a_call_that_names_the_whole_set() {
 /// the policy; how often one agent can cause that is bounded.
 #[tokio::test]
 async fn cached_answers_are_limited_per_agent_before_the_app_is_read() {
-    const PER_MINUTE: usize = 600;
-    let (broker, _, upstream) = super::configured_on_fake().await;
+    const PER_MINUTE: u64 = 20;
+    let _fewer = allow_fewer_token_calls(PER_MINUTE);
+    let (broker, _, upstream) = quiet(super::configured_on_fake()).await;
     let state = broker.state();
     warden_broker::agents::add_device(&state.pool, &state.audit, &AGENT.parse().unwrap())
         .await
@@ -278,7 +280,7 @@ async fn cached_answers_are_limited_per_agent_before_the_app_is_read() {
 
     broker.clock.advance(20);
     let reads = broker.backend.github_item_reads();
-    let says = "too many GitHub token calls: at most 600 every 60 s for all of this agent's \
+    let says = "too many GitHub token calls: at most 20 every 60 s for all of this agent's \
                 sessions. Try again in 40 s";
     for path in [REUSE, REFRESH] {
         let limited = ask(&broker, path, json!({"repository": REPO})).await;

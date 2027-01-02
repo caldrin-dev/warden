@@ -1,6 +1,7 @@
 //! What the broker tells an approver device of a waiting request, signed, through an approval
 //! screen.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -17,8 +18,8 @@ use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{AppRole, Id, Window};
 
 use crate::github_token::{configured_on_fake, installation, resolved};
-use crate::release;
 use crate::tailscale::calls::{Calls, SCOPES, request};
+use crate::{github_token, release};
 
 const AGENT: &str = "build-agent";
 const CHALLENGES: &str = "/v1/approver/challenges";
@@ -69,6 +70,16 @@ pub(crate) async fn challenge_after(
     id: &Id,
 ) -> TestResponse {
     let (_, device) = SoftDevice::enrol(broker, app).await;
+    challenge_unseen(broker, app, &device, id).await
+}
+
+/// The answer to `device` that asks for a challenge on `id`, without having seen its display.
+async fn challenge_unseen(
+    broker: &TestBroker,
+    app: &TrustedAppKey,
+    device: &Id,
+    id: &Id,
+) -> TestResponse {
     let asked = json!({
         "device": device, "request": id, "window": "1h", "scope": "once", "display": some_hash(),
     });
@@ -250,6 +261,19 @@ async fn agent_text_cannot_lay_out_a_line_with_spaces() {
 /// allows. GitHub answers one look at it after each call of [`resolve_github`].
 pub(crate) async fn github_waiting(extra: &str) -> (TestBroker, TrustedAppKey, HttpsUpstream, Id) {
     let (broker, _key, upstream) = configured_on_fake().await;
+    let app = screen(&broker, "bot").await;
+    let (id, _) = ask_github(&broker, &upstream, "bot", extra).await;
+    (broker, app, upstream, id)
+}
+
+/// Let `agent` ask for GitHub tokens with `extra`, which the App has and the owner allows from now
+/// on. Returns the id of the request and the token of its link.
+pub(crate) async fn ask_github(
+    broker: &TestBroker,
+    upstream: &HttpsUpstream,
+    agent: &str,
+    extra: &str,
+) -> (Id, String) {
     let legacy = "contents:write,issues:write,metadata:read,pull_requests:write";
     let set = |permissions: &str| PermissionSet::parse(permissions).unwrap();
     broker
@@ -258,7 +282,6 @@ pub(crate) async fn github_waiting(extra: &str) -> (TestBroker, TrustedAppKey, H
             default: set(legacy),
             allowed_extras: Some(set(extra)),
         }));
-    let app = screen(&broker, "bot").await;
     let held = set(legacy).union(&set(extra));
     let held: Vec<(String, &str)> = held
         .iter()
@@ -272,8 +295,8 @@ pub(crate) async fn github_waiting(extra: &str) -> (TestBroker, TrustedAppKey, H
         &[GITHUB_REPOSITORY],
         extra,
     );
-    let (created, _) = broker.create_request("bot", request).await;
-    (broker, app, upstream, created.id)
+    let (created, token) = broker.create_request(agent, request).await;
+    (created.id, token)
 }
 
 const GITHUB_REPOSITORY: &str = "example-owner/example-repo";
@@ -283,36 +306,34 @@ pub(crate) fn resolve_github(broker: &TestBroker, upstream: &HttpsUpstream) {
     upstream.script_github_token(resolved(broker, &[(1001, GITHUB_REPOSITORY)]));
 }
 
-/// The display of the request of [`github_waiting`], and the answer to asking for a challenge on
-/// it.
-async fn github_answers(extra: &str) -> (TestResponse, TestResponse) {
-    let (broker, app, upstream, id) = github_waiting(extra).await;
-    resolve_github(&broker, &upstream);
-    let display = show(&broker, &app, &id).await;
-    resolve_github(&broker, &upstream);
-    (display, challenge_after(&broker, &app, &id).await)
-}
-
 #[tokio::test]
 async fn what_keeps_the_passkey_is_refused_before_a_challenge() {
     let needs_passkey = |answer: &TestResponse| {
         assert_refused(answer, StatusCode::CONFLICT, "needs_passkey");
     };
-    let (broker, app) = with_screen().await;
+    let (broker, _key, upstream) = quiet(release::ready()).await;
+    let upstream = upstream.unwrap();
+    github_token::also_on(&broker, &upstream);
+    let app = screen(&broker, AGENT).await;
+    let (_, device) = SoftDevice::enrol(&broker, &app).await;
     let other = TrustedAppKey::new(&broker, "other-app");
     let asked = other.ask(AppRole::ApprovalScreen, Window::D30);
-    let (created, _) = broker.create_request(AGENT, asked).await;
-    needs_passkey(&show(&broker, &app, &created.id).await);
-    needs_passkey(&challenge_after(&broker, &app, &created.id).await);
+    for asked in [asked, release::asked("Release")] {
+        let (created, _) = broker.create_request(AGENT, asked).await;
+        needs_passkey(&show(&broker, &app, &created.id).await);
+        needs_passkey(&challenge_unseen(&broker, &app, &device, &created.id).await);
+    }
 
-    let (broker, _key, _upstream) = release::ready().await;
-    let app = screen(&broker, AGENT).await;
-    let (created, _) = broker
-        .create_request(AGENT, release::asked("Release"))
-        .await;
-    needs_passkey(&show(&broker, &app, &created.id).await);
-    needs_passkey(&challenge_after(&broker, &app, &created.id).await);
-
+    let github_answers = async |extra: &str| {
+        let (id, token) = ask_github(&broker, &upstream, AGENT, extra).await;
+        resolve_github(&broker, &upstream);
+        let display = show(&broker, &app, &id).await;
+        resolve_github(&broker, &upstream);
+        let challenge = challenge_unseen(&broker, &app, &device, &id).await;
+        // An agent can only have a few requests that wait.
+        assert_eq!(broker.deny(&token).await.status, StatusCode::OK);
+        (display, challenge)
+    };
     for extra in ["administration:write", "secrets:read", "issues:admin"] {
         let (display, challenge) = github_answers(extra).await;
         needs_passkey(&display);
@@ -325,20 +346,18 @@ async fn what_keeps_the_passkey_is_refused_before_a_challenge() {
     // It is described, so what is refused is only the display that nobody was shown.
     assert_refused(&challenge, StatusCode::CONFLICT, "display_changed");
 
-    let calls = Box::pin(Calls::new(SCOPES)).await;
-    let app = screen(&calls.broker, "launcher").await;
+    let calls = Box::pin(Calls::unread_on(broker, SCOPES)).await;
+    calls.read_ceiling().await;
     // Each byte of the body takes four in the text.
     let long = "\u{1}".repeat(4 * 1024);
     let path = "/api/v2/tailnet/-/other";
     calls.propose(&request("POST", path, &long)).await;
     let pool = &calls.broker.state().pool;
-    let id: String = sqlx::query_scalar("SELECT id FROM requests WHERE status = 'pending'")
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let waiting = "SELECT id FROM requests WHERE status = 'pending' AND agent = 'launcher'";
+    let id: String = sqlx::query_scalar(waiting).fetch_one(pool).await.unwrap();
     let id = id.parse().unwrap();
     needs_passkey(&show(&calls.broker, &app, &id).await);
-    needs_passkey(&challenge_after(&calls.broker, &app, &id).await);
+    needs_passkey(&challenge_unseen(&calls.broker, &app, &device, &id).await);
 }
 
 #[tokio::test]
@@ -434,7 +453,7 @@ async fn a_challenge_for_a_call_has_no_window() {
 /// answer says it.
 #[tokio::test]
 async fn a_device_keeps_its_four_newest_challenges() {
-    let (broker, app) = with_screen().await;
+    let (broker, app) = quiet(with_screen()).await;
     let mut devices = Vec::new();
     for _ in 0..17 {
         devices.push(SoftDevice::enrol(&broker, &app).await.1);
@@ -464,7 +483,7 @@ async fn a_device_keeps_its_four_newest_challenges() {
 
 #[tokio::test]
 async fn a_challenge_is_only_for_the_screen_that_enrolled_the_device() {
-    let (broker, app) = with_screen().await;
+    let (broker, app) = quiet(with_screen()).await;
     let other = TrustedAppKey::new(&broker, "other-app");
     let other = other.into_screen(&broker, AGENT, Window::D30).await;
     let launcher = TrustedAppKey::new(&broker, "launch-app");
@@ -570,7 +589,7 @@ async fn a_display_ends_with_its_request() {
 
 #[tokio::test]
 async fn only_an_approval_screen_gets_a_display() {
-    let (broker, _) = with_screen().await;
+    let (broker, _) = quiet(with_screen()).await;
     let (id, _) = waiting(&broker, Window::H1).await;
     let path = format!("/v1/approver/requests/{id}/display");
     let key = broker.add_agent("bot").await;

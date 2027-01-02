@@ -63,8 +63,7 @@ use crate::requests::Requests;
 use warden_broker_proto::Id;
 
 use super::host_key::RelayHostKey;
-use super::read_ahead::AGENT_WINDOW_BYTES;
-use super::session::{self, Pace, PreAuthLimiter, SessionSlots};
+use super::session::{self, Buffers, Pace, PreAuthLimiter, SessionSlots};
 
 mod conn;
 mod grant_check;
@@ -135,8 +134,6 @@ const NOT_A_RELAY_TARGET: Refusal =
 /// How often a run of failed grant queries is logged.
 const CHECK_FAILURE_LOG_EVERY: Duration = Duration::from_secs(30);
 
-/// Longest wait for a connection to end after the relay hung up on it.
-const GOODBYE_WAIT: Duration = Duration::from_secs(2);
 /// Longest pseudo-terminal type name passed on.
 const MAX_TERM_LEN: usize = 64;
 /// Recorded in `relay_login_refused` for a user name that is not a valid
@@ -212,9 +209,23 @@ pub struct RelayLimits {
     /// unavailable) gets to close gracefully, each side taking the relay's
     /// close, before both connections are cut (1 s).
     pub forced_close_wait: Duration,
+    /// Longest each side of a session that ended otherwise gets to take the
+    /// relay's close before its connection is cut (2 s).
+    pub close_wait: Duration,
+    /// Longest wait for an agent's connection to end after the relay hung up on
+    /// it, before it is cut (2 s).
+    pub goodbye_wait: Duration,
+    /// How often a session checks whether it makes progress (250 ms): the limits on
+    /// one that does not are reached within this much after.
+    pub watch_every: Duration,
     /// Pause before answering each refused login attempt but a first
     /// `none` probe, which slows down guessing keys (1 s).
     pub auth_rejection_time: Duration,
+    /// Refused sessions written one by one per grant per minute, the rest being
+    /// counted (30).
+    pub session_refusals_per_minute: u32,
+    /// How much of a session's data the relay holds.
+    pub buffers: Buffers,
 }
 
 impl Default for RelayLimits {
@@ -247,7 +258,12 @@ impl Default for RelayLimits {
             target_read_timeout: TARGET_READ_TIMEOUT,
             agent_left_grace: Duration::from_secs(2),
             forced_close_wait: FORCED_CLOSE_WAIT,
+            close_wait: Duration::from_secs(2),
+            goodbye_wait: Duration::from_secs(2),
+            watch_every: Duration::from_millis(250),
             auth_rejection_time: AUTH_REJECTION_TIME,
+            session_refusals_per_minute: 30,
+            buffers: Buffers::default(),
         }
     }
 }
@@ -270,9 +286,6 @@ struct Shared {
     /// What has been recorded of refused logins, per address.
     login_refusals: Arc<Throttle<IpAddr, LoginTally>>,
 }
-
-/// Refused sessions written one by one per grant per minute.
-const REFUSALS_PER_MINUTE: u32 = 30;
 
 /// The SSH relay listener.
 pub struct RelayServer {
@@ -313,14 +326,13 @@ impl RelayServer {
             inactivity_timeout: None,
             keepalive_interval: Some(Duration::from_secs(30)),
             keepalive_max: 3,
-            nodelay: true,
-            window_size: AGENT_WINDOW_BYTES,
+            window_size: limits.buffers.agent_window,
             ..server::Config::default()
         };
         let session_refusals = requests.audit_throttles().throttle(
             "a refused relay session",
             Allowance {
-                per_key: REFUSALS_PER_MINUTE,
+                per_key: limits.session_refusals_per_minute,
                 overall: None,
             },
             Summary::PerKey(|grant_id, count| AuditEvent::RelaySessionsRefusedHeld {

@@ -4,7 +4,7 @@
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
-use warden_broker_proto::aws::catalog::{self, Action};
+use warden_broker_proto::aws::catalog::{self, Action, Operation};
 
 /// `service:Operation`, group and reason on each line, sorted. The service is the endpoint
 /// prefix, and the group is `permissions`, `secret`, `code` or `deletes`. The last is for one whose
@@ -17,6 +17,7 @@ pub(super) const LIST: &str = include_str!("danger.tsv");
 /// only about names, so it does not take this away.
 const MARKED: &str = "Its answer has fields that AWS marks as sensitive.";
 
+/// Sorted by the operation, as [`LIST`] is, which a test checks.
 static CURATED: LazyLock<Vec<(&str, Warning)>> =
     LazyLock::new(|| LIST.lines().filter_map(line).collect());
 
@@ -71,11 +72,13 @@ pub(super) fn of(prefix: &str, operation: &str, whole: bool) -> Vec<Warning> {
     let actions = || entries.iter().flat_map(|entry| entry.actions);
     let is_known = !entries.is_empty() && entries.iter().all(|entry| !entry.actions.is_empty());
     let deletes = deletes(operation);
-    let writes = !is_known || surely_changes(prefix, operation);
+    let writes = !is_known || says_change(operation, entries);
     let of_access = service.is_some_and(|service| decides_access(service.iam));
 
     let name = format!("{prefix}:{operation}");
-    let listed = CURATED.iter().filter(|(listed, _)| *listed == name);
+    let start = CURATED.partition_point(|(listed, _)| *listed < name.as_str());
+    let listed = CURATED.iter().skip(start);
+    let listed = listed.take_while(|(listed, _)| *listed == name);
     let mut found: Vec<Warning> = listed.map(|(_, warning)| *warning).collect();
     // The list has a reason for it, so it says more than the actions do.
     let is_listed = found.iter().any(|w| w.group == Group::Permissions);
@@ -112,6 +115,11 @@ pub(super) fn of(prefix: &str, operation: &str, whole: bool) -> Vec<Warning> {
 pub(super) fn surely_changes(prefix: &str, operation: &str) -> bool {
     let entries =
         catalog::service(prefix).map_or(&[][..], |service| catalog::operations(service, operation));
+    says_change(operation, entries)
+}
+
+/// [`surely_changes`], for an operation that has these `entries` in the catalog.
+fn says_change(operation: &str, entries: &[Operation]) -> bool {
     let mut actions = entries.iter().flat_map(|entry| entry.actions);
     deletes(operation) || changes(operation) || actions.any(|action| action.write)
 }

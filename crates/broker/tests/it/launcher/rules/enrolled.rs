@@ -20,10 +20,14 @@ fn and(entries: &Value, more: &Value) -> Value {
 #[tokio::test]
 async fn a_permission_that_is_given_again_wakes_no_rule_for_one_repository() {
     let places = [(PROJECT, REPOSITORY)];
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
+    let launch = app.register(&Id::random()).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for reach in NARROW {
-        let broker = TestBroker::new().await;
-        let app = TestLauncher::new(&broker, APP, &signs_in(&places)).await;
-        let launch = app.register(&Id::random()).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         always(&broker, &launch, &a_commit(&launch).0, reach).await;
         let (asked, bytes) = a_commit(&launch);
         let (unsent, rule) = passed(&broker, &launch, &asked).await;
@@ -48,10 +52,12 @@ async fn a_permission_that_is_given_again_wakes_no_rule_for_one_repository() {
 #[tokio::test]
 async fn a_rule_for_one_repository_that_lost_its_enrolment_approves_nothing() {
     let places = [(PROJECT, REPOSITORY)];
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
+    let launch = app.register(&Id::random()).await;
+    let mut scenes = broker.into_scenes().await;
     for (reach, has_it) in [("session", 1), ("repository", 1), ("all_sessions", 0)] {
-        let broker = TestBroker::new().await;
-        let app = TestLauncher::new(&broker, APP, &signs_in(&places)).await;
-        let launch = app.register(&Id::random()).await;
+        let broker = scenes.next().await;
         always(&broker, &launch, &a_commit(&launch).0, reach).await;
         let rule = the_rule(&broker).await;
         let lost = sqlx::query(
@@ -77,10 +83,14 @@ async fn a_rule_for_one_repository_that_lost_its_enrolment_approves_nothing() {
 async fn a_wide_rule_is_for_a_permission_that_is_given_again() {
     let places = [(PROJECT, REPOSITORY)];
     let elsewhere = [(PROJECT, "example/other")];
+    let broker = TestBroker::new().await;
+    let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
+    let launch = app.register(&Id::random()).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for reach in WIDE {
-        let broker = TestBroker::new().await;
-        let app = TestLauncher::new(&broker, APP, &signs_in(&places)).await;
-        let launch = app.register(&Id::random()).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         always(&broker, &launch, &a_commit(&launch).0, reach).await;
         let (asked, bytes) = a_commit(&launch);
         let (unsent, rule) = passed(&broker, &launch, &asked).await;
@@ -98,11 +108,11 @@ async fn a_wide_rule_is_for_a_permission_that_is_given_again() {
 
 #[tokio::test]
 async fn a_change_of_another_permission_leaves_a_rule_alone() {
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+    let fetches = in_each(&[(REPOSITORY, 1001)]);
+    let app = TestLauncher::stored(&broker, APP, &fetches).await;
+    let launch = app.register(&Id::random()).await;
     for reach in [NARROW, WIDE].concat() {
-        let (broker, _upstream) = at_github(10).await;
-        let fetches = in_each(&[(REPOSITORY, 1001)]);
-        let app = TestLauncher::new(&broker, APP, &fetches).await;
-        let launch = app.register(&Id::random()).await;
         let asked = || fetching_from(&launch, REPOSITORY);
         always(&broker, &launch, &asked(), reach).await;
         let rule = the_rule(&broker).await;
@@ -127,16 +137,23 @@ async fn a_change_of_another_permission_leaves_a_rule_alone() {
         app.enrol(&json!([fetch, of_issues])).await;
         assert!(passes(&broker, &launch, &asked()).await, "{reach}");
         assert_eq!(state_of(&broker, &rule).await, "enabled", "{reach}");
+        app.enrol(&fetches).await;
+        // Removed, it is for no call of the next one.
+        stop(&broker, &rule, "delete").await;
     }
 }
 
 #[tokio::test]
 async fn a_wide_rule_is_for_a_repository_that_is_enrolled_later() {
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+    let later = "example/later";
+    let app = TestLauncher::stored(&broker, APP, &in_each(&[(REPOSITORY, 1001)])).await;
+    let launch = app.register(&Id::random()).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for reach in WIDE {
-        let (broker, _upstream) = at_github(10).await;
-        let later = "example/later";
-        let app = TestLauncher::new(&broker, APP, &in_each(&[(REPOSITORY, 1001)])).await;
-        let launch = app.register(&Id::random()).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         always(&broker, &launch, &fetching_from(&launch, REPOSITORY), reach).await;
         let rule = the_rule(&broker).await;
 
@@ -155,15 +172,16 @@ async fn a_wide_rule_is_for_a_repository_that_is_enrolled_later() {
 #[tokio::test]
 async fn a_rule_for_all_sessions_is_for_a_project_that_is_enrolled_later() {
     let (later, of_other) = ("example/later", "example-org/service");
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+    two_accounts(&broker);
+    let before = and(
+        &in_each(&[(REPOSITORY, 1001)]),
+        &signs_in(&[(PROJECT, REPOSITORY)]),
+    );
+    let app = TestLauncher::stored(&broker, APP, &before).await;
+    let launch = app.register(&Id::random()).await;
     for (reach, covers) in [("project", false), ("all_sessions", true)] {
-        let (broker, _upstream) = at_github(10).await;
-        two_accounts(&broker);
-        let before = and(
-            &in_each(&[(REPOSITORY, 1001)]),
-            &signs_in(&[(PROJECT, REPOSITORY)]),
-        );
-        let app = TestLauncher::new(&broker, APP, &before).await;
-        let launch = app.register(&Id::random()).await;
+        app.enrol(&before).await;
         for asked in [
             writing_to(&broker, &launch, REPOSITORY).await,
             fetching_from(&launch, REPOSITORY),
@@ -192,13 +210,14 @@ async fn a_rule_for_all_sessions_is_for_a_project_that_is_enrolled_later() {
         }
         let signed = passes(&broker, &elsewhere, &a_commit(&elsewhere).0).await;
         assert_eq!(signed, covers, "{reach}");
+        remove_all(&broker).await;
     }
 }
 
 #[tokio::test]
 async fn a_prefix_that_is_given_again_stops_the_rule_that_lists_it() {
     let (broker, _upstream) = at_github(10).await;
-    let app = TestLauncher::new(&broker, APP, &may_push(&["topic/", "fix/"])).await;
+    let app = TestLauncher::stored(&broker, APP, &may_push(&["topic/", "fix/"])).await;
     let launch = app.register(&Id::random()).await;
     let asked = pushing(&launch, &pack());
     always(&broker, &launch, &asked, "repository").await;
@@ -214,7 +233,7 @@ async fn a_prefix_that_is_given_again_stops_the_rule_that_lists_it() {
 #[tokio::test]
 async fn a_permission_that_is_given_again_right_before_the_approval_approves_nothing() {
     let (broker, _upstream) = at_github(10).await;
-    let app = TestLauncher::new(&broker, APP, &may_push(&["topic/"])).await;
+    let app = TestLauncher::stored(&broker, APP, &may_push(&["topic/"])).await;
     let launch = app.register(&Id::random()).await;
     always(&broker, &launch, &fetching(&launch, ADVERTISE), "session").await;
     // The rule is for fetching. What lets the project ask for the list is the push.
@@ -240,10 +259,12 @@ async fn a_permission_that_is_given_again_right_before_the_approval_approves_not
 /// A wide rule goes by the enrolment that the transaction of the approval reads.
 #[tokio::test]
 async fn a_permission_that_is_withdrawn_right_before_the_approval_approves_nothing() {
+    let (broker, _upstream) = at_github(10).await;
+    let app = TestLauncher::stored(&broker, APP, &may_push(&["topic/"])).await;
+    let launch = app.register(&Id::random()).await;
+    let mut scenes = broker.into_scenes().await;
     for reach in WIDE {
-        let (broker, _upstream) = at_github(10).await;
-        let app = TestLauncher::new(&broker, APP, &may_push(&["topic/"])).await;
-        let launch = app.register(&Id::random()).await;
+        let broker = scenes.next().await;
         always(&broker, &launch, &fetching(&launch, ADVERTISE), reach).await;
         let rule = the_rule(&broker).await;
         // The push still lets the project ask for the list, which the rule covers as a fetch.

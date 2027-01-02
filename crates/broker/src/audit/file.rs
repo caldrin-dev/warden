@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use super::known::KnownEntry;
-use super::{AuditError, MAX_LINE_BYTES, next_entry};
+use super::{AuditError, MAX_LINE_BYTES, max_line_bytes, next_entry};
 
 /// One read from [`read_line`].
 enum Step {
@@ -26,13 +26,13 @@ enum Step {
 fn read_line<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> std::io::Result<Step> {
     buf.clear();
     // One byte more than the longest line, for its newline.
-    let limit = u64::try_from(MAX_LINE_BYTES).unwrap_or(u64::MAX) + 1;
+    let limit = MAX_LINE_BYTES.get() + 1;
     std::io::Read::take(&mut *reader, limit).read_until(b'\n', buf)?;
     if buf.last() == Some(&b'\n') {
         buf.pop();
         return Ok(Step::Line);
     }
-    if buf.len() > MAX_LINE_BYTES {
+    if buf.len() > max_line_bytes() {
         return Ok(Step::LongLine);
     }
     Ok(Step::End(buf.len()))
@@ -55,7 +55,7 @@ pub(super) fn read_entries<R: BufRead>(
             Step::LongLine => {
                 return Err(AuditError::Malformed {
                     line: end.seq + 1,
-                    reason: format!("longer than {MAX_LINE_BYTES} bytes"),
+                    reason: format!("longer than {} bytes", max_line_bytes()),
                 });
             }
             Step::End(0) => return Ok(end),

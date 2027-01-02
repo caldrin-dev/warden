@@ -17,8 +17,10 @@ use warden_broker::github_app::GithubApi;
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::github_app::{minted_answer, token_answer};
 use warden_broker::testkit::upstream::HttpsUpstream;
-use warden_broker::testkit::{CapturingNotifier, TestBroker, github_app_key};
+use warden_broker::testkit::{CapturingNotifier, TestBroker, git, github_app_key};
 use warden_broker_proto::Window;
+
+use crate::common::{hasten, nobody_trusted};
 
 mod extras;
 mod local;
@@ -86,6 +88,8 @@ impl Machine {
             .open(root.path().join("config/warden/config.toml"))
             .unwrap();
         write!(f, "server = \"{server}\"\nagent = \"{AGENT}\"\n").unwrap();
+        // Before a test looks at which files change.
+        nobody_trusted(root.path());
         let gh = root.path().join("bin/gh");
         fs::write(
             &gh,
@@ -104,17 +108,28 @@ impl Machine {
         self.root.path().join("state/warden/github-token.json")
     }
 
-    /// `~/.local/bin` first, then the fake `gh`, then the system.
+    /// `~/.local/bin`, where setup puts its wrapper, and the directory of the fake `gh`.
+    fn own_dirs(&self) -> [PathBuf; 2] {
+        [self.home().join(".local/bin"), self.root.path().join("bin")]
+    }
+
+    /// `~/.local/bin` first, then the fake `gh`, then git and the system.
     fn path_var(&self) -> String {
-        format!(
-            "{}:{}:/usr/bin:/bin",
-            self.home().join(".local/bin").display(),
-            self.root.path().join("bin").display()
-        )
+        Self::path_of(self.own_dirs())
+    }
+
+    /// A `PATH` of `dirs`, then git and the system.
+    fn path_of(dirs: [PathBuf; 2]) -> String {
+        let mut dirs = Vec::from(dirs);
+        dirs.extend(git::directory());
+        dirs.extend(["/usr/bin", "/bin"].map(PathBuf::from));
+        let path = std::env::join_paths(dirs).unwrap();
+        path.into_string().unwrap()
     }
 
     fn env(&self, cmd: &mut Command) {
-        cmd.env("HOME", self.home())
+        hasten(cmd, self.root.path())
+            .env("HOME", self.home())
             .env("PATH", self.path_var())
             .env("GIT_CONFIG_GLOBAL", self.home().join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -189,6 +204,8 @@ fn upstream_calls(upstream: &HttpsUpstream) -> Vec<warden_broker::testkit::upstr
 struct Setup {
     broker: TestBroker,
     upstream: HttpsUpstream,
+    /// Where a machine reaches the broker.
+    api: url::Url,
     machine: Machine,
 }
 
@@ -229,6 +246,7 @@ async fn setup_for(device: bool) -> Setup {
     Setup {
         broker,
         upstream,
+        api: urls.api,
         machine,
     }
 }

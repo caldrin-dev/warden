@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 use self::signing::{GIT_SIGNING, GitSigning, SigningState, git_signing_check};
 use crate::client::{CallError, Client, fetch_info};
 use crate::config::{self, Config};
+use crate::git_settings::ThisMachine;
 use crate::hook;
 
 /// What replaces a bearer key the broker echoed back.
@@ -107,7 +108,7 @@ impl Probes for Live {
     }
 
     fn git_signing(&self) -> GitSigning {
-        signing::live_setup()
+        signing::live_setup(&ThisMachine)
     }
 
     async fn signing_state(&self, config: &Config) -> Result<SigningState, CallError> {

@@ -4,7 +4,7 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 
-use sqlx::PgPool;
+use sqlx::{PgPool, Row as _};
 use tempfile::TempDir;
 
 use warden_broker::standalone::administrator::Administrator;
@@ -102,14 +102,24 @@ async fn snapshot(pool: &PgPool) -> Vec<String> {
     .fetch_all(pool)
     .await
     .unwrap();
-    for table in tables {
-        let rows: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT coalesce(string_agg(t::text, ';' ORDER BY t::text), '') FROM {table} t"
-        )))
-        .fetch_one(pool)
+    // PostgreSQL quoted the names. One message reads all the tables, and each statement gives one
+    // row, in their order.
+    let all: Vec<String> = tables
+        .iter()
+        .map(|table| {
+            format!(
+                "SELECT coalesce(string_agg(t::text, ';' ORDER BY t::text), '') FROM {table} t;"
+            )
+        })
+        .collect();
+    let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(all.concat()))
+        .fetch_all(pool)
         .await
         .unwrap();
-        seen.push(format!("rows of {table}: {rows}"));
-    }
+    assert_eq!(rows.len(), tables.len());
+    seen.extend(tables.iter().zip(rows).map(|(table, row)| {
+        let rows: String = row.get(0);
+        format!("rows of {table}: {rows}")
+    }));
     seen
 }

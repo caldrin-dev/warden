@@ -3,22 +3,40 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use serde_json::{Value, json};
+use tokio::sync::OnceCell;
 use warden_broker_proto::launch::LaunchRegistered;
-use warden_broker_proto::{AppRole, Id, Window};
+use warden_broker_proto::{AppName, AppRole, Id, Window};
 
 use super::{TestBroker, TestResponse, TrustedAppKey};
 use crate::launcher::configure;
 
 mod asks;
 mod call;
+mod copies;
 mod spend;
 
-pub use asks::{AskEvent, TestAsks};
+pub use asks::{AskEvent, TestAsks, read_asks_again_soon};
 pub use call::{TestCall, github_payload};
+pub use copies::{Copied, CopiedApprover, CopiedCall, HeldCall, Places};
 pub use spend::HandedOver;
 
 /// The agent that asks to trust the apps.
 const ASKING: &str = "build-agent";
+
+/// What the apps are trusted as.
+const ROLES: [AppRole; 2] = [AppRole::Launcher, AppRole::ApprovalScreen];
+
+/// Have the agent [`ASKING`], unless it is there.
+async fn asks_for_apps(broker: &TestBroker) {
+    let is_there: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE name = $1)")
+        .bind(ASKING)
+        .fetch_one(&broker.state().pool)
+        .await
+        .expect("read the agents");
+    if !is_there {
+        broker.add_agent(ASKING).await;
+    }
+}
 
 /// A trusted app with both roles, for a day, and what it may ask for.
 pub struct TestLauncher<'a> {
@@ -27,9 +45,32 @@ pub struct TestLauncher<'a> {
     pub app: TrustedAppKey,
     /// The project of its first entry, for [`TestLauncher::registration`].
     pub project: String,
+    /// How the broker names its app, once [`TestLauncher::id`] read it. A key is never trusted
+    /// twice, so it stays.
+    id: OnceCell<Id>,
+}
+
+/// A launcher without its broker, for [`TestScenes`](super::TestScenes).
+pub struct KeptLauncher {
+    app: TrustedAppKey,
+    project: String,
+}
+
+impl KeptLauncher {
+    /// The launcher on `broker`, which has its app.
+    #[must_use]
+    pub fn on<'a>(&self, broker: &'a TestBroker) -> TestLauncher<'a> {
+        TestLauncher {
+            broker,
+            app: self.app.clone(),
+            project: self.project.clone(),
+            id: OnceCell::new(),
+        }
+    }
 }
 
 /// A launch that is registered. It outlives its launcher and the broker, as a session does.
+#[derive(Clone)]
 pub struct TestLaunch {
     /// What its calls show.
     pub credential: String,
@@ -47,23 +88,30 @@ impl<'a> TestLauncher<'a> {
     /// # Panics
     /// If it cannot be trusted or enrolled.
     pub async fn new(broker: &'a TestBroker, name: &str, entries: &Value) -> Self {
-        let state = broker.state();
-        let is_there: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE name = $1)")
-                .bind(ASKING)
-                .fetch_one(&state.pool)
-                .await
-                .expect("read the agents");
-        if !is_there {
-            broker.add_agent(ASKING).await;
-        }
+        asks_for_apps(broker).await;
         let app = TrustedAppKey::new(broker, name);
-        for role in [AppRole::Launcher, AppRole::ApprovalScreen] {
+        for role in ROLES {
             let ask = app.ask(role, Window::D1);
             let (_, link) = broker.create_request(ASKING, ask).await;
             let approved = broker.approve(&link, Window::D1).await;
             assert_eq!(approved.status, StatusCode::OK, "the app was not trusted");
         }
+        Self::enrolled(broker, app, entries).await
+    }
+
+    /// As [`TestLauncher::new`], with the app stored as [`TrustedAppKey::store_trust`] does instead
+    /// of through the requests and the page, so that nobody is notified.
+    ///
+    /// # Panics
+    /// If it cannot be stored or enrolled.
+    pub async fn stored(broker: &'a TestBroker, name: &str, entries: &Value) -> Self {
+        asks_for_apps(broker).await;
+        let app = TrustedAppKey::new(broker, name);
+        app.store_trust(broker, ASKING, (&ROLES, Window::D1)).await;
+        Self::enrolled(broker, app, entries).await
+    }
+
+    async fn enrolled(broker: &'a TestBroker, app: TrustedAppKey, entries: &Value) -> Self {
         let project = entries[0]["project"]
             .as_str()
             .expect("the project of the first entry");
@@ -71,9 +119,25 @@ impl<'a> TestLauncher<'a> {
             broker,
             app,
             project: project.to_owned(),
+            id: OnceCell::new(),
         };
         launcher.enrol(entries).await;
         launcher
+    }
+
+    /// The name of the app.
+    #[must_use]
+    pub fn name(&self) -> &AppName {
+        &self.app.app
+    }
+
+    /// It without its broker.
+    #[must_use]
+    pub fn kept(self) -> KeptLauncher {
+        KeptLauncher {
+            app: self.app,
+            project: self.project,
+        }
     }
 
     /// Replace what it may ask for.
