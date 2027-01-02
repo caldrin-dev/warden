@@ -1,3 +1,4 @@
+use super::rules::always;
 use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, operation, request};
 use base64::Engine as _;
 use futures_util::future::join_all;
@@ -266,8 +267,13 @@ async fn register(f: &Fixture, logs: bool, cleanup: bool) {
         body["logs"] = Value::Null;
     }
     let root = approve(f, &body).await;
+    register_approved(f, &root, &body).await;
+}
+
+/// Carry out the plan and the registration of `body`, which was approved as `root`.
+async fn register_approved(f: &Fixture, root: &Value, body: &Value) {
     assert_eq!(
-        execute(f, &root, &body["plan"], planned_change(f)).await,
+        execute(f, root, &body["plan"], planned_change(f)).await,
         StatusCode::OK
     );
     assert_eq!(
@@ -604,33 +610,39 @@ async fn cleanup_rejects_other_jobs_and_revision_changes() {
         ("Namespace", Some(json!("other"))),
         ("JobModifyIndex", Some(json!(10))),
     ];
-    let rows: Vec<_> = wrong
-        .iter()
-        .flat_map(|row| [(row, true), (row, false)])
-        .collect();
-    let launches = Fixture::several_with_a_passkey(rows.len()).await;
-    join_all(
-        launches
-            .iter()
-            .zip(rows)
-            .map(async |(f, ((field, value), in_list))| {
-                register(f, false, true).await;
-                let mut wrong = revision(f);
-                let other_job = || json!(format!("{}-other", f.job()));
-                wrong[field] = value.clone().unwrap_or_else(other_job);
-                let status = if in_list {
-                    step(f, &list(f), json!([wrong])).await
-                } else {
-                    let listed = step(f, &list(f), json!([revision(f)])).await;
-                    assert_eq!(listed, StatusCode::OK);
-                    step(f, &detail(f), wrong).await
-                };
-                assert_eq!(
-                    status,
-                    StatusCode::BAD_GATEWAY,
-                    "{field}, in the list: {in_list}"
-                );
-            }),
-    )
-    .await;
+    let rows = wrong.iter().flat_map(|row| [(row, true), (row, false)]);
+    // Each in a deployment of its own, one after the other. The first is approved with a rule,
+    // which then approves the others.
+    let f = Fixture::new().await;
+    let mut body = deploy(&f);
+    body["cleanup"] = json!(true);
+    body["logs"] = Value::Null;
+    let (_, _, first) = always(&f, "deploy", &body).await;
+    let mut root = first["operation_b64"].clone();
+    for (nth, ((field, value), in_list)) in rows.enumerate() {
+        if nth > 0 {
+            // The one before is over.
+            f.broker.clock.advance(300);
+            f.renew().await;
+            let again = f.post("deploy", &body).await;
+            assert_eq!(again.json()["status"], "approved", "{}", again.body);
+            root = again.json()["operation_b64"].clone();
+        }
+        register_approved(&f, &root, &body).await;
+        let mut wrong = revision(&f);
+        let other_job = || json!(format!("{}-other", f.job()));
+        wrong[field] = value.clone().unwrap_or_else(other_job);
+        let status = if in_list {
+            step(&f, &list(&f), json!([wrong])).await
+        } else {
+            let listed = step(&f, &list(&f), json!([revision(&f)])).await;
+            assert_eq!(listed, StatusCode::OK);
+            step(&f, &detail(&f), wrong).await
+        };
+        assert_eq!(
+            status,
+            StatusCode::BAD_GATEWAY,
+            "{field}, in the list: {in_list}"
+        );
+    }
 }

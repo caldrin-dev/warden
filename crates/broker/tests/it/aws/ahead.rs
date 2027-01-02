@@ -1,6 +1,7 @@
 //! Calls to AWS that an agent asks for ahead: what the owner approves is a rule that the real calls
 //! then match, and that no other call does.
 
+use futures_util::future::join_all;
 use http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::testkit::{CapturingNotifier, TestResponse};
@@ -9,7 +10,7 @@ use warden_broker_proto::permissions::{Answer, CheckResponse};
 use warden_broker_proto::{Window, fingerprint};
 
 use super::WHOLE_ROLE;
-use super::calls::{Calls, EC2, ec2, instances, request, users};
+use super::calls::{Calls, EC2, Shared, ec2, instances, request, users};
 use crate::common::ahead::{PATH, need};
 
 const HOUR: i64 = 3600;
@@ -28,11 +29,7 @@ fn describe(calls: &Calls) -> Value {
 }
 
 async fn post(calls: &Calls, path: &str, body: &Value) -> TestResponse {
-    let bytes = body.to_string();
-    let broker = &calls.broker;
-    broker
-        .api_signed(&calls.key, "launcher", "POST", path, bytes.as_bytes())
-        .await
+    calls.api("POST", path, body.to_string().as_bytes()).await
 }
 
 /// What the check says of `access`, and its note if it has one.
@@ -53,11 +50,10 @@ async fn ask(calls: &Calls, access: &Value) -> TestResponse {
 async fn approved(calls: &Calls, access: &Value) -> String {
     let asked = ask(calls, access).await;
     assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
-    let token = CapturingNotifier::token(&calls.broker.capture.next().await);
+    let token = CapturingNotifier::token(&calls.rung().await);
     let page = calls.broker.get(&format!("/approve/{token}")).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    let done = calls.broker.approve(&token, Window::H1).await;
-    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    calls.approve(&token, Window::H1).await;
     page.body
 }
 
@@ -71,13 +67,11 @@ async fn comes_to(calls: &Calls, raw: &Value) -> String {
 /// The agent names the target alone, which its owner can have hidden: the broker knows the role.
 #[tokio::test]
 async fn the_name_of_the_target_is_enough() {
-    for listed in ["full", "name", "hidden"] {
+    // Each at a broker of its own, which remembers what it last read of the target.
+    let rows = ["full", "name", "hidden"].map(async |listed| {
         let fields = [("list", listed), TWO_REGIONS];
         let calls = Box::pin(Calls::new(&fields)).await;
-        let offers = calls
-            .broker
-            .api_signed(&calls.key, "launcher", "GET", "/v1/offers", &[])
-            .await;
+        let offers = calls.api("GET", "/v1/offers", &[]).await;
         let offers: Offers = serde_json::from_value(offers.json()).unwrap();
         // Only who may launch there knows a hidden one, and by its name alone.
         assert_eq!(offers.aws_launches, ["build".parse().unwrap()]);
@@ -93,16 +87,15 @@ async fn the_name_of_the_target_is_enough() {
         // The agent compares it with what it sent.
         let sent = json!({"goal":"Watch the instances at night","access":access,"window":"1h"});
         let sent = serde_json::from_value(sent).unwrap();
-        let of = fingerprint(&"launcher".parse().unwrap(), &sent);
+        let of = fingerprint(&calls.agent.parse().unwrap(), &sent);
         assert_eq!(asked.json()["fingerprint"], of.as_str());
 
-        let token = CapturingNotifier::token(&calls.broker.capture.next().await);
+        let token = CapturingNotifier::token(&calls.rung().await);
         let page = calls.broker.get(&format!("/approve/{token}")).await.body;
         for said in ["123456789012", "warden-build", "eu-west-1"] {
             assert!(page.contains(said), "{said}: {page}");
         }
-        let done = calls.broker.approve(&token, Window::H1).await;
-        assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+        calls.approve(&token, Window::H1).await;
         // However it is named from now on.
         for access in [&access, &describe(&calls)] {
             let (answer, _) = check(&calls, access).await;
@@ -129,7 +122,8 @@ async fn the_name_of_the_target_is_enough() {
         };
         assert!(!reason.contains("warden-build"), "{reason}");
         assert!(!ask(&calls, &access).await.status.is_success());
-    }
+    });
+    join_all(rows).await;
 }
 
 /// The name of a target of AWS can also be that of a cluster, and an agent that may launch at the
@@ -205,9 +199,13 @@ fn elsewhere() -> Value {
 
 #[tokio::test]
 async fn a_real_call_matches_what_was_approved_ahead_and_no_other_does() {
-    for fields in [&[TWO_REGIONS][..], &[TWO_REGIONS, WHOLE_ROLE[0]]] {
+    let shared = Shared::new().await;
+    for (agent, fields) in [
+        ("narrowed", &[TWO_REGIONS][..]),
+        ("whole", &[TWO_REGIONS, WHOLE_ROLE[0]]),
+    ] {
         let is_whole = fields.len() > 1;
-        let calls = Box::pin(Calls::new(fields)).await;
+        let calls = Box::pin(Calls::at(shared.clone(), agent, fields)).await;
         let access = describe(&calls);
         let (answer, note) = check(&calls, &access).await;
         assert_eq!(answer, Answer::NeedsApproval);
@@ -265,7 +263,8 @@ async fn a_service_without_regions_is_asked_for_in_any_of_the_target() {
 /// what the call sends does not matter.
 #[tokio::test]
 async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
-    for (operation, fields, said) in [
+    // Each at a broker of its own, which remembers what it last read of the target.
+    let rows = [
         (
             "DescribeInstances",
             &[][..],
@@ -282,7 +281,8 @@ async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
             "AWS limits this call only by the role warden-build: the target lists this operation \
              in whole_role.",
         ),
-    ] {
+    ];
+    let rows = rows.map(async |(operation, fields, said)| {
         let calls = Box::pin(Calls::new(fields)).await;
         let (_, token) = calls
             .propose(&ec2(&format!("Action={operation}&Version=2016-11-15")))
@@ -298,7 +298,8 @@ async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
         ] {
             assert!(ahead.contains(said), "{said}: {ahead}");
         }
-    }
+    });
+    join_all(rows).await;
 }
 
 /// The notification, the pending list and History say whether anything but the role limits them, and
@@ -307,31 +308,35 @@ async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
 async fn every_line_says_what_limits_the_calls() {
     const WHOLE: &str = "with the whole role warden-build";
     const MAYBE: &str = "with up to the whole role warden-build";
-    for (fields, said) in [
-        (&[][..], "DescribeInstances, as role warden-build"),
-        (WHOLE_ROLE, WHOLE),
+    let shared = Shared::new().await;
+    for (agent, fields, said) in [
+        (
+            "narrowed",
+            &[][..],
+            "DescribeInstances, as role warden-build",
+        ),
+        ("whole", WHOLE_ROLE, WHOLE),
     ] {
-        let calls = Box::pin(Calls::new(fields)).await;
+        let calls = Box::pin(Calls::at(shared.clone(), agent, fields)).await;
         let asked = ask(&calls, &describe(&calls)).await;
         assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
-        let bell = calls.broker.capture.next().await;
+        let bell = calls.rung().await;
         assert!(bell.title.contains(said), "{}", bell.title);
         let pending = calls.broker.get("/pending").await.body;
         assert!(pending.contains("warden-build"), "{pending}");
         let token = CapturingNotifier::token(&bell);
-        let done = calls.broker.approve(&token, Window::H1).await;
-        assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+        calls.approve(&token, Window::H1).await;
         // Also when the target cannot be read any more: this is what was approved.
         calls.broker.backend.set_aws("build", None);
         let history = calls.history().await;
         assert!(history.contains(said), "{history}");
         assert!(!history.contains(MAYBE), "{history}");
     }
-    let calls = Box::pin(Calls::new(&[])).await;
+    let calls = Box::pin(Calls::at(shared, "unreadable", &[])).await;
     let asked = ask(&calls, &describe(&calls)).await;
     assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
     calls.broker.backend.set_aws("build", None);
-    for path in ["/pending", "/history"] {
+    for path in ["/pending", "/history?agent=unreadable"] {
         let page = calls.broker.get(path).await.body;
         assert!(page.contains(MAYBE), "{path}: {page}");
     }
