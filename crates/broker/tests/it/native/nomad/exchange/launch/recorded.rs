@@ -1,7 +1,9 @@
 //! A launch and each step of its operations exist together with their audit entries or not
 //! at all.
 
-use super::{Fixture, Id, Scripted, TestBroker, TestResponse, Value, json, request, token};
+use futures_util::future::join_all;
+
+use super::{Fixture, Id, Scripted, TestBroker, TestResponse, Value, json, request};
 use crate::common::together::{ANY, Flow, attempt, check, refusals, told};
 
 /// The operations that can be sent.
@@ -11,7 +13,7 @@ const PATH: &str = "/v1/jobs?namespace=build&region=west";
 
 /// The signed answer that approves the request at `url`, whose page showed `digest`.
 pub(super) async fn signed(f: &Fixture, url: &str, digest: &str) -> Value {
-    let mut passkey = f.broker.enroll_soft_passkey().await;
+    let mut passkey = f.passkey().await;
     let choice = json!({"window":"15m","target":digest});
     let started = f.broker.post_json(&format!("{url}/begin"), &choice).await;
     let (ceremony, credential) = TestBroker::sign(&mut passkey, &started);
@@ -62,7 +64,6 @@ async fn launch_and_operation(is_device: bool) {
         wrong.extend(registered.await);
     }
 
-    let f = Fixture::of(is_device).await;
     let creation = Flow {
         name: "operation",
         commit: (ANY, "requests"),
@@ -74,7 +75,7 @@ async fn launch_and_operation(is_device: bool) {
         Box::pin(async { told(&f.post("create", &body).await) })
     });
     wrong.extend(created.await);
-    drop(f.broker.capture.next().await);
+    drop(f.rung().await);
 
     let (reference, url, digest) = f.propose().await;
     let approval = Flow {
@@ -99,7 +100,7 @@ async fn launch_and_operation(is_device: bool) {
     let send = json!({"operation_b64":reference["operation_b64"],"request":request()});
     f.upstream.script_route(
         "/v1/acl/login",
-        Scripted::with_body(200, token().to_string()),
+        Scripted::with_body(200, f.token().to_string()),
     );
     f.upstream.script_route(
         PATH,
@@ -122,10 +123,11 @@ async fn a_step_of_an_approved_deployment_exists_with_its_entry_or_not_at_all() 
         entries: &[r#""outcome":"deployment-approved/"#],
     };
     let mut wrong = Vec::new();
-    for refused in refusals(&step) {
-        // A plan allows its registration to be proposed once, even if that fails.
-        let f = Fixture::new().await;
-        let run = super::deploy::planned(&f).await;
+    // A plan allows its registration to be proposed once, even if that fails.
+    let refusals = refusals(&step);
+    let launches = Fixture::several(refusals.len()).await;
+    let runs = join_all(launches.iter().map(super::deploy::planned)).await;
+    for ((f, run), refused) in launches.iter().zip(runs).zip(refusals) {
         let body = json!({"generation":f.generation,"request":run});
         let change = async { approved(&f.post("create", &body).await) };
         wrong.extend(attempt(&f.broker, &step, refused, change).await);

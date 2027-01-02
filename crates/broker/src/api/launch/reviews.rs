@@ -376,6 +376,26 @@ impl Reviews {
         ])
     }
 
+    /// Take the room of `calls` calls of `agent`, with `bytes` in all, from its share and from
+    /// that of all.
+    #[cfg(feature = "testkit")]
+    pub(crate) fn hold_room(
+        &self,
+        agent: &AgentName,
+        calls: u32,
+        bytes: u32,
+    ) -> Option<[OwnedSemaphorePermit; 4]> {
+        let agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
+        let share = agents.get(agent)?;
+        let hold = |room: &Arc<Semaphore>, some| room.clone().try_acquire_many_owned(some).ok();
+        Some([
+            hold(&share.count, calls)?,
+            hold(&share.bytes, bytes)?,
+            hold(&self.all.count, calls)?,
+            hold(&self.all.bytes, bytes)?,
+        ])
+    }
+
     /// Room for a call of `agent` with `size` bytes.
     ///
     /// # Errors

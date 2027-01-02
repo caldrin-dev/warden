@@ -56,6 +56,13 @@ impl Setup {
     }
     async fn enrolled(b: TestBroker, upstream: HttpsUpstream, permissions: &[Value]) -> Self {
         let key = b.add_delegate("controller").await;
+        let setup = Self { b, key, upstream };
+        setup.allow(permissions).await;
+        setup
+    }
+    /// Let the controller do `permissions` and nothing else.
+    pub(super) async fn allow(&self, permissions: &[Value]) {
+        let b = &self.b;
         let policy:Vec<_>=permissions.iter().map(|p|json!({"project":PROJECT,"repository":REPO,"repository_id":1001,"permission":p})).collect();
         delegate::configure(
             &b.state().pool,
@@ -66,7 +73,6 @@ impl Setup {
         )
         .await
         .unwrap();
-        Self { b, key, upstream }
     }
     pub(super) fn answer(&self, permissions: &[(&str, &str)]) {
         self.upstream

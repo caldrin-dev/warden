@@ -42,6 +42,9 @@ pub(super) async fn serve(
             accepted = listener.accept() => {
                 let Ok((stream, _)) = accepted else { continue };
                 let (acceptor, router) = (acceptor.clone(), router.clone());
+                // As Go's servers have it. Otherwise the answer to the first request waits until
+                // the client acknowledges the session tickets, which Linux puts off for 40 ms.
+                let _ = stream.set_nodelay(true);
                 connections.spawn(async move {
                     // A failed handshake (an untrusting client) or a broken
                     // connection only ends that connection.

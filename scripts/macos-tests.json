@@ -201,6 +201,7 @@
       "tests": [
         "native::api_grant_is_pinned_redacted_and_stops_while_waiting",
         "native::git::revocation_still_works_while_slow_readers_hold_both_git_slots",
+        "native::nomad::exchange::launch::endings::the_agent_history_and_the_audit_log_say_the_same_when::lost_then_.*",
         "native::nomad::exchange::launch::not_sent::a_login_that_breaks_off_reads_as_not_sent_without_a_status",
         "native::nomad::exchange::launch::streaming::a_stream_ends_5_minutes_after_approval",
         "native::nomad::exchange::launch::streaming::listener_shutdown_stops_a_waiting_upgrade",

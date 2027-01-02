@@ -1,5 +1,6 @@
 //! Checking ahead which calls a rule approves.
 
+use futures_util::future::join_all;
 use warden_broker::requests::Clock as _;
 use warden_broker_proto::permissions::Answer;
 
@@ -23,7 +24,7 @@ pub(super) async fn check(f: &Fixture, access: &Value, secs: i64) -> Answer {
     let body = need(access, secs).to_string();
     let response = f
         .broker
-        .api_signed(&f.key, "launcher", "POST", PATH, body.as_bytes())
+        .api_signed(&f.key, f.agent.as_str(), "POST", PATH, body.as_bytes())
         .await;
     answer(&response)
 }
@@ -120,31 +121,34 @@ async fn a_rule_used_up_for_today_refuses_the_check_as_it_does_the_call() {
 
 #[tokio::test]
 async fn a_rule_without_the_log_does_not_cover_a_deployment_with_it() {
-    for (saved, wanted, covered) in [
+    let rows = [
         (true, false, true),
         (true, true, true),
         (false, true, false),
         (false, false, true),
-    ] {
-        let mut f = Box::pin(Fixture::new()).await;
-        always(&f, "deploy", &deployment(&f, "one", saved)).await;
-        let mut access = listing(&f).await;
+    ];
+    let mut launches = Fixture::several(rows.len()).await;
+    join_all(launches.iter_mut().zip(rows).map(async |(f, row)| {
+        let (saved, wanted, covered) = row;
+        Box::pin(always(f, "deploy", &deployment(f, "one", saved))).await;
+        let mut access = listing(f).await;
         access["action"] = json!({"nomad":"deploy_job"});
         access["provider"] = json!({"nomad":{"namespace":"default","region":"global"}});
         access["resource"] = json!("demo");
         access["logs"] = json!(wanted);
-        let is_allowed = matches!(check(&f, &access, DAY).await, Answer::Allowed { .. });
+        let is_allowed = matches!(check(f, &access, DAY).await, Answer::Allowed { .. });
         assert_eq!(is_allowed, covered, "saved {saved}, wanted {wanted}");
         // A launch makes one deployment.
-        let project = project(&f).await;
-        relaunch(&mut f, &project, "example/service").await;
-        let real = asked(&f, "deploy", &deployment(&f, "two", wanted)).await;
+        let project = project(f).await;
+        relaunch(f, &project, "example/service").await;
+        let real = asked(f, "deploy", &deployment(f, "two", wanted)).await;
         assert_eq!(
             real == "approved",
             covered,
             "saved {saved}, wanted {wanted}"
         );
-    }
+    }))
+    .await;
 }
 
 /// Say how often rule `rule` was used today.

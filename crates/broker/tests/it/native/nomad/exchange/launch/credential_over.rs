@@ -1,5 +1,6 @@
 //! What a credential can still do once its launch is over, and what ends a launch for good.
 
+use futures_util::future::join_all;
 use warden_broker::agents::{self, AgentPublicKey, set_key_audited};
 use warden_broker::requests::{Clock as _, FAR_FUTURE};
 use warden_broker::test_keys::random_key;
@@ -15,14 +16,15 @@ const V3: Option<u8> = Some(3);
 
 #[derive(Debug, Clone, Copy)]
 enum Over {
-    Lapsed,
-    Swept,
     Closed,
     PolicyWithdrawn,
+    Lapsed,
+    Swept,
 }
 
 async fn withdraw_policy(f: &Fixture) {
-    sqlx::query("DELETE FROM proxy_launcher_policy WHERE agent = 'launcher'")
+    sqlx::query("DELETE FROM proxy_launcher_policy WHERE agent = $1")
+        .bind(f.agent.as_str())
         .execute(&f.broker.state().pool)
         .await
         .unwrap();
@@ -32,61 +34,93 @@ async fn withdraw_policy(f: &Fixture) {
 /// signature.
 #[tokio::test]
 async fn a_launch_that_is_over_is_told_of_its_calls_and_ends_them() {
-    for over in [
-        Over::Lapsed,
-        Over::Swept,
+    // Each in a launch of protocol 2 and in one of protocol 3, with a call that waits and one
+    // that is approved. So late that the approval has time left when the lease is over.
+    let rows = [
         Over::Closed,
         Over::PolicyWithdrawn,
-    ] {
-        let mut told = Vec::new();
-        for protocol in [Some(2), V3] {
-            let f = Box::pin(Fixture::speaking(protocol)).await;
-            // So late that the approval has time left when the lease is over.
-            f.broker.clock.advance(890);
-            let (waiting, _, _) = f.propose().await;
-            let (approved, url, _) = f.propose().await;
-            f.approve(&url).await;
-            match over {
-                Over::Lapsed => f.broker.clock.advance(10),
-                Over::Swept => {
-                    f.broker.clock.advance(10);
-                    let requests = &f.broker.state().requests;
-                    assert_eq!(requests.sweep_launches().await.unwrap(), 1);
-                }
-                Over::Closed => close(&f).await,
-                Over::PolicyWithdrawn => withdraw_policy(&f).await,
+        Over::Lapsed,
+        Over::Swept,
+    ];
+    let protocols = [Some(2), V3].repeat(rows.len());
+    let launches = Fixture::all_speaking(&protocols).await;
+    let clock = &launches[0].broker.clock;
+    clock.advance(890);
+    let calls = join_all(launches.iter().map(async |f| {
+        let (waiting, _, _) = f.propose().await;
+        let (approved, url, _) = f.propose().await;
+        f.approve(&url).await;
+        [waiting, approved]
+    }))
+    .await;
+    let launches: Vec<_> = launches.iter().zip(&calls).collect();
+    for (over, pair) in rows.iter().zip(launches.chunks(2)) {
+        match over {
+            Over::Closed => {
+                join_all(pair.iter().map(|(f, _)| close(f))).await;
             }
-            let mut answers = Vec::new();
-            for (action, reference) in [
-                ("status", &waiting),
-                ("status", &approved),
-                ("cancel", &waiting),
-                ("abandon", &approved),
-                ("status", &waiting),
-                ("status", &approved),
-            ] {
-                let answer = f.post(action, reference).await;
-                let mut said = answer.json();
-                // It names the launch, which is another one each time.
-                said.as_object_mut().unwrap().remove("operation_b64");
-                answers.push((action, answer.status, said));
+            Over::PolicyWithdrawn => {
+                join_all(pair.iter().map(|(f, _)| withdraw_policy(f))).await;
             }
-            for (action, status, said) in &answers {
-                if *action != "cancel" {
-                    assert_eq!(*status, StatusCode::OK, "{over:?} {protocol:?}: {said}");
-                }
+            Over::Lapsed => clock.advance(10),
+            // Their lease is over too by now.
+            Over::Swept => {
+                assert_eq!(closed(pair).await, 0);
+                let requests = &pair[0].0.broker.state().requests;
+                assert!(requests.sweep_launches().await.unwrap() >= 2);
+                assert_eq!(closed(pair).await, 2);
             }
-            let (_, _, last) = &answers[4];
-            assert_eq!(last["status"], "cancelled", "{over:?} {protocol:?}");
-            told.push(answers);
-            // Nothing new comes of it. Last, as this ends one whose lease is over.
-            is_denied(
-                &f.post("create", &proposal(&f, &request())).await,
-                &format!("{over:?} {protocol:?}"),
-            );
         }
+        let told = join_all(pair.iter().map(|(f, calls)| told_of(f, calls, *over))).await;
         assert_eq!(told[0], told[1], "{over:?}");
     }
+}
+
+/// How many of `launches` have an entry that they were ended.
+async fn closed(launches: &[(&Fixture, &[Value; 2])]) -> usize {
+    let broker = &launches[0].0.broker;
+    let entries = broker.audit_events("proxy_launch_closed").await;
+    let has_entry = |f: &Fixture| {
+        let generation = json!(f.generation);
+        entries
+            .iter()
+            .any(|entry| entry["generation"] == generation)
+    };
+    launches.iter().filter(|(f, _)| has_entry(f)).count()
+}
+
+/// What `f`, whose launch is over, is told of its two calls while it ends them.
+async fn told_of(
+    f: &Fixture,
+    [waiting, approved]: &[Value; 2],
+    over: Over,
+) -> Vec<(&'static str, StatusCode, Value)> {
+    let mut answers = Vec::new();
+    for (action, reference) in [
+        ("status", waiting),
+        ("status", approved),
+        ("cancel", waiting),
+        ("abandon", approved),
+        ("status", waiting),
+        ("status", approved),
+    ] {
+        let answer = f.post(action, reference).await;
+        let mut said = answer.json();
+        // It names the launch, which is another one each time.
+        said.as_object_mut().unwrap().remove("operation_b64");
+        answers.push((action, answer.status, said));
+    }
+    let of = format!("{over:?} {}", f.registration["protocol"]);
+    for (action, status, said) in &answers {
+        if *action != "cancel" {
+            assert_eq!(*status, StatusCode::OK, "{of}: {said}");
+        }
+    }
+    let (_, _, last) = &answers[4];
+    assert_eq!(last["status"], "cancelled", "{of}");
+    // Nothing new comes of it. Last, as this ends one whose lease is over.
+    is_denied(&f.post("create", &proposal(f, &request())).await, &of);
+    answers
 }
 
 /// Giving up a call only ends access, so nothing holds it up. What became of one is told by a time
@@ -207,9 +241,8 @@ async fn a_lapsed_launch_with_a_credential_is_swept() {
     assert_eq!(recorded(&f).await, (0, 1, 0));
 
     // One that is signed stays as it is: the agent proves itself with each call.
-    let signed = Fixture::new().await;
+    let signed = f.another("signed").await;
     signed.broker.clock.advance(900);
-    let requests = &signed.broker.state().requests;
     assert_eq!(requests.sweep_launches().await.unwrap(), 0);
 }
 
