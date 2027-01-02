@@ -266,6 +266,12 @@ impl Machine {
         let mut all = Vec::new();
         if let Some((scope, path)) = self.named(config)? {
             let follows = config.includes.unwrap_or(false);
+            // Of a file that is not there, or may not be read, git finds nothing set, but it
+            // does not list it.
+            if config.action == "--list" {
+                fs::File::open(self.dir.join(&path))
+                    .map_err(|e| fatal(format!("unable to read config file: {e}")))?;
+            }
             self.read_file(scope, &path, follows, 0, &mut all)?;
             return Ok(all);
         }
@@ -299,7 +305,18 @@ impl Machine {
         let text = match fs::read(self.dir.join(path)) {
             Ok(text) => text,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(fatal(e.to_string())),
+            Err(e) if depth > 0 || scope == "local" => return Err(fatal(e.to_string())),
+            // Git warns, and goes on as if there were none.
+            Err(e)
+                if e.kind() == io::ErrorKind::PermissionDenied
+                    && ["global", "command"].contains(&scope) =>
+            {
+                return Ok(());
+            }
+            Err(e) => panic!(
+                "{}, which is {scope}, is not in the fake git: {e}",
+                path.display()
+            ),
         };
         let entries = file::entries(&text)
             .map_err(|file::Malformed| fatal(format!("bad config in {}", path.display())))?;
@@ -390,6 +407,8 @@ impl Machine {
             .map_err(|e| Failed(255, format!("could not lock config file: {e}")))?;
         let changed = match fs::read(&path) {
             Ok(text) => file::change(&text, config.operands[0], replaces, value),
+            // It ends as for one that is malformed.
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Unchanged::Malformed),
             Err(_) if value.is_none() => Err(Unchanged::Count),
             Err(_) => file::change(b"", config.operands[0], replaces, value),
         };
@@ -423,6 +442,8 @@ impl Machine {
     }
 
     fn answer(&self, call: GitCall<'_>) -> Result<Vec<u8>, Failed> {
+        // Whatever it is asked, git reads its own configuration first.
+        self.read(&Config::default())?;
         let args = match call.args {
             ["rev-parse", "--git-common-dir"] => {
                 let dir = self.dir.canonicalize().unwrap().join(self.git_dir()?);

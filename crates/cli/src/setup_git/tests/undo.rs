@@ -4,6 +4,7 @@
 use std::fs;
 
 use super::machine::{Machine, all_in, append, doctor, file, run, run_by, succeeded, text};
+use crate::fake_git::Git;
 
 const NAMES: [&str; 4] = [
     "gpg.format",
@@ -162,6 +163,30 @@ fn undo_puts_back_exactly_what_setup_replaced() {
             assert_eq!(fs::read_to_string(&config).unwrap(), undone);
         }
     }
+}
+
+/// The same on the real git, with a setting that had several values: they are put back one
+/// after the other, in their order.
+#[test]
+fn undo_puts_back_several_values_with_the_real_git() {
+    let machine = &Machine::new();
+    let config = file(machine, "--global");
+    fs::write(&config, OWN[3]).unwrap();
+    let host = machine.host_with(Git::Real, Some(&config), &machine.repo());
+    let run = |extra: &[&str]| {
+        let program = machine.program("warden");
+        succeeded(&run_by(machine, &host, &program, extra))
+    };
+    let said = run(&[]);
+    assert!(said.contains("commits are now signed"), "{said}");
+    let set_up = all_in(machine, &config);
+    for setting in ["commit.gpgsign", "gpg.format=ssh"] {
+        assert!(set_up.iter().any(|line| line == setting), "{set_up:?}");
+    }
+    assert!(!set_up.contains(&"commit.gpgsign=false".to_owned()));
+
+    run(&["--undo"]);
+    assert_eq!(fs::read_to_string(&config).unwrap(), OWN[3]);
 }
 
 /// What was changed stays. With another program or key, so do the format and

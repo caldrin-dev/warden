@@ -2,7 +2,8 @@
 //! succeed, and the files they leave.
 
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::thread;
 
@@ -217,6 +218,60 @@ fn what_git_cannot_read_is_alike() {
         let machine = Machine::new(git, outside.path(), &[("HOME", outside.path())]);
         assert!(common_dir(&machine).is_err(), "{git:?}");
     }
+}
+
+/// Git goes on without a global configuration that it may not read, as if there were none. A
+/// repository's own, or one that another includes, stops it whatever it was asked.
+#[test]
+fn a_file_that_git_may_not_read_is_alike() {
+    let deny = |file: &Path| fs::set_permissions(file, fs::Permissions::from_mode(0o000)).unwrap();
+    let malform = |file: &Path| fs::write(file, "[user\n").unwrap();
+    let replace = |file: &Path| {
+        fs::remove_file(file).unwrap();
+        fs::create_dir(file).unwrap();
+    };
+    let calls: [&[&str]; 7] = [
+        &["config", "--file", "../../fine", "--get-all", "user.name"],
+        &["config", "--get-all", "user.name"],
+        &["config", "--global", "--get-all", "user.name"],
+        &["config", "--global", "--list"],
+        &["config", "--global", "--unset-all", "user.name"],
+        &["config", "--global", "--add", "user.name", "y"],
+        &["config", "--file", "../../none", "--list"],
+    ];
+    // (the file, what is wrong with it, how each call ends)
+    let cases: [(&str, &(dyn Fn(&Path) + Sync), [i32; 7]); 5] = [
+        (".gitconfig", &deny, [0, 1, 1, 2, 2, 2, 2]),
+        (".gitconfig", &malform, [2; 7]),
+        ("more", &deny, [2; 7]),
+        ("more", &replace, [2; 7]),
+        ("work/repo/.git/config", &deny, [2; 7]),
+    ];
+    let (calls, cases) = (&calls, &cases);
+    thread::scope(|threads| {
+        for (name, spoil, expected) in cases {
+            threads.spawn(move || {
+                let home = Home::new();
+                home.write("fine", "[user]\n\tname = x\n");
+                home.write("more", "[user]\n\temail = x\n");
+                let global = home.file(".gitconfig");
+                home.write(
+                    ".gitconfig",
+                    "[user]\n\tname = x\n[include]\n\tpath = more\n",
+                );
+                spoil(&home.file(name));
+                let state = || {
+                    let meta = fs::metadata(&global).unwrap();
+                    (meta.ino(), meta.mode(), meta.len())
+                };
+                let before = state();
+                assert_eq!(same_answers(&home, calls), expected, "{name}");
+                let dirs = BOTH.map(|git| common_dir(&home.machine(git)).is_ok());
+                assert_eq!(dirs, [expected[0] == 0; 2], "{name}");
+                assert_eq!(state(), before, "{name}");
+            });
+        }
+    });
 }
 
 /// `text` without the quotes around a value, which not every version of git writes.

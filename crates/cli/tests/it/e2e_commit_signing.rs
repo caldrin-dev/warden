@@ -492,17 +492,22 @@ async fn setup_changes_only_the_throwaway_config_and_doctor_reads_it() {
     );
 }
 
+/// Someone's own settings.
+const OWN: &str = "[user]\n\tname = someone\n[gpg]\n\tformat = openpgp\n";
+
+/// [`OWN`] where setup wrote `program` and recorded it.
+fn set_up_with(program: &str) -> String {
+    format!(
+        "{OWN}[warden \"signers\"]\n\tfound = {{}}\n\
+         [warden \"gpg.ssh.program\"]\n\twrote = {program}\n\tfinished = true\n\
+         [gpg \"ssh\"]\n\tprogram = {program}\n"
+    )
+}
+
 /// What the binary does with what undo says and how it ends. The broker is not asked.
 #[test]
 fn undo_gives_the_configuration_back_and_refuses_a_damaged_record() {
-    const OWN: &str = "[user]\n\tname = someone\n[gpg]\n\tformat = openpgp\n";
-    let wrote = |program: &str| {
-        format!(
-            "{OWN}[warden \"signers\"]\n\tfound = {{}}\n\
-             [warden \"gpg.ssh.program\"]\n\twrote = {program}\n\tfinished = true\n\
-             [gpg \"ssh\"]\n\tprogram = {program}\n"
-        )
-    };
+    let set_up = set_up_with("/opt/bin/warden");
     let server = "http://127.0.0.1:1".parse().unwrap();
     let machine = Machine::new(&server, String::new());
     let config = machine.root.path().join("home/gitconfig");
@@ -510,14 +515,14 @@ fn undo_gives_the_configuration_back_and_refuses_a_damaged_record() {
         let mut cmd = machine.warden();
         cmd.args(["setup", "git", "--undo"]).output().unwrap()
     };
-    fs::write(&config, wrote("/opt/bin/warden")).unwrap();
+    fs::write(&config, &set_up).unwrap();
     let undone = undo();
     assert_eq!(undone.status.code(), Some(0), "{}", text(&undone.stderr));
     let said = text(&undone.stdout);
     assert!(said.contains("gpg.ssh.program: removed"), "{said}");
     assert_eq!(fs::read_to_string(&config).unwrap(), OWN);
 
-    let damaged = wrote("/opt/bin/warden").replace("found = {}", "found = x");
+    let damaged = set_up.replace("found = {}", "found = x");
     fs::write(&config, &damaged).unwrap();
     let refused = undo();
     assert_eq!(refused.status.code(), Some(1));
@@ -525,6 +530,48 @@ fn undo_gives_the_configuration_back_and_refuses_a_damaged_record() {
     let said = text(&refused.stderr);
     assert!(said.contains("nothing was changed"), "{said}");
     assert_eq!(fs::read_to_string(&config).unwrap(), damaged);
+}
+
+/// Both files hold a setup, and an undo of the repository's leaves the one that every other
+/// repository goes by as it is, to the byte.
+#[test]
+fn a_local_undo_leaves_the_global_configuration_alone() {
+    let server = "http://127.0.0.1:1".parse().unwrap();
+    let machine = Machine::new(&server, String::new());
+    let global = machine.root.path().join("home/gitconfig");
+    let local = machine.repo().join(".git/config");
+    let start = fs::read_to_string(&local).unwrap();
+    let set_up = set_up_with("/opt/bin/warden");
+    fs::write(&global, &set_up).unwrap();
+    fs::write(&local, format!("{start}{set_up}")).unwrap();
+    let mut undo = machine.warden();
+    let undo = undo.args(["setup", "git", "--local", "--undo"]);
+    let undone = undo.output().unwrap();
+    assert_eq!(undone.status.code(), Some(0), "{}", text(&undone.stderr));
+    assert_eq!(fs::read(&global).unwrap(), set_up.as_bytes());
+    let left = fs::read_to_string(&local).unwrap();
+    assert_eq!(left, format!("{start}{OWN}"));
+}
+
+/// Nothing says any more that setup wrote the program, and it is not called warden: only the
+/// path that this one was started from tells that it is warden's.
+#[test]
+fn undo_knows_the_program_it_was_started_as_without_its_record() {
+    let server = "http://127.0.0.1:1".parse().unwrap();
+    let machine = Machine::new(&server, String::new());
+    let config = machine.root.path().join("home/gitconfig");
+    let (_dir, link) = linked_cli("warden-cli");
+    let program = link.to_str().unwrap();
+    let set_up = set_up_with(program).replace(&format!("\twrote = {program}\n"), "");
+    assert!(!set_up.contains("wrote"), "{set_up}");
+    fs::write(&config, set_up).unwrap();
+    let mut undo = Command::new(&link);
+    machine.env(&mut undo);
+    let undone = undo.args(["setup", "git", "--undo"]).output().unwrap();
+    assert_eq!(undone.status.code(), Some(0), "{}", text(&undone.stderr));
+    let said = text(&undone.stdout);
+    assert!(said.contains("gpg.ssh.program: removed"), "{said}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), OWN);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -655,7 +702,7 @@ fn refusal(dir: &Path) -> Option<String> {
     None
 }
 
-/// A directory with a symlink named `warden` to the built CLI. The parent is the first of
+/// A directory with a symlink of this name to the built CLI. The parent is the first of
 /// Cargo's per-target temporary directory and the system temporary directory whose whole
 /// chain of directories passes the rule warden applies; a link in a directory others can
 /// write, such as `/tmp`, is rightly not recorded. When neither passes, the test fails and
@@ -663,7 +710,7 @@ fn refusal(dir: &Path) -> Option<String> {
 ///
 /// Nor does warden record a link to a program below a directory that everyone can write, so
 /// a checkout in one fails the test here, which says so.
-fn linked_cli() -> (TempDir, PathBuf) {
+fn linked_cli(name: &str) -> (TempDir, PathBuf) {
     let built = fs::canonicalize(env!("CARGO_BIN_EXE_warden")).unwrap();
     for entry in built.ancestors() {
         assert!(
@@ -681,7 +728,7 @@ fn linked_cli() -> (TempDir, PathBuf) {
     for candidate in &candidates {
         if fs::create_dir_all(candidate).is_ok() {
             match refusal(candidate) {
-                None => return linked_cli_in(candidate),
+                None => return linked_cli_in(candidate, name),
                 Some(why) => refused.push(format!("{}: {why}", candidate.display())),
             }
         } else {
@@ -695,12 +742,12 @@ fn linked_cli() -> (TempDir, PathBuf) {
 }
 
 /// The same under `parent`, without checking it.
-fn linked_cli_in(parent: &Path) -> (TempDir, PathBuf) {
+fn linked_cli_in(parent: &Path, name: &str) -> (TempDir, PathBuf) {
     let dir = tempfile::Builder::new()
         .prefix("warden-link")
         .tempdir_in(parent)
         .unwrap();
-    let link = dir.path().join("warden");
+    let link = dir.path().join(name);
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_warden"), &link).unwrap();
     (dir, link)
 }
@@ -713,7 +760,7 @@ fn linked_cli_in(parent: &Path) -> (TempDir, PathBuf) {
 async fn setup_git_records_the_path_the_program_was_started_from() {
     let s = setup().await;
     get_grant(&s).await;
-    let (_dir, link) = linked_cli();
+    let (_dir, link) = linked_cli("warden");
     let mut cmd = Command::new(&link);
     s.machine.env(&mut cmd);
     let out = cmd.args(["setup", "git"]).output().unwrap();
@@ -727,7 +774,7 @@ async fn setup_git_records_the_path_the_program_was_started_from() {
 async fn setup_git_finds_a_program_started_by_name_in_path() {
     let s = setup().await;
     get_grant(&s).await;
-    let (dir, link) = linked_cli();
+    let (dir, link) = linked_cli("warden");
     let mut path = vec![dir.path().to_path_buf()];
     path.extend(std::env::split_paths(&git::path()));
     let mut cmd = Command::new("warden");
@@ -745,7 +792,7 @@ async fn setup_git_finds_a_program_started_by_name_in_path() {
 async fn setup_git_records_the_resolved_path_for_a_link_others_can_replace() {
     let s = setup().await;
     get_grant(&s).await;
-    let (_dir, link) = linked_cli_in(Path::new("/tmp"));
+    let (_dir, link) = linked_cli_in(Path::new("/tmp"), "warden");
     let mut cmd = Command::new(&link);
     s.machine.env(&mut cmd);
     let out = cmd.args(["setup", "git"]).output().unwrap();
