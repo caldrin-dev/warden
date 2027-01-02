@@ -3,44 +3,33 @@
 //! everyone their own settings back.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
-use super::undo::{OLDER, all_in, file, move_to_own_signer, run, run_on, succeeded};
-use super::{Machine, Setup, get_grant, setup};
+use super::machine::{Machine, all_in, file, run, run_by, run_on, succeeded};
+use super::undo::{OLDER, move_to_own_signer};
 
 /// Someone's own settings, of which setup replaces all four.
 const OWN: &str = "[user]\n\tsigningkey = ABCDEF\n[gpg]\n\tformat = openpgp\n[gpg \"ssh\"]\n\
                    \tprogram = /opt/bin/other-signer\n[commit]\n\tgpgsign = false\n";
 
 /// Runs `warden setup git` with `extra`, and gives back the global configuration as it was
-/// at the start and after each write: what a run killed there leaves. A git first on
-/// `PATH` keeps the copies.
+/// at the start and after each write: what a run killed there leaves.
 pub(super) fn stages(machine: &Machine, extra: &[&str]) -> Vec<String> {
     let config = file(machine, "--global");
     let mut stages = vec![fs::read_to_string(&config).unwrap()];
-    let shim = machine.root.path().join("shim");
-    let copies = shim.join("copies");
-    fs::create_dir_all(&copies).unwrap();
-    let path = std::env::var("PATH").unwrap();
-    let script = format!(
-        "#!/bin/sh\nexport PATH='{path}'\ngit \"$@\"\ncode=$?\ncase \"$*\" in\n\
-         *--add*|*--replace-all*|*--unset-all*)\nn=$(($(ls '{copies}' | wc -l)))\n\
-         cp \"$GIT_CONFIG_GLOBAL\" '{copies}'/$n ;;\nesac\nexit $code\n",
-        copies = copies.display(),
-    );
-    let git = shim.join("git");
-    fs::write(&git, script).unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut cmd = machine.warden();
-    cmd.args(["setup", "git"])
-        .args(extra)
-        .env("PATH", format!("{}:{path}", shim.display()));
-    succeeded(&cmd.output().unwrap());
-    let writes = fs::read_dir(&copies).unwrap().count();
+    let host = machine.host(Some(&config), &machine.repo());
+    host.record();
+    let program = machine.program("warden");
+    succeeded(&run_by(machine, &host, &program, extra));
+    let written = host.recorded();
+    let writes = written.len();
     // A second setup writes one record and one setting where one was changed since the first.
     assert!(writes >= 2, "{extra:?} wrote {writes} times");
-    stages.extend((0..writes).map(|n| fs::read_to_string(copies.join(n.to_string())).unwrap()));
+    stages.extend(
+        written
+            .into_iter()
+            .map(|contents| String::from_utf8(contents).unwrap()),
+    );
     stages
 }
 
@@ -74,14 +63,6 @@ fn check_stages(machine: &Machine, stages: &[String], extra: &[&str], expected: 
     });
 }
 
-/// A machine with a grant and `own` as git's global configuration.
-async fn machine_with(own: &str) -> Setup {
-    let s = setup().await;
-    get_grant(&s).await;
-    fs::write(file(&s.machine, "--global"), own).unwrap();
-    s
-}
-
 /// What [`all_in`] lists of [`OWN`].
 const ALL_OF_OWN: [&str; 4] = [
     "commit.gpgsign=false",
@@ -90,26 +71,25 @@ const ALL_OF_OWN: [&str; 4] = [
     "user.signingkey=ABCDEF",
 ];
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_interrupted_setup_costs_nobody_their_settings() {
-    let s = machine_with(OWN).await;
-    check_every_stage(&s.machine, &[], &ALL_OF_OWN);
+#[test]
+fn an_interrupted_setup_costs_nobody_their_settings() {
+    let machine = &Machine::with(OWN);
+    check_every_stage(machine, &[], &ALL_OF_OWN);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_interrupted_undo_costs_nobody_their_settings() {
-    let s = machine_with(OWN).await;
-    succeeded(&run(&s.machine, &[]));
-    check_every_stage(&s.machine, &["--undo"], &ALL_OF_OWN);
+#[test]
+fn an_interrupted_undo_costs_nobody_their_settings() {
+    let machine = &Machine::with(OWN);
+    succeeded(&run(machine, &[]));
+    check_every_stage(machine, &["--undo"], &ALL_OF_OWN);
 }
 
 /// Someone's own program called warden, of which they said that setup did not write it, stays
 /// with what it needs to sign, wherever an undo is killed before its last write. After that
 /// nothing says so any more.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_interrupted_undo_leaves_a_program_called_warden_that_setup_did_not_write() {
-    let s = machine_with(OWN).await;
-    let machine = &s.machine;
+#[test]
+fn an_interrupted_undo_leaves_a_program_called_warden_that_setup_did_not_write() {
+    let machine = &Machine::with(OWN);
     succeeded(&run(machine, &[]));
     for change in [
         &["gpg.ssh.program", "/opt/mine/warden"][..],
@@ -140,15 +120,15 @@ const SEVERAL: &str = "[user]\n\tsigningkey = A\n\tsigningkey = B\n[gpg]\n\tprog
                        \tprogram = gpg2\n[commit]\n\tgpgsign = true\n\tgpgsign = false\n\
                        \tgpgsign = true\n";
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_interruption_costs_no_value_of_a_setting_with_several() {
+#[test]
+fn an_interruption_costs_no_value_of_a_setting_with_several() {
     for extra in [&[][..], &["--undo"]] {
-        let s = machine_with(SEVERAL).await;
+        let machine = &Machine::with(SEVERAL);
         if !extra.is_empty() {
-            succeeded(&run(&s.machine, &[]));
+            succeeded(&run(machine, &[]));
         }
         check_every_stage(
-            &s.machine,
+            machine,
             extra,
             &[
                 "commit.gpgsign",
@@ -165,13 +145,12 @@ async fn an_interruption_costs_no_value_of_a_setting_with_several() {
 
 /// Someone's own key beside warden's, above it or below, is there once after an undo,
 /// wherever a second setup is killed.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_interrupted_second_setup_keeps_a_value_beside_wardens() {
+#[test]
+fn an_interrupted_second_setup_keeps_a_value_beside_wardens() {
     const WARDENS: &str = "\tsigningkey = \"key::";
     for own in ["", "[user]\n\tsigningkey = OLD\n"] {
         for above in [true, false] {
-            let s = machine_with(&format!("{own}[user]\n\tname = x\n")).await;
-            let machine = &s.machine;
+            let machine = &Machine::with(&format!("{own}[user]\n\tname = x\n"));
             succeeded(&run(machine, &[]));
             if above {
                 let config = file(machine, "--global");
@@ -211,10 +190,9 @@ fn all_of(machine: &Machine, config: &Path, name: &str) -> Vec<String> {
 
 /// Whatever someone changes after an undo was killed is theirs, also where that undo had
 /// put the setting back already, or was at it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_choice_made_after_an_interrupted_undo_stays() {
-    let s = machine_with(SEVERAL).await;
-    let machine = &s.machine;
+#[test]
+fn a_choice_made_after_an_interrupted_undo_stays() {
+    let machine = &Machine::with(SEVERAL);
     succeeded(&run(machine, &[]));
     let stages = stages(machine, &["--undo"]);
     let check = |stage: usize, contents: &str, choice: usize, change: &[&str]| {
@@ -254,10 +232,9 @@ async fn a_choice_made_after_an_interrupted_undo_stays() {
 
 /// Someone who chooses another program after a setup that was killed has that one sign by
 /// what setup had written.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_program_chosen_after_an_interrupted_setup_goes_on_signing() {
-    let s = machine_with(OWN).await;
-    let machine = &s.machine;
+#[test]
+fn a_program_chosen_after_an_interrupted_setup_goes_on_signing() {
+    let machine = &Machine::with(OWN);
     let stages = stages(machine, &[]);
     let check = |stage: usize, contents: &str| {
         let config = machine.root.path().join(format!("stage-{stage}"));
@@ -279,14 +256,14 @@ async fn a_program_chosen_after_an_interrupted_setup_goes_on_signing() {
 
 /// Someone who signs with their own program since setup still does, wherever a second
 /// setup or an undo is killed.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_interruption_never_turns_off_signing_with_a_signer_chosen_since() {
+#[test]
+fn an_interruption_never_turns_off_signing_with_a_signer_chosen_since() {
     for extra in [&[][..], &["--undo"]] {
-        let s = machine_with(OWN).await;
-        succeeded(&run(&s.machine, &[]));
-        move_to_own_signer(&s.machine);
+        let machine = &Machine::with(OWN);
+        succeeded(&run(machine, &[]));
+        move_to_own_signer(machine);
         check_every_stage(
-            &s.machine,
+            machine,
             extra,
             &[
                 "commit.gpgsign",
@@ -299,16 +276,16 @@ async fn an_interruption_never_turns_off_signing_with_a_signer_chosen_since() {
 }
 
 /// The same for a program that setup does not write.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_interruption_never_turns_off_signing_in_a_format_chosen_since() {
+#[test]
+fn an_interruption_never_turns_off_signing_in_a_format_chosen_since() {
     for extra in [&[][..], &["--undo"]] {
-        let s = machine_with(OWN).await;
-        succeeded(&run(&s.machine, &[]));
+        let machine = &Machine::with(OWN);
+        succeeded(&run(machine, &[]));
         for (name, value) in [("gpg.format", "openpgp"), ("gpg.program", "gpg2")] {
-            s.machine.git_ok(&["config", "--global", name, value]);
+            machine.git_ok(&["config", "--global", name, value]);
         }
         check_every_stage(
-            &s.machine,
+            machine,
             extra,
             &[
                 "commit.gpgsign",
@@ -321,12 +298,12 @@ async fn an_interruption_never_turns_off_signing_in_a_format_chosen_since() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_older_versions_setup_is_undone_after_an_interruption_too() {
+#[test]
+fn an_older_versions_setup_is_undone_after_an_interruption_too() {
     for extra in [&[][..], &["--undo"]] {
-        let s = machine_with(OLDER).await;
+        let machine = &Machine::with(OLDER);
         check_every_stage(
-            &s.machine,
+            machine,
             extra,
             &["user.name=someone", "user.signingkey=key::ssh-ed25519 AAAA"],
         );

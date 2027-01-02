@@ -1,11 +1,12 @@
 use std::fs;
-use std::process::Command;
+use std::path::Path;
 
 use warden_broker_proto::doctor::Status;
 
 use super::config::{Entry, Source, for_github, probe};
 use super::{GithubSetup, Problem, Wrapper, check, setup_with, wrapper_problem};
 use crate::client::CallError;
+use crate::fake_git::{Git, Machine};
 
 const THIS: &str = "/opt/bin/warden";
 const OURS: &str = "!'/opt/bin/warden' git-credential";
@@ -365,22 +366,22 @@ fn a_pattern_is_asked_about_with_its_own_user_and_path() {
 }
 
 /// Git's reading of `config` as its global configuration, with no system or
-/// repository configuration, and `extra` set on each git command.
-fn setup_of(config: &str, extra: impl Fn(&mut Command)) -> Result<GithubSetup, String> {
+/// repository configuration.
+fn setup_of(config: &str) -> Result<GithubSetup, String> {
+    setup_on(Git::Fake, config, &[])
+}
+
+/// The same with `vars` set for git as well.
+fn setup_on(git: Git, config: &str, vars: &[(&'static str, &Path)]) -> Result<GithubSetup, String> {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("gitconfig");
     fs::write(&file, config).unwrap();
-    setup_with(|cmd: &mut Command| {
-        cmd.env("GIT_CONFIG_GLOBAL", &file)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("GIT_DIR")
-            .current_dir(dir.path());
-        extra(cmd);
-    })
+    let vars = [&[("GIT_CONFIG_GLOBAL", &*file)], vars].concat();
+    setup_with(&Machine::new(git, dir.path(), &vars))
 }
 
 fn values_of(config: &str) -> Vec<String> {
-    setup_of(config, |_| {})
+    setup_of(config)
         .unwrap()
         .helpers
         .into_iter()
@@ -437,7 +438,7 @@ fn doctor_passes_with_use_http_path() {
 
 #[test]
 fn git_says_whether_use_http_path_is_true() {
-    let read = |config: &str| setup_of(config, |_| {}).unwrap().sends_path();
+    let read = |config: &str| setup_of(config).unwrap().sends_path();
     assert!(read(
         "[credential \"https://github.com\"]\n\tuseHttpPath = true\n"
     ));
@@ -490,7 +491,7 @@ fn a_repository_or_owner_helper_beside_warden_fails() {
             "[credential \"https://github.com\"]\n\thelper =\n\thelper = {OURS}\n\
              [credential \"{section}\"]\n\thelper = store\n"
         );
-        let mut setup = setup_of(&config, |_| {}).unwrap();
+        let mut setup = setup_of(&config).unwrap();
         setup.this_program = Some(THIS.to_owned());
         let result = check(&Ok(setup), Some(true), Some(Ok(true)));
         assert_eq!(result.status, Status::Fail, "{section}");
@@ -500,11 +501,10 @@ fn a_repository_or_owner_helper_beside_warden_fails() {
 
 #[test]
 fn an_unreadable_configuration_or_no_git_could_not_be_checked() {
-    let broken = setup_of("[credential\n\thelper = x\n", |_| {});
+    let broken = setup_of("[credential\n\thelper = x\n");
     assert!(broken.is_err(), "{broken:?}");
-    let no_git = setup_of("[credential]\n\thelper = x\n", |cmd| {
-        cmd.env("PATH", "/nonexistent");
-    });
+    let nowhere = [("PATH", Path::new("/nonexistent"))];
+    let no_git = setup_on(Git::Real, "[credential]\n\thelper = x\n", &nowhere);
     assert_eq!(no_git, Err("git could not be run".to_owned()));
     // And nothing at all is none, not a failure.
     assert_eq!(values_of(""), Vec::<String>::new());
@@ -519,8 +519,8 @@ fn a_helper_naming_this_program_through_a_symlink_counts() {
     std::os::unix::fs::symlink(&target, &link).expect("symlink");
     let other = dir.path().join("other");
     fs::write(&other, b"").expect("write");
-    let value = |path: &std::path::Path| format!("!'{}' git-credential", path.display());
-    let with = |this: &std::path::Path, helper: &str| {
+    let value = |path: &Path| format!("!'{}' git-credential", path.display());
+    let with = |this: &Path, helper: &str| {
         let mut setup = setup(&["", helper]);
         setup.this_program = Some(this.display().to_string());
         check(&Ok(setup), Some(true), Some(Ok(true)))

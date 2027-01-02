@@ -235,12 +235,18 @@ impl TestBroker {
     /// # Panics
     /// If enrollment or `begin` fails.
     pub async fn approve(&self, token: &str, window: Window) -> TestResponse {
+        self.enroll_default().await;
+        let mut slot = self.default_passkey.lock().await;
+        let auth = slot.as_mut().expect("default passkey enrolled");
+        self.approve_with(auth, token, window).await
+    }
+
+    /// Enroll this broker's own passkey, unless it is.
+    pub(crate) async fn enroll_default(&self) {
         let mut slot = self.default_passkey.lock().await;
         if slot.is_none() {
             *slot = Some(self.enroll_soft_passkey().await);
         }
-        let auth = slot.as_mut().expect("default passkey enrolled");
-        self.approve_with(auth, token, window).await
     }
 
     /// [`TestBroker::sign`] with this broker's own passkey.

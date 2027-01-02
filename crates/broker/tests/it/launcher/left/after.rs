@@ -39,9 +39,13 @@ async fn leaves(broker: &TestBroker, launch: &TestLaunch, call: &Asked, bytes: &
 #[tokio::test]
 async fn an_approval_that_its_caller_leaves_unsent_becomes_a_pass() {
     let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for (later, covered) in [(PASS_SECS - 1, true), (PASS_SECS, false)] {
-        let broker = TestBroker::new().await;
-        let (app, launch) = reader(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         let (asked, bytes) = reading(&launch);
         let call = answered(&broker, &launch, &asked).await;
         let answer_at = broker.clock.now();
@@ -174,10 +178,13 @@ async fn an_approval_of_a_device_that_is_left_becomes_a_pass_that_names_it() {
 /// The caller leaves as it sends: it is sent, or there is a pass, and never both.
 #[tokio::test]
 async fn a_give_up_and_a_send_at_once_leave_one_of_the_two() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (_app, launch) = reader(&broker, &upstream).await;
+    let mut scenes = broker.into_scenes().await;
     for leaves_first in [true, false] {
-        let upstream = HttpsUpstream::start().await;
-        let broker = TestBroker::new().await;
-        let (_app, launch) = reader(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let (asked, bytes) = reading(&launch);
         let call = answered(&broker, &launch, &asked).await;
         let leaving = abandon(&broker, &launch, &call.operation);
@@ -201,10 +208,13 @@ async fn a_give_up_and_a_send_at_once_leave_one_of_the_two() {
 /// The owner revokes the approval as its caller leaves: nothing is left of the answer.
 #[tokio::test]
 async fn a_give_up_and_a_revoke_at_once_leave_nothing() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (_app, launch) = reader(&broker, &upstream).await;
+    let mut scenes = broker.into_scenes().await;
     for leaves_first in [true, false] {
-        let upstream = HttpsUpstream::start().await;
-        let broker = TestBroker::new().await;
-        let (_app, launch) = reader(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        upstream.forget();
         let (asked, _) = reading(&launch);
         let call = answered(&broker, &launch, &asked).await;
         let leaving = abandon(&broker, &launch, &call.operation);

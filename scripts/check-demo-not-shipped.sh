@@ -19,8 +19,8 @@ fail() {
 }
 
 # 1. What gets linked: neither shipped binary may depend on the demo, or on the
-#    broker's testkit (soft passkey, fake backend). Dev dependencies are left
-#    out because they are not linked into the binaries.
+#    broker's testkit (soft passkey, fake backend), or have a testkit of its own by
+#    default. Dev dependencies are left out because they are not linked into the binaries.
 for package in warden-broker warden-broker-cli; do
   tree="$(cargo tree -p "$package" -e features,normal,build --target all --locked --prefix none)"
   grep -q "^$package v" <<<"$tree" || fail "$package not found in its own dependency graph"
@@ -29,6 +29,17 @@ for package in warden-broker warden-broker-cli; do
   fi
   if grep -q '^warden-broker feature "testkit"' <<<"$tree"; then
     fail "$package enables the broker's testkit feature"
+  fi
+  # That tree does not show which features the package itself is built with.
+  features=(cargo tree -p "$package" -e "normal,build" --target all --locked --prefix none
+    --depth 0 --format '{p} features={f}')
+  built="$("${features[@]}" --features testkit)"
+  grep -qE "^$package v.*[=,]testkit(,|$)" <<<"$built" \
+    || fail "$package does not show its testkit feature where it has it"
+  built="$("${features[@]}")"
+  grep -q "^$package v.* features=" <<<"$built" || fail "the features of $package are not listed"
+  if grep -qE '[=,]testkit(,|$)' <<<"$built"; then
+    fail "$package is built with its testkit feature"
   fi
 done
 
