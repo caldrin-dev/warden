@@ -54,23 +54,29 @@ pub(in crate::launcher) async fn placed<'a>(
     asked: &CreateCall,
     wanted: &[(State, Option<Cause>)],
 ) -> (Vec<Cell<'a>>, Id) {
-    let by_phone = if wanted.iter().any(|(_, cause)| is_device(*cause)) {
-        // The ledger takes each nonce once.
-        let mut another = asked.clone();
-        another.nonce = Id::random();
-        let (_, held, phone) = approved_by_phone(broker, &launcher.app, launch, &another).await;
-        Some((held, phone))
-    } else {
-        None
+    let by_phone = async {
+        let by_phone = if wanted.iter().any(|(_, cause)| is_device(*cause)) {
+            // The ledger takes each nonce once.
+            let mut another = asked.clone();
+            another.nonce = Id::random();
+            let (_, held, phone) = approved_by_phone(broker, &launcher.app, launch, &another).await;
+            Some((held, phone))
+        } else {
+            None
+        };
+        let phone = by_phone.as_ref().map(|(_, phone)| phone);
+        let approvers = approvers(broker, phone, wanted).await;
+        (by_phone, approvers)
     };
-    let phone = by_phone.as_ref().map(|(_, phone)| phone);
-    let approvers = approvers(broker, phone, wanted).await;
-
-    let (original, link) = wait_for_owner(broker, launch, asked).await;
-    let held = waiting_call(broker, &original).await;
-
-    let causes = wanted.iter().map(|(_, cause)| *cause);
-    let (launchers, begun) = apps(broker, (launcher, launch), causes).await;
+    let by_passkey = async {
+        let (original, link) = wait_for_owner(broker, launch, asked).await;
+        let held = waiting_call(broker, &original).await;
+        let causes = wanted.iter().map(|(_, cause)| *cause);
+        let apps = apps(broker, (launcher, launch), causes).await;
+        (original, link, held, apps)
+    };
+    let ((by_phone, approvers), (original, link, held, (launchers, begun))) =
+        tokio::join!(by_phone, by_passkey);
 
     let duplicate = async |held: &HeldCall, of: Vec<usize>| {
         let copied = |at: &usize| CopiedCall {

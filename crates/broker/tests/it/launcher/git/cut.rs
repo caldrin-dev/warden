@@ -82,8 +82,7 @@ async fn a_cut_fetch_never_looks_complete() {
     let (cells, _) = placed(&broker, (&launcher, &launch), &asked, &wanted).await;
     let cells: Vec<_> = CUTS.into_iter().zip(cells).collect();
     let waves = in_waves(cells, SENT_AT_ONCE, |(cut, _)| {
-        let by_clock = matches!(cut, Cut::Ended(Cause::LaunchLapsed) | Cut::TimeOver);
-        by_clock || *cut == Cut::AppGone
+        matches!(cut, Cut::Ended(Cause::LaunchLapsed) | Cut::TimeOver)
     });
     for wave in &waves {
         are_cut(&broker, &upstream, wave).await;
@@ -95,23 +94,28 @@ async fn a_cut_fetch_never_looks_complete() {
     });
     let mut failed = Failed::default();
     failed.look_at(checks.collect()).await;
-    let sent = calls(&upstream).len();
-    for (_, cell) in cells.iter().filter(|(cut, _)| *cut == Cut::AppGone) {
-        // Nobody else sees when the broker is done with it: it has its place until then.
-        let leaves = async {
-            limits::every_place_is_free(&broker, &upstream, &cell.asked.launch).await;
-            let consumed = ("consumed".to_owned(), None);
-            assert_eq!(ledger(&broker, &cell.asked.operation).await, consumed);
-        };
-        failed.look_at_one("AppGone, every place", leaves).await;
-    }
     let operations = cells
         .iter()
         .map(|(cut, cell)| (format!("{cut:?}"), &cell.asked.operation));
     let audited = none_is_completed(&broker, operations);
     failed.look_at_one("the audit log", audited).await;
-    assert_eq!(sent, CUTS.len());
+    assert_eq!(calls(&upstream).len(), CUTS.len());
     failed.report();
+}
+
+/// Nobody else sees when the broker is done with it: it has its place until then.
+#[tokio::test]
+async fn a_fetch_whose_app_leaves_gives_its_place_back_and_stays_used() {
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(100)).await;
+    let (_, launch) = fetcher(&broker, APP).await;
+    let operation = approved(&broker, &launch, ADVERTISE).await;
+    let held = git_answers(Cut::AppGone, &broker, &upstream);
+    drop(started(fetch(&broker, &launch, &operation, ADVERTISE).await).await);
+    within_hang("the end of the connection to git", held.done.opened()).await;
+    limits::every_place_is_free(&broker, &upstream, &launch).await;
+    let consumed = ("consumed".to_owned(), None);
+    assert_eq!(ledger(&broker, &operation).await, consumed);
+    none_is_completed(&broker, [("the fetch".to_owned(), &operation)]).await;
 }
 
 /// Cut the fetches of `wave`, each once the start of it reached its app.
