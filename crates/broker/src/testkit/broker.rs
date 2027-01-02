@@ -240,6 +240,13 @@ impl TestBroker {
         Self::with_proxy_limits(ProxyLimits::default()).await
     }
 
+    /// The broker that `made` starts, with at most `sessions` connections to its database instead
+    /// of 8. Two are enough for a change and a read at the same time. A test that holds some
+    /// itself needs more. Once restarted, the broker has 8.
+    pub async fn with_sessions(sessions: u32, made: impl Future<Output = Self>) -> Self {
+        store::FEWER_SESSIONS.scope(sessions, made).await
+    }
+
     /// Like [`TestBroker::new`], on the database that the file `warden.db` in `dir` names, where
     /// the broker logs in as `role`. `operator` is an administrator's pool on it.
     ///

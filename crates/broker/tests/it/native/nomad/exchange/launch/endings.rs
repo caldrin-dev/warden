@@ -3,6 +3,7 @@
 use base64::Engine as _;
 use warden_broker::operation::Ledger;
 use warden_broker::requests::{Clock as _, FAR_FUTURE};
+use warden_broker::testkit::look_at_calls_every;
 use warden_broker::testkit::upstream::Gate;
 use warden_broker::testkit::wait::until;
 use warden_broker_proto::operation::Principal;
@@ -406,6 +407,7 @@ async fn lose(f: &Fixture, send: &Value) {
 
 /// Send the approved call, whose launch ends before Nomad answers.
 async fn close_in_flight(f: &Fixture, send: &Value) {
+    let _often = look_at_calls_every(50);
     let login = Scripted::with_body(200, token().to_string());
     f.upstream.script_route("/v1/acl/login", login);
     // Never opened.

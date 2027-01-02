@@ -1,5 +1,6 @@
 //! What the session gets of an answer of AWS, and which ones it does not get at all.
 
+use futures_util::future::join_all;
 use http::StatusCode;
 use warden_broker::proxy::ProxyLimits;
 use warden_broker::testkit::TestBroker;
@@ -117,11 +118,11 @@ async fn an_answer_is_passed_on_up_to_the_lower_of_both_limits() {
         max_response_bytes: 4,
         ..ProxyLimits::default()
     };
-    for (broker, limit) in [
-        (TestBroker::new().await, MAX),
-        (TestBroker::with_proxy_limits(limits).await, 4),
-    ] {
+    let rows = [(ProxyLimits::default(), MAX), (limits, 4)];
+    let rows = rows.map(async |(limits, limit)| {
         let said = if limit == MAX { "1 MiB" } else { "4 bytes" };
+        let made = TestBroker::with_sessions(2, TestBroker::with_proxy_limits(limits));
+        let broker = Box::pin(made).await;
         let calls = Box::pin(Calls::of(broker, &[])).await;
         let whole = "a".repeat(limit);
         calls.aws.answer_next(200, &whole);
@@ -132,7 +133,8 @@ async fn an_answer_is_passed_on_up_to_the_lower_of_both_limits() {
         let sent = calls.run(&instances()).await;
         assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE, "{limit}");
         assert!(sent.body.contains(said), "{}", sent.body);
-    }
+    });
+    join_all(rows).await;
 }
 
 /// AWS names the key in some of its errors, and the rest of those is of use.
