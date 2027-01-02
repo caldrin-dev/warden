@@ -360,8 +360,9 @@ async fn all_end(fault: Fault, endings: &[Ending]) {
     let (first, others) = endings.split_first().unwrap();
     let mut cases = vec![Case::new(&broker, *first, "bot-0").await];
     for (ending, n) in others.iter().zip(1..) {
-        let case = cases[0].another(&broker, *ending, &format!("bot-{n}"));
-        cases.push(case.await);
+        let name = format!("bot-{n}");
+        let case = cases[0].another(&broker, *ending, &name).await;
+        cases.push(case);
     }
     broker.wait_for_audit_kind("notified", 2).await;
     for case in cases.iter().filter(|case| case.ending.is_of_a_grant()) {
