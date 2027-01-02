@@ -65,10 +65,10 @@ async fn run(pool: &PgPool, sql: String) {
         .unwrap();
 }
 
-/// Have the database refuse from now on what `refused_now` says: an entry of the log that has the
-/// part of a text, or a commit of these `statements` on `table`. The triggers stay, as making and
-/// dropping them for each attempt takes most of its time.
-async fn can_refuse(pool: &PgPool, (statements, table): (&str, &str)) {
+/// Have the database refuse, until `refused_now` is empty, an entry of the log that has `part` in
+/// its text, if `place` is the log, or else a commit of these `statements` on `table`. The triggers
+/// stay, as making and dropping them for each attempt takes much of its time.
+async fn refuse(pool: &PgPool, (statements, table): (&str, &str), (place, part): (&str, &str)) {
     run(
         pool,
         format!(
@@ -90,7 +90,8 @@ async fn can_refuse(pool: &PgPool, (statements, table): (&str, &str)) {
                  CREATE CONSTRAINT TRIGGER refuse_commit AFTER {statements} ON {table}
                      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_now();
              END IF;
-             END $make$"
+             END $make$;
+             INSERT INTO refused_now VALUES ('{place}', '{part}')"
         ),
     )
     .await;
@@ -147,13 +148,7 @@ pub(crate) async fn attempt(
     let mut wrong = Vec::new();
     let before = found(pool, flow).await;
     let made = if matches!(refused, Refused::Entry(_) | Refused::Commit) {
-        can_refuse(pool, flow.commit).await;
-        sqlx::query("INSERT INTO refused_now VALUES ($1, $2)")
-            .bind(place)
-            .bind(part)
-            .execute(pool)
-            .await
-            .unwrap();
+        refuse(pool, flow.commit, (place, part)).await;
         let made = change.await;
         run(pool, "DELETE FROM refused_now".to_owned()).await;
         if made.is_ok() {
