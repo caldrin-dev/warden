@@ -189,12 +189,16 @@ async fn sandboxed_curl_uses_the_approved_cloudflare_route() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_is_uploaded_as_it_was_approved() {
     // The second is sent in more than one part.
-    let sizes = [5 * 1024 * 1024, 6 * 1024 * 1024 + 17];
-    join_all(sizes.map(worker_upload)).await;
+    let uploads = [
+        ("whole", 5 * 1024 * 1024),
+        ("in-parts", 6 * 1024 * 1024 + 17),
+    ];
+    let broker = &started().await;
+    join_all(uploads.map(|(name, size)| worker_upload(name, size, broker))).await;
 }
 
-async fn worker_upload(size: usize) {
-    let (agent, api) = setup().await;
+async fn worker_upload(name: &str, size: usize, broker: &Arc<TestBroker>) {
+    let (agent, api) = enrolled(name, name, broker).await;
     let tokens = format!("/client/v4/accounts/{ACCOUNT}/tokens");
     let before = api.received().len();
     let path = format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/example-{size}");
@@ -214,7 +218,7 @@ async fn worker_upload(size: usize) {
     let mut child = agent.start(&[
         "launch",
         "--target",
-        "cloud",
+        name,
         "--goal",
         "upload Worker",
         "--input",

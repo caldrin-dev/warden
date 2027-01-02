@@ -193,7 +193,7 @@ fn origin_url_is_none_outside_a_repository() {
 fn origin_url_reads_the_origin_of_a_real_repository() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
-        let status = std::process::Command::new("git")
+        let status = super::git()
             .arg("-C")
             .arg(dir.path())
             .args(args)
