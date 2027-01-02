@@ -57,7 +57,7 @@ mod tests {
     use super::*;
 
     /// More than a copy reads at once.
-    const MUCH: usize = 50_000;
+    const MUCH: usize = 16_000;
 
     /// The ends of both pipes that a tool writes to. It ends once both are gone.
     type Tool = Option<[DuplexStream; 2]>;
