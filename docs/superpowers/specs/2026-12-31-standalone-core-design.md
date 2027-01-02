@@ -244,7 +244,7 @@ does not. The reasons are fixed codes, each with a sentence for people:
 | `database_older` | waiting | Its schema is older than the program: an update is under way |
 | `another_service` | waiting | Another process holds the lease |
 | `audit_unreadable` | waiting | The audit log cannot be read |
-| `state_unwritable` | waiting | Reading or writing in the state directory failed, as when the disk is full |
+| `state_unwritable` | waiting | Reading or writing in the state directory failed, as when the disk is full. A missing permission is `keys_refused`, as waiting does not give it |
 | `database_newer` | refused | Its schema is newer than the program |
 | `database_refused` | refused | Its directory is not safe, the role has too many or too few rights, or the layout is damaged |
 | `audit_refused` | refused | The audit log does not verify, so it takes no entry |
@@ -686,12 +686,19 @@ At each start, once the mark was checked where there is a directory:
 | Missing, or a file missing, unreadable, open to others or another key | There | **Refuse** with `keys_refused`, and audit `start_refused` |
 
 A directory named after a deployment that this database does not know also refuses: the database
-was replaced by another, or restored from before a start-over. The log names the ID. A directory of a
-deployment that was started over is deleted, see below.
+was replaced by another, or restored from before a start-over, or another warden uses the same state
+directory. The log names the ID. Nothing in the state directory is deleted then, as the database may be
+the wrong one. A directory of a deployment that was started over is deleted, see below.
 
 The service never makes a new key in place of a lost one. Each phone pinned the old ones, and a new
 key would look to it like an attack. The way out is to restore the directory from a backup, or
 to start over.
+
+**`keys_refused` also covers what is no loss:** a state directory that is missing or not the service's
+alone, a key with a wrong mode, and something that the service has to delete and does not. Starting over
+does not help there. So the sentence of the reason is true of every cause and sends the owner to the
+service's log. That names the cause, and proposes to start over only where the keys or their database are
+lost.
 
 ### Starting over
 
@@ -733,7 +740,9 @@ which deployment is in use, and `start-over` without `--confirm` shows it.
 **The files follow at the next start.** The command runs as the database's user, which cannot open
 the service's directory. The service finds a directory whose deployment is marked as started over,
 adds the entry `former_secrets_removing`, deletes the directory with the keys and the token in it, and
-only then makes new keys. A deletion that is cut short is done again, with another entry. Until that
+only then makes new keys. A deletion that is cut short is done again at the next start, with another
+entry. One that fails is tried again every 5 seconds, without another entry from the same process. What
+the service does not delete, such as a directory in there, is refused before the entry. Until that
 start the old token is still on the disk. The command says so, and that the service must be started
 now. **A front end calls it done only once the service reports `running`**, which it cannot before the
 old files are gone.

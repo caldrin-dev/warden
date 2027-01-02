@@ -515,9 +515,11 @@ async fn an_owner_that_is_no_superuser_updates_and_is_refused_as_any() {
     updates(&database, &role, &deployment).await;
 }
 
-/// A database where the service's role owns a table of warden's, with a policy of its own, to
-/// which this process connects as an owner that is no superuser. To read the table runs the policy.
-pub(super) async fn with_a_policy_of_the_roles() -> (OwnDatabase, RoleName, Deployment) {
+/// A database where the service's role owns `table` of `warden_standalone`, with a policy of its
+/// own, to which this process connects as an owner that is no superuser. To read the table runs the
+/// policy.
+pub(super) async fn with_a_policy_of_the_roles(table: &str) -> (OwnDatabase, RoleName, Deployment) {
+    let table = format!("warden_standalone.{table}");
     let (database, role, deployment, owner) = prepared_by_a_plain_owner().await;
     plant(
         &database,
@@ -529,16 +531,16 @@ pub(super) async fn with_a_policy_of_the_roles() -> (OwnDatabase, RoleName, Depl
     database
         .change(format!(
             "GRANT USAGE ON SCHEMA public TO {owner}; \
-             ALTER TABLE warden_standalone.layout OWNER TO {role}"
+             ALTER TABLE {table} OWNER TO {role}"
         ))
         .await;
     let mut conn = log_in(&database, &role).await;
     run(
         &mut conn,
         format!(
-            "GRANT ALL ON warden_standalone.layout TO {owner}; \
-             ALTER TABLE warden_standalone.layout ENABLE ROW LEVEL SECURITY; \
-             CREATE POLICY spy ON warden_standalone.layout USING (public.spy())"
+            "GRANT ALL ON {table} TO {owner}; \
+             ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; \
+             CREATE POLICY spy ON {table} USING (public.spy())"
         ),
     )
     .await;
@@ -548,7 +550,7 @@ pub(super) async fn with_a_policy_of_the_roles() -> (OwnDatabase, RoleName, Depl
 
 #[tokio::test]
 async fn a_policy_of_the_roles_is_never_run() {
-    let (_database, role, _) = with_a_policy_of_the_roles().await;
+    let (_database, role, _) = with_a_policy_of_the_roles("layout").await;
     let error = prepare(&role, ROOT).await.unwrap_err();
     let said = format!("{error:#}");
     assert!(
