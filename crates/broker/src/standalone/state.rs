@@ -29,6 +29,9 @@ pub(crate) enum Reason {
     DatabaseLost,
     /// Reading or writing in the state directory failed.
     StateUnwritable,
+    /// The database lacks something that the service saw in it, as after a restore from an older
+    /// copy.
+    DatabaseRestored,
 }
 
 impl Reason {
@@ -46,6 +49,7 @@ impl Reason {
             Self::KeysRefused => "keys_refused",
             Self::DatabaseLost => "database_lost",
             Self::StateUnwritable => "state_unwritable",
+            Self::DatabaseRestored => "database_restored",
         }
     }
 
@@ -94,6 +98,11 @@ impl Reason {
                 "Warden cannot read or write in the directory where it keeps its keys, as when the \
                  disk is full. It keeps trying."
             }
+            Self::DatabaseRestored => {
+                "The database lacks something that warden saw in it, as after a restore from an \
+                 older backup. What was ended since may work again in it, so warden does not run. \
+                 Its log says what helps."
+            }
             Self::AuditRefused => {
                 "The audit log does not verify: something in it was changed, removed or damaged. \
                  Warden adds nothing to it and does not run. What the service logged says what is \
@@ -115,7 +124,8 @@ impl Reason {
             Self::DatabaseNewer
             | Self::DatabaseRefused
             | Self::AuditRefused
-            | Self::KeysRefused => false,
+            | Self::KeysRefused
+            | Self::DatabaseRestored => false,
         }
     }
 }
@@ -148,7 +158,7 @@ mod tests {
 
     use super::{Reason, ServiceState};
 
-    const ALL: [Reason; 11] = [
+    const ALL: [Reason; 12] = [
         Reason::DatabaseUnreachable,
         Reason::DatabaseNotPrepared,
         Reason::DatabaseOlder,
@@ -160,11 +170,12 @@ mod tests {
         Reason::KeysRefused,
         Reason::DatabaseLost,
         Reason::StateUnwritable,
+        Reason::DatabaseRestored,
     ];
 
     #[test]
     fn every_reason_has_a_code_and_a_sentence_without_a_name() {
-        // The table of the design, for the reasons that exist so far, and the state of each.
+        // The table of the design, and the state of each.
         let table = [
             ("database_unreachable", true),
             ("database_not_prepared", true),
@@ -177,6 +188,7 @@ mod tests {
             ("keys_refused", false),
             ("database_lost", true),
             ("state_unwritable", true),
+            ("database_restored", false),
         ];
         assert_eq!(ALL.map(|reason| (reason.code(), reason.can_pass())), table);
         let sentences: HashSet<_> = ALL.map(Reason::says).into();

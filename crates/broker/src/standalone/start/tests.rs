@@ -36,8 +36,9 @@ fn what_keeps_the_keys_away_is_told_apart_without_names() {
     let named = || sqlx::Error::Protocol("role \"somebody\"".to_owned());
     let full = io::Error::new(io::ErrorKind::StorageFull, "/somewhere");
     for (error, by) in [
-        (KeysError::Refused("a text"), Reason::KeysRefused),
+        (KeysError::Refused("a text".into()), Reason::KeysRefused),
         (KeysError::Lost("a text"), Reason::KeysRefused),
+        (KeysError::Restored, Reason::DatabaseRestored),
         (
             KeysError::Audit(AuditError::Refused("an entry is gone".to_owned())),
             Reason::AuditRefused,
@@ -46,6 +47,10 @@ fn what_keeps_the_keys_away_is_told_apart_without_names() {
         (KeysError::Database(named()), Reason::DatabaseUnreachable),
         (
             KeysError::Audit(AuditError::Database(named())),
+            Reason::AuditUnreadable,
+        ),
+        (
+            KeysError::Audit(AuditError::Unwritable("role \"somebody\"".to_owned())),
             Reason::AuditUnreadable,
         ),
         (KeysError::Files(full), Reason::StateUnwritable),

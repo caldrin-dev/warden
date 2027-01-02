@@ -29,6 +29,7 @@ mod known;
 mod late;
 mod limits;
 mod moved;
+mod position;
 #[cfg(feature = "testkit")]
 mod stall;
 mod waiting;
@@ -37,6 +38,7 @@ pub(crate) use self::ending::{Log, commit_waiting};
 use self::limits::{APPEND_WAIT, limit_statements, within};
 pub(crate) use self::limits::{Checkout, GRACE, STATEMENT_WAIT};
 pub(crate) use self::moved::{check_log, move_log};
+pub(crate) use self::position::Position;
 #[cfg(feature = "testkit")]
 pub(crate) use self::waiting::MAX_WAITING;
 pub(crate) use self::waiting::{Keep, log_waiting, store_waiting};
@@ -573,17 +575,23 @@ impl AuditLog {
             return Ok(());
         };
         if !before.needs_entry {
-            let event = AuditEvent::Error {
-                context: "audit log check".to_owned(),
-                message: "tries whether the log takes an entry; always rolled back".to_owned(),
-            };
-            match self.write(&event, Ending::Rollback).await {
-                Ok(_) => self.set_unwritable(None),
+            match self.try_entry().await {
+                Ok(()) => self.set_unwritable(None),
                 Err(failed) => self.note_failed(&failed),
             }
         }
         self.unwritable()
             .map_or(Ok(()), |now| Err(AuditError::Unwritable(now.why)))
+    }
+
+    /// Append an entry in a transaction that is always rolled back, so that it is on no record.
+    /// The caller has the turn.
+    async fn try_entry(&self) -> Result<(), NotWritten> {
+        let event = AuditEvent::Error {
+            context: "audit log check".to_owned(),
+            message: "tries whether the log takes an entry; always rolled back".to_owned(),
+        };
+        self.write(&event, Ending::Rollback).await.map(drop)
     }
 
     /// How long a short read or a commit may take.

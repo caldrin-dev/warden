@@ -41,14 +41,63 @@ fn is_to_be_corrected([says, line]: &[String; 2], cause: &str) {
     assert!(line.contains("does not need to be started over"), "{line}");
 }
 
+/// A key that another user could read may be known to them, and stays in use once the mode is
+/// corrected.
+fn may_be_copied([says, line]: &[String; 2], cause: &str) {
+    assert!(!says.contains("has to be started over"), "{says}");
+    for part in [
+        cause,
+        "Correct that",
+        "treat the key as copied",
+        "forgets every phone",
+        "the owner's choice",
+        "`--administrator` and the administrator that you chose",
+        "`warden-server standalone start-over`",
+    ] {
+        assert!(line.contains(part), "{part}: {line}");
+    }
+    assert!(!line.contains("does not need to be"), "{line}");
+}
+
+#[tokio::test]
+async fn a_key_that_others_could_read_may_have_been_copied() {
+    let (database, role, deployment) = prepared().await;
+    let (state, name) = (database.state_dir(), role.to_string());
+    opened(&database, &role, &deployment, &state).await.unwrap();
+    let own = state.join(deployment.id().as_str());
+    for (path, open, closed, cause) in [
+        (own.join("receipt.key"), 0o644, 0o600, "receipt.key must be"),
+        (own.clone(), 0o750, 0o700, "the directory with the keys"),
+    ] {
+        chmod(&path, open);
+        let said = refused_for_its_keys(&database, &name, &state).await;
+        may_be_copied(&said, cause);
+        chmod(&path, closed);
+    }
+    // Nobody else could read these.
+    for (file, cause) in [("mark", "the file mark"), ("listener.key", "listener.key")] {
+        chmod(&own.join(file), if file == "mark" { 0o644 } else { 0o400 });
+        let said = refused_for_its_keys(&database, &name, &state).await;
+        is_to_be_corrected(&said, cause);
+        chmod(&own.join(file), 0o600);
+    }
+    opened(&database, &role, &deployment, &state).await.unwrap();
+}
+
 /// No key was ever made there.
 #[tokio::test]
 async fn a_first_install_with_a_wrong_directory_is_not_told_to_start_over() {
     let database = OwnDatabase::new().await;
     let role = database.service_role().await.to_string();
     let state = database.state_dir();
-    let missing = refused_for_its_keys(&database, &role, &state.join("missing")).await;
-    is_to_be_corrected(&missing, "the state directory does not exist");
+    // Whether keys were in a directory that is gone is not known, so nothing is said of it.
+    let [_, line] = refused_for_its_keys(&database, &role, &state.join("missing")).await;
+    assert!(
+        line.contains("the state directory does not exist"),
+        "{line}"
+    );
+    assert!(!line.contains("start-over"), "{line}");
+    assert!(!line.contains("does not need to be"), "{line}");
     chmod(&state, 0o755);
     let open = refused_for_its_keys(&database, &role, &state).await;
     is_to_be_corrected(&open, "the state directory must belong");
@@ -70,10 +119,10 @@ async fn what_is_said_of_the_keys_fits_the_cause() {
 
     chmod(&own.join("receipt.key"), 0o640);
     let said = refused_for_its_keys(&database, &name, &state).await;
-    is_to_be_corrected(&said, "receipt.key must be a regular file");
+    may_be_copied(&said, "receipt.key must be a regular file");
     chmod(&own.join("receipt.key"), 0o600);
 
-    // Only here can it be the remedy, and only where there is no backup.
+    // Here it is the only remedy where there is no backup.
     fs::remove_file(own.join("receipt.key")).unwrap();
     let [says, line] = refused_for_its_keys(&database, &name, &state).await;
     assert!(!says.contains("has to be started over"), "{says}");

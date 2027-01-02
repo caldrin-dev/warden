@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use clap::Subcommand;
 use warden_broker::standalone::administrator::{Administrator, Word};
 use warden_broker::standalone::check_offered;
+use warden_broker::standalone::client::status;
 use warden_broker::store::standalone::prepare::{Prepared, prepare};
 use warden_broker::store::standalone::start_over::{start_over, what_is_forgotten};
 use warden_broker::store::standalone::{Found, RoleName, look};
@@ -55,24 +56,36 @@ pub(crate) enum StandaloneCommand {
         )]
         signature: Option<String>,
     },
+    /// Ask the service on its control socket, `WARDEN_CONTROL_SOCKET`, whether it runs and what
+    /// this warden still needs. Exits with 0 if the service runs and its audit log takes entries,
+    /// and with 1 otherwise.
+    Status {
+        /// Print the JSON of the service's answer.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn parse_id(id: &str) -> Result<Id, ParseError> {
     Id::try_from(id.to_owned())
 }
 
-pub(crate) async fn run(command: StandaloneCommand) -> Result<()> {
+/// Runs `command` and gives the code to exit with.
+pub(crate) async fn run(command: StandaloneCommand) -> Result<u8> {
     check_offered()?;
-    ensure!(
-        std::env::var_os("PGHOST").is_some_and(|host| Path::new(&host).is_absolute()),
-        "PGHOST must be the absolute path of the directory of the database's socket: this \
-         command runs on the host of the database"
-    );
     match command {
+        StandaloneCommand::Status { json } => {
+            let socket = std::env::var_os("WARDEN_CONTROL_SOCKET")
+                .context("WARDEN_CONTROL_SOCKET must name the control socket of the service")?;
+            return status(Path::new(&socket), json).await;
+        }
         StandaloneCommand::PrepareDatabase {
             service_role,
             administrator,
-        } => prepare_database(&service_role, administrator.as_ref()).await,
+        } => {
+            check_database_host()?;
+            prepare_database(&service_role, administrator.as_ref()).await?;
+        }
         StandaloneCommand::StartOver {
             service_role,
             confirm: Some(id),
@@ -80,19 +93,34 @@ pub(crate) async fn run(command: StandaloneCommand) -> Result<()> {
             signed_at,
             signature,
         } => {
+            check_database_host()?;
             let word = signed_at.zip(signature).map(|(signed_at, signature)| Word {
                 signed_at,
                 signature,
             });
-            begin_again(&id, &service_role, word.as_ref(), also_forget.as_ref()).await
+            begin_again(&id, &service_role, word.as_ref(), also_forget.as_ref()).await?;
         }
         StandaloneCommand::StartOver {
             service_role,
             confirm: None,
             also_forget,
             ..
-        } => say_what_is_forgotten(&service_role, also_forget.as_ref()).await,
+        } => {
+            check_database_host()?;
+            say_what_is_forgotten(&service_role, also_forget.as_ref()).await?;
+        }
     }
+    Ok(0)
+}
+
+/// The commands of the database's owner run on its host.
+fn check_database_host() -> Result<()> {
+    ensure!(
+        std::env::var_os("PGHOST").is_some_and(|host| Path::new(&host).is_absolute()),
+        "PGHOST must be the absolute path of the directory of the database's socket: this \
+         command runs on the host of the database"
+    );
+    Ok(())
 }
 
 async fn begin_again(

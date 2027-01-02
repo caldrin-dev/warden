@@ -1,8 +1,11 @@
 //! The standalone mode: `warden-server` with no owner, no secret store and no notifier yet.
 
 pub mod administrator;
+pub mod client;
 mod control;
 pub mod keys;
+pub mod mark;
+pub mod setup;
 pub(crate) mod socket;
 pub mod start;
 mod state;

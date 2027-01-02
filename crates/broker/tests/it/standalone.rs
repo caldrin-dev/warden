@@ -28,11 +28,15 @@ mod others;
 #[cfg(test)]
 mod prepare;
 #[cfg(test)]
+mod restore;
+#[cfg(test)]
 mod serve;
 #[cfg(test)]
 mod start_over;
 #[cfg(test)]
 mod state_directory;
+#[cfg(test)]
+mod status;
 #[cfg(test)]
 mod unconfirmed;
 #[cfg(test)]

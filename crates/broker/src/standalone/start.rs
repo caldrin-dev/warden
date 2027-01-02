@@ -5,14 +5,14 @@ use std::path::Path;
 use std::pin::pin;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use sqlx::PgPool;
 use tokio::sync::{oneshot, watch};
-use tokio::time::timeout;
-use warden_broker_proto::Id;
+use tokio::time::{sleep, timeout};
 
-use super::control::router;
-use super::keys::{self, Keys, KeysError};
+use super::control::{Opened, SetupSource, router};
+use super::keys::{self, Announced, KeysError, Remedy};
+use super::mark;
 use super::socket::ControlListener;
 use super::state::{Reason, ServiceState};
 use crate::audit::{AuditError, AuditEvent, AuditLog, StartRefused};
@@ -23,13 +23,15 @@ use crate::limit::Limit;
 use crate::policy::local::files::Refusal;
 use crate::serve::{ServeLimits, serve};
 use crate::store::standalone::next_run::{
-    of_faults, of_keys_to_correct, of_lost_keys, of_unknown_keys,
+    of_faults, of_keys_that_may_be_copied, of_keys_to_correct, of_lost_keys,
+    of_missing_state_directory, of_restored, of_unknown_keys,
 };
 use crate::store::standalone::prepare::check_own_way_to_log;
 use crate::store::standalone::{Found, directory, look};
 use crate::store::{Deployment, MissingMigration, WrongDatabase, open_serving};
 
-/// How long the service waits before it tries the steps again.
+/// How long the service waits before it tries the steps again, and while it runs, before it looks
+/// at its log and its mark again.
 pub(crate) static RETRY_MS: Limit = Limit::new(5000);
 
 /// How long one step on the database may take. Only the check of the whole audit log has no such
@@ -42,34 +44,45 @@ const LATE: &str = "the database did not answer in time";
 /// How long the requests under way may delay a stop.
 const STOP_TAKES: Duration = Duration::from_secs(5);
 
+/// How long the entry that says why a running service ends may delay that.
+const LAST_ENTRY_TAKES: Duration = Duration::from_secs(1);
+
 /// The whole service: bind the socket, go through the steps, answer until `stop`. `lost` is called
 /// when the lease is lost. It must end the process.
 ///
 /// # Errors
-/// The control socket is in use or cannot be made safe. Nothing else ends the service but a lost
-/// lease, as whoever asks on the socket gets the reason there.
+/// The control socket is in use or cannot be made safe. Or the service ran, and found that its
+/// database does not hold the mark, or has another log that does not verify, or that it cannot use
+/// its mark any more: then it ends at once, and the next start says why on the socket. Nothing else
+/// ends it but a lost lease, as whoever asks on the socket gets the reason there.
 pub async fn run(settings: Standalone, lost: fn(), stop: impl Future<Output = ()>) -> Result<()> {
     let listener = ControlListener::bind(&settings.control_socket)?;
     tracing::info!("the control socket answers");
     // Nothing was tried yet, so the database was not reached either.
     let (state, service) = watch::channel(ServiceState::kept_by(Reason::DatabaseUnreachable));
-    let (audit, opened) = watch::channel(None);
+    let (open, opened) = watch::channel(None);
     // Before the server, so that it is dropped after it: the lease is not free while the socket
     // still says that this service runs.
     let mut steps = pin!(async {
-        let _held = start(
-            settings.database_uid,
-            &settings.state_dir,
-            lost,
-            &state,
-            &audit,
-        )
-        .await;
-        // It stays up with what it reports, also when it is refused.
-        std::future::pending::<()>().await;
+        let (uid, state_dir) = (settings.database_uid, &settings.state_dir);
+        let Some(held) = start(uid, state_dir, lost, &state, &open).await else {
+            // It stays up with what it reports.
+            return std::future::pending().await;
+        };
+        let kept = keep_watch(&held, state_dir, &open).await;
+        tracing::error!(
+            reason = kept.by.code(),
+            why = kept.why,
+            "the service ends: {}",
+            kept.by.says()
+        );
+        state.send_replace(ServiceState::kept_by(kept.by));
+        open.send_replace(None);
+        record_refusal(&held.log, &kept, LAST_ENTRY_TAKES).await;
+        (held, kept)
     });
     let (end, ended) = oneshot::channel::<()>();
-    let mut server = pin!(serve(
+    let mut server = Box::pin(serve(
         "control socket",
         listener,
         router(service, opened),
@@ -79,7 +92,11 @@ pub async fn run(settings: Standalone, lost: fn(), stop: impl Future<Output = ()
         },
     ));
     tokio::select! {
-        () = &mut steps => {}
+        (held, kept) = &mut steps => {
+            drop(server);
+            drop(held);
+            return Err(anyhow!("the service ended, for {}: {}", kept.by.code(), kept.by.says()));
+        }
         () = &mut server => return Ok(()),
         () = stop => {}
     }
@@ -142,7 +159,15 @@ impl From<KeysError> for Kept {
         let (by, why) = match error {
             KeysError::Database(error) => return Self::unreachable(database_error(&error)),
             KeysError::Audit(error) => return error.into(),
-            KeysError::Refused(_) => (Reason::KeysRefused, of_keys_to_correct(&error)),
+            KeysError::Refused(fault) => (
+                Reason::KeysRefused,
+                match fault.remedy() {
+                    Remedy::Correct => of_keys_to_correct(&error),
+                    Remedy::MayBeCopied => of_keys_that_may_be_copied(&error),
+                    Remedy::BringBack => of_missing_state_directory(&error),
+                },
+            ),
+            KeysError::Restored => (Reason::DatabaseRestored, of_restored(&error)),
             KeysError::Lost(_) => (Reason::KeysRefused, of_lost_keys(&error)),
             KeysError::Unknown(ref id) => (Reason::KeysRefused, of_unknown_keys(&error, id)),
             KeysError::Files(_) => (Reason::StateUnwritable, error.to_string()),
@@ -152,22 +177,73 @@ impl From<KeysError> for Kept {
 }
 
 /// What the service holds for as long as it runs.
-type Held = (AuditLog, PgPool, BrokerLease, Keys);
+struct Held {
+    log: AuditLog,
+    pool: PgPool,
+    deployment: Deployment,
+    _lease: BrokerLease,
+}
 
-/// Go through the steps until all have passed, or one is refused, and report each state. `audit`
-/// gets the audit log while it is open. Gives what the service then holds, or nothing if it was
-/// refused.
+/// Look at the log and at the mark of a running service again and again. `open` gets whether the
+/// log takes entries. Gives why the service must end, once it may not go on with its database or
+/// without its mark. What can pass is logged when it begins.
+async fn keep_watch(held: &Held, state_dir: &Path, open: &watch::Sender<Option<Opened>>) -> Kept {
+    let mut took_entries = true;
+    let mut logged = None;
+    loop {
+        sleep(Duration::from_millis(RETRY_MS.get())).await;
+        let broken = match timeout(LOOK_TAKES, held.log.check_takes_entries()).await {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(audit_error(&error)),
+            Err(_) => Some(LATE.to_owned()),
+        };
+        if broken.is_none() != took_entries {
+            took_entries = broken.is_none();
+            if let Some(why) = broken {
+                tracing::error!(why, "the audit log takes no entries");
+            } else {
+                tracing::info!("the audit log takes entries again");
+            }
+            open.send_modify(|opened| {
+                if let Some(opened) = opened {
+                    opened.takes_entries = took_entries;
+                }
+            });
+        }
+        let Err(error) = mark::advance(state_dir, &held.deployment, &held.pool).await else {
+            if logged.take().is_some() {
+                tracing::info!("the mark says again how far the audit log has come");
+            }
+            continue;
+        };
+        // A log is refused here only if its first entry is not the mark's and does not verify.
+        let kept = Kept::from(error);
+        if !kept.by.can_pass() {
+            return kept;
+        }
+        if changed(&mut logged, &kept) {
+            tracing::warn!(
+                reason = kept.by.code(),
+                why = kept.why,
+                "the mark was not moved on, and is tried again"
+            );
+        }
+    }
+}
+
+/// Go through the steps until all have passed, or one is refused, and report each state. `open`
+/// gets what is open. Gives what the service then holds, or nothing if it was refused.
 async fn start(
     database_uid: u32,
     state_dir: &Path,
     lost: fn(),
     state: &watch::Sender<ServiceState>,
-    audit: &watch::Sender<Option<AuditLog>>,
+    open: &watch::Sender<Option<Opened>>,
 ) -> Option<Held> {
     let mut logged = None;
-    let mut announced = Vec::new();
+    let mut announced = Announced::default();
     loop {
-        let tried = go_through_steps(database_uid, state_dir, lost, audit, &mut announced);
+        let tried = go_through_steps(database_uid, state_dir, lost, open, &mut announced);
         let kept = match tried.await {
             Ok(held) => {
                 tracing::info!("running");
@@ -188,7 +264,7 @@ async fn start(
         if !kept.by.can_pass() {
             return None;
         }
-        tokio::time::sleep(Duration::from_millis(RETRY_MS.get())).await;
+        sleep(Duration::from_millis(RETRY_MS.get())).await;
     }
 }
 
@@ -198,8 +274,8 @@ async fn go_through_steps(
     database_uid: u32,
     state_dir: &Path,
     lost: fn(),
-    audit: &watch::Sender<Option<AuditLog>>,
-    announced: &mut Vec<Id>,
+    open: &watch::Sender<Option<Opened>>,
+    announced: &mut Announced,
 ) -> Result<Held, Kept> {
     let taken = async {
         let deployment = check_database(database_uid).await?;
@@ -211,18 +287,34 @@ async fn go_through_steps(
         Err(kept) => return Err(lost_if_it_had_one(kept, state_dir).await),
     };
     let opened = async {
-        let log = open_log(&deployment, &pool, audit).await?;
+        let log = open_log(&deployment, &pool, open).await?;
         let keys = keys::open(state_dir, &deployment, &pool, &log, announced).await?;
         Ok((log, keys))
     };
     match opened.await {
-        Ok((log, keys)) => Ok((log, pool, lease, keys)),
+        Ok((log, keys)) => {
+            let source = SetupSource {
+                pool: pool.clone(),
+                receipt: keys.receipt_fingerprint().to_owned(),
+            };
+            open.send_modify(|opened| {
+                if let Some(opened) = opened {
+                    opened.setup = Some(source);
+                }
+            });
+            Ok(Held {
+                log,
+                pool,
+                deployment,
+                _lease: lease,
+            })
+        }
         Err(kept) => {
-            let log = audit.borrow().clone();
+            let log = open.borrow().as_ref().map(|opened| opened.log.clone());
             if let Some(log) = log {
-                record_refusal(&log, &kept).await;
+                record_refusal(&log, &kept, LOOK_TAKES).await;
             }
-            audit.send_replace(None);
+            open.send_replace(None);
             close(&pool).await;
             drop(lease);
             Err(kept)
@@ -247,24 +339,26 @@ async fn lost_if_it_had_one(kept: Kept, state_dir: &Path) -> Kept {
 }
 
 /// Put in `log` that the start is refused, if `kept` is for good. What waits is tried again every
-/// few seconds, and an entry for each try would fill the log. A log that takes no entry, as one
-/// that does not verify, keeps nothing from being refused.
-async fn record_refusal(log: &AuditLog, kept: &Kept) {
+/// few seconds, and an entry for each try would fill the log. One that does not verify gets no
+/// entry. A log that takes none keeps nothing from being refused, nor does one that takes longer
+/// than `takes`.
+async fn record_refusal(log: &AuditLog, kept: &Kept, takes: Duration) {
     if kept.by.can_pass() {
         return;
     }
-    let refused = AuditEvent::StartRefused(StartRefused {
-        reason: kept.by.code().to_owned(),
-    });
-    let why = match timeout(LOOK_TAKES, log.append(refused)).await {
-        Ok(Ok(())) => return,
-        Ok(Err(error)) => audit_error(&error),
-        Err(_) => LATE.to_owned(),
+    let why = if kept.by == Reason::AuditRefused {
+        "it does not verify".to_owned()
+    } else {
+        let refused = AuditEvent::StartRefused(StartRefused {
+            reason: kept.by.code().to_owned(),
+        });
+        match timeout(takes, log.append(refused)).await {
+            Ok(Ok(())) => return,
+            Ok(Err(error)) => audit_error(&error),
+            Err(_) => LATE.to_owned(),
+        }
     };
-    tracing::warn!(
-        why,
-        "the audit log has no entry of the refusal that follows"
-    );
+    tracing::warn!(why, "the audit log has no entry of this refusal");
 }
 
 /// Close `pool`. A database that does not answer holds it up only for a while.
@@ -393,17 +487,22 @@ async fn look_again(deployment: &Deployment, why: String) -> Kept {
     }
 }
 
-/// Open the audit log of `deployment`, tell `audit`, and check that the log verifies and that the
+/// Open the audit log of `deployment`, tell `open`, and check that the log verifies and that the
 /// service's role can add to it and not change it. The check of the whole log can take long, so the
 /// rights are looked at after it.
 async fn open_log(
     deployment: &Deployment,
     pool: &PgPool,
-    audit: &watch::Sender<Option<AuditLog>>,
+    open: &watch::Sender<Option<Opened>>,
 ) -> Result<AuditLog, Kept> {
     let log = AuditLog::open(pool).await?;
-    audit.send_replace(Some(log.clone()));
-    log.refuse_if_broken()?;
+    let verifies = log.refuse_if_broken();
+    open.send_replace(Some(Opened {
+        log: log.clone(),
+        takes_entries: verifies.is_ok(),
+        setup: None,
+    }));
+    verifies?;
     match timeout(LOOK_TAKES, audit_log_rights(deployment)).await {
         Ok(Ok(faults)) if faults.is_empty() => {}
         Ok(Ok(faults)) => return Err(Kept::refused(of_faults(&faults).to_string())),
@@ -448,6 +547,8 @@ fn without_names(error: &anyhow::Error) -> String {
 fn audit_error(error: &AuditError) -> String {
     match error {
         AuditError::Database(error) => database_error(error),
+        // It repeats what the server said of an entry that it did not take.
+        AuditError::Unwritable(_) => "the database did not take the last entry".to_owned(),
         other => other.to_string(),
     }
 }

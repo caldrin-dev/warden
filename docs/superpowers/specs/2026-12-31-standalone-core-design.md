@@ -617,7 +617,8 @@ far the audit log had come when the service last looked:
 - the hash of the log's first entry, which says which log it is;
 - the number and the hash of its last entry that is not a `start_refused`, by the reason that the
   [rule for going back](#an-update) gives. Otherwise the service would refuse a dump that the rule allows;
-- the highest number of an entry that waits in `unwritten_audit`, or 0.
+- the highest number of an entry that waits in `unwritten_audit`, or 0;
+- the hash of the first entry of each log that it saw in use before this one.
 
 **At each start, before a key is loaded or a row added, the database must still hold all of it**: the
 same first entry, an entry with that number and that hash, and a sequence of `unwritten_audit` that has
@@ -625,10 +626,19 @@ reached that number. A database restored from before then lacks one of them. So 
 was still waiting counts too. The start ends in `refused` with `database_restored`, and is audited as
 `start_refused`. No key is made, no row is added, and the setup is unknown, not `no_owner`.
 
+- **An entry that waited** must also still wait, or the log must have gone on since (or have been
+  accepted anew), as an entry leaves that table only into the log. The sequence alone is not enough: after
+  a crash, PostgreSQL can have it up to 32 numbers ahead, and so does a copy of the database's files that
+  was made without stopping it.
 - **A log that `audit accept` started anew** has another first entry. It passes if that entry is
   `audit_log_accepted` and names a last entry that is not before the mark's (with the same hash, if it is
   the same number). Two in a row without a start between them are refused, so in this mode
   `audit accept` says to start the service before accepting again.
+- **A log that was given up is never taken again**, whatever its first entry names. The numbers of two logs
+  cannot be compared: a log that was accepted after entry 1000 would otherwise pass for any later one with
+  fewer entries. So when the mark moves to another log, it keeps the first entry of the one before. None
+  is ever dropped. The file has room for more than 900, and a mark that would be larger is not written, so
+  the service does not start with that log.
 - **The mark moves forward only.** The service moves it at the end of each start that passed the check, and
   looks again every 5 seconds while it runs. Each time it first checks that the database still holds the
   stored mark, in the same transaction that reads the new position. If it does not, nothing is written.
@@ -639,7 +649,11 @@ was still waiting counts too. The start ends in `refused` with `database_restore
   database. The service logs it, adds `start_refused` with `database_restored` if the log takes entries,
   waiting at most a second for that, and ends the process with 1. The next start is `refused` with
   `database_restored`. A mark that is lost or damaged while the service runs ends it in the same way, with
-  `keys_refused`. If the database, the log or the disk only fails, the service logs that and looks again.
+  `keys_refused`. So does a log with another first entry that does not verify, with `audit_refused` and
+  without an entry, as nothing says which log it is. If the database, the log or the disk only fails, the
+  service logs that and looks again.
+- **The same look finds whether the log takes entries**, for the status. This service can go without an
+  entry for long, so it tries one each time, in a transaction that is always rolled back.
 - **The first mark is made together with the keys**, so a missing, unreadable or damaged one is
   `keys_refused`, as a lost key is.
 - **The ways out** are the right database, the state directory and the database from the same backup, or
@@ -655,6 +669,11 @@ was still waiting counts too. The start ends in `refused` with `database_restore
   computer. Both agree, and warden has no witness elsewhere. The Mac app's part owes an answer: its
   updater follows the rule, it never restores a backup by itself, and it settles what a restored Mac tells
   the owner.
+- **A restored database whose log is damaged, and which `audit accept` then starts anew.** The new first
+  entry names a number and a hash, and not the log that they are from. If the database is from before an
+  earlier `audit accept`, that number can be above the mark's, and the database passes.
+- **A restored database that lacks only an entry that waited** passes if something adds another entry to
+  it before the service looks at it, as a command can: nothing tells the two entries apart.
 - Whoever can write to the database as its owner can forge its log, or damage a restored one and have it
   accepted anew with a number above the mark's. The mark is against a restore, not against them.
 
