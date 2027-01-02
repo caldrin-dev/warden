@@ -429,9 +429,10 @@ async fn an_import_that_is_refused_leaves_the_database_as_it_was() {
         ),
     ];
     let file = dir.path().join("audit.jsonl");
+    // Each leaves the database as it was for the next.
+    let (_dir, pool) = recorded_only(Some(&last)).await;
     for (case, content, is_expected) in cases {
         std::fs::write(&file, content).unwrap();
-        let (_dir, pool) = recorded_only(Some(&last)).await;
         let refused = import(&pool, &file).await.unwrap_err();
         assert!(is_expected(&refused), "{case}: {refused:?}");
         assert_eq!(audit_text(&pool).await, "", "{case}");

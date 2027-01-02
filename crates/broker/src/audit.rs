@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 use tokio::sync::{Mutex, RwLock as ChangeLock};
 
+use crate::limit::Limit;
 use crate::requests::{Clock, SystemClock, WriteTx, begin};
 
 mod accept;
@@ -90,8 +91,9 @@ fn compute_hash(prev: &str, body: &Body<'_>) -> Result<String, serde_json::Error
 /// serialization of the parsed record. Errors describe what is wrong.
 fn parse_canonical(seq: u64, raw: &[u8]) -> Result<Line, AuditError> {
     let malformed = |reason| AuditError::Malformed { line: seq, reason };
-    if raw.len() > MAX_LINE_BYTES {
-        return Err(malformed(format!("longer than {MAX_LINE_BYTES} bytes")));
+    let longest = max_line_bytes();
+    if raw.len() > longest {
+        return Err(malformed(format!("longer than {longest} bytes")));
     }
     let text = std::str::from_utf8(raw).map_err(|e| malformed(e.to_string()))?;
     let line: Line = serde_json::from_str(text).map_err(|e| malformed(e.to_string()))?;
@@ -150,14 +152,19 @@ fn checked(line: Line) -> Result<KnownEntry, AuditError> {
 /// cannot make memory grow with the log; writing refuses an entry whose line would be
 /// longer with [`AuditError::EntryTooLarge`], so that warden never writes a log it could
 /// not open again.
-const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+static MAX_LINE_BYTES: Limit = Limit::new(16 * 1024 * 1024);
+
+/// [`MAX_LINE_BYTES`] as a length.
+fn max_line_bytes() -> usize {
+    usize::try_from(MAX_LINE_BYTES.get()).unwrap_or(usize::MAX)
+}
 
 /// How long storing or reading what the owner was told of the log waits for the
-/// database: one that hangs must not keep the owner from being told. Waiting for a
-/// connection alone could otherwise take 30 s.
-pub(crate) const DATABASE_WAIT: Duration = Duration::from_secs(2);
+/// database, in milliseconds: one that hangs must not keep the owner from being told.
+/// Waiting for a connection alone could otherwise take 30 s.
+pub(crate) static DATABASE_WAIT_MS: Limit = Limit::new(2_000);
 
-/// Why something was not read or stored within [`DATABASE_WAIT`].
+/// Why something was not read or stored within [`DATABASE_WAIT_MS`].
 pub(crate) const DATABASE_LATE: &str = "the database did not answer in time";
 
 /// The time of a new entry. An unusable clock dates none, so whatever gives access,
@@ -336,7 +343,7 @@ impl AuditLog {
             refused: Arc::default(),
             unwritable: Arc::default(),
             writing: Arc::new(RwLock::new(Writing {
-                max_line: MAX_LINE_BYTES,
+                max_line: max_line_bytes(),
                 clock: Arc::new(SystemClock),
                 statement_wait: STATEMENT_WAIT,
             })),

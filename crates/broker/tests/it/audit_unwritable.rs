@@ -11,10 +11,12 @@ use warden_broker::requests::{AuditOutcome, Clock as _};
 use warden_broker::store;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{
-    FakeBackend, TestBroker, audit_text, break_audit_log, hold_write_lock, repair_audit_log,
+    FakeBackend, TestBroker, audit_text, break_audit_log, give_up_on_the_lock_soon,
+    give_up_on_the_notices_soon, hold_write_lock, repair_audit_log,
 };
 use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
 
+use crate::common::hung::is_lock_held;
 use crate::common::logs::Logs;
 
 const HOUR: i64 = 3_600;
@@ -115,7 +117,9 @@ async fn a_lock_timeout_that_has_passed_is_over_without_an_entry() {
     audit.append(denied()).await.unwrap();
     let before = stored(pool).await;
     let writing = hold_write_lock(pool).await;
+    let soon = give_up_on_the_lock_soon();
     let late = audit.append(denied()).await;
+    drop(soon);
     assert!(matches!(late, Err(AuditError::LockTimeout)), "{late:?}");
     writing.rollback().await.unwrap();
 
@@ -183,9 +187,6 @@ async fn an_append_that_hangs_is_found_by_the_check() {
     let broker = TestBroker::new().await;
     let pool = &broker.state().pool;
     let requests = &broker.state().requests;
-    requests
-        .set_log_check_wait(Duration::from_millis(500))
-        .await;
     assert_eq!(rung_after_check(&broker).await, 0);
     change(pool, HANG_INSERTS).await;
     let audit = broker.state().audit.clone();
@@ -194,21 +195,16 @@ async fn an_append_that_hangs_is_found_by_the_check() {
         tracing::info!(?ended, "the append that hung is over");
     });
     within_hang("the append having the write lock", async {
-        loop {
-            let is_free: bool = sqlx::query_scalar(
-                "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema(), 0))",
-            )
-            .fetch_one(pool)
-            .await
-            .unwrap();
-            if !is_free {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+        while !is_lock_held(pool).await {
+            tokio::task::yield_now().await;
         }
     })
     .await;
 
+    // The append has the write lock, which the check needs, and so does storing since when the
+    // log cannot be written: both give up, and the owner is told all the same.
+    requests.set_log_check_wait(Duration::from_millis(50)).await;
+    let _soon = give_up_on_the_notices_soon();
     assert_eq!(rung_after_check(&broker).await, 0, "{}", logs.text());
     tracing::info!("the first check is over");
     broker.clock.advance(PATIENCE);
@@ -244,7 +240,7 @@ async fn a_revocation_fails_while_another_writer_holds_the_database_and_then_wor
     };
 
     let writing = hold_write_lock(&broker.state().pool).await;
-    let soon = warden_broker::testkit::give_up_on_the_lock_soon();
+    let soon = give_up_on_the_lock_soon();
     let asked = Instant::now();
     let failed = requests.revoke_grant(&grant.grant_id, "owner").await;
     assert!(failed.is_err(), "{failed:?}");

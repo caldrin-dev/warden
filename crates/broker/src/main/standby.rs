@@ -12,6 +12,7 @@ use tokio::sync::watch;
 use tokio::time::{Instant, sleep, timeout};
 use warden_broker::audit;
 use warden_broker::config::{BackendSettings, Config};
+use warden_broker::lease::{standby_retry, standby_role_wait};
 use warden_broker::policy::OnePasswordConnect;
 use warden_broker::serve::{ServeLimits, serve};
 use warden_broker::store;
@@ -67,7 +68,12 @@ async fn refresh(config: &Config, ready: watch::Sender<Option<Instant>>) {
         if !valid {
             tracing::warn!("standby could not verify the database, audit chain or Connect catalog");
         }
-        sleep(Duration::from_secs(if valid { 20 } else { 5 })).await;
+        sleep(if valid {
+            Duration::from_secs(20)
+        } else {
+            standby_retry()
+        })
+        .await;
     }
 }
 
@@ -86,7 +92,7 @@ pub(super) async fn wait(config: &Config, path: &Path) -> Result<()> {
     loop {
         match role(path).await? {
             Role::Active => return Ok(()),
-            Role::Waiting => sleep(Duration::from_millis(250)).await,
+            Role::Waiting => sleep(standby_role_wait()).await,
             Role::Staging => break,
         }
     }
@@ -104,7 +110,7 @@ pub(super) async fn wait(config: &Config, path: &Path) -> Result<()> {
     );
     let promoted = async {
         loop {
-            sleep(Duration::from_millis(250)).await;
+            sleep(standby_role_wait()).await;
             match role(path).await? {
                 Role::Staging => (),
                 Role::Active => return Ok(()),
