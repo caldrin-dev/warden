@@ -98,11 +98,13 @@ fi
 # runner, it compiles a query that it expects to be costly. It knows nothing of tables that were
 # just made, so it expects that of joins over a few rows, and can compile for over a second.
 # By default it also plans a prepared statement anew for each of its first five uses, which takes
-# longer than running it over a few rows.
+# longer than running it over a few rows. The tables of a test are too small and too short-lived
+# to be vacuumed, or for workers to build an index of one.
 start_cluster() {
     "$bindir/pg_ctl" -D "$1" -l "$root/log" \
         -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 -c jit=off \
-            -c plan_cache_mode=force_generic_plan ${3:-}" \
+            -c plan_cache_mode=force_generic_plan -c autovacuum=off \
+            -c max_parallel_maintenance_workers=0 ${3:-}" \
         -w start >/dev/null
 }
 start_cluster "$data" "$root"

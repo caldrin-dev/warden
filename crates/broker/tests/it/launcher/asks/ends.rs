@@ -5,7 +5,7 @@ use serde_json::json;
 use super::super::endings::{Cause, happen};
 use super::super::github::{at_github, issue, launcher};
 use super::super::launches::renew;
-use super::super::rules::{APP, always};
+use super::super::rules::{APP, always, stop};
 use super::*;
 
 /// Most ends that a stream is told of at once, as `docs/approver-devices.md` says.
@@ -15,18 +15,15 @@ const ENDS_TOLD: usize = 256;
 async fn every_way_to_end_is_told() {
     let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
-    let (app, launch) = reader(&broker, &upstream).await;
-    let app = app.kept();
-    let mut scenes = broker.into_scenes().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+    let (app, _) = reader(&broker, &upstream).await;
+    let mut asks = app.asks().await;
     for (cause, status, by) in [
         (Cause::Cancelled, "cancelled", "agent"),
         (Cause::LaunchClosed, "cancelled", "launch closed"),
         (Cause::Denied, "denied", "owner"),
     ] {
-        let broker = scenes.next().await;
-        let app = app.on(&broker);
-        let mut asks = app.asks().await;
+        let launch = app.register(&Id::random()).await;
         let call = waits(&broker, &launch, &reading(&launch).0).await;
         expect(&mut asks, "waiting", &call.request).await;
         happen(cause, &app, &broker, (&launch, &call.operation), None).await;
@@ -96,20 +93,22 @@ async fn an_ask_expires_with_the_sweep() {
 #[tokio::test]
 async fn an_end_says_how_far_the_rule_reaches() {
     let _soon = read_asks_again_soon();
-    let (broker, _upstream) = at_github(10).await;
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (app, launch) = launcher(&broker, APP, &["issues:write"]).await;
-    let app = app.kept();
-    let mut scenes = broker.into_scenes().await;
     for reach in ["session", "repository", "project", "all_sessions"] {
-        let broker = scenes.next().await;
-        let app = app.on(&broker);
         let asked = launch.asking(&broker, &issue("a new one")).await;
         always(&broker, &launch, &asked, reach).await;
         let end = app.asks().await.next().await.unwrap();
         assert_eq!(end.name, "ended", "{reach}");
         assert_eq!(end.data["status"], "approved", "{reach}");
         assert_eq!(end.data["scope"], reach);
-        assert_eq!(end.data["rule"], json!(the_rule(&broker).await), "{reach}");
+        let rule = the_rule(&broker).await;
+        assert_eq!(end.data["rule"], json!(rule), "{reach}");
+        // The next stream begins with the next end, and no rule is for that call.
+        let request: Id = end.data["request"].as_str().unwrap().parse().unwrap();
+        let answer = app.app.ack(&broker, &request, "ended").await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
+        stop(&broker, &rule, "delete").await;
     }
 }
 

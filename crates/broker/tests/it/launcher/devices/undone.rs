@@ -78,7 +78,7 @@ impl Ruled<'_> {
 /// device from saving any rule for it. Once the owner removed it, every scope is on offer again.
 #[tokio::test]
 async fn a_stopped_rule_that_would_cover_the_call_leaves_only_once() {
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let signing = signing(&broker).await;
     for (reach, state) in [
         ("session", "paused"),
@@ -108,7 +108,7 @@ async fn a_stopped_rule_that_would_cover_the_call_leaves_only_once() {
 /// longer keep a device from saving one for the same calls.
 #[tokio::test]
 async fn an_app_takes_no_stopped_rule_out_of_the_way() {
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let signing = signing(&broker).await;
     for by in ["owner", "app", "review"] {
         let ruled = ruled(&broker, &signing, "session").await;
@@ -165,7 +165,7 @@ async fn a_stopped_rule_that_has_ended_still_leaves_only_once() {
 /// The rule that is stopped need not be the one that the device saves.
 #[tokio::test]
 async fn a_rule_stopped_right_before_another_scope_is_stored_saves_nothing() {
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let signing = signing(&broker).await;
     let mut scenes = broker.into_scenes().await;
     for state in ["paused", "needs_review"] {
@@ -187,7 +187,7 @@ async fn a_rule_stopped_right_before_another_scope_is_stored_saves_nothing() {
 
 #[tokio::test]
 async fn a_device_does_not_bring_back_a_stopped_rule() {
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let signing = signing(&broker).await;
     for state in ["paused", "needs_review"] {
         let ruled = ruled(&broker, &signing, "session").await;
