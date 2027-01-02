@@ -124,21 +124,21 @@ fn without_grant_checks() -> RelayLimits {
     }
 }
 
-/// Let `limit` pass for the timers of this runtime, which has one thread, in eight steps,
+/// Let `limit` pass for the timers of this runtime, which has one thread, in four steps,
 /// until `done` holds, then wait for `done`.
 ///
 /// What `limit` ends is measured by the caller with [`tokio::time::Instant`]. Between the
 /// steps real time goes on for a moment, so that what ends before `limit` is seen to: `done`
 /// then holds with less than `limit` on the caller's clock.
 async fn pass_until(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
-    for _ in 0..8 {
+    for _ in 0..4 {
         for _ in 0..5 {
             if done() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        wait::pass(limit / 8).await;
+        wait::pass(limit / 4).await;
     }
     wait::until(what, done).await;
 }
