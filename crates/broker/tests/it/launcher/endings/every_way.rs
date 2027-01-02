@@ -144,13 +144,17 @@ async fn end_all(
 
 /// That of each of `cells` is left what its row says, with who can ask now.
 async fn are_left(kind: Kind, broker: &TestBroker, cells: &[(&Row, &Asked, Next)]) {
-    // Read History before any retry, and report both failures independently.
-    let pages = told::Pages::of(broker).await;
+    // Read History before any retry, and report both failures independently. It has no expectation for
+    // most kinds.
+    let pages = if cells.iter().any(|(row, _, _)| row.words.is_some()) {
+        Some(told::Pages::of(broker).await)
+    } else {
+        None
+    };
     let mut checks = Vec::new();
     for (row, asked, next) in cells {
         let name = format!("{kind:?}, {:?}, {:?}", row.cause, row.state);
-        if let Some(words) = row.words {
-            let pages = &pages;
+        if let (Some(pages), Some(words)) = (&pages, row.words) {
             let history = async move { pages.have(&asked.app, words) };
             checks.push((format!("{name}, History"), history.boxed_local()));
         }

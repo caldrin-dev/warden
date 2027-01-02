@@ -121,15 +121,23 @@ impl Expectations {
 /// History, for the calls of many apps.
 pub(super) struct Pages {
     calls: String,
-    /// What the filter for revoked requests leaves.
+    /// What the filter for revoked requests leaves, once [`Pages::of`] read it.
     revoked: String,
 }
 
 impl Pages {
     pub(super) async fn of(broker: &TestBroker) -> Self {
+        let mut pages = Self::of_calls(broker).await;
+        pages.revoked = broker.get("/history?outcome=revoked").await.body;
+        pages
+    }
+
+    /// For [`Pages::entry`] alone.
+    pub(super) async fn of_calls(broker: &TestBroker) -> Self {
+        let page = broker.get("/history?repository=example/service").await;
         Self {
-            calls: broker.get("/history?repository=example/service").await.body,
-            revoked: broker.get("/history?outcome=revoked").await.body,
+            calls: page.body,
+            revoked: String::new(),
         }
     }
 

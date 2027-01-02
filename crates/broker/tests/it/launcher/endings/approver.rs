@@ -116,7 +116,7 @@ async fn comes_later(cause: Cause, broker: &TestBroker, asked: &Asked) {
 async fn still_say_so(broker: &TestBroker, cells: &[&((Cause, Later), Asked)]) {
     broker.state().requests.flush_waiting_entries().await;
     let entries = &broker.audit_events("proxy_operation").await;
-    let pages = &told::Pages::of(broker).await;
+    let pages = &told::Pages::of_calls(broker).await;
     let checks = cells.iter().map(|((removal, later), asked)| {
         let says_so = async move {
             let used = if *later == Later::Ended(Cause::LaunchClosed) {
@@ -169,7 +169,7 @@ async fn the_removal_of_an_approver_changes_nothing_that_was_over() {
         let removed: Vec<_> = removals.into_iter().zip(cells).collect();
         happen_to(&broker, &removed).await;
         let after = known(&broker, cells).await;
-        let pages = &told::Pages::of(&broker).await;
+        let pages = &told::Pages::of_calls(&broker).await;
         let all = removed.iter().zip(before.into_iter().zip(after));
         let checks = all.map(|((removal, cell), (before, after))| {
             let stays = async move {

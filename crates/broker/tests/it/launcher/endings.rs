@@ -348,7 +348,7 @@ async fn service_reader<'a>(
     let reads = may_call(&[("GET", "/v1/status")]);
     let all = entries.as_array_mut().unwrap();
     all.extend(reads.as_array().unwrap().iter().cloned());
-    let launcher = TestLauncher::new(broker, APP, &entries).await;
+    let launcher = TestLauncher::stored(broker, APP, &entries).await;
     let launch = launcher.register(&Id::random()).await;
     (launcher, launch)
 }

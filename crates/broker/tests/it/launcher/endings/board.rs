@@ -61,7 +61,7 @@ pub(in crate::launcher) async fn placed<'a>(
     let causes = wanted.iter().map(|(_, cause)| *cause);
     let (launchers, begun) = apps(broker, (launcher, launch), causes).await;
 
-    let mut copies = Vec::new();
+    let mut made = Vec::new();
     for is_waiting in [true, false] {
         if !is_waiting {
             approve(broker, &link).await;
@@ -74,16 +74,16 @@ pub(in crate::launcher) async fn placed<'a>(
             approver: approvers[*at].as_ref().map(copied_as),
         };
         let copied: Vec<_> = of.iter().map(copied).collect();
-        copies.extend(
+        made.extend(
             of.into_iter()
                 .zip(broker.copies_of_call(&held, &copied).await),
         );
     }
-    copies.sort_by_key(|(at, _)| *at);
+    made.sort_by_key(|(at, _)| *at);
 
     let mut cells = Vec::new();
     let all = launchers.into_iter().zip(begun).zip(approvers);
-    for (((launcher, launch), approver), (_, call)) in all.zip(copies) {
+    for (((launcher, launch), approver), (_, call)) in all.zip(made) {
         cells.push(Cell {
             asked: Asked {
                 app: launcher.name().to_string(),

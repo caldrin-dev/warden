@@ -129,7 +129,7 @@ const ENDINGS: [(Cause, (u16, &str), Option<&str>); 6] = [
 
 /// That each of `all`, in the order of [`ENDINGS`], ended by what those say.
 async fn stay_ended(broker: &TestBroker, all: &[Asked], when: &str) {
-    let pages = &told::Pages::of(broker).await;
+    let pages = &told::Pages::of_calls(broker).await;
     let checks = ENDINGS.iter().zip(all);
     let checks = checks.map(|((cause, (status, code), by), asked)| {
         let stays = async move {
