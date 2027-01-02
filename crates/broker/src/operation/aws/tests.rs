@@ -589,7 +589,13 @@ fn rest_prefers_the_longest_literal_match() {
 #[test]
 fn a_path_means_the_same_among_all_the_routes_of_its_service() {
     let mut meant = 0;
-    for prefix in ["apigateway", "lambda"] {
+    // IoT and the data of MediaStore have greedy labels and templates without a literal part, or
+    // with a slash at their end. Each service comes with a literal part of one of its routes.
+    for (prefix, literal) in [
+        ("iot", "jobs"),
+        ("lambda", "functions"),
+        ("data.mediastore", "x"),
+    ] {
         let service = catalog::service(prefix).unwrap();
         let all = || {
             catalog::routes(service).flat_map(|entry| {
@@ -607,7 +613,7 @@ fn a_path_means_the_same_among_all_the_routes_of_its_service() {
             let plain = with("x-1");
             for path in [
                 with("x%2Fy"),
-                with("functions"),
+                with(literal),
                 format!("{plain}/"),
                 format!("{plain}%2F{}", plain.trim_start_matches('/')),
                 plain,
