@@ -5,8 +5,9 @@
 
 The first form prints the selection as a filter expression for `cargo nextest run -E`.
 The second reads what `cargo nextest list --message-format json` printed on a Mac and
-fails for a pattern that matches none of its tests. `--package` leaves out the binaries
-of every other package, for a run that builds one alone.
+fails for a pattern that matches none of its tests, also if only one of the alternatives
+in its groups does not. `--package` leaves out the binaries of every other package, for
+a run that builds one alone.
 
 Each entry of the selection names a nextest binary, a list of patterns and the reason:
 what macOS does differently there. A pattern is a regular expression for the whole name
@@ -18,7 +19,8 @@ heuristic: it sees only a branch on the operating system (`target_os`, `consts::
 only in the test itself or in the module that the test is named after, and is content
 with one selected test for a module. It cannot see a test that reaches such a branch
 through another module, or that depends on the system without any branch. A module whose
-branch is tested elsewhere is listed, with the reason, as a branch without a test.
+branch is tested elsewhere is listed as a branch without a test, with the reason and the
+patterns of the tests that cover it. All of those have to be in the selection.
 
 Standard library only, Python 3.9 or later: a Mac's own Python has no TOML parser.
 """
@@ -48,6 +50,15 @@ class Entry(NamedTuple):
     reason: str
 
 
+class Elsewhere(NamedTuple):
+    """A source that branches, and the tests of another module that cover it."""
+
+    source: str
+    reason: str
+    binary: str
+    tests: List[str]
+
+
 class Test(NamedTuple):
     """A test as the source has it."""
 
@@ -75,21 +86,37 @@ def whole(pattern: str) -> str:
     return f"{pattern}.*" if pattern.endswith("::") else pattern
 
 
-def read(text: str) -> "tuple[List[Entry], Dict[str, str]]":
-    """Return the selection, and the reason for each source without a test in it."""
+def alternatives(pattern: str) -> List[str]:
+    """Return an expression without groups for each way through the groups of `pattern`."""
+    found: List[str] = []
+    waiting = [whole(pattern)]
+    while waiting:
+        expression = waiting.pop(0)
+        group = re.search(r"\(([^()]*)\)", expression)
+        if group:
+            before, after = expression[: group.start()], expression[group.end() :]
+            waiting += [before + one + after for one in group[1].split("|")]
+        else:
+            found += expression.split("|")
+    # What stands beside a group comes once for each way through that group.
+    return list(dict.fromkeys(found))
+
+
+def read(text: str) -> "tuple[List[Entry], List[Elsewhere]]":
+    """Return the selection, and the sources whose branches are tested elsewhere."""
     data = json.loads(text)
     entries = [Entry(**entry) for entry in data["selection"]]
-    for entry in entries:
+    elsewhere = [Elsewhere(**entry) for entry in data["branches_without_a_test_here"]]
+    for entry in [*entries, *elsewhere]:
         if not entry.reason.strip() or not entry.tests:
             raise ValueError(f"an entry of {entry.binary} lacks its tests or its reason")
         for pattern in entry.tests:
-            # A slash would end the expression in nextest's filter.
-            if not re.fullmatch(r"[\w:.*()|]+", pattern, re.ASCII):
+            # A slash would end the expression in nextest's filter, and `alternatives`
+            # cannot tell apart the turns of a group that repeats.
+            if not re.fullmatch(r"[\w:.*()|]+", pattern, re.ASCII) or ")*" in pattern:
                 raise ValueError(f"not a plain pattern: {pattern}")
             re.compile(whole(pattern))
-    return entries, {
-        entry["source"]: entry["reason"] for entry in data["branches_without_a_test_here"]
-    }
+    return entries, elsewhere
 
 
 def of_package(entries: List[Entry], name: Optional[str]) -> List[Entry]:
@@ -123,12 +150,13 @@ def inventory(text: str) -> Dict[str, Set[str]]:
 
 
 def unmatched(entries: List[Entry], names: Dict[str, Set[str]]) -> List[str]:
-    """Return a line for each pattern that matches no test."""
+    """Return a line for each alternative of a pattern that matches no test."""
     return [
-        f"{entry.binary}: nothing matches {pattern}"
+        f"{entry.binary}: nothing matches {one}"
         for entry in entries
         for pattern in entry.tests
-        if not any(re.fullmatch(whole(pattern), name) for name in names.get(entry.binary, ()))
+        for one in alternatives(pattern)
+        if not any(re.fullmatch(one, name) for name in names.get(entry.binary, ()))
     ]
 
 
@@ -196,9 +224,12 @@ def read_sources(root: Path) -> List[Source]:
 
 
 def omissions(
-    entries: List[Entry], without_a_test: Dict[str, str], sources: List[Source]
+    entries: List[Entry], elsewhere: List[Elsewhere], sources: List[Source]
 ) -> List[str]:
-    """Return a line for each test or module that branches and is not selected."""
+    """Return a line for each test or module that branches and is not selected.
+
+    So is one for what `elsewhere` says and is not so.
+    """
     selected = expressions(entries)
     names: Dict[str, Set[str]] = {}
     for source in sources:
@@ -224,14 +255,22 @@ def omissions(
             if name.startswith(f"{source.module}::" if source.module else "tests::")
         )
     }
+    listed = {one.source for one in elsewhere}
     found += [
         f"{path}: branches on the operating system and no test of its module is selected"
-        for path in sorted(uncovered - set(without_a_test))
+        for path in sorted(uncovered - listed)
     ]
     found += [
         f"{path}: listed as a branch without a selected test, and is none"
-        for path in sorted(set(without_a_test) - uncovered)
+        for path in sorted(listed - uncovered)
     ]
+    for one in elsewhere:
+        for pattern in (way for tests in one.tests for way in alternatives(tests)):
+            covering = [n for n in names.get(one.binary, ()) if re.fullmatch(pattern, n)]
+            if not covering:
+                found.append(f"{one.source}: no test is {pattern}, which is to cover it")
+            elif not all(is_selected(one.binary, name) for name in covering):
+                found.append(f"{one.source}: {pattern} is to cover it and is not all selected")
     return found
 
 

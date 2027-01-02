@@ -59,6 +59,11 @@ def data(tests: list, **other: object) -> str:
     return json.dumps({"selection": [entry], "branches_without_a_test_here": []})
 
 
+def elsewhere(covering: str) -> macos_tests.Elsewhere:
+    """The branch in `files.rs`, as one that `covering` tests."""
+    return macos_tests.Elsewhere("crates/example/src/files.rs", "-", "example::it", [covering])
+
+
 class SelectionTest(unittest.TestCase):
     """Patterns, and the filter made of them."""
 
@@ -89,6 +94,7 @@ class SelectionTest(unittest.TestCase):
             data(["a"], reason=" "),
             data([]),
             data(["a/) | all() | test(/"]),
+            data(["a(b|c)*"]),
         ):
             with self.subTest(bad), self.assertRaises(ValueError):
                 macos_tests.read(bad)
@@ -113,10 +119,26 @@ class SelectionTest(unittest.TestCase):
             macos_tests.unmatched(entries, names),
             [
                 "example: nothing matches files::tests::read",
-                "example: nothing matches relay::",
-                "absent: nothing matches files::",
+                "example: nothing matches relay::.*",
+                "absent: nothing matches files::.*",
             ],
         )
+
+    def test_an_alternative_that_matches_nothing_is_named(self) -> None:
+        """The others of its group do not hide it, at any depth."""
+        names = {"example": {"files::reads_a", "files::reads_b", "sockets::reads_a"}}
+        for pattern, dead in (
+            ("files::reads_(a|b)", []),
+            ("files::(reads|writes)_.*", ["files::writes_.*"]),
+            ("(files|sockets)::reads_(a|b)", ["sockets::reads_b"]),
+            ("files::(reads_(a|c)|writes)", ["files::writes", "files::reads_c"]),
+            ("files::reads_a|links::", ["links::.*"]),
+        ):
+            with self.subTest(pattern):
+                self.assertCountEqual(
+                    macos_tests.unmatched([ENTRY("example", [pattern], "-")], names),
+                    [f"example: nothing matches {one}" for one in dead],
+                )
 
 
 class OmissionTest(unittest.TestCase):
@@ -154,7 +176,7 @@ class OmissionTest(unittest.TestCase):
         """In the test itself, or in the module that the test is named after."""
         other = [ENTRY("example::it", ["sockets::plain"], "-")]
         self.assertEqual(
-            macos_tests.omissions(other, {}, self.sources),
+            macos_tests.omissions(other, [], self.sources),
             [
                 "crates/example/tests/it/sockets.rs: sockets::inner::only_on_a_mac branches on "
                 "the operating system and is not selected",
@@ -163,8 +185,27 @@ class OmissionTest(unittest.TestCase):
             ],
         )
         selected = [ENTRY("example::it", ["sockets::inner::"], "-")]
-        listed = {"crates/example/src/files.rs": "checked elsewhere"}
+        listed = [elsewhere("sockets::inner::")]
         self.assertEqual(macos_tests.omissions(selected, listed, self.sources), [])
+
+    def test_what_covers_a_branch_elsewhere_has_to_be_selected(self) -> None:
+        """All of it: the excuse ends with the entry that it rests on."""
+        selected = [ENTRY("example::it", ["sockets::inner::"], "-")]
+        for covering, problem in (
+            ("sockets::plain", "sockets::plain is to cover it and is not all selected"),
+            ("sockets::", "sockets::.* is to cover it and is not all selected"),
+            (
+                "sockets::(inner::only_on_a_mac|plain)",
+                "sockets::plain is to cover it and is not all selected",
+            ),
+            ("sockets::gone", "no test is sockets::gone, which is to cover it"),
+            ("sockets::not_on_a_mac", "no test is sockets::not_on_a_mac, which is to cover it"),
+        ):
+            with self.subTest(covering):
+                self.assertEqual(
+                    macos_tests.omissions(selected, [elsewhere(covering)], self.sources),
+                    [f"crates/example/src/files.rs: {problem}"],
+                )
 
     def test_a_listed_branch_that_is_none_is_found(self) -> None:
         """So the list does not outlive what it excuses."""
@@ -172,7 +213,7 @@ class OmissionTest(unittest.TestCase):
             ENTRY("example::bin/tool", ["files::"], "-"),
             ENTRY("example::it", ["sockets::inner::"], "-"),
         ]
-        listed = {"crates/example/src/files.rs": "checked elsewhere"}
+        listed = [elsewhere("sockets::inner::")]
         self.assertEqual(
             macos_tests.omissions(entries, listed, self.sources),
             [
@@ -187,13 +228,13 @@ class RepositoryTest(unittest.TestCase):
 
     def test_every_branch_has_a_selected_test_and_every_pattern_a_test(self) -> None:
         """What a pull request can check without building anything."""
-        entries, without_a_test = macos_tests.read(macos_tests.DATA.read_text(encoding="utf-8"))
+        entries, elsewhere = macos_tests.read(macos_tests.DATA.read_text(encoding="utf-8"))
         sources = macos_tests.read_sources(macos_tests.ROOT)
         names: dict = {}
         for source in sources:
             names.setdefault(source.binary, set()).update(test.name for test in source.tests)
         self.assertEqual(macos_tests.unmatched(entries, names), [])
-        self.assertEqual(macos_tests.omissions(entries, without_a_test, sources), [])
+        self.assertEqual(macos_tests.omissions(entries, elsewhere, sources), [])
 
 
 if __name__ == "__main__":

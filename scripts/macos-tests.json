@@ -7,8 +7,13 @@
     },
     {
       "binary": "warden-broker",
-      "tests": ["audit::tests::dead_connection::"],
-      "reason": "a Unix socket whose other end stops answering"
+      "tests": [
+        "audit::tests::dead_connection::",
+        "audit::tests::ended::a_(change_cut_while|change_whose_commit|move_that_is_cut)_.*",
+        "requests::transition::tests::only_an_error_of_severity_error_says_that_a_commit_was_not_made",
+        "requests::watchdog::tests::a_(connection_that_dies|database_that_hangs)_.*"
+      ],
+      "reason": "a Unix socket whose other end stops answering or goes away"
     },
     {
       "binary": "warden-broker",
@@ -27,15 +32,11 @@
       "binary": "warden-broker",
       "tests": [
         "doctor::live::tests::listeners_accept_or_refuse",
+        "doctor::tests::aws::doctor_says_that_sts_did_not_answer",
         "operation::aws::send::tests::a_call_without_any_answer_may_have_been_sent",
         "policy::onepassword::probe::tests::no_listener_is_unreachable"
       ],
       "reason": "how the kernel reports a refused or a lost connection"
-    },
-    {
-      "binary": "warden-broker",
-      "tests": ["github_release::tests::an_untrusted_github_is_unreachable"],
-      "reason": "certificates are verified by the system's verifier on macOS"
     },
     {
       "binary": "warden-broker",
@@ -162,11 +163,17 @@
     {
       "binary": "warden-broker::it",
       "tests": [
+        "aws::a_lost_connection_after_sending_is_unknown",
+        "aws::a_login_that_aws_does_not_answer_reads_as_not_sent",
         "launcher::asks::a_stream_ends_when_the_broker_stops",
         "launcher::git::a_fetch_completes_only_once_its_last_byte_was_handed_over",
         "launcher::git::(cut|wire)::",
+        "launcher::git::limits::a_fetch_holds_its_place_until_it_ends_and_gives_it_back_once",
         "launcher::git::limits::a_slow_reader_holds_neither_a_connection_nor_the_write_lock",
+        "launcher::git::refusals::what_git_does_not_answer_as_git_has_no_head",
+        "launcher::github::held::a_connection_that_breaks_before_the_answer_leaves_the_call_uncertain",
         "launcher::github::only_a_failure_before_the_call_is_never_sent",
+        "launcher::push::a_push_that_git_does_not_answer_as_git_may_have_been_done",
         "launcher::push::cut::a_push_cut_in_the_middle_is_uncertain",
         "launcher::reduce::a_launcher_pauses_and_removes_a_rule_and_its_calls_end",
         "launcher::rules::a_rule_that_is_stopped_ends_what_it_approved",
@@ -179,7 +186,14 @@
     },
     {
       "binary": "warden-broker::it",
-      "tests": ["launcher::ssh::", "native::ssh::", "relay::"],
+      "tests": [
+        "launcher::ssh::a_(changed_target|day_has)_.*",
+        "launcher::ssh::a_command_(does|is|that|whose)_.*",
+        "launcher::ssh::nobody_is_told_of_an_http_status_of_a_command",
+        "launcher::ssh::(cut|limits)::",
+        "native::ssh::",
+        "relay::"
+      ],
       "reason": "sessions with a real sshd: its processes, signals and terminal, and half-closed or reset connections"
     },
     {
@@ -223,8 +237,8 @@
       "binary": "warden-broker-cli::bin/warden",
       "tests": [
         "agent::sockets::",
-        "agent::tests::(a_grant_whose|agent_is_known|an_agent|cleanup|discards|foreign|grant_dir|kill)_.*",
-        "agent::tests::(new_private_file|prepare|record_write|stale_temp)_.*",
+        "agent::tests::(a_grant_whose|add_key|agent_is_known|an_agent|cleanup|discards|foreign|grant_dir|kill)_.*",
+        "agent::tests::(new_private_file|prepare|record_write|relay_key|stale_temp)_.*",
         "hook::sockets::tests::records_others_could_write_and_a_missing_directory_name_nothing",
         "ssh::tests::active_grant_is_longest_lived_one_for_target"
       ],
@@ -241,12 +255,16 @@
     },
     {
       "binary": "warden-broker-cli::bin/warden",
-      "tests": [
-        "config::tests::keychain_.*",
-        "doctor::tests::a_bearer_key_the_keychain_was_slow_to_give_is_reported",
-        "keychain::"
-      ],
+      "tests": ["config::tests::keychain_.*", "keychain::"],
       "reason": "the Keychain"
+    },
+    {
+      "binary": "warden-broker-cli::bin/warden",
+      "tests": [
+        "needs::aws::tests::the_same_calls_can_be_asked_for_again",
+        "needs::nomad::tests::a_shell_reads_the_command_as_it_was_meant"
+      ],
+      "reason": "how the system's shell reads the quotes of a printed command"
     },
     {
       "binary": "warden-broker-cli::bin/warden",
@@ -366,6 +384,7 @@
     {
       "binary": "warden-broker-cli::it",
       "tests": [
+        "e2e_check::(a_grant_just|check_exits)_.*",
         "e2e_relay::",
         "e2e_request_app::request_app_(prints|refuses_an_older|says_what|sends).*",
         "e2e_request_set::(a_grant_that|a_killed|an_interruption|an_ssh|one_approved|what_is_missing).*",
@@ -390,23 +409,36 @@
   "branches_without_a_test_here": [
     {
       "source": "crates/cli/src/agent/process.rs",
-      "reason": "how the agent of a grant is found and ended, which agent::tests checks"
+      "reason": "finds and ends the agent of a grant",
+      "binary": "warden-broker-cli::bin/warden",
+      "tests": [
+        "agent::tests::agent_is_known_by_its_whole_command_line",
+        "agent::tests::kill_(leaves|stops)_.*"
+      ]
     },
     {
       "source": "crates/cli/src/cli.rs",
-      "reason": "only adds the arguments of `warden launch`, which launch:: and e2e_signed::launch:: use"
+      "reason": "only adds the arguments of `warden launch`",
+      "binary": "warden-broker-cli::it",
+      "tests": ["e2e_signed::launch::"]
     },
     {
       "source": "crates/cli/src/login.rs",
-      "reason": "the hint about the Keychain, which e2e_signed checks"
+      "reason": "the hint about the Keychain",
+      "binary": "warden-broker-cli::it",
+      "tests": ["e2e_signed::e2e_key_login_over_bearer_login_hints_keychain_cleanup"]
     },
     {
       "source": "crates/cli/src/needs/calls.rs",
-      "reason": "reads the enrolment as `warden launch` does, which launch:: checks"
+      "reason": "reads where the calls of an enrolled checkout go",
+      "binary": "warden-broker-cli::it",
+      "tests": ["e2e_signed::launch::asked_ahead::"]
     },
     {
       "source": "crates/cli/tests/it/main.rs",
-      "reason": "only says that e2e_launch is built for macOS alone"
+      "reason": "only says that e2e_launch is built for macOS alone",
+      "binary": "warden-broker-cli::it",
+      "tests": ["e2e_launch::"]
     }
   ]
 }
