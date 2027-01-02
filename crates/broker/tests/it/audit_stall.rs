@@ -65,7 +65,6 @@ async fn api_grant() -> (TestBroker, String, Id) {
         .backend
         .set_api_secret(FakeBackend::example_api_secret(), "not-a-real-secret");
     let key = broker.add_agent("bot").await;
-    broker.enroll_soft_passkey().await;
     let (created, token) = broker
         .create_request(
             "bot",
@@ -129,7 +128,7 @@ async fn revoking_a_grant_commits_and_answers_while_the_log_hangs() {
     let hung = other_writer_hangs(&broker).await;
 
     let requests = &broker.state().requests;
-    let revoke = hung.end_one_before(requests.revoke_grant(&grant, "owner"));
+    let revoke = Box::pin(hung.end_one_before(requests.revoke_grant(&grant, "owner")));
     let revoke = within_hang("revoking", revoke).await;
     assert_eq!(revoke.unwrap(), AuditOutcome::Missing);
     // Its own append hung too.
@@ -152,7 +151,7 @@ async fn revoking_an_agent_commits_and_answers_while_the_log_hangs() {
 
     let requests = &broker.state().requests;
     let bot = bot();
-    let revoke = hung.end_one_before(requests.revoke_agent(&bot));
+    let revoke = Box::pin(hung.end_one_before(requests.revoke_agent(&bot)));
     let revoke = within_hang("revoking", revoke).await;
     assert_eq!(revoke.unwrap(), AuditOutcome::Missing);
     hung.until_hung(2).await;
@@ -176,7 +175,8 @@ async fn the_agent_revoke_command_path_commits_and_answers_while_the_log_hangs()
 
     let pool = &broker.state().pool;
     let bot = bot();
-    let revoke = hung.end_one_before(requests::revoke_agent(pool, &bot, broker.clock.now()));
+    let revoke =
+        Box::pin(hung.end_one_before(requests::revoke_agent(pool, &bot, broker.clock.now())));
     let revoked = within_hang("revoking", revoke).await.unwrap();
     let refused = broker.api_get(&key, "/v1/grants").await;
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{}", refused.body);
@@ -201,7 +201,7 @@ async fn denying_commits_and_answers_while_the_log_hangs() {
     until_recorded(&broker, "notified").await;
     let hung = other_writer_hangs(&broker).await;
 
-    let denied = hung.end_one_before(broker.state().requests.deny(&to_deny));
+    let denied = Box::pin(hung.end_one_before(broker.state().requests.deny(&to_deny)));
     let denied = within_hang("denying", denied).await;
     assert_eq!(denied.unwrap(), AuditOutcome::Missing);
     hung.until_hung(2).await;

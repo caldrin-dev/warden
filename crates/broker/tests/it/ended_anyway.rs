@@ -269,7 +269,7 @@ async fn ends(
     let what = format!("{:?} with {fault:?}", case.ending);
     let requests = &broker.state().requests;
     let (denied, outcome) = if let Some(hung) = hung {
-        ends_behind_a_hung_append(broker, case, hung).await
+        Box::pin(ends_behind_a_hung_append(broker, case, hung)).await
     } else {
         let denied = requests.deny(&case.first.1).await;
         assert_eq!(waiting(requests).await, before + 1, "{what}");
@@ -293,7 +293,6 @@ async fn ends(
 /// They are written once the fault is gone, in order.
 async fn all_end(fault: Fault, endings: &[Ending]) {
     let broker = TestBroker::new().await;
-    broker.enroll_soft_passkey().await;
     let names: Vec<_> = (0..endings.len()).map(|n| format!("bot-{n}")).collect();
     let cases = endings.iter().zip(&names);
     let cases = cases.map(|(ending, name)| Case::new(&broker, *ending, name));

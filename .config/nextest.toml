@@ -9,3 +9,8 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 fail-fast = false
 # No retries: a flaky test is a bug to fix, not to hide.
 retries = 0
+
+# It reads each of the catalog's 20,000 operations on all CPUs, so it gets them.
+[[profile.default.overrides]]
+filter = 'binary_id(warden-broker) & test(=operation::aws::tests::whole_catalog::every_operation_of_the_catalog_is_found_as_itself)'
+threads-required = "num-test-threads"

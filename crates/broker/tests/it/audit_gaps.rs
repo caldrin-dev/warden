@@ -292,7 +292,6 @@ async fn api_grant() -> (TestBroker, String, CreatedResponse, Id) {
         .backend
         .set_api_secret(FakeBackend::example_api_secret(), "not-a-real-secret");
     let key = broker.add_agent("bot").await;
-    broker.enroll_soft_passkey().await;
     let (created, token) = broker
         .create_request(
             "bot",
