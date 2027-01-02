@@ -4823,6 +4823,7 @@ dependencies = [
  "keyring-core",
  "nix",
  "rcgen",
+ "regex",
  "reqwest",
  "rpassword",
  "rustix",

@@ -21,13 +21,17 @@ use tokio::{
 };
 use tokio_rustls::client::TlsStream;
 use warden_broker::testkit::{
-    CapturingNotifier, HttpsUpstream, TestBroker, github_app::RSA2048_PKCS8, upstream::Gate,
-    upstream::Scripted, wait::within_hang,
+    CapturingNotifier, HttpsUpstream, TestBroker,
+    github_app::RSA2048_PKCS8,
+    upstream::Gate,
+    upstream::Scripted,
+    wait::{until, within_hang},
 };
 use warden_broker_proto::Window;
 use zeroize::Zeroizing;
 
 use super::{HANG, SignedCli, profile, stream::connect, stream::serve};
+use crate::common::all_at_once;
 
 const JOBS: &str = "/v1/jobs?namespace=build&region=west";
 const JOB: &str = "/v1/job/demo";
@@ -190,12 +194,7 @@ impl Fixture {
         let answer = Gate::new();
         script(&self.upstream, Some(&answer), is_lost);
         self.approve(&token).await;
-        within_hang("the call", async {
-            while !self.upstream.received().iter().any(is_call) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
+        until("the call", || self.upstream.received().iter().any(is_call)).await;
         answer
     }
 
@@ -211,10 +210,8 @@ impl Fixture {
 
     /// Wait for the end of the tool, which its launcher sees only later.
     async fn tool_ended(&self) {
-        within_hang("the end of the tool", async {
-            while test_kill_process(self.tool).is_ok() {
-                tokio::task::yield_now().await;
-            }
+        until("the end of the tool", || {
+            test_kill_process(self.tool).is_err()
         })
         .await;
     }
@@ -390,32 +387,36 @@ fn assert_abandoned(front: &Front, upstream: &HttpsUpstream, output: &Output, st
     assert!(upstream.received().is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_tool_that_leaves_ends_its_request() {
     if let Some(mode) = std::env::args().find(|arg| arg.ends_with("-fixture")) {
         tool(&mode).await;
         return;
     }
     // The one that opens an exec stays too.
-    for mode in ["stay-fixture", "exec-fixture", "exit-fixture"] {
-        let (mut f, _) = Fixture::start(mode, false, None).await;
-        f.token().await;
-        f.leave().await;
-        // While the tool that stays still runs.
-        assert_eq!(f.cause().await, "caller timeout", "{mode}");
-        if mode != "exit-fixture" {
-            test_kill_process(f.tool).unwrap();
-        }
-        let (front, upstream, output) = f.finish().await;
-        assert_abandoned(&front, &upstream, &output, "cancelled");
-        let said = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(said.contains("exit status: 7"), mode == "exit-fixture");
-    }
+    all_at_once(
+        ["stay-fixture", "exec-fixture", "exit-fixture"],
+        |mode| async move {
+            let (mut f, _) = Fixture::start(mode, false, None).await;
+            f.token().await;
+            f.leave().await;
+            // While the tool that stays still runs.
+            assert_eq!(f.cause().await, "caller timeout", "{mode}");
+            if mode != "exit-fixture" {
+                test_kill_process(f.tool).unwrap();
+            }
+            let (front, upstream, output) = f.finish().await;
+            assert_abandoned(&front, &upstream, &output, "cancelled");
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(said.contains("exit status: 7"), mode == "exit-fixture");
+        },
+    )
+    .await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_tool_that_leaves_while_its_request_is_made_leaves_none_waiting() {
-    for mode in ["stay-fixture", "exit-fixture"] {
+    all_at_once(["stay-fixture", "exit-fixture"], |mode| async move {
         let (mut f, create) = Fixture::start(mode, false, Some("create")).await;
         within_hang("the creation", create.reached.notified()).await;
         f.leave().await;
@@ -426,12 +427,13 @@ async fn a_tool_that_leaves_while_its_request_is_made_leaves_none_waiting() {
         assert_eq!(f.cause().await, "caller timeout", "{mode}");
         let (front, upstream, output) = f.finish().await;
         assert_abandoned(&front, &upstream, &output, "cancelled");
-    }
+    })
+    .await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_request_that_cannot_be_made_after_the_tool_left_ends_the_launch() {
-    for mode in ["stay-fixture", "exit-fixture"] {
+    all_at_once(["stay-fixture", "exit-fixture"], |mode| async move {
         let (mut f, create) = Fixture::start(mode, false, Some("create")).await;
         within_hang("the creation", create.reached.notified()).await;
         f.leave().await;
@@ -444,89 +446,96 @@ async fn a_request_that_cannot_be_made_after_the_tool_left_ends_the_launch() {
         assert_eq!(front.answers("close").len(), 1, "{said}");
         assert_eq!(front.answers("use"), [] as [Value; 0]);
         assert!(upstream.received().is_empty());
-    }
+    })
+    .await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_approval_that_meets_a_tool_that_leaves_sends_nothing() {
     // The approval comes before the launcher asks for it, is on its way to the launcher, or
     // comes while the launcher tells the broker that the tool left.
-    for (route, answered) in [("status", false), ("status", true), ("abandon", false)] {
-        let (mut f, _) = Fixture::start("stay-fixture", false, None).await;
-        let token = f.token().await;
-        let approved_first = route == "status";
-        if approved_first && answered {
-            f.approve(&token).await;
-        }
-        let hold = f.front.hold(route, answered);
-        if !approved_first {
-            f.leave().await;
-        }
-        within_hang(route, hold.reached.notified()).await;
-        if !answered {
-            f.approve(&token).await;
-        }
-        if approved_first {
-            f.leave().await;
-        }
-        hold.release.notify_one();
-        let front = f.front.clone();
-        within_hang("the end of the call", async {
-            while front.answers("abandon").is_empty() {
-                tokio::task::yield_now().await;
+    all_at_once(
+        [("status", false), ("status", true), ("abandon", false)],
+        |(route, answered)| async move {
+            let (mut f, _) = Fixture::start("stay-fixture", false, None).await;
+            let token = f.token().await;
+            let approved_first = route == "status";
+            if approved_first && answered {
+                f.approve(&token).await;
             }
-        })
-        .await;
-        let (front, upstream, output) = f.finish().await;
-        assert_abandoned(&front, &upstream, &output, "revoked");
-    }
+            let hold = f.front.hold(route, answered);
+            if !approved_first {
+                f.leave().await;
+            }
+            within_hang(route, hold.reached.notified()).await;
+            if !answered {
+                f.approve(&token).await;
+            }
+            if approved_first {
+                f.leave().await;
+            }
+            hold.release.notify_one();
+            let front = f.front.clone();
+            until("the end of the call", || {
+                !front.answers("abandon").is_empty()
+            })
+            .await;
+            let (front, upstream, output) = f.finish().await;
+            assert_abandoned(&front, &upstream, &output, "revoked");
+        },
+    )
+    .await;
 }
 
 /// Else its agent reads a timeout and has the same change made twice.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_call_that_was_sent_and_left_ends_the_launch_with_its_outcome() {
     // A tool can fail, end well, or stay and make its call again.
-    for (mode, is_lost, outcome) in [
-        ("exit-fixture", false, "answered 200"),
-        ("done-fixture", false, "answered 200"),
-        ("exit-fixture", true, "outcome is unknown"),
-        ("again-fixture", false, "answered 200"),
-    ] {
-        let (mut f, _) = Fixture::start(mode, false, None).await;
-        let answer = f.send(is_lost).await;
-        f.leave().await;
-        let mut stderr = BufReader::new(f.launcher.stderr.take().unwrap());
-        let mut said = String::new();
-        let waits = "has no answer yet";
-        if mode == "again-fixture" {
-            assert_eq!(heard(&mut f.said, "again ").await, "HTTP/1.1 403 Forbidden");
-        } else {
-            within_hang("the notice", async {
-                while !said.contains(waits) {
-                    assert_ne!(stderr.read_line(&mut said).await.unwrap(), 0, "{said}");
-                }
-            })
-            .await;
-        }
-        answer.open();
-        within_hang("the end", stderr.read_to_string(&mut said))
-            .await
-            .unwrap();
-        // Also when the tool still runs.
-        let (front, upstream, output) = f.ended().await;
-        assert!(!output.status.success(), "{mode}: {said}");
-        assert!(said.contains(outcome), "{mode}: {said}");
-        assert!(said.contains("was sent"), "{mode}: {said}");
-        let notices = usize::from(mode != "again-fixture");
-        assert_eq!(said.matches(waits).count(), notices, "{mode}: {said}");
-        assert_eq!(front.answers("create").len(), 1, "{mode}: {said}");
-        assert_eq!(front.answers("abandon"), [] as [Value; 0]);
-        assert_eq!(upstream.received().iter().filter(|r| is_call(r)).count(), 1);
-        let finished = front.broker.audit_events("proxy_operation").await;
-        let outcomes: Vec<&Value> = finished.iter().map(|event| &event["outcome"]).collect();
-        let is_completed = outcomes.iter().any(|outcome| *outcome == "completed");
-        assert_eq!(is_completed, !is_lost, "{outcomes:?}");
-    }
+    all_at_once(
+        [
+            ("exit-fixture", false, "answered 200"),
+            ("done-fixture", false, "answered 200"),
+            ("exit-fixture", true, "outcome is unknown"),
+            ("again-fixture", false, "answered 200"),
+        ],
+        |(mode, is_lost, outcome)| async move {
+            let (mut f, _) = Fixture::start(mode, false, None).await;
+            let answer = f.send(is_lost).await;
+            f.leave().await;
+            let mut stderr = BufReader::new(f.launcher.stderr.take().unwrap());
+            let mut said = String::new();
+            let waits = "has no answer yet";
+            if mode == "again-fixture" {
+                assert_eq!(heard(&mut f.said, "again ").await, "HTTP/1.1 403 Forbidden");
+            } else {
+                within_hang("the notice", async {
+                    while !said.contains(waits) {
+                        assert_ne!(stderr.read_line(&mut said).await.unwrap(), 0, "{said}");
+                    }
+                })
+                .await;
+            }
+            answer.open();
+            within_hang("the end", stderr.read_to_string(&mut said))
+                .await
+                .unwrap();
+            // Also when the tool still runs.
+            let (front, upstream, output) = f.ended().await;
+            assert!(!output.status.success(), "{mode}: {said}");
+            assert!(said.contains(outcome), "{mode}: {said}");
+            assert!(said.contains("was sent"), "{mode}: {said}");
+            let notices = usize::from(mode != "again-fixture");
+            assert_eq!(said.matches(waits).count(), notices, "{mode}: {said}");
+            assert_eq!(front.answers("create").len(), 1, "{mode}: {said}");
+            assert_eq!(front.answers("abandon"), [] as [Value; 0]);
+            assert_eq!(upstream.received().iter().filter(|r| is_call(r)).count(), 1);
+            let finished = front.broker.audit_events("proxy_operation").await;
+            let outcomes: Vec<&Value> = finished.iter().map(|event| &event["outcome"]).collect();
+            let is_completed = outcomes.iter().any(|outcome| *outcome == "completed");
+            assert_eq!(is_completed, !is_lost, "{outcomes:?}");
+        },
+    )
+    .await;
 }
 
 /// What ends a launch whose tool left a call that was sent and waits for another one.
@@ -541,69 +550,68 @@ enum End {
 }
 
 /// An agent that reads only why the launch ended has the same change made twice.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn whatever_ends_a_launch_it_says_that_a_call_was_sent_and_left() {
-    for (mode, end, reason) in [
-        ("two-stay-fixture", End::Signal(Signal::INT), "interrupted"),
-        ("two-stay-fixture", End::Signal(Signal::TERM), "terminated"),
-        ("two-stay-fixture", End::BrokerGone, "404"),
-        ("two-stay-fixture", End::OutputClosed, "Broken pipe"),
-        ("two-done-fixture", End::ToolExit, "tool ended"),
-        ("two-fail-fixture", End::ToolExit, "exit status: 7"),
-    ] {
-        let (mut f, _) = Fixture::start(mode, false, None).await;
-        let answer = f.send(false).await;
-        let second = f.front.hold("create", false);
-        kill_process(f.tool, Signal::USR1).unwrap();
-        within_hang("the second call", second.reached.notified()).await;
-        f.leave().await;
-        // The launcher has noticed that the tool left once it refuses a third call.
-        assert_eq!(heard(&mut f.said, "again ").await, "HTTP/1.1 403 Forbidden");
-        answer.open();
-        within_hang("the answer", async {
-            while f.front.answers("use").is_empty() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
+    all_at_once(
+        [
+            ("two-stay-fixture", End::Signal(Signal::INT), "interrupted"),
+            ("two-stay-fixture", End::Signal(Signal::TERM), "terminated"),
+            ("two-stay-fixture", End::BrokerGone, "404"),
+            ("two-stay-fixture", End::OutputClosed, "Broken pipe"),
+            ("two-done-fixture", End::ToolExit, "tool ended"),
+            ("two-fail-fixture", End::ToolExit, "exit status: 7"),
+        ],
+        |(mode, end, reason)| async move {
+            let (mut f, _) = Fixture::start(mode, false, None).await;
+            let answer = f.send(false).await;
+            let second = f.front.hold("create", false);
+            kill_process(f.tool, Signal::USR1).unwrap();
+            within_hang("the second call", second.reached.notified()).await;
+            f.leave().await;
+            // The launcher has noticed that the tool left once it refuses a third call.
+            assert_eq!(heard(&mut f.said, "again ").await, "HTTP/1.1 403 Forbidden");
+            answer.open();
+            until("the answer", || !f.front.answers("use").is_empty()).await;
 
-        let Fixture {
-            front,
-            upstream,
-            launcher,
-            said,
-            tool,
-            _cli,
-        } = f;
-        let mut stdout = Some(said);
-        match end {
-            End::Signal(signal) => {
-                let group = launcher.id().unwrap().try_into().unwrap();
-                kill_process_group(Pid::from_raw(group).unwrap(), signal).unwrap();
+            let Fixture {
+                front,
+                upstream,
+                launcher,
+                said,
+                tool,
+                _cli,
+            } = f;
+            let mut stdout = Some(said);
+            match end {
+                End::Signal(signal) => {
+                    let group = launcher.id().unwrap().try_into().unwrap();
+                    kill_process_group(Pid::from_raw(group).unwrap(), signal).unwrap();
+                }
+                End::BrokerGone => {
+                    *front.missing.lock().unwrap() = Some("create");
+                    second.release.notify_one();
+                }
+                End::OutputClosed => {
+                    stdout = None;
+                    kill_process(tool, Signal::USR2).unwrap();
+                }
+                End::ToolExit => {
+                    kill_process(tool, Signal::USR2).unwrap();
+                    second.release.notify_one();
+                }
             }
-            End::BrokerGone => {
-                *front.missing.lock().unwrap() = Some("create");
-                second.release.notify_one();
-            }
-            End::OutputClosed => {
-                stdout = None;
-                kill_process(tool, Signal::USR2).unwrap();
-            }
-            End::ToolExit => {
-                kill_process(tool, Signal::USR2).unwrap();
-                second.release.notify_one();
-            }
-        }
-        let output = within_hang("the end", launcher.wait_with_output()).await;
-        let output = output.unwrap();
-        drop(stdout);
-        let said = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success(), "{end:?}: {said}");
-        assert!(said.contains("was sent"), "{end:?}: {said}");
-        assert!(said.contains(reason), "{end:?}: {said}");
-        assert_eq!(front.answers("use").len(), 1, "{end:?}: {said}");
-        assert_eq!(upstream.received().iter().filter(|r| is_call(r)).count(), 1);
-    }
+            let output = within_hang("the end", launcher.wait_with_output()).await;
+            let output = output.unwrap();
+            drop(stdout);
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{end:?}: {said}");
+            assert!(said.contains("was sent"), "{end:?}: {said}");
+            assert!(said.contains(reason), "{end:?}: {said}");
+            assert_eq!(front.answers("use").len(), 1, "{end:?}: {said}");
+            assert_eq!(upstream.received().iter().filter(|r| is_call(r)).count(), 1);
+        },
+    )
+    .await;
 }
 
 fn is_call(received: &warden_broker::testkit::Received) -> bool {
@@ -637,9 +645,9 @@ fn login(upstream: &HttpsUpstream) {
 }
 
 /// warden-l2gl: only a confirmed answer clears the dispatch warning.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_withheld_job_needs_confirmation_to_rule_out_an_unknown_outcome() {
-    for missing_status in [false, true] {
+    all_at_once([false, true], |missing_status| async move {
         let (f, _) = Fixture::start("job-fixture", false, None).await;
         let token = f.token().await;
         login(&f.upstream);
@@ -659,7 +667,8 @@ async fn a_withheld_job_needs_confirmation_to_rule_out_an_unknown_outcome() {
         assert!(said.contains("withheld"), "{said}");
         assert_eq!(said.contains("outcome uncertain"), missing_status, "{said}");
         assert!(!said.contains("was not sent"), "{said}");
-    }
+    })
+    .await;
 }
 
 /// The broker knows that nothing was sent, so the launch asks for no check.
@@ -698,28 +707,32 @@ async fn a_tool_that_only_closed_its_sending_side_gets_its_answer() {
 }
 
 /// A terminal signals the launcher's process group, which the tool is not in.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_interrupted_launch_ends_its_request_as_a_launch() {
     // Also when the tool is killed right after.
-    for (signal, is_tool_killed, how) in [
-        (Signal::INT, false, "interrupted"),
-        (Signal::INT, true, "interrupted"),
-        (Signal::TERM, false, "terminated"),
-    ] {
-        let (f, _) = Fixture::start("stay-fixture", false, None).await;
-        f.token().await;
-        let launcher = f.launcher.id().unwrap().try_into().unwrap();
-        kill_process_group(Pid::from_raw(launcher).unwrap(), signal).unwrap();
-        if is_tool_killed {
-            // The launcher may have ended it already.
-            let _ = kill_process(f.tool, Signal::KILL);
-        }
-        assert_eq!(f.cause().await, "launch closed");
-        let (front, _, output) = f.finish().await;
-        let said = String::from_utf8_lossy(&output.stderr);
-        assert!(said.contains(how), "{said}");
-        assert_eq!(front.answers("abandon"), [] as [Value; 0]);
-    }
+    all_at_once(
+        [
+            (Signal::INT, false, "interrupted"),
+            (Signal::INT, true, "interrupted"),
+            (Signal::TERM, false, "terminated"),
+        ],
+        |(signal, is_tool_killed, how)| async move {
+            let (f, _) = Fixture::start("stay-fixture", false, None).await;
+            f.token().await;
+            let launcher = f.launcher.id().unwrap().try_into().unwrap();
+            kill_process_group(Pid::from_raw(launcher).unwrap(), signal).unwrap();
+            if is_tool_killed {
+                // The launcher may have ended it already.
+                let _ = kill_process(f.tool, Signal::KILL);
+            }
+            assert_eq!(f.cause().await, "launch closed");
+            let (front, _, output) = f.finish().await;
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(said.contains(how), "{said}");
+            assert_eq!(front.answers("abandon"), [] as [Value; 0]);
+        },
+    )
+    .await;
 }
 
 #[tokio::test]

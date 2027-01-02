@@ -12,6 +12,8 @@ use tempfile::TempDir;
 use warden_broker::testkit::{CapturingNotifier, HttpsUpstream, TestBroker};
 use warden_broker_proto::Window;
 
+use crate::common::hasten;
+
 const SECRET_NAME: &str = "svc";
 const GOAL: &str = "read the e2e state";
 
@@ -56,7 +58,8 @@ fn configure(root: &TempDir, url: &str) {
 /// `warden` in a session named `session`, or in one with no name.
 fn in_session(s: &Setup, session: Option<&str>) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_warden"));
-    cmd.env("XDG_CONFIG_HOME", s.root.path().join("config"))
+    hasten(&mut cmd, s.root.path())
+        .env("XDG_CONFIG_HOME", s.root.path().join("config"))
         .env("XDG_STATE_HOME", s.root.path().join("state"))
         .env("HOME", s.root.path())
         .env("WARDEN_AGENT_KEY", &s.key)

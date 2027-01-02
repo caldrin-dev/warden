@@ -6,11 +6,10 @@ use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use warden_broker_proto::output::println;
 
 use super::{FORMAT, SIGN_COMMITS};
 use crate::doctor::github::{Entry, includes, places, signer_entries};
-use crate::git_settings::{Scope, common_dir, global_files, is_there};
+use crate::git_settings::{At, Host, Scope, common_dir, global_files, is_there, say};
 use crate::setup_github::paste_quote;
 
 /// How many files are looked at. Git itself follows no more than 10 includes in a row.
@@ -42,18 +41,18 @@ struct Override {
 }
 
 impl Included {
-    /// Look at the files that the file of `scope` includes, as they are now.
-    pub(super) fn look(scope: Scope) -> Self {
+    /// Look at the files that the file of `at` includes, as they are now.
+    pub(super) fn look(at: At<'_>) -> Self {
         let mut found = Self::default();
-        match target(scope) {
-            Ok(Some(target)) => found.follow(target),
+        match target(at) {
+            Ok(Some(target)) => found.follow(at.on, target),
             Ok(None) => {}
-            Err(why) => found.unread.push(format!("{} ({why:#})", scope.name())),
+            Err(why) => found.unread.push(format!("{} ({why:#})", at.scope.name())),
         }
         found
     }
 
-    fn follow(&mut self, target: PathBuf) {
+    fn follow(&mut self, on: &dyn Host, target: PathBuf) {
         let mut seen = HashSet::new();
         let mut queue = VecDeque::from([(target, Vec::<Override>::new())]);
         while let Some((path, overrides)) = queue.pop_front() {
@@ -81,7 +80,7 @@ impl Included {
                 continue;
             };
             if !is_target {
-                match signer_entries(file) {
+                match signer_entries(on, file) {
                     Ok(signers) if signers.is_empty() => {}
                     Ok(signers) => self.files.push(SignerFile {
                         path: file.to_owned(),
@@ -91,7 +90,7 @@ impl Included {
                     Err(why) => self.unread(format!("{shown} ({why})")),
                 }
             }
-            match includes(file) {
+            match includes(on, file) {
                 // The last first: of a file included twice, that is the one that counts.
                 Ok(all) => queue.extend(all.into_iter().rev().map(|include| {
                     let here = include.overridden.into_iter().map(|name| Override {
@@ -113,24 +112,26 @@ impl Included {
         }
     }
 
-    /// Say that signing may have changed there, now that the file of `scope` has these
+    /// Say that signing may have changed there, now that the file of `at` has these
     /// values of `gpg.format` and `commit.gpgsign`.
-    pub(super) fn say(&self, scope: Scope, format: &str, sign_commits: &str) {
+    pub(super) fn say(&self, at: At<'_>, format: &str, sign_commits: &str) {
         if !self.files.is_empty() {
             let signers: Vec<&Entry> = self.files.iter().flat_map(|file| &file.signers).collect();
-            println!(
+            say!(
+                at,
                 "Commit signing may have changed where git also reads {}. {} now has gpg.format \
                  {format} and commit.gpgsign {sign_commits}. To sign every commit there again, the \
                  second command only for a signer over SSH:",
                 places(&signers),
-                scope.name(),
+                at.scope.name(),
             );
         }
         for file in &self.files {
-            file.say_commands();
+            file.say_commands(at);
         }
         if !self.unread.is_empty() {
-            println!(
+            say!(
+                at,
                 "Could not look at {}. If a signer is chosen there, check that commits are still \
                  signed",
                 self.unread.join(", ")
@@ -142,20 +143,22 @@ impl Included {
 impl SignerFile {
     /// Print the commands that have git sign every commit where it reads this file, and what
     /// keeps them from it.
-    fn say_commands(&self) {
+    fn say_commands(&self, at: At<'_>) {
         let shown = self.path.escape_debug();
         if let Some(path) = paste_quote(&self.path) {
             for (name, value) in [(SIGN_COMMITS, "true"), (FORMAT, "ssh")] {
-                println!("  git config --file {path} {name} {value}");
+                say!(at, "  git config --file {path} {name} {value}");
             }
         } else {
-            println!(
+            say!(
+                at,
                 "  In {shown}, set {SIGN_COMMITS} to true, and {FORMAT} to ssh, with an editor: \
                  its name is not safe to paste"
             );
         }
         for Override { name, by } in &self.overrides {
-            println!(
+            say!(
+                at,
                 "  {name} has no effect in {shown} while {by} sets it further down than the \
                  include that leads there: move that include below it first"
             );
@@ -163,15 +166,15 @@ impl SignerFile {
     }
 }
 
-/// The file that `git config` changes for `scope`, if it is there, by a path that holds
+/// The file that `git config` changes for `at`, if it is there, by a path that holds
 /// wherever a command with it is run.
-pub(super) fn target(scope: Scope) -> Result<Option<PathBuf>> {
-    let file = match scope {
+pub(super) fn target(at: At<'_>) -> Result<Option<PathBuf>> {
+    let file = match at.scope {
         Scope::Global => {
             let is_readable = |path: &PathBuf| is_there(Path::new(path)) == Ok(true);
-            global_files().into_iter().rfind(is_readable)
+            global_files(at.on).into_iter().rfind(is_readable)
         }
-        Scope::Local => Some(common_dir()?.join("config")),
+        Scope::Local => Some(common_dir(at.on)?.join("config")),
     };
     Ok(file.map(std::path::absolute).transpose()?)
 }
