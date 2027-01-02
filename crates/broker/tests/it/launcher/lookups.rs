@@ -98,7 +98,7 @@ async fn a_registration_returns_what_the_project_may_reach() {
         service(OTHER_PROJECT, "elsewhere", "GET"),
         ssh(OTHER_PROJECT, "other", "backup"),
     ]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
     let reads = broker.backend.policy_reads();
     let answer = register(&launcher).await;
     assert_eq!(
@@ -139,7 +139,7 @@ async fn a_project_that_may_not_sign_commits_is_not_told_who_does() {
         {"project": OTHER_PROJECT, "repository": "example/service",
          "permission": {"kind": "commit"}},
     ]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
     let found = reachable(&register(&launcher).await);
     assert_eq!(found.get("commit"), None);
     assert_eq!(found["services"].as_array().unwrap().len(), 1);
@@ -150,7 +150,7 @@ async fn a_project_that_may_not_sign_commits_is_not_told_who_does() {
 async fn an_item_that_does_not_say_who_signs_is_left_out() {
     let logs = Logs::capture_all();
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let said = "a launcher is not told who signs commits";
     assert_eq!(reachable(&register(&launcher).await), json!({}));
     let line = logs.line_with(said).expect("a line about the item");
@@ -182,7 +182,7 @@ async fn a_project_that_reaches_nothing_by_name_needs_no_backend() {
     let broker = TestBroker::new().await;
     let entries = json!([{"project": PROJECT, "repository": "example/service",
                           "repository_id": 1, "permission": {"kind": "fetch"}}]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
     broker.backend.set_api_outage(Some("connect down"));
     broker.backend.set_target_outage(Some("connect down"));
     broker
@@ -205,7 +205,7 @@ async fn a_backend_that_does_not_answer_registers_nothing() {
         service(PROJECT, "monitor", "GET"),
         ssh(PROJECT, "build", "backup"),
     ]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
     let body = launcher.registration(&Id::random());
     let down = Some("connect down at vault.example");
     for (services, targets, signer) in [
@@ -239,7 +239,7 @@ async fn a_registration_that_is_refused_reads_nothing_of_the_backend() {
     let broker = TestBroker::new().await;
     store_service(&broker, "monitor");
     let entries = json!([service(PROJECT, "monitor", "GET")]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
     let body = launcher.registration(&Id::random());
     reachable(&launcher.post(REGISTER, &body).await);
     let reads = broker.backend.policy_reads();
@@ -260,7 +260,7 @@ async fn an_enrolment_that_changes_during_the_lookups_registers_nothing() {
         store_service(&broker, name);
     }
     let first = json!([service(PROJECT, "monitor", "GET")]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &first).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &first).await;
     let body = launcher.registration(&Id::random());
     for (next, status, code) in [
         (
@@ -313,7 +313,7 @@ async fn a_full_enrolment_is_looked_up_once_for_each_name() {
         entries.push(service(PROJECT, &name, "GET"));
         entries.push(service(PROJECT, &name, "POST"));
     }
-    let launcher = TestLauncher::new(&broker, "desk-app", &json!(entries)).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &json!(entries)).await;
     let reads = broker.backend.policy_reads();
     let answer = register(&launcher).await;
     let found = reachable(&answer);
@@ -332,7 +332,7 @@ async fn a_host_that_is_too_long_is_left_out() {
         ssh(PROJECT, "build", "backup"),
         ssh(PROJECT, "long", "backup")
     ]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
     let found = reachable(&register(&launcher).await);
     let targets = found["ssh"].as_array().unwrap();
     assert_eq!(targets.len(), 1);
@@ -345,7 +345,7 @@ async fn a_withdrawn_project_refuses_the_next_use_of_its_credential() {
     let broker = TestBroker::new().await;
     store_service(&broker, "monitor");
     let entries = json!([service(PROJECT, "monitor", "GET")]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
     let launch = launcher.register(&Id::random()).await;
     launcher
         .enrol(&json!([service(OTHER_PROJECT, "monitor", "GET")]))

@@ -89,9 +89,11 @@ async fn is_usable(broker: &TestBroker) -> Option<bool> {
 /// stored. Whichever is first, an app that is told "cancelled" has nothing that can be sent.
 #[tokio::test]
 async fn a_cancel_and_an_approval_at_once_leave_nothing_to_send() {
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let mut scenes = broker.into_scenes().await;
     for is_cancel_first in [true, false] {
-        let broker = TestBroker::new().await;
-        let (_, launch) = with_calls(&broker, "desk-app").await;
+        let broker = scenes.next().await;
         let signed = signed(&broker, &launch).await;
         let cancel = name_call(&broker, &launch, CANCEL, &signed.operation);
         let finish = signed.finish(&broker);

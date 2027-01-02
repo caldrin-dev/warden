@@ -50,7 +50,7 @@ fn may_sign() -> Value {
 async fn signer_as<'a>(name: &str, broker: &'a TestBroker) -> (TestLauncher<'a>, TestLaunch) {
     let mut entries = may(&["issues:write"]);
     entries.as_array_mut().unwrap().push(may_sign());
-    let launcher = TestLauncher::new(broker, name, &entries).await;
+    let launcher = TestLauncher::stored(broker, name, &entries).await;
     let launch = launcher.register(&Id::random()).await;
     (launcher, launch)
 }
@@ -543,9 +543,13 @@ async fn a_commit_whose_approval_ends_before_it_is_signed_has_no_signature() {
 /// Nor has one whose launch or whose app is gone by then.
 #[tokio::test]
 async fn a_commit_whose_launch_or_app_goes_before_it_is_signed_has_no_signature() {
+    let broker = TestBroker::new().await;
+    let (launcher, launch) = signer(&broker).await;
+    let launcher = launcher.kept();
+    let mut scenes = broker.into_scenes().await;
     for app_goes in [false, true] {
-        let broker = TestBroker::new().await;
-        let (launcher, launch) = signer(&broker).await;
+        let broker = scenes.next().await;
+        let launcher = launcher.on(&broker);
         let (asked, bytes) = a_commit(&launch);
         let operation = approved_as(&broker, &launch, &asked).await;
         let app = launcher.id().await;

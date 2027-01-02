@@ -13,6 +13,7 @@ use warden_broker::serve::{ServeLimits, serve};
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{
     AskEvent, CapturingNotifier, HttpsUpstream, TestAsks, TestBroker, TestLaunch, TestLauncher,
+    read_asks_again_soon,
 };
 use warden_broker_proto::Id;
 use warden_broker_proto::approver::asks::{EndedAsk, WaitingAsk};
@@ -94,6 +95,7 @@ async fn expect(asks: &mut TestAsks, name: &str, request: &Id) -> Value {
 
 #[tokio::test]
 async fn an_ask_brings_what_a_device_needs() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
@@ -143,6 +145,7 @@ async fn an_ask_brings_what_a_device_needs() {
 
 #[tokio::test]
 async fn a_reconnect_brings_back_what_is_open() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
@@ -205,6 +208,7 @@ async fn a_reconnect_brings_back_what_is_open() {
 
 #[tokio::test]
 async fn an_end_that_nobody_acknowledged_is_dropped_after_a_week() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
@@ -232,11 +236,12 @@ async fn an_end_that_nobody_acknowledged_is_dropped_after_a_week() {
 
 #[tokio::test]
 async fn a_screen_sees_the_asks_of_its_own_launches_only() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
     let entries = may_call(&[("GET", "/v1/status")]);
-    let other = TestLauncher::new(&broker, "other-app", &entries).await;
+    let other = TestLauncher::stored(&broker, "other-app", &entries).await;
     let elsewhere = other.register(&Id::random()).await;
     let mut asks = app.asks().await;
 
@@ -265,10 +270,11 @@ async fn a_screen_sees_the_asks_of_its_own_launches_only() {
 /// What a launch of `warden launch` asks for is of no app.
 #[tokio::test]
 async fn a_screen_sees_no_call_of_warden_launch() {
+    let _soon = read_asks_again_soon();
     let f = Fixture::new().await;
     let entries = json!([{"project": Id::random(), "repository": "example/service",
                           "permission": {"kind": "commit"}}]);
-    let app = TestLauncher::new(&f.broker, "desk-app", &entries).await;
+    let app = TestLauncher::stored(&f.broker, "desk-app", &entries).await;
     let launch = app.register(&Id::random()).await;
     let mut asks = app.asks().await;
     let list = proposal(&f, &call("GET", "/v1/jobs", ""));
@@ -290,10 +296,16 @@ async fn a_screen_sees_no_call_of_warden_launch() {
 
 #[tokio::test]
 async fn a_stream_ends_with_its_role() {
+    let _soon = read_asks_again_soon();
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for whole_app in [false, true] {
-        let upstream = HttpsUpstream::start().await;
-        let broker = TestBroker::new().await;
-        let (app, launch) = reader(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        upstream.forget();
+        let app = app.on(&broker);
         let mut asks = app.asks().await;
         let call = waits(&broker, &launch, &reading(&launch).0).await;
         expect(&mut asks, "waiting", &call.request).await;
@@ -319,6 +331,7 @@ async fn a_stream_ends_with_its_role() {
 
 #[tokio::test]
 async fn only_an_approval_screen_has_a_stream_and_no_more_than_two() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
@@ -400,6 +413,7 @@ async fn an_acknowledgement_decides_nothing() {
 
 #[tokio::test]
 async fn a_slow_reader_misses_nothing() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
@@ -424,6 +438,7 @@ async fn a_slow_reader_misses_nothing() {
 
 #[tokio::test]
 async fn a_caller_that_leaves_changes_the_ask() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
@@ -447,6 +462,7 @@ async fn a_caller_that_leaves_changes_the_ask() {
 /// Nobody can answer it any more, so the screen must not go on showing it.
 #[tokio::test]
 async fn an_ask_that_the_owner_could_not_be_told_of_ends_with_an_error() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
@@ -466,6 +482,7 @@ async fn an_ask_that_the_owner_could_not_be_told_of_ends_with_an_error() {
 /// What only the passkey can approve says why, and has nothing to sign.
 #[tokio::test]
 async fn an_ask_that_no_device_can_approve_says_why() {
+    let _soon = read_asks_again_soon();
     let broker = TestBroker::new().await;
     let (app, launch) = command_asker(&broker).await;
     // Of the command's input the launcher gives only the hash.
@@ -483,6 +500,7 @@ async fn an_ask_that_no_device_can_approve_says_why() {
 /// No message says that what a device can save with an approval is another thing now.
 #[tokio::test]
 async fn a_tick_finds_what_no_message_announced() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
@@ -546,6 +564,7 @@ async fn a_stream_ends_when_the_broker_stops() {
 /// Its events have no order across asks, but one ask is never told of twice the same.
 #[tokio::test]
 async fn a_stream_says_nothing_twice() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
