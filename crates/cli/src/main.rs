@@ -348,7 +348,7 @@ async fn run_setup(what: SetupWhat) -> Result<()> {
     use crate::git_settings::{At, Scope};
     match what {
         SetupWhat::Git { local, undo } => match (local, undo) {
-            (true, true) => setup_git::undo(At::here(Scope::Local)),
+            (true, true) => setup_git::undo(At::here(Scope::Global)),
             (false, true) => setup_git::undo(At::here(Scope::Global)),
             (_, false) => run_setup_git(local).await,
         },

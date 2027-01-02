@@ -7,8 +7,7 @@ use super::state::{NAMES, SHARED, Setting, State};
 use super::{FORMAT, PROGRAM, SIGN_COMMITS};
 use crate::doctor::github::{Entry, is_in, places, signing_entries};
 use crate::doctor::signing::{covers, in_force, is_wardens_program, signs_commits};
-use crate::exe_path::stable_exe;
-use crate::git_settings::{At, Scope, ensure_exists, ensure_readable, left_elsewhere, quoted, say};
+use crate::git_settings::{At, Scope, ensure_exists, left_elsewhere, quoted, say};
 use crate::setup_github::paste_quote;
 
 /// Take out of the file of `at` what [`run`](super::run) wrote there, and put back what
@@ -26,14 +25,13 @@ use crate::setup_github::paste_quote;
 /// changed. If git refuses a change, the message says so, and running this again does the
 /// rest.
 pub(crate) fn undo(at: At<'_>) -> Result<()> {
-    let this = stable_exe().ok();
-    undo_as(at, this.as_ref().and_then(|exe| exe.path.to_str()))
+    let this = std::env::current_exe().and_then(std::fs::canonicalize).ok();
+    undo_as(at, this.as_ref().and_then(|exe| exe.to_str()))
 }
 
 /// [`undo`], run by the program `this`, if its path is known.
 pub(super) fn undo_as(at: At<'_>, this: Option<&str>) -> Result<()> {
     ensure_exists(at)?;
-    ensure_readable(at)?;
     let mut state = State::open(at, this)?;
     // Only for what is said: a file that has no say here may be what cannot be read.
     let before = signing_entries(at.on, &[]);
