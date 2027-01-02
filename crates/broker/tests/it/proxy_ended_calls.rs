@@ -39,6 +39,18 @@ async fn setup() -> Setup {
     setup_with(ProxyLimits::default()).await
 }
 
+/// [`setup`], with the grant of a call checked every 20 ms instead of each second.
+async fn setup_checked_often() -> Setup {
+    setup_with(ProxyLimits {
+        grant_checks: GrantChecks {
+            every: Duration::from_millis(20),
+            ..GrantChecks::default()
+        },
+        ..ProxyLimits::default()
+    })
+    .await
+}
+
 async fn setup_with(limits: ProxyLimits) -> Setup {
     let broker = TestBroker::with_proxy_limits(limits).await;
     let upstream = HttpsUpstream::start().await;
@@ -293,7 +305,7 @@ async fn revoking_an_agent_stops_its_calls_only() {
 /// another process, and only changes the database) is found by the call's check.
 #[tokio::test]
 async fn a_revocation_by_another_process_stops_the_call() {
-    let s = setup().await;
+    let s = setup_checked_often().await;
     let (resp, ()) = tokio::join!(within("the call ending", get(&s, "/hang")), async {
         reached(&s, 1).await;
         warden_broker::requests::revoke_agent(
@@ -337,7 +349,7 @@ async fn an_answer_after_a_revocation_is_withheld() {
 /// The end of the window stops a call too, with no revocation.
 #[tokio::test]
 async fn expiry_stops_the_call() {
-    let s = setup().await;
+    let s = setup_checked_often().await;
     let (resp, ()) = tokio::join!(within("the call ending", get(&s, "/hang")), async {
         reached(&s, 1).await;
         s.broker.clock.advance(30 * 60);

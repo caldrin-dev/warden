@@ -16,13 +16,37 @@ fn days(count: u64) -> Duration {
 
 /// A broker with an agent `bot` that holds a GitHub grant whose count has started.
 async fn counted() -> (TestBroker, Requests, Id) {
+    let (broker, requests) = broker_of(&["bot"]).await;
+    let grant = only_grant(&broker).await;
+    (broker, requests, grant)
+}
+
+/// A broker with `agents`, which hold nothing yet.
+async fn broker_of(agents: &[&str]) -> (TestBroker, Requests) {
     let broker = TestBroker::new().await;
     broker.backend.set_github_app(Some(github_app_key().0));
-    broker.add_agent("bot").await;
-    let grant = broker.insert_scoped_github_grant("bot", &[REPO]).await;
+    for agent in agents {
+        broker.add_agent(agent).await;
+    }
     let requests = broker.state().requests.clone();
+    (broker, requests)
+}
+
+/// Give `bot` a GitHub grant, the only one that there is then, and start its count.
+async fn only_grant(broker: &TestBroker) -> Id {
+    let requests = &broker.state().requests;
+    clear(requests).await;
+    let grant = broker.insert_scoped_github_grant("bot", &[REPO]).await;
     assert_eq!(requests.end_unused_after(CHECK_EVERY).await.unwrap(), 0);
-    (broker, requests, grant)
+    grant
+}
+
+/// Remove every grant, with what an earlier case damaged.
+async fn clear(requests: &Requests) {
+    sqlx::query("DELETE FROM grants")
+        .execute(&requests.pool)
+        .await
+        .unwrap();
 }
 
 async fn stored(requests: &Requests) -> Option<i64> {
@@ -163,13 +187,14 @@ async fn a_restart_keeps_the_count() {
 
 #[tokio::test]
 async fn a_damaged_or_missing_count_starts_again() {
+    let (broker, requests) = broker_of(&["bot"]).await;
     for damage in [
         "DELETE FROM broker_run_time",
         "UPDATE broker_run_time SET secs = 9223372036854775807",
         "UPDATE grants SET unused_from = -1",
         "UPDATE grants SET unused_from = 9000000000",
     ] {
-        let (_broker, requests, _grant) = counted().await;
+        only_grant(&broker).await;
         assert_eq!(requests.end_unused_after(days(13)).await.unwrap(), 0);
         sqlx::query(damage).execute(&requests.pool).await.unwrap();
         for (more, ended) in [(CHECK_EVERY, 0), (days(13), 0), (days(1), 1)] {
@@ -183,6 +208,7 @@ async fn a_damaged_or_missing_count_starts_again() {
 /// unused by choice. Another agent's ends all the same.
 #[tokio::test]
 async fn a_damaged_grant_starts_its_agents_counts_again() {
+    let (broker, requests) = broker_of(&["bot", "other"]).await;
     for damage in [
         "UPDATE grants SET view = 'planted' WHERE id = $1",
         "UPDATE grants SET not_before = not_after WHERE id = $1",
@@ -191,8 +217,7 @@ async fn a_damaged_grant_starts_its_agents_counts_again() {
         "UPDATE grants SET view = '{}' WHERE id = $1",
         "UPDATE grants SET id = 'planted' WHERE id = $1",
     ] {
-        let (broker, requests, grant) = counted().await;
-        broker.add_agent("other").await;
+        let grant = only_grant(&broker).await;
         let others = broker.insert_scoped_github_grant("other", &[REPO]).await;
         let damaged = broker
             .insert_scoped_github_grant("bot", &[("example-owner/homebrew-tap", 1002)])
@@ -232,9 +257,9 @@ async fn a_damaged_grant_starts_its_agents_counts_again() {
 /// it: the agent with the damaged row keeps every grant, and the others' still end.
 #[tokio::test]
 async fn an_unreadable_grant_puts_off_the_end_for_its_agent_only() {
+    let (broker, requests) = broker_of(&["bot", "other"]).await;
     for column in ["id", "view"] {
-        let (broker, requests, grant) = counted().await;
-        broker.add_agent("other").await;
+        let grant = only_grant(&broker).await;
         let others = broker.insert_scoped_github_grant("other", &[REPO]).await;
         broker.insert_scoped_github_grant("bot", &[REPO]).await;
         assert_eq!(requests.end_unused_after(CHECK_EVERY).await.unwrap(), 0);
@@ -346,6 +371,7 @@ async fn no_end_is_claimed_that_will_not_come() {
 
 #[tokio::test]
 async fn what_cannot_be_read_tells_the_owner_nothing() {
+    let (broker, requests) = broker_of(&["bot"]).await;
     for damage in [
         "UPDATE grants SET unused_from = -1",
         "UPDATE grants SET unused_from = 9000000000",
@@ -354,7 +380,7 @@ async fn what_cannot_be_read_tells_the_owner_nothing() {
         "UPDATE broker_run_time SET secs = 0",
         "DELETE FROM broker_run_time",
     ] {
-        let (_broker, requests, grant) = counted().await;
+        let grant = only_grant(&broker).await;
         assert_eq!(requests.end_unused_after(days(9)).await.unwrap(), 0);
         assert!(shown(&requests, &grant).await.is_some());
         sqlx::query(damage).execute(&requests.pool).await.unwrap();
@@ -365,14 +391,14 @@ async fn what_cannot_be_read_tells_the_owner_nothing() {
 /// The check starts such an agent's counts again, so an end told now would not come.
 #[tokio::test]
 async fn a_damaged_grant_hides_the_figures_of_its_agent_only() {
+    let (broker, requests) = broker_of(&["bot", "other"]).await;
     for damage in [
         "UPDATE grants SET view = 'planted' WHERE id = $1",
         "UPDATE grants SET not_before = not_after WHERE id = $1",
         "UPDATE grants SET not_after = 9223372036854775807 WHERE id = $1",
         "UPDATE grants SET id = 'planted' WHERE id = $1",
     ] {
-        let (broker, requests, grant) = counted().await;
-        broker.add_agent("other").await;
+        let grant = only_grant(&broker).await;
         let others = broker.insert_scoped_github_grant("other", &[REPO]).await;
         let damaged = broker
             .insert_scoped_github_grant("bot", &[("example-owner/homebrew-tap", 1002)])
