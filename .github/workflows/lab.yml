@@ -18,15 +18,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        job: [perf, perf2]
+        job: [a, b, c, d, e, f]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, path: lab}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: false
-        with: {persist-credentials: false, ref: main, path: main}
+        with: {persist-credentials: false, ref: warden-wvll-32-standalone, path: main}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: warden-wvll-32-standalone, path: mine}
+        with: {persist-credentials: false, ref: warden-wvll-32b-roles, path: mine}
       - run: |
           cd mine && scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
           rustup default 1.100.1
@@ -36,7 +35,7 @@ jobs:
         run: python3 lab/lab/profile.py mine
       - run: |
           for v in main mine; do [ ! -d $v ] || (cd $v && cargo nextest run -p warden-broker --all-features --locked --no-run); done
-      - run: bash lab/lab/perf.sh
+      - run: bash lab/lab/cmp.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: {name: "out-${{ matrix.job }}", path: "${{ runner.temp }}/out", retention-days: 3}
