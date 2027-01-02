@@ -318,6 +318,9 @@ async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
         ),
     ] {
         start_over(&mut calls, fields).await;
+        // The first call tells the broker of the change, which refuses one that it makes another.
+        let (_, token) = calls.propose(&users()).await;
+        assert_eq!(calls.broker.deny(&token).await.status, StatusCode::OK);
         let (_, token) = calls
             .propose(&ec2(&format!("Action={operation}&Version=2016-11-15")))
             .await;
@@ -341,11 +344,12 @@ async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
 async fn every_line_says_what_limits_the_calls() {
     const WHOLE: &str = "with the whole role warden-build";
     const MAYBE: &str = "with up to the whole role warden-build";
+    let mut calls = Box::pin(Calls::new(&[])).await;
     for (fields, said) in [
         (&[][..], "DescribeInstances, as role warden-build"),
         (WHOLE_ROLE, WHOLE),
     ] {
-        let calls = Box::pin(Calls::new(fields)).await;
+        start_over(&mut calls, fields).await;
         let asked = ask(&calls, &describe(&calls)).await;
         assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
         let bell = calls.broker.capture.next().await;
@@ -361,7 +365,7 @@ async fn every_line_says_what_limits_the_calls() {
         assert!(history.contains(said), "{history}");
         assert!(!history.contains(MAYBE), "{history}");
     }
-    let calls = Box::pin(Calls::new(&[])).await;
+    start_over(&mut calls, &[]).await;
     let asked = ask(&calls, &describe(&calls)).await;
     assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
     calls.broker.backend.set_aws("build", None);

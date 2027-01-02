@@ -10,6 +10,7 @@ use warden_broker::testkit::{CapturingNotifier, FakeBackend, TestBroker, TestRes
 use warden_broker_proto::{AutomaticApproval, CreateRequest, RequestStatus, Window};
 
 use super::status;
+use crate::common::ahead::put_rules_in;
 use crate::common::automatic::{AGENT, begin, create, enable, review_edit, sign_reviewed_rule};
 
 const CHANGED: &str = "the rule or its access changed after you reviewed it, so nothing was \
@@ -136,15 +137,21 @@ async fn save(broker: &TestBroker, review: &TestResponse, input: &Value) {
 #[tokio::test]
 async fn review_and_enable_clears_a_changed_destination() {
     let (broker, key) = start().await;
-    let (again, other_key) = start().await;
-    // The same destination changes in two ways, each on a broker of its own.
-    for (broker, key, kind) in [
-        (&broker, &key, Kind::SshHost),
-        (&again, &other_key, Kind::SshHostKey),
-        (&broker, &key, Kind::Api),
-        (&again, &other_key, Kind::ApiHeaderAndCa),
-        (&broker, &key, Kind::CommitSigning),
+    let (broker, key) = (&broker, &key);
+    for kind in [
+        Kind::SshHost,
+        Kind::SshHostKey,
+        Kind::Api,
+        Kind::ApiHeaderAndCa,
+        Kind::CommitSigning,
     ] {
+        // Nothing of the round before: its rule, its grants and its destinations.
+        put_rules_in(broker, "deleted").await;
+        broker.clock.advance(900);
+        broker.backend.set_target(FakeBackend::pi_target());
+        let policy = FakeBackend::example_api_secret();
+        broker.backend.set_api_secret(policy, API_SECRET);
+
         let (_, rule) = enable(broker, key, &kind.request("First")).await;
         let shown = kind.change(broker);
         stop_rule(broker, key, &kind.request("Stopped")).await;
