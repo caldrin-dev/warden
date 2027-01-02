@@ -50,10 +50,16 @@ pub fn enrollment(key: &str) -> Option<Route> {
         .find(|r| r.method == verb && r.template == template)
 }
 
+/// How many parts a path or template has. Only those with as many can match.
+fn part_count(path: &str) -> usize {
+    path.split('/').count()
+}
+
+/// Every route, by [`part_count`] and then in the order of the schema.
 fn routes() -> &'static [Route] {
     static CACHE: OnceLock<Vec<Route>> = OnceLock::new();
     CACHE.get_or_init(|| {
-        ROUTES
+        let mut routes: Vec<Route> = ROUTES
             .lines()
             .filter_map(|line| {
                 let (method, rest) = line.split_once('\t')?;
@@ -71,7 +77,9 @@ fn routes() -> &'static [Route] {
                 template: "/accounts/{account_id}/workers/services/{service_name}",
                 groups: "Workers Scripts Read",
             }])
-            .collect()
+            .collect();
+        routes.sort_by_cached_key(|route| part_count(route.template));
+        routes
     })
 }
 
@@ -110,7 +118,11 @@ pub fn lookup(method: &str, path: &str) -> Option<Route> {
     {
         return None;
     }
-    let candidates: Vec<_> = routes()
+    let (routes, count) = (routes(), part_count(relative));
+    let start = routes.partition_point(|route| part_count(route.template) < count);
+    let end = routes.partition_point(|route| part_count(route.template) <= count);
+    let candidates: Vec<_> = routes
+        .get(start..end)?
         .iter()
         .filter(|route| matches_path(route.template, relative))
         .collect();

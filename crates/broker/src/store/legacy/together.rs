@@ -79,7 +79,7 @@ mod tests {
     use std::sync::{Arc, OnceLock};
 
     use sqlx::migrate::{Migration, MigrationType};
-    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
     use sqlx::{Connection as _, SqlSafeStr as _, SqliteConnection};
     use tokio::sync::Barrier;
     use tokio::task::JoinSet;
@@ -140,7 +140,10 @@ mod tests {
             ),
         ]));
         let dir = tempfile::tempdir().unwrap();
-        let options = new_file(&dir.path().join("warden.db")).journal_mode(SqliteJournalMode::Wal);
+        let options = new_file(&dir.path().join("warden.db"))
+            .journal_mode(SqliteJournalMode::Wal)
+            // The locks are the same, and no commit waits for the disk.
+            .synchronous(SqliteSynchronous::Off);
         // It does not wait, as it runs inside the first one's migration.
         let other = options
             .clone()

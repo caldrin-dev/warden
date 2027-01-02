@@ -383,10 +383,10 @@ async fn a_launch_uploads_with_its_credential() {
             .unwrap();
         broker.api_send(request).await
     };
-    // Longer than any other call can be.
+    // In base64, longer than the 2 MiB that any other call can be.
     let raw = json!({"transport":"http","method":"PUT",
         "path_and_query":format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/example"),
-        "headers":[["accept","Ki8q"]],"body_b64":STANDARD.encode(vec![0; 3 * 1024 * 1024])});
+        "headers":[["accept","Ki8q"]],"body_b64":STANDARD.encode(vec![0; 1700 * 1024])});
     let create = json!({"generation":generation,"request":raw});
     let too_long = post("create", create.clone()).await;
     assert_eq!(too_long.status, StatusCode::PAYLOAD_TOO_LARGE);

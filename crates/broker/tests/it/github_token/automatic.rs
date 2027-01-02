@@ -115,7 +115,7 @@ async fn enable_review(
     form: Value,
     review: &TestResponse,
 ) -> Id {
-    let mut authenticator = broker.enroll_soft_passkey().await;
+    broker.enroll_default().await;
     if let Some(upstream) = upstream {
         resolved(broker, upstream, 1001);
     }
@@ -125,7 +125,7 @@ async fn enable_review(
             &json!({"input":form,"digest":digest(review)}),
         )
         .await;
-    let (ceremony, credential) = TestBroker::sign(&mut authenticator, &started);
+    let (ceremony, credential) = broker.sign_with_default(&started).await;
     if let Some(upstream) = upstream {
         resolved(broker, upstream, 1001);
     }
