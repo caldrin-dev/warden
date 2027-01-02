@@ -10,7 +10,7 @@ use warden_broker::testkit::wait::{HANG, within_hang};
 use warden_broker_proto::release::STEP_USED;
 
 use super::publish_outcome::{
-    KEEP_NO_ENTRY, UNCONFIRMED, error, execute, notice, ready, recorded, step,
+    KEEP_NO_ENTRY, UNCONFIRMED, error, execute, notice, outlast, ready, recorded, step,
 };
 use super::{Harness, PARENT, REPO, Shape, TAG, approved, harness, repo};
 
@@ -145,7 +145,7 @@ async fn a_break_while_the_publish_waits_for_the_log_does_not_contradict_it() {
                 && !BROKE.swap(true, Ordering::SeqCst),
         ) || matches!(event, AuditEvent::ReleasePublished { .. })
     });
-    let response = within_hang("the answer", step(&h, "publish")).await;
+    let response = outlast(&stall, step(&h, "publish")).await;
     let said = error(&response);
     assert!(said.contains("the release was published"), "{said}");
     drop(stall);

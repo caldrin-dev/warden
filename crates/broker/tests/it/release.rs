@@ -57,19 +57,6 @@ enum Shape {
     TagAndManifest,
 }
 
-impl Shape {
-    /// The release key of [`REPO`], which is `key`, for this.
-    fn signing_with(self, key: PrivateKey) -> ReleaseSigningKey {
-        let (manifest, publish) = match self {
-            Self::Everything => (Some(MANIFEST), true),
-            Self::TagOnly => (None, false),
-            Self::PublishOnly => (None, true),
-            Self::TagAndManifest => (Some(MANIFEST), false),
-        };
-        ReleaseSigningKey::for_tests(REPO, key, manifest, publish)
-    }
-}
-
 /// A broker with the release App and a release key for [`REPO`], a fake GitHub
 /// where the App is installed on it, an enrolled agent `build-agent`, and the
 /// release key.
@@ -99,8 +86,7 @@ async fn harness_with(shape: Shape, adjust: impl FnOnce(GithubApi) -> GithubApi)
     let broker = TestBroker::with_github_api(adjust(api)).await;
     broker.clock.set(NOW);
     let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
-    let signing = shape.signing_with(key.clone());
-    broker.backend.add_release_key(signing);
+    broker.backend.add_release_key(release_key(shape, &key));
     broker.backend.set_release_app(Some(
         ReleaseAppKey::new(
             "987654".to_owned(),
@@ -143,7 +129,24 @@ async fn harness_with(shape: Shape, adjust: impl FnOnce(GithubApi) -> GithubApi)
     }
 }
 
+/// The release item of [`REPO`] that holds `key` and asks for `shape`.
+fn release_key(shape: Shape, key: &PrivateKey) -> ReleaseSigningKey {
+    let (manifest, publish) = match shape {
+        Shape::Everything => (Some(MANIFEST), true),
+        Shape::TagOnly => (None, false),
+        Shape::PublishOnly => (None, true),
+        Shape::TagAndManifest => (Some(MANIFEST), false),
+    };
+    ReleaseSigningKey::for_tests(REPO, key.clone(), manifest, publish)
+}
+
 impl Harness {
+    /// Have the release item of [`REPO`] ask for `shape` from now on, with the same key.
+    fn reshape(&self, shape: Shape) {
+        let key = release_key(shape, &self.key);
+        self.broker.backend.replace_release_keys(key);
+    }
+
     /// Add the annotated tag `tag` whose object is `raw` to [`REPO`].
     fn annotate(&self, tag: &str, raw: &[u8]) {
         let _id = self

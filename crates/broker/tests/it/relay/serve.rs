@@ -185,6 +185,10 @@ impl Server {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn serve_runs_the_relay_only_when_configured() {
+    tokio::join!(runs_when_configured(), does_not_run_otherwise());
+}
+
+async fn runs_when_configured() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = Server::spawn(dir.path(), true);
     server.line("warden-server listening").await;
@@ -207,7 +211,9 @@ async fn serve_runs_the_relay_only_when_configured() {
         .await
         .expect("connection closed")
         .ok();
+}
 
+async fn does_not_run_otherwise() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = Server::spawn(dir.path(), false);
     let api = address(&server.line("warden-server listening").await, "api");

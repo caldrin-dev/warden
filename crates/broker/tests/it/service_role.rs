@@ -176,9 +176,7 @@ async fn run(operator: &PgPool, sql: String) {
 /// Bring a new database back to 0.38.0, with a service role that has the grants of then, and apply
 /// the migrations and then `grants` as the upgrade does. Returns the role.
 async fn upgrade(operator: &PgPool, grants: &[String]) -> String {
-    for undo in UNDO_0_39 {
-        run(operator, undo.to_owned()).await;
-    }
+    run(operator, UNDO_0_39.join(";\n")).await;
     let role = role_without_grants(operator).await;
     grant(operator, &role, GRANTS_OF_0_38).await;
     let migrations = MIGRATIONS.map(|(file, sql)| match file {
@@ -415,13 +413,19 @@ async fn is_ended(broker: &TestBroker, launch: &TestLaunch, asked: &Id, sent: &I
 /// waits and one that is approved.
 async fn launches_of_apps(broker: &TestBroker, logs: &Logs) {
     let mut left = Vec::new();
+    let may_ask = enrolment();
     for (name, how) in [
         ("closes-app", End::Closed),
         ("lapses-app", End::Lapsed),
         ("no-role-app", End::RoleRemoved),
         ("removed-app", End::AppRemoved),
     ] {
-        let launcher = TestLauncher::new(broker, name, &enrolment()).await;
+        // The owner trusts one app on the page. The rows of the others are the same.
+        let launcher = if matches!(how, End::Closed) {
+            TestLauncher::new(broker, name, &may_ask).await
+        } else {
+            TestLauncher::stored(broker, name, &may_ask).await
+        };
         let launch = launcher.register(&Id::random()).await;
         broker.clock.advance(300);
         let renewed = launch.post(broker, "/v1/launch/renew", &json!({})).await;
@@ -452,7 +456,7 @@ async fn a_use_of_a_call(broker: &TestBroker) {
     let may_ask = json!([{"project": "33333333333333333333333333333333",
         "repository": "example/service", "repository_id": 1001,
         "permission": {"kind": "github", "right": "issues:write"}}]);
-    let launcher = TestLauncher::new(broker, "calls-app", &may_ask).await;
+    let launcher = TestLauncher::stored(broker, "calls-app", &may_ask).await;
     let launch = launcher.register(&Id::random()).await;
     let body = json!({"title": "a new one"}).to_string();
     let payload = github_payload("POST", "/repos/example/service/issues", "", &body);
@@ -482,7 +486,7 @@ async fn a_use_of_a_call(broker: &TestBroker) {
 
 /// Enroll a phone through an approval screen, and remove it.
 async fn a_phone(broker: &TestBroker) {
-    let screen = TestLauncher::new(broker, "screen-app", &enrolment()).await;
+    let screen = TestLauncher::stored(broker, "screen-app", &enrolment()).await;
     let (_, id) = SoftDevice::enrol(broker, &screen.app).await;
     let removed = broker
         .post_json(&format!("/devices/{id}/remove"), &json!({}))

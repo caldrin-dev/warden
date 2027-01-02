@@ -20,6 +20,7 @@ use super::{
     AdministratorChanged, Found, LAYOUT_VERSION, RoleName, check_same_administrator, directory,
     found,
 };
+use crate::limit::Limit;
 use crate::requests::{Clock as _, SystemClock};
 use crate::standalone::administrator::Administrator;
 use crate::store::migrations::{
@@ -31,17 +32,20 @@ pub(super) mod others;
 pub(super) mod rights;
 
 #[cfg(feature = "testkit")]
-pub(crate) use others::SESSIONS_END_MS;
+pub(crate) use others::{LOOK_MS, SESSIONS_END_MS};
 
 const LAYOUT: &str = include_str!("../../../postgres/standalone/0001_layout.sql");
 
-/// Total wait and the shorter wait for each PostgreSQL lock attempt.
-fn run_lock_wait() -> (Duration, &'static str) {
+/// How long a run waits for another one at a time: see [`be_the_only_run`].
+pub(crate) static RUN_TRY_MS: Limit = Limit::new(1000);
+
+/// How long a run waits for another one in all.
+fn run_wait() -> Duration {
     #[cfg(feature = "testkit")]
     if let Some(window) = crate::store::fixture::short_run_wait() {
-        return (window, "SET LOCAL lock_timeout = '10ms'");
+        return window;
     }
-    (Duration::from_secs(10), "SET LOCAL lock_timeout = '1s'")
+    Duration::from_secs(10)
 }
 
 /// How many files of the catalog's series this program has.
@@ -243,11 +247,13 @@ async fn be_the_only_run(conn: &mut PgConnection) -> Result<()> {
 }
 
 async fn take_the_run(conn: &mut PgConnection) -> Result<()> {
-    let (window, timeout) = run_lock_wait();
-    let end = Instant::now() + window;
+    let timeout = format!("SET LOCAL lock_timeout = '{}ms'", RUN_TRY_MS.get());
+    let end = Instant::now() + run_wait();
     loop {
         let mut tx = begin(&mut *conn).await?;
-        sqlx::raw_sql(timeout).execute(&mut *tx).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(timeout.as_str()))
+            .execute(&mut *tx)
+            .await?;
         let tried =
             sqlx::query("SELECT pg_advisory_lock(hashtextextended('warden_standalone', 0))")
                 .execute(&mut *tx)

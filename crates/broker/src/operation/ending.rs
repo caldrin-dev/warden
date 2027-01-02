@@ -663,10 +663,10 @@ mod tests {
         let broker = TestBroker::new().await;
         let entries = json!([{"project": Id::random(), "repository": "example/service",
                               "permission": {"kind": "commit"}}]);
-        let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+        let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
         let launch = launcher.register(&Id::random()).await;
         let sibling = launcher.register(&Id::random()).await;
-        let other = TestLauncher::new(&broker, "other-app", &entries).await;
+        let other = TestLauncher::stored(&broker, "other-app", &entries).await;
         let asked = launcher.ask_call(&launch, "GET", "/user", "metadata:read");
         let asked = asked.await.unwrap();
         launcher.approve_call(&asked).await;

@@ -1,6 +1,6 @@
 //! The request limits belong to one deployment. Older brokers must not ignore the owner's changes.
 
-use super::{BrokerLease, GIVING, NOT_FIRST, REQUEST_LIMITS, Server, UNDO_CHILDREN, with_database};
+use super::{BrokerLease, GIVING, NOT_FIRST, REQUEST_LIMITS, Server, UNDO_CHILDREN};
 
 const UNDO: &str = "DROP TABLE request_limits;
     ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check;
@@ -10,9 +10,7 @@ const UNDO: &str = "DROP TABLE request_limits;
 #[test]
 fn a_database_without_limits_allows_revocation_and_upgrades_to_the_new_schema() {
     let (new, server) = Server::downgraded(&[UNDO]);
-    for args in GIVING {
-        server.names(args, "0029_request_limits.sql");
-    }
+    server.all_name(&GIVING, "0029_request_limits.sql");
     server.succeeds(&["agent", "revoke", "bot"]);
     server.succeeds(&["audit", "verify"]);
     server.change(REQUEST_LIMITS);
@@ -30,7 +28,7 @@ fn a_database_without_limits_allows_revocation_and_upgrades_to_the_new_schema() 
 fn migration_0029_requires_a_stopped_broker_and_the_right_schema_and_version() {
     Server::new(&[UNDO_CHILDREN]).refuses(REQUEST_LIMITS, "lacks migration 0028");
     let server = Server::new(&[UNDO]);
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses(REQUEST_LIMITS, "a broker");
         drop(running);
@@ -44,7 +42,7 @@ fn migration_0029_requires_a_stopped_broker_and_the_right_schema_and_version() {
 #[test]
 fn limits_cannot_be_ambiguous_or_outside_the_supported_range() {
     let server = Server::new(&[]);
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         for statement in [
             "INSERT INTO request_limits DEFAULT VALUES",
             "INSERT INTO request_limits (singleton) VALUES (false)",

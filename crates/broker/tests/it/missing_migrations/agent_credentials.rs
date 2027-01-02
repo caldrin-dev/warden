@@ -4,9 +4,7 @@ use sha2::{Digest as _, Sha256};
 use warden_broker_proto::Id;
 
 use super::app_launches::refused_by;
-use super::{
-    AGENT_CREDENTIALS, BrokerLease, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server, with_database,
-};
+use super::{AGENT_CREDENTIALS, BrokerLease, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server};
 
 const UNDO_AGENT_CREDENTIALS: &str = concat!(
     undo_agent_credentials!(),
@@ -19,14 +17,13 @@ const UNDO_AGENT_CREDENTIALS: &str = concat!(
 #[test]
 fn without_0028_a_change_that_gives_access_names_it_and_the_others_work() {
     let server = Server::new(&[UNDO_AGENT_CREDENTIALS]);
-    for args in GIVING {
-        server.names(args, "0028_agent_launch_credentials.sql");
-    }
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(&["app", "list"]);
-    server.succeeds(&["approver-device", "list"]);
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
+    server.all_name(&GIVING, "0028_agent_launch_credentials.sql");
+    server.all_succeed(&[
+        &["audit", "verify"],
+        &["app", "list"],
+        &["approver-device", "list"],
+    ]);
+    server.all_succeed(&[REMOVE_PASSKEY, &["agent", "revoke", "bot"]]);
     server.change(AGENT_CREDENTIALS);
     server.succeeds(&["agent", "add", "other"]);
 }
@@ -34,11 +31,9 @@ fn without_0028_a_change_that_gives_access_names_it_and_the_others_work() {
 #[test]
 fn the_database_refuses_0028_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::refuses_wrong_versions(AGENT_CREDENTIALS, "lacks migration 0027");
-
     let server = Server::new(&[UNDO_AGENT_CREDENTIALS]);
     // An earlier broker would serve on beside it until it loses its connections.
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses(AGENT_CREDENTIALS, "a broker");
         drop(running);
@@ -50,6 +45,8 @@ fn the_database_refuses_0028_where_it_does_not_belong() {
     let added = "SELECT count(*) FROM pg_attribute WHERE attname = 'key_fingerprint'
                  AND NOT attisdropped AND attrelid = 'proxy_launches'::regclass";
     assert_eq!(server.count(added), 0);
+
+    server.refuses_wrong_versions(AGENT_CREDENTIALS, "lacks migration 0027");
 }
 
 /// A database that 0028 is applied to and one made with it have the same.
@@ -73,7 +70,7 @@ fn a_launch_of_an_agent_has_a_credential_from_protocol_3_on() {
                        'https://cluster.example', 1, 2, p FROM generate_series(1, 2) p";
     let server = Server::new(&[UNDO_AGENT_CREDENTIALS, earlier, AGENT_CREDENTIALS]);
     assert_eq!(server.count("SELECT count(*) FROM proxy_launches"), 2);
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         for protocol in 1..=3_i64 {
             for (has_digest, has_print) in
                 [(false, false), (true, false), (false, true), (true, true)]

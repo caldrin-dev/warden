@@ -5,7 +5,7 @@ use sqlx::{PgPool, postgres::PgDatabaseError};
 use super::{
     BrokerLease, GIVING, LAUNCH_CALL_USES, LAUNCH_CALLS, LAUNCHER_RULES, LEFT_CALLS, NOT_FIRST,
     REMOVE_PASSKEY, Server, undo_launch_call_uses, undo_launch_calls, undo_launcher_rules,
-    undo_left_calls, with_database,
+    undo_left_calls,
 };
 
 const UNDO_LAUNCH_CALLS: &str = concat!(
@@ -25,18 +25,14 @@ const APPS: &str = "INSERT INTO trusted_apps (id, name, public_key, key_fingerpr
 #[test]
 fn without_0020_a_change_that_gives_access_names_it_and_the_others_work() {
     let server = Server::new(&[UNDO_LAUNCH_CALLS]);
-    for args in GIVING {
-        server.names(args, "0020_launch_calls.sql");
-    }
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(&["app", "list"]);
-    server.succeeds(&["approver-device", "list"]);
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
-    server.change(LAUNCH_CALLS);
-    server.change(LAUNCH_CALL_USES);
-    server.change(LAUNCHER_RULES);
-    server.change(LEFT_CALLS);
+    server.all_name(&GIVING, "0020_launch_calls.sql");
+    server.all_succeed(&[
+        &["audit", "verify"],
+        &["app", "list"],
+        &["approver-device", "list"],
+    ]);
+    server.all_succeed(&[REMOVE_PASSKEY, &["agent", "revoke", "bot"]]);
+    server.upgrade(LAUNCH_CALLS);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -61,11 +57,9 @@ fn without_0020_an_app_with_an_open_launch_is_removed() {
 #[test]
 fn the_database_refuses_0020_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
-    Server::refuses_wrong_versions(LAUNCH_CALLS, "lacks migration 0019");
-
     let server = Server::new(&[UNDO_LAUNCH_CALLS]);
     // An earlier broker would serve on beside it until it loses its connections.
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses(LAUNCH_CALLS, "a broker");
         drop(running);
@@ -77,6 +71,8 @@ fn the_database_refuses_0020_where_it_does_not_belong() {
     let added = "SELECT count(*) FROM pg_attribute WHERE attname = 'launcher_app'
                  AND attrelid = 'requests'::regclass AND NOT attisdropped";
     assert_eq!(server.count(added), 0);
+
+    server.refuses_wrong_versions(LAUNCH_CALLS, "lacks migration 0019");
 }
 
 /// A database made by 0001 to 0019 and one made with 0020 have the same.
@@ -84,10 +80,7 @@ fn the_database_refuses_0020_where_it_does_not_belong() {
 fn applying_0020_leaves_what_a_new_database_has() {
     let (new, earlier) = Server::downgraded(&[UNDO_LAUNCH_CALLS]);
     assert_ne!(earlier.schema(), new);
-    earlier.change(LAUNCH_CALLS);
-    earlier.change(LAUNCH_CALL_USES);
-    earlier.change(LAUNCHER_RULES);
-    earlier.change(LEFT_CALLS);
+    earlier.upgrade(LAUNCH_CALLS);
     assert_eq!(earlier.schema(), new);
     for line in [
         "requests_launcher_app_fkey FOREIGN KEY",
@@ -170,7 +163,7 @@ fn refused_by(stored: Result<sqlx::postgres::PgQueryResult, sqlx::Error>) -> Opt
 #[test]
 fn migration_0020_keeps_every_request() {
     let server = Server::new(&[UNDO_LAUNCH_CALLS, REQUESTS]);
-    let read = || with_database(&server.db(), async |pool| requests(pool).await);
+    let read = || server.on(async |pool| requests(pool).await);
     let before = read();
     // Seven of each of eight kinds and seven others, and the repositories of four kinds, twice.
     assert_eq!(before.len(), 63 + 2 * 28, "{before:#?}");
@@ -182,7 +175,7 @@ fn migration_0020_keeps_every_request() {
     let of_agents = "SELECT count(*) FROM requests WHERE agent_ref = agent
                      AND num_nonnulls(launcher_app, call_nonce, call_description) = 0";
     assert_eq!(server.count(of_agents), 63);
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let unknown = "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body,
                            approval_token_hash, status, created_at, expires_at)
                        VALUES ('x', 'nobody', 'fp', 'x', '{}', 'x', 'pending', 1, 2)";
@@ -198,7 +191,7 @@ fn migration_0020_keeps_every_request() {
 #[test]
 fn a_request_is_of_an_agent_or_a_call_of_an_app() {
     let server = Server::new(&[APPS]);
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let stored = async |id: &str, agent: &str, app: Option<&str>, call: [Option<&str>; 2]| {
             let row = sqlx::query(
                 "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body,
@@ -268,7 +261,7 @@ fn a_request_for_a_call_is_of_an_app_and_no_other_is() {
                            '{\"access\": {\"kind\": \"call\", \"repository\": \"a/b\"}}', 'b',
                            'pending', 1, 2, 'new', 'nonce', 'description')";
     let server = Server::new(&[APPS, of_both]);
-    with_database(&server.db(), async |pool| {
+    server.on(async |pool| {
         let stored = async |id: &str, body: &str| {
             let changed = sqlx::query("UPDATE requests SET body = $2 WHERE id = $1");
             refused_by(changed.bind(id).bind(body).execute(pool).await)

@@ -4,6 +4,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Output, Stdio},
+    sync::Arc,
 };
 
 use ssh_key::PrivateKey;
@@ -22,7 +23,8 @@ pub(super) const EXIT_NO_GRANT: i32 = 5;
 pub(super) const EXIT_USAGE: i32 = 64;
 
 pub(super) struct Agent {
-    pub(super) broker: TestBroker,
+    name: String,
+    pub(super) broker: Arc<TestBroker>,
     pub(super) cli: SignedCli,
     pub(super) checkout: PathBuf,
     /// The broker as the launcher reaches it, and its agent API without TLS.
@@ -35,9 +37,22 @@ pub(super) struct Agent {
 impl Agent {
     /// The agent whose key is `key`, which `broker` has enrolled for launches to `named`.
     pub(super) async fn new(broker: TestBroker, key: &PrivateKey, named: Forward) -> Self {
+        Self::called("build-agent", Arc::new(broker), key, named).await
+    }
+
+    /// [`Self::new`], for the agent `name` of a broker that has others.
+    pub(super) async fn called(
+        name: &str,
+        broker: Arc<TestBroker>,
+        key: &PrivateKey,
+        named: Forward,
+    ) -> Self {
         let cli = SignedCli::new(key);
         let (checkout, relay, api) = relay::serve(&broker, &cli, None).await;
+        let config = cli.config().replace("'build-agent'", &format!("'{name}'"));
+        fs::write(cli.config_path(), config).unwrap();
         Self {
+            name: name.to_owned(),
             broker,
             cli,
             checkout,
@@ -94,9 +109,9 @@ impl Agent {
         ended(self.start(args), code).await
     }
 
-    /// The token of the request that rang last.
+    /// The token of its next request that rang.
     pub(super) async fn rung(&self) -> String {
-        CapturingNotifier::token(&self.broker.capture.next().await)
+        CapturingNotifier::token(&self.broker.capture.next_of(&self.name).await)
     }
 
     pub(super) async fn approve(&self, token: &str, window: Window) {

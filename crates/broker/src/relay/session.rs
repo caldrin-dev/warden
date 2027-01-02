@@ -11,6 +11,7 @@ mod pace;
 mod pump;
 
 pub use pace::Pace;
+pub use pump::Buffers;
 
 pub(crate) use limits::{
     Admission, PreAuthLimiter, PreAuthPermit, SessionSlot, SessionSlots, SlotHolder, Waiting,
