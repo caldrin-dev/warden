@@ -12,6 +12,9 @@
 //! It accepts the environment variables `LANG`, `LC_*` and `EVIL` from
 //! clients, so tests can tell what the relay passes on, and allows no
 //! forwarding of its own.
+//!
+//! The home directory of its sessions is an empty one, so that a login shell runs none of the
+//! user's own start files: they are not what is tested, and can take most of a second.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -156,6 +159,12 @@ impl Sshd {
              AllowTcpForwarding no\nX11Forwarding no\nAllowAgentForwarding no\n\
              AcceptEnv LANG LC_* EVIL\n",
         );
+        let home = dir.path().join("home");
+        fs::create_dir(&home).expect("create a home directory");
+        // Without one, zsh asks a new user what to put in it.
+        write_private(&home.join(".zshrc"), "");
+        writeln!(config, "SetEnv HOME={}", home.display())
+            .expect("writing to a String cannot fail");
         let mut public_keys = Vec::new();
         for (i, kind) in host_keys.iter().enumerate() {
             let path = dir.path().join(format!("host_key_{i}"));
