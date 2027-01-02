@@ -1,766 +1,2802 @@
-diff --git a/crates/broker/src/api/launch/operation/bytes.rs b/crates/broker/src/api/launch/operation/bytes.rs
-index e289343e..4a8dd278 100644
---- a/crates/broker/src/api/launch/operation/bytes.rs
-+++ b/crates/broker/src/api/launch/operation/bytes.rs
-@@ -169,9 +169,9 @@ fn is_longer_escaped(body: &[u8], limit: usize) -> bool {
+diff --git a/crates/broker/src/operation/aws.rs b/crates/broker/src/operation/aws.rs
+index f2139585..e4ef7a4a 100644
+--- a/crates/broker/src/operation/aws.rs
++++ b/crates/broker/src/operation/aws.rs
+@@ -2,6 +2,8 @@
+ //! names, which IAM actions its credential is narrowed to, and how dangerous it is. All of it comes
+ //! from an untrusted request, so what cannot be told for sure is refused.
  
- /// The headers and the body of `request`, or what `upload` says of contents that are not in it.
- fn details(request: Request<'_>, upload: Option<&Manifest>) -> Zeroizing<String> {
-+    use std::fmt::Write as _;
-     let mut details = Zeroizing::new(String::new());
-     if let Some(info) = upload {
--        use std::fmt::Write as _;
-         let _ = writeln!(
-             details,
-             "Large upload: {} bytes. Contents not displayed. SHA-256 {}",
-@@ -182,7 +182,7 @@ fn details(request: Request<'_>, upload: Option<&Manifest>) -> Zeroizing<String>
-     for (name, value) in request.headers {
-         details.push_str(name.as_str());
-         details.push_str(": ");
--        details.extend(value.as_bytes().escape_ascii().map(char::from));
-+        let _ = write!(details, "{}", value.as_bytes().escape_ascii());
-         details.push('\n');
-     }
-     if upload.is_some() {
-@@ -195,7 +195,8 @@ fn details(request: Request<'_>, upload: Option<&Manifest>) -> Zeroizing<String>
-         STANDARD.encode_string(request.body, &mut details);
-     } else {
-         details.push_str("Body: ");
--        details.extend(request.body.escape_ascii().map(char::from));
-+        // Whole runs of plain text at a time. Writing to a string does not fail.
-+        let _ = write!(details, "{}", request.body.escape_ascii());
-     }
-     details
- }
-diff --git a/crates/broker/src/api/launch/operation/bytes/tests.rs b/crates/broker/src/api/launch/operation/bytes/tests.rs
-index e11a7bc8..051d8ec6 100644
---- a/crates/broker/src/api/launch/operation/bytes/tests.rs
-+++ b/crates/broker/src/api/launch/operation/bytes/tests.rs
-@@ -1,4 +1,6 @@
--use super::is_longer_escaped;
-+use super::{
-+    HeaderName, HeaderValue, Method, PathAndQuery, Request, Transport, details, is_longer_escaped,
-+};
- 
- #[test]
- fn a_body_is_measured_as_it_is_escaped() {
-@@ -13,3 +15,28 @@ fn a_body_is_measured_as_it_is_escaped() {
-         }
-     }
- }
++use std::sync::LazyLock;
 +
-+#[test]
-+fn every_byte_of_a_call_is_shown_as_it_is_escaped() {
-+    let all: Vec<u8> = (0..=u8::MAX).chain(*b"text after it").collect();
-+    let value = HeaderValue::from_bytes(b"a\\\"'\t\xff b").unwrap();
-+    let name = HeaderName::from_static("accept");
-+    let shown = details(
-+        Request {
-+            transport: Transport::Http,
-+            method: &Method::PUT,
-+            host: None,
-+            path_and_query: &PathAndQuery::from_static("/"),
-+            headers: &[(&name, &value)],
-+            body: &all,
-+        },
-+        None,
-+    );
-+    let escaped = |bytes: &[u8]| -> String { bytes.escape_ascii().map(char::from).collect() };
-+    let expected = format!(
-+        "accept: {}\nBody: {}",
-+        escaped(value.as_bytes()),
-+        escaped(&all)
-+    );
-+    assert_eq!(*shown, expected);
-+}
-diff --git a/crates/broker/src/operation/nomad/streams.rs b/crates/broker/src/operation/nomad/streams.rs
-index 364794e8..febe912e 100644
---- a/crates/broker/src/operation/nomad/streams.rs
-+++ b/crates/broker/src/operation/nomad/streams.rs
-@@ -186,6 +186,19 @@ pub(super) fn classify(request: Request<'_>, provider: Provider) -> Result<Class
-     })
+ use http::{HeaderName, HeaderValue};
+ use serde::{Deserialize, Serialize};
+ use warden_broker_proto::aws::catalog::{self, Service};
+@@ -10,8 +12,8 @@ use warden_broker_proto::aws_policy::PolicyDocument;
+ use warden_broker_proto::operation::{Digest, Provider, Request, Transport};
+ use warden_broker_proto::{TargetName, is_hidden_char};
+ 
++use super::address;
+ use super::permission::{Action, Permission, Place};
+-use super::{address, digest};
+ use crate::policy::AwsTarget;
+ use crate::upstream::aws::only;
+ 
+@@ -41,6 +43,10 @@ const MAX_HEADER: usize = 256;
+ const DISCLOSURE: &str =
+     "The command receives the response, which may include private data or a new credential.";
+ 
++/// Commits to [`DISCLOSURE`], which is the same for every call.
++static OUTPUT: LazyLock<Digest> =
++    LazyLock::new(|| Digest::of(format!("aws-response-v1/{DISCLOSURE}").as_bytes()));
++
+ /// What limits the credential of a call besides its role.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum Narrowing {
+@@ -154,7 +160,7 @@ struct Approved<'a> {
+ impl Approved<'_> {
+     fn authority(&self) -> Option<Digest> {
+         let does = serde_json::to_string(self).ok()?;
+-        digest(&format!("aws-v1/{does}")).ok()
++        Some(Digest::of(format!("aws-v1/{does}").as_bytes()))
+     }
  }
  
-+/// Whether `text` holds `token` in any mix of upper and lower case. An empty token is in every text.
-+/// Only where its first character stands is the rest compared.
-+fn holds(text: &[u8], token: &[u8]) -> bool {
-+    let Some(first) = token.first() else {
-+        return true;
-+    };
-+    let cases = (first.to_ascii_lowercase(), first.to_ascii_uppercase());
-+    memchr::memchr2_iter(cases.0, cases.1, text).any(|at| {
-+        text.get(at..at + token.len())
-+            .is_some_and(|part| part.eq_ignore_ascii_case(token))
+@@ -195,8 +201,23 @@ pub const fn policy(narrowing: &Narrowing) -> Option<&PolicyDocument> {
+     }
+ }
+ 
+-fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, String> {
+-    let invalid = || "warden cannot send this request to AWS".to_owned();
++/// What a request is a call of, before anything commits to it.
++struct Named {
++    provider: Provider,
++    permission: Permission,
++    service: &'static Service,
++    region: String,
++    narrowing: Narrowing,
++    danger: Vec<Warning>,
++    /// Of the API, if the call says one.
++    version: Option<String>,
++}
++
++fn invalid() -> String {
++    "warden cannot send this request to AWS".to_owned()
++}
++
++fn named(request: Request<'_>, target: Limits<'_>) -> Result<Named, String> {
+     let host = request
+         .host
+         .ok_or("a call to AWS must name the host that it goes to")?;
+@@ -236,6 +257,27 @@ fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, St
+         action: Action::Aws(Call::new(service.prefix, found.operation, limit, &danger)),
+         resource: None,
+     };
++    Ok(Named {
++        provider,
++        permission,
++        service,
++        region: region.to_owned(),
++        narrowing,
++        danger,
++        version: found.version,
 +    })
 +}
 +
- struct Session<'a, 'b> {
-     guard: &'a Guard<'b>,
-     expiry: i64,
-@@ -219,10 +232,7 @@ impl Session<'_, '_> {
-     // Nomad JSON wraps each chunk in a separate base64 envelope.
-     fn check(&mut self, data: &[u8]) -> Option<()> {
-         self.tail.extend_from_slice(data);
--        if self
--            .tail
--            .windows(self.token.len())
--            .any(|part| part.eq_ignore_ascii_case(self.token.as_bytes()))
-+        if holds(&self.tail, self.token.as_bytes())
-             || crate::proxy::redact(
-                 &self.tail,
-                 &crate::proxy::Needles::new(&self.token, &self.token),
-@@ -318,3 +328,6 @@ async fn carry(
-         result=tokio::time::timeout(deadline,run)=>result.ok()?,
++fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, String> {
++    let Named {
++        provider,
++        permission,
++        service,
++        region,
++        narrowing,
++        danger,
++        version,
++    } = named(request, target)?;
+     let at = permission.action.place(&provider);
+     let effects = permission.action.more(&at, None).unwrap_or_default();
+     let (whole, actions) = match &narrowing {
+@@ -251,17 +293,17 @@ fn within(request: Request<'_>, target: Limits<'_>) -> Result<Classification, St
+         actions,
+         effects: &effects,
+         danger: &danger,
+-        version: found.version.as_deref(),
++        version: version.as_deref(),
+     };
+     Ok(Classification {
+         authority: approved.authority().ok_or_else(invalid)?,
+-        output: digest(&format!("aws-response-v1/{DISCLOSURE}")).map_err(|_| invalid())?,
++        output: OUTPUT.clone(),
+         provider,
+         permission,
+         effects,
+         disclosure: DISCLOSURE,
+         service,
+-        region: region.to_owned(),
++        region,
+         narrowing,
+         danger,
+     })
+diff --git a/crates/broker/src/operation/aws/ahead.rs b/crates/broker/src/operation/aws/ahead.rs
+index 6de0af36..bc28af10 100644
+--- a/crates/broker/src/operation/aws/ahead.rs
++++ b/crates/broker/src/operation/aws/ahead.rs
+@@ -1,6 +1,6 @@
+ //! The calls to AWS that an agent asks for ahead, by the service and the name of their operation.
+-//! A rule covers a call only if it holds exactly what [`within`] finds for it, so this makes a call
+-//! of each form that a tool can give the operation, and has [`within`] say what they are. Nothing
++//! A rule covers a call only if it holds exactly what [`named`] finds for it, so this makes a call
++//! of each form that a tool can give the operation, and has [`named`] say what they are. Nothing
+ //! that the agent says of their credential or their danger is read.
+ 
+ use http::uri::PathAndQuery;
+@@ -11,16 +11,14 @@ use warden_broker_proto::aws::{AskedCalls, DOMAIN, RoleArn};
+ use warden_broker_proto::operation::{Provider, Request, Transport};
+ use warden_broker_proto::permissions::OperationPermission;
+ 
+-use super::{
+-    Classification, GLOBAL_REGION, Limits, SCOPE_REGION, SCOPE_SERVICE, s3, shown, within,
+-};
++use super::{GLOBAL_REGION, Limits, Named, SCOPE_REGION, SCOPE_SERVICE, named, s3, shown};
+ use crate::operation::permission::{Action, Permission, Place};
+ use crate::policy::AwsTarget;
+ 
+ /// The action of an [`OperationPermission`] for AWS.
+ #[derive(Deserialize)]
+ #[serde(rename_all = "snake_case", deny_unknown_fields)]
+-enum Named {
++enum Asked {
+     Aws(AskedCalls),
+ }
+ 
+@@ -86,7 +84,7 @@ fn derived(
+     region: &str,
+     target: Limits<'_>,
+ ) -> Result<(Permission, Place), String> {
+-    let Named::Aws(asked) = Named::deserialize(&wanted.action).map_err(|_| {
++    let Asked::Aws(asked) = Asked::deserialize(&wanted.action).map_err(|_| {
+         "name the calls by their service and their operation, such as ec2:DescribeInstances"
+             .to_owned()
+     })?;
+@@ -110,7 +108,7 @@ fn derived(
+     let mut found: Vec<(Permission, Place)> = Vec::new();
+     let mut refused = None;
+     for call in Sample::each(service, name)? {
+-        match call.classified(service, region, target) {
++        match call.named(service, region, target) {
+             Ok(call) => {
+                 let place = call.permission.action.place(&call.provider);
+                 let one = (call.permission, place);
+@@ -347,12 +345,7 @@ impl Sample {
+     }
+ 
+     /// What this is at the host of `service` in `region`.
+-    fn classified(
+-        self,
+-        service: &Service,
+-        region: &str,
+-        target: Limits<'_>,
+-    ) -> Result<Classification, String> {
++    fn named(self, service: &Service, region: &str, target: Limits<'_>) -> Result<Named, String> {
+         let (host, region) = match service.global_host.filter(|_| service.global) {
+             Some(host) => (host.to_owned(), GLOBAL_REGION),
+             None => (format!("{}.{region}.{DOMAIN}", service.prefix), region),
+@@ -369,6 +362,6 @@ impl Sample {
+             headers: &headers,
+             body: call.body.as_bytes(),
+         };
+-        within(request, target)
++        named(request, target)
+     }
+ }
+diff --git a/crates/broker/src/operation/aws/danger.rs b/crates/broker/src/operation/aws/danger.rs
+index 720890f8..a793fdc4 100644
+--- a/crates/broker/src/operation/aws/danger.rs
++++ b/crates/broker/src/operation/aws/danger.rs
+@@ -4,7 +4,7 @@
+ use std::sync::LazyLock;
+ 
+ use serde::{Deserialize, Serialize};
+-use warden_broker_proto::aws::catalog::{self, Action};
++use warden_broker_proto::aws::catalog::{self, Action, Operation};
+ 
+ /// `service:Operation`, group and reason on each line, sorted. The service is the endpoint
+ /// prefix, and the group is `permissions`, `secret`, `code` or `deletes`. The last is for one whose
+@@ -72,7 +72,7 @@ pub(super) fn of(prefix: &str, operation: &str, whole: bool) -> Vec<Warning> {
+     let actions = || entries.iter().flat_map(|entry| entry.actions);
+     let is_known = !entries.is_empty() && entries.iter().all(|entry| !entry.actions.is_empty());
+     let deletes = deletes(operation);
+-    let writes = !is_known || surely_changes(prefix, operation);
++    let writes = !is_known || says_change(operation, entries);
+     let of_access = service.is_some_and(|service| decides_access(service.iam));
+ 
+     let name = format!("{prefix}:{operation}");
+@@ -115,6 +115,11 @@ pub(super) fn of(prefix: &str, operation: &str, whole: bool) -> Vec<Warning> {
+ pub(super) fn surely_changes(prefix: &str, operation: &str) -> bool {
+     let entries =
+         catalog::service(prefix).map_or(&[][..], |service| catalog::operations(service, operation));
++    says_change(operation, entries)
++}
++
++/// [`surely_changes`], for an operation that has these `entries` in the catalog.
++fn says_change(operation: &str, entries: &[Operation]) -> bool {
+     let mut actions = entries.iter().flat_map(|entry| entry.actions);
+     deletes(operation) || changes(operation) || actions.any(|action| action.write)
+ }
+diff --git a/crates/broker/src/operation/aws/routes.rs b/crates/broker/src/operation/aws/routes.rs
+index d22582a0..0b0551e5 100644
+--- a/crates/broker/src/operation/aws/routes.rs
++++ b/crates/broker/src/operation/aws/routes.rs
+@@ -10,7 +10,7 @@
+ use std::borrow::Cow;
+ 
+ use http::uri::PathAndQuery;
+-use warden_broker_proto::aws::catalog::{Operation, Service, routes};
++use warden_broker_proto::aws::catalog::{Operation, Service, routes_with};
+ 
+ /// How exactly a template says one part of a path, the least first.
+ #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+@@ -75,19 +75,18 @@ pub(super) fn find(
+     uri: &PathAndQuery,
+ ) -> Result<Option<&'static Operation>, String> {
+     // A server that takes the dots away reads another path.
+-    let has_dots = |part: Vec<u8>| {
+-        part.split(|byte| *byte == b'/')
+-            .any(|part| part == b"." || part == b"..")
+-    };
+-    let mut parts = uri.path().split('/').filter_map(decoded);
+-    if parts.any(has_dots) {
++    let decoded: Vec<_> = uri.path().split('/').filter_map(decoded).collect();
++    let pieces = decoded
++        .iter()
++        .flat_map(|part| part.split(|byte| *byte == b'/'));
++    if pieces.clone().any(|part| part == b"." || part == b"..") {
+         return Err("the path has the parts . or .. after an escaped slash".to_owned());
+     }
+-    let given = routes(service).flat_map(|entry| {
+-        let of_method = entry.routes.iter().filter(move |route| route.0 == method);
+-        of_method.map(move |route| (entry, route.1))
+-    });
+-    choose(given, uri)
++    // Those with a literal that the path lacks cannot match, whether or not it is split at an
++    // escaped slash.
++    let given = routes_with(service, pieces).into_iter();
++    let given = given.filter(|route| route.method == method);
++    choose(given.map(|route| (route.operation, route.template)), uri)
+ }
+ 
+ /// [`find`] among the `given` operations, each with its template.
+@@ -248,6 +247,9 @@ fn exact(template: &[&'static str], parts: &[Vec<u8>]) -> Option<Vec<Part>> {
+ 
+ /// `part` of a path or a query without its percent escapes, or `None` if one is broken.
+ pub(super) fn decoded(part: &str) -> Option<Vec<u8>> {
++    if !part.as_bytes().contains(&b'%') {
++        return Some(part.as_bytes().to_vec());
++    }
+     let mut bytes = part.bytes();
+     let digit = |byte: Option<u8>| char::from(byte?).to_digit(16);
+     let mut out = Vec::with_capacity(part.len());
+diff --git a/crates/broker/src/operation/aws/tests.rs b/crates/broker/src/operation/aws/tests.rs
+index 9ed6b53f..74dc4389 100644
+--- a/crates/broker/src/operation/aws/tests.rs
++++ b/crates/broker/src/operation/aws/tests.rs
+@@ -2,7 +2,7 @@ use std::sync::{Arc, LazyLock};
+ 
+ use http::uri::PathAndQuery;
+ use http::{HeaderName, HeaderValue, Method};
+-use warden_broker_proto::aws::catalog::{Keys, Operation};
++use warden_broker_proto::aws::catalog::{self, Keys, Operation};
+ use warden_broker_proto::operation::{Provider, Request, Transport};
+ use zeroize::Zeroizing;
+ 
+@@ -190,7 +190,12 @@ impl Call {
+ 
+ /// `service:Operation` of what was found.
+ fn operation(found: &Classification) -> String {
+-    match &found.permission.action {
++    named_by(&found.permission)
++}
++
++/// `service:Operation` of a permission.
++fn named_by(permission: &Permission) -> String {
++    match &permission.action {
+         Action::Aws(call) => format!("{}:{}", call.service, call.operation),
+         other => panic!("{other:?}"),
+     }
+@@ -584,6 +589,53 @@ fn rest_prefers_the_longest_literal_match() {
+     }
+ }
+ 
++/// Only the routes that share a literal part with the path are compared with it. That finds what
++/// comparing all of them does, also where the path is read in two ways.
++#[test]
++fn a_path_means_the_same_among_all_the_routes_of_its_service() {
++    let mut meant = 0;
++    // IoT and the data of MediaStore have greedy labels and templates without a literal part, or
++    // with a slash at their end. Each service comes with a literal part of one of its routes.
++    for (prefix, literal) in [
++        ("iot", "jobs"),
++        ("lambda", "functions"),
++        ("data.mediastore", "x"),
++    ] {
++        let service = catalog::service(prefix).unwrap();
++        let all = || {
++            catalog::routes(service).flat_map(|entry| {
++                let routes = entry.routes.iter();
++                routes.map(move |(method, template)| (entry, *method, *template))
++            })
++        };
++        for (_, method, template) in all() {
++            let (path, query) = template.split_once('?').unwrap_or((template, ""));
++            let with = |value: &str| {
++                let parts = path.split('/');
++                let parts = parts.map(|part| if part.starts_with('{') { value } else { part });
++                parts.collect::<Vec<_>>().join("/")
++            };
++            let plain = with("x-1");
++            for path in [
++                with("x%2Fy"),
++                with(literal),
++                format!("{plain}/"),
++                format!("{plain}%2F{}", plain.trim_start_matches('/')),
++                plain,
++            ] {
++                let uri: PathAndQuery = format!("{path}?{query}").parse().unwrap();
++                let of_method = all().filter(|route| route.1 == method);
++                let among_all = routes::choose(of_method.map(|route| (route.0, route.2)), &uri);
++                let name = |found: Option<&Operation>| found.map(|entry| entry.name);
++                let found = routes::find(service, method, &uri).map(name);
++                assert_eq!(found, among_all.map(name), "{method} {uri}");
++                meant += usize::from(found.is_ok_and(|name| name.is_some()));
++            }
++        }
++    }
++    assert!(meant > 300, "{meant}");
++}
++
+ #[test]
+ fn a_call_that_two_routes_match_equally_is_refused_naming_both() {
+     for (templates, uri) in [
+diff --git a/crates/broker/src/operation/aws/tests/whole_catalog.rs b/crates/broker/src/operation/aws/tests/whole_catalog.rs
+index d00eeaa0..a2a8f359 100644
+--- a/crates/broker/src/operation/aws/tests/whole_catalog.rs
++++ b/crates/broker/src/operation/aws/tests/whole_catalog.rs
+@@ -5,8 +5,8 @@ use std::{slice, thread};
+ 
+ use warden_broker_proto::aws::catalog::{self, Service};
+ 
+-use super::super::Whole;
+-use super::{Call, FORM, JSON, actions, call, operation, target_in};
++use super::super::{Limits, Whole, named};
++use super::{Call, FORM, JSON, actions, call, named_by, target_in};
+ use crate::policy::AwsTarget;
+ 
+ pub(super) const CATALOG: &str = include_str!("../../../../../proto/src/aws/catalog.tsv");
+@@ -108,12 +108,14 @@ fn every_operation_of_the_catalog_is_found_as_itself() {
+ }
+ 
+ /// Check each call of the operation `name` of `service`, which has these `routes`. Returns how many
+-/// are found as it: the others are refused for a reason.
++/// are found as it: the others are refused for a reason. This reads each call as `classify` does,
++/// and leaves out what that adds for an approval of it, which is the same for every operation: the
++/// test of the operations that are asked for ahead classifies a part of them.
+ fn known_calls(service: &Service, name: &str, routes: &str, target: &AwsTarget) -> usize {
+     let prefix = service.prefix;
+     let mut known = 0;
+     for call in calls(service, name, routes) {
+-        let found = call.at_target(target);
++        let found = call.read(|request| named(request, Limits::of(target)));
+         if service.bearer {
+             assert!(found.err().unwrap().contains("bearer token"), "{prefix}");
+             continue;
+@@ -126,7 +128,7 @@ fn known_calls(service: &Service, name: &str, routes: &str, target: &AwsTarget)
+         }
+         let found = found.unwrap_or_else(|why| panic!("{prefix}:{name}: {why}"));
+         assert_eq!(
+-            operation(&found),
++            named_by(&found.permission),
+             format!("{prefix}:{name}"),
+             "{}",
+             call.uri
+diff --git a/crates/broker/src/store/fixture.rs b/crates/broker/src/store/fixture.rs
+index 74248e1b..19993a71 100644
+--- a/crates/broker/src/store/fixture.rs
++++ b/crates/broker/src/store/fixture.rs
+@@ -231,6 +231,17 @@ pub async fn open(path: &Path) -> Result<PgPool> {
+     }
+ }
+ 
++/// Open the database that `path` names once more, with as many connections at most as `before` had.
++///
++/// # Panics
++/// If it cannot be opened.
++#[cfg(feature = "testkit")]
++pub(crate) async fn reopen(path: &Path, before: &PgPool) -> PgPool {
++    let sessions = before.options().get_max_connections();
++    let opened = super::FEWER_SESSIONS.scope(sessions, open(path)).await;
++    opened.expect("open database")
++}
++
+ /// The value of `WARDEN_DEPLOYMENT` for a program that uses the database `path` names.
+ ///
+ /// # Panics
+diff --git a/crates/broker/src/testkit/broker.rs b/crates/broker/src/testkit/broker.rs
+index f1831384..d06c1dd2 100644
+--- a/crates/broker/src/testkit/broker.rs
++++ b/crates/broker/src/testkit/broker.rs
+@@ -240,10 +240,10 @@ impl TestBroker {
+         Self::with_proxy_limits(ProxyLimits::default()).await
+     }
+ 
+-    /// The broker that `made` starts, with at most `sessions` connections to its database instead
+-    /// of 8. Two are enough for a change and a read at the same time. A test that holds some
+-    /// itself needs more. Once restarted, the broker has 8.
+-    pub async fn with_sessions(sessions: u32, made: impl Future<Output = Self>) -> Self {
++    /// What `made` gives, where a broker that it starts has at most `sessions` connections to its
++    /// database instead of 8, also once restarted and in later scenes. Two are enough for a change
++    /// and a read at the same time. A test that holds some itself, or has calls meet, needs more.
++    pub async fn with_sessions<T>(sessions: u32, made: impl Future<Output = T>) -> T {
+         store::FEWER_SESSIONS.scope(sessions, made).await
+     }
+ 
+@@ -624,7 +624,7 @@ impl TestBroker {
+         let operator = self.operator.take();
+         let pool = match &operator {
+             Some(operator) => log_in_as(operator, login.get_username()).await,
+-            None => store::open(&self.db_path).await.expect("open database"),
++            None => store::fixture::reopen(&self.db_path, &self.state.pool).await,
+         };
+         let files = Files {
+             pool,
+diff --git a/crates/broker/src/testkit/broker/scenes.rs b/crates/broker/src/testkit/broker/scenes.rs
+index e4467823..4ac7ce8c 100644
+--- a/crates/broker/src/testkit/broker/scenes.rs
++++ b/crates/broker/src/testkit/broker/scenes.rs
+@@ -134,7 +134,7 @@ impl TestScenes {
+         let before = self.live.lock().expect("pool lock poisoned").clone();
+         store::warm::keep(&before, &store::fixture::deployment(&self.db_path));
+         before.close().await;
+-        let pool = store::open(&self.db_path).await.expect("open database");
++        let pool = store::fixture::reopen(&self.db_path, &before).await;
+         sqlx::raw_sql(PUT_BACK)
+             .execute(&pool)
+             .await
+diff --git a/crates/broker/src/upstream/aws.rs b/crates/broker/src/upstream/aws.rs
+index 78595f17..06bdf91d 100644
+--- a/crates/broker/src/upstream/aws.rs
++++ b/crates/broker/src/upstream/aws.rs
+@@ -141,14 +141,15 @@ pub(crate) fn only<T: AsRef<str>>(
+     resource: &str,
+ ) -> Result<PolicyDocument, Failure> {
+     let actions: Vec<&str> = actions.iter().map(AsRef::as_ref).collect();
++    if resource == "*" {
++        return PolicyDocument::only(&actions).map_err(|_| Failure::Invalid);
++    }
+     // Explicit denies also constrain permissions from resource policies.
+-    let mut statements = vec![
++    let statements = [
+         json!({"Effect":"Allow","Action":actions,"Resource":resource}),
+         json!({"Effect":"Deny","NotAction":actions,"Resource":"*"}),
++        json!({"Effect":"Deny","Action":"*","NotResource":resource}),
+     ];
+-    if resource != "*" {
+-        statements.push(json!({"Effect":"Deny","Action":"*","NotResource":resource}));
+-    }
+     PolicyDocument::parse(&json!({"Version":"2012-10-17","Statement":statements}).to_string())
+         .map_err(|_| Failure::Invalid)
+ }
+diff --git a/crates/broker/tests/it/audit.rs b/crates/broker/tests/it/audit.rs
+index 03ecf771..bc780e69 100644
+--- a/crates/broker/tests/it/audit.rs
++++ b/crates/broker/tests/it/audit.rs
+@@ -4,6 +4,7 @@ use std::future::poll_fn;
+ use std::pin::pin;
+ use std::task::Poll;
+ 
++use futures_util::future::join_all;
+ use sqlx::postgres::PgConnectOptions;
+ use sqlx::{ConnectOptions as _, PgPool};
+ use tempfile::TempDir;
+@@ -366,11 +367,13 @@ async fn an_export_verifies_and_imports_to_the_same_log() {
+ 
+     // The database may have recorded none of the file's entries, or one before its last,
+     // as a crash of the version that wrote the file could leave it.
+-    for recorded in [
++    let cases = [
+         None,
+         Some(entry_on(&exported, 1)),
+         Some(entry_on(&exported, 2)),
+-    ] {
++    ];
++    // At once, each in a database of its own.
++    let imported = cases.each_ref().map(async |recorded| {
+         let (_dir, empty) = recorded_only(recorded.as_ref()).await;
+         assert_eq!(import(&empty, &file).await.unwrap(), end);
+         assert_eq!(audit_text(&empty).await, exported);
+@@ -378,7 +381,8 @@ async fn an_export_verifies_and_imports_to_the_same_log() {
+         let log = AuditLog::open(&empty).await.unwrap();
+         log.append(denied()).await.unwrap();
+         assert_eq!(verify(&empty).await.unwrap().seq, 4);
+-    }
++    });
++    join_all(imported).await;
+ }
+ 
+ /// The number and hash of the entry on line `index` of `log`.
+diff --git a/crates/broker/tests/it/audit_gaps.rs b/crates/broker/tests/it/audit_gaps.rs
+index 94d0ac07..899bf634 100644
+--- a/crates/broker/tests/it/audit_gaps.rs
++++ b/crates/broker/tests/it/audit_gaps.rs
+@@ -22,7 +22,7 @@ use warden_broker_proto::{
+     Window,
+ };
+ 
+-use crate::common::hung::{HungLog, SHORT_STATEMENT};
++use crate::common::hung::HungLog;
+ 
+ async fn audit_events(broker: &TestBroker) -> Vec<Value> {
+     broker
+@@ -292,7 +292,6 @@ async fn api_grant() -> (TestBroker, String, CreatedResponse, Id) {
+         .backend
+         .set_api_secret(FakeBackend::example_api_secret(), "not-a-real-secret");
+     let key = broker.add_agent("bot").await;
+-    broker.enroll_soft_passkey().await;
+     let (created, token) = broker
+         .create_request(
+             "bot",
+@@ -545,7 +544,7 @@ async fn an_audit_log_that_has_stalled_does_not_stop_a_revocation() {
+ /// How long a revocation waits for its entry while another writer holds the log's
+ /// lock: shorter than the real 2 s, so that these tests do not wait it out. The lock
+ /// is held throughout, so the revocation gives up the same way however long it waits.
+-const SHORT_WRITE_WAIT: Duration = Duration::from_millis(50);
++const SHORT_WRITE_WAIT: Duration = Duration::from_millis(5);
+ 
+ // --- writing the log never holds up the database ------------------------------
+ 
+@@ -598,22 +597,18 @@ async fn assert_no_write_lock_while_log_waits<T: Send + 'static>(
+     );
+ }
+ 
+-/// Have each append hang in the database, with the write lock held.
+-async fn hang_the_log(broker: &TestBroker) -> HungLog {
+-    broker.state().audit.set_statement_wait(SHORT_STATEMENT);
+-    HungLog::new(&broker.state().pool).await
+-}
+-
+ /// A change that gives access holds the write lock while its entries are written, as both
+ /// are one commit. Check that `change` does not keep it when the log hangs: it is given
+-/// up, and another writer gets the lock although the log still hangs.
++/// up once the database ends its append, and another writer gets the lock although the log
++/// still hangs.
+ async fn assert_lock_given_back<T: Send + 'static, E: Send + 'static>(
+     broker: &TestBroker,
+     change: impl Future<Output = Result<T, E>> + Send + 'static,
+ ) {
+-    let hanging = hang_the_log(broker).await;
++    let hanging = HungLog::new(&broker.state().pool).await;
+     let change = tokio::spawn(change);
+     hanging.until_hung(1).await;
++    hanging.end_last(&broker.state().audit).await;
+     let made = within_hang("the change giving up", change).await.unwrap();
+     assert!(made.is_err(), "made without its entry");
+     let other = hold_write_lock(&broker.state().pool).await;
+@@ -744,17 +739,15 @@ async fn a_revocation_goes_through_once_a_change_that_hangs_on_the_log_is_given_
+         .requests
+         .set_audit_write_wait(SHORT_WRITE_WAIT)
+         .await;
+-    let hanging = hang_the_log(&broker).await;
++    let state = broker.state();
++    let hanging = HungLog::new(&state.pool).await;
+ 
+-    let passkeys = broker.state().passkeys.clone();
++    let passkeys = state.passkeys.clone();
+     let other = tokio::spawn(async move { passkeys.create_enrollment_code().await });
+     hanging.until_hung(1).await;
+-    let outcome = broker
+-        .state()
+-        .requests
+-        .revoke_grant(&grant, "owner")
+-        .await
+-        .unwrap();
++    let revoke = state.requests.revoke_grant(&grant, "owner");
++    let revoke = Box::pin(hanging.end_both_before(&state.audit, revoke));
++    let outcome = revoke.await.unwrap();
+     assert_eq!(outcome, AuditOutcome::Missing);
+     assert_eq!(status(&broker, &created).await, RequestStatus::Revoked);
+     assert!(other.await.unwrap().is_err(), "made without its entry");
+diff --git a/crates/broker/tests/it/audit_stall.rs b/crates/broker/tests/it/audit_stall.rs
+index d2264802..93ba8348 100644
+--- a/crates/broker/tests/it/audit_stall.rs
++++ b/crates/broker/tests/it/audit_stall.rs
+@@ -17,12 +17,12 @@ use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
+ 
+ use warden_broker::testkit::wait::{HANG, within_hang};
+ 
+-use crate::common::hung::{HungLog, SHORT_STATEMENT};
++use crate::common::hung::{HungLog, USUAL_STATEMENT};
+ 
+ /// How long a change waits for its entries here: shorter than the real 2 s, so that these
+ /// tests do not wait it out. The log hangs throughout, so the change gives up the same way
+ /// however long it waits.
+-const SHORT_WRITE_WAIT: Duration = Duration::from_millis(50);
++const SHORT_WRITE_WAIT: Duration = Duration::from_millis(5);
+ 
+ fn bot() -> AgentName {
+     AgentName::try_from("bot".to_owned()).unwrap()
+@@ -65,7 +65,6 @@ async fn api_grant() -> (TestBroker, String, Id) {
+         .backend
+         .set_api_secret(FakeBackend::example_api_secret(), "not-a-real-secret");
+     let key = broker.add_agent("bot").await;
+-    broker.enroll_soft_passkey().await;
+     let (created, token) = broker
+         .create_request(
+             "bot",
+@@ -93,10 +92,10 @@ async fn api_grant() -> (TestBroker, String, Id) {
+ }
+ 
+ /// Have the log hang, and start a change that gives access. Its append hangs with the write
+-/// lock held when this returns: the writer that whatever ends access must get past.
++/// lock held when this returns: the writer that whatever ends access must get past. It hangs
++/// until the test ends it.
+ async fn other_writer_hangs(broker: &TestBroker) -> HungLog {
+     let state = broker.state();
+-    state.audit.set_statement_wait(SHORT_STATEMENT);
+     state.requests.set_audit_write_wait(SHORT_WRITE_WAIT).await;
+     let hung = HungLog::new(&state.pool).await;
+     let passkeys = state.passkeys.clone();
+@@ -111,8 +110,7 @@ async fn other_writer_hangs(broker: &TestBroker) -> HungLog {
+ async fn follows_once_it_answers(broker: &TestBroker, hung: HungLog, kind: &str) {
+     assert!(!has_entry(broker, kind).await, "the log hangs");
+     hung.let_go().await;
+-    let usual = Duration::from_secs(30);
+-    broker.state().audit.set_statement_wait(usual);
++    broker.state().audit.set_statement_wait(USUAL_STATEMENT);
+     within_hang("writing what waits", async {
+         while !has_entry(broker, kind).await {
+             // As the sweep does.
+@@ -127,11 +125,11 @@ async fn revoking_a_grant_commits_and_answers_while_the_log_hangs() {
+     let (broker, key, grant) = api_grant().await;
+     let hung = other_writer_hangs(&broker).await;
+ 
+-    let requests = &broker.state().requests;
+-    let revoke = within_hang("revoking", requests.revoke_grant(&grant, "owner")).await;
++    let state = broker.state();
++    let revoke = state.requests.revoke_grant(&grant, "owner");
++    let revoke = Box::pin(hung.end_both_before(&state.audit, revoke));
++    let revoke = within_hang("revoking", revoke).await;
+     assert_eq!(revoke.unwrap(), AuditOutcome::Missing);
+-    // Its own append hung too.
+-    hung.until_hung(2).await;
+     let refused = broker
+         .api_post_json(
+             &key,
+@@ -148,10 +146,12 @@ async fn revoking_an_agent_commits_and_answers_while_the_log_hangs() {
+     let (broker, key, _grant) = api_grant().await;
+     let hung = other_writer_hangs(&broker).await;
+ 
+-    let requests = &broker.state().requests;
+-    let revoke = within_hang("revoking", requests.revoke_agent(&bot())).await;
++    let state = broker.state();
++    let bot = bot();
++    let revoke = state.requests.revoke_agent(&bot);
++    let revoke = Box::pin(hung.end_both_before(&state.audit, revoke));
++    let revoke = within_hang("revoking", revoke).await;
+     assert_eq!(revoke.unwrap(), AuditOutcome::Missing);
+-    hung.until_hung(2).await;
+     until_row(
+         &broker,
+         "SELECT COUNT(*) FROM grants WHERE revoked_at IS NOT NULL",
+@@ -172,7 +172,8 @@ async fn the_agent_revoke_command_path_commits_and_answers_while_the_log_hangs()
+ 
+     let pool = &broker.state().pool;
+     let bot = bot();
+-    let revoke = requests::revoke_agent(pool, &bot, broker.clock.now());
++    let revoke =
++        Box::pin(hung.end_one_before(requests::revoke_agent(pool, &bot, broker.clock.now())));
+     let revoked = within_hang("revoking", revoke).await.unwrap();
+     let refused = broker.api_get(&key, "/v1/grants").await;
+     assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{}", refused.body);
+@@ -183,6 +184,7 @@ async fn the_agent_revoke_command_path_commits_and_answers_while_the_log_hangs()
+     let written = within_hang("writing the entries", writing).await;
+     assert_eq!(written.outcome, AuditOutcome::Missing);
+     hung.until_hung(2).await;
++    hung.end_last(&audit).await;
+     assert_ne!(requests::unwritten_entries(pool).await.unwrap().len(), 0);
+     follows_once_it_answers(&broker, hung, "agent_revoked").await;
+ }
+@@ -197,9 +199,11 @@ async fn denying_commits_and_answers_while_the_log_hangs() {
+     until_recorded(&broker, "notified").await;
+     let hung = other_writer_hangs(&broker).await;
+ 
+-    let denied = within_hang("denying", broker.state().requests.deny(&to_deny)).await;
++    let state = broker.state();
++    let denied = state.requests.deny(&to_deny);
++    let denied = Box::pin(hung.end_both_before(&state.audit, denied));
++    let denied = within_hang("denying", denied).await;
+     assert_eq!(denied.unwrap(), AuditOutcome::Missing);
+-    hung.until_hung(2).await;
+     until_row(
+         &broker,
+         "SELECT COUNT(*) FROM requests WHERE status = 'denied'",
+diff --git a/crates/broker/tests/it/common/hung.rs b/crates/broker/tests/it/common/hung.rs
+index d3c1a4ad..4cd90ccd 100644
+--- a/crates/broker/tests/it/common/hung.rs
++++ b/crates/broker/tests/it/common/hung.rs
+@@ -1,19 +1,26 @@
+ //! An audit log whose appends hang in the database itself, as on a disk that has stalled.
+ //! Unlike `AuditLog::stall_appends`, this goes through the real append: it holds the write
+-//! lock, and only the limits that warden sets end it.
++//! lock until the database ends it: by the limit that warden sets, or sooner where a test ends
++//! it with [`HungLog::end_one`]. That limit is checked either way.
+ 
+ use std::time::Duration;
+ 
+ use sqlx::{PgPool, Postgres, Transaction};
++use warden_broker::audit::AuditLog;
+ use warden_broker::testkit::wait::within_hang;
+ 
+ /// How long a writer waits for the write lock, in milliseconds.
+ const LOCK_WAIT_MS: i64 = 5_000;
+ 
+-/// How long a statement on a log that hangs may take in these tests, by
+-/// `AuditLog::set_statement_wait`: shorter than the real 2 s or 30 s, and ended by the database
+-/// in the same way.
+-pub(crate) const SHORT_STATEMENT: Duration = Duration::from_millis(100);
++/// The real limit on a statement of an append, in milliseconds.
++const APPEND_LIMIT_MS: i64 = 2_000;
++
++/// How long a statement may take on a log that hangs, for the appends that no test waits for: a
++/// slow one can end before it gets as far as its insert.
++const SHORT_STATEMENT: Duration = Duration::from_millis(15);
++
++/// The real limit on a statement, which is shorter for one of an append.
++pub(crate) const USUAL_STATEMENT: Duration = Duration::from_secs(30);
+ 
+ /// Whether a writer waits for the write lock.
+ const IS_LOCK_AWAITED: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks, \
+@@ -121,7 +128,7 @@ impl HungLog {
+             .unwrap()
+     }
+ 
+-    /// End the append that hangs now, with the error that its limit would end it with.
++    /// End the append that hangs now, in the way that its limit would.
+     pub(crate) async fn end_one(&self) {
+         let ended: Vec<bool> = sqlx::query_scalar(CANCEL_HOLDER)
+             .fetch_all(&self.pool)
+@@ -130,18 +137,55 @@ impl HungLog {
+         assert_eq!(ended, [true], "one append hangs with the write lock");
+     }
+ 
+-    /// Let the appends through from now on. Each that hung had a limit so short that a
+-    /// writer gets the lock although two before it hang for all of theirs.
++    /// Have `ending` meet the one append that hangs now, and has the write lock: end that
++    /// append once `ending` is seen waiting for the lock.
++    pub(crate) async fn end_one_before<T>(&self, ending: impl Future<Output = T>) -> T {
++        let before = self.count().await;
++        assert!(
++            !is_lock_awaited(&self.pool).await,
++            "only the ending is to wait"
++        );
++        let meeting = async {
++            until_lock_awaited(&self.pool).await;
++            assert_eq!(self.count().await, before, "one append hangs");
++            self.end_one().await;
++        };
++        tokio::join!(ending, meeting).0
++    }
++
++    /// End the append that hangs now, the last one that a test waits for. Those after it, such
++    /// as the next try to write what waits, hang for a short time only.
++    pub(crate) async fn end_last(&self, audit: &AuditLog) {
++        // An append reads its limit once it has the write lock.
++        audit.set_statement_wait(SHORT_STATEMENT);
++        self.end_one().await;
++    }
++
++    /// [`Self::end_one_before`], for an `ending` that appends to the log in its own transaction:
++    /// that append hangs too, and is the last that a test waits for.
++    pub(crate) async fn end_both_before<T>(
++        &self,
++        audit: &AuditLog,
++        ending: impl Future<Output = T>,
++    ) -> T {
++        let own = self.count().await + 1;
++        let own_append = async {
++            self.until_hung(own).await;
++            self.end_last(audit).await;
++        };
++        tokio::join!(self.end_one_before(ending), own_append).0
++    }
++
++    /// Let the appends through from now on. The database would have ended each that hung by the
++    /// real limit, or sooner. That limit is so short that a writer gets the lock although two
++    /// before it hang for all of theirs.
+     pub(crate) async fn let_go(self) {
+         let longest: i64 = sqlx::query_scalar("SELECT last_value FROM longest_append")
+             .fetch_one(&self.pool)
+             .await
+             .unwrap();
+-        assert!(longest > 0, "no append hung");
+-        assert!(
+-            2 * longest < LOCK_WAIT_MS,
+-            "an append may hang for {longest} ms with the write lock"
+-        );
++        assert_eq!(longest, APPEND_LIMIT_MS, "the longest limit of an append");
++        assert!(2 * longest < LOCK_WAIT_MS);
+         self.holder.rollback().await.unwrap();
+     }
+ }
+diff --git a/crates/broker/tests/it/common/together.rs b/crates/broker/tests/it/common/together.rs
+index e01deff7..a413e08b 100644
+--- a/crates/broker/tests/it/common/together.rs
++++ b/crates/broker/tests/it/common/together.rs
+@@ -1,7 +1,9 @@
+ //! Checks that a change that gives access and its audit entries exist together or not at
+ //! all: whichever of its entries the log refuses, or if the database refuses the commit.
+ 
+-use sqlx::{AssertSqlSafe, PgPool};
++use std::fmt::Write as _;
++
++use sqlx::{AssertSqlSafe, PgPool, Row as _};
+ use warden_broker::testkit::{TestBroker, TestResponse};
+ 
+ /// One change that gives access.
+@@ -35,26 +37,20 @@ pub(crate) fn told(answer: &TestResponse) -> Result<(), String> {
+ /// What a flow stored, and which of its entries there are, written or waiting: the place
+ /// of each in [`Flow::entries`].
+ async fn found(pool: &PgPool, flow: &Flow<'_>) -> (Vec<Vec<String>>, Vec<usize>) {
+-    let mut rows = Vec::new();
++    // One statement, as each attempt asks twice.
++    let mut all = String::from(
++        "SELECT ARRAY(SELECT line FROM audit_entries ORDER BY seq) \
++             || ARRAY(SELECT event FROM unwritten_audit ORDER BY id)",
++    );
+     for stored in flow.stored {
+-        let all = format!("SELECT t::text FROM {stored} t ORDER BY 1");
+-        rows.push(
+-            sqlx::query_scalar(AssertSqlSafe(all))
+-                .fetch_all(pool)
+-                .await
+-                .unwrap(),
+-        );
++        write!(all, ", ARRAY(SELECT t::text FROM {stored} t ORDER BY 1)").unwrap();
+     }
+-    let mut entries: Vec<String> =
+-        sqlx::query_scalar("SELECT line FROM audit_entries ORDER BY seq")
+-            .fetch_all(pool)
+-            .await
+-            .unwrap();
+-    let waiting: Vec<String> = sqlx::query_scalar("SELECT event FROM unwritten_audit ORDER BY id")
+-        .fetch_all(pool)
++    let all = sqlx::query(AssertSqlSafe(all))
++        .fetch_one(pool)
+         .await
+         .unwrap();
+-    entries.extend(waiting);
++    let entries: Vec<String> = all.get(0);
++    let rows = (1..=flow.stored.len()).map(|n| all.get(n)).collect();
+     let places = entries
+         .iter()
+         .filter_map(|entry| flow.entries.iter().position(|part| entry.contains(part)))
+diff --git a/crates/broker/tests/it/ended_anyway.rs b/crates/broker/tests/it/ended_anyway.rs
+index dc3d6e1a..087176b8 100644
+--- a/crates/broker/tests/it/ended_anyway.rs
++++ b/crates/broker/tests/it/ended_anyway.rs
+@@ -4,16 +4,18 @@
+ use std::sync::Arc;
+ use std::time::Duration;
+ 
+-use axum::http::StatusCode;
+ use futures_util::future::join_all;
++use warden_broker::approval::passkeys::Assertion;
+ use warden_broker::audit::{self, AuditEvent};
+ use warden_broker::requests::{self, AuditOutcome, Clock, FAR_FUTURE, RequestError, Requests};
+ use warden_broker::testkit::{
+     TestBroker, break_audit_log, hold_write_lock, repair_audit_log, wait,
+ };
+-use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
++use warden_broker_proto::{
++    AgentName, GrantAccess, GrantView, Id, RequestStatus, SshGrant, UnixUser, Window,
++};
+ 
+-use crate::common::hung::{HungLog, is_lock_awaited, until_lock_awaited};
++use crate::common::hung::HungLog;
+ 
+ /// What keeps the log from taking an entry.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -28,14 +30,10 @@ enum Fault {
+     Hang,
+ }
+ 
+-/// How long a statement on the log that hangs may take here, and how long what ends access
+-/// waits for the log: shorter than the real 30 s and 2 s, and given up in the same way.
+-const HUNG_STATEMENT: Duration = Duration::from_millis(15);
++/// How long what ends access waits for a log that hangs here: shorter than the real 2 s, and
++/// given up in the same way.
+ const HUNG_WRITE: Duration = Duration::from_millis(5);
+ 
+-/// The real limit, with which a statement of an append hangs for 2 s: until the test ends it.
+-const USUAL_STATEMENT: Duration = Duration::from_secs(30);
+-
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ enum Ending {
+     RevokeGrant,
+@@ -107,6 +105,29 @@ impl Case {
+         }
+     }
+ 
++    /// Approve the second request, as the page does once the passkey has signed.
++    async fn approve(&self, broker: &TestBroker) {
++        let now = broker.clock.now();
++        let grant = GrantView {
++            grant_id: Id::random(),
++            not_before: now,
++            not_after: now + 900,
++            withheld: None,
++            access: GrantAccess::Ssh(SshGrant {
++                certificate: "ssh-ed25519-cert-v01@openssh.com AAAA".to_owned(),
++                host: "192.0.2.10".to_owned(),
++                port: 22,
++                user: UnixUser::try_from("alice".to_owned()).unwrap(),
++                host_keys: vec![],
++            }),
++        };
++        let state = broker.state();
++        let assertion = Assertion::by_test_passkey(&state.pool, "passkey").await;
++        let (token, requests) = (&self.second.1, &state.requests);
++        let approved = requests.mark_approved(token, Window::M15, grant, assertion, &[]);
++        Box::pin(approved).await.unwrap();
++    }
++
+     async fn status(&self, broker: &TestBroker, id: &Id) -> RequestStatus {
+         let requests = &broker.state().requests;
+         let status = requests.status(&self.agent, id, Duration::ZERO).await;
+@@ -193,10 +214,7 @@ async fn end_fault(broker: &TestBroker, fault: Fault, now: i64, hung: Option<Hun
+         Fault::Refused => repair_audit_log(&broker.state().pool).await,
+         Fault::Insert => sql(broker, "DROP TRIGGER refuse_it ON audit_entries").await,
+         Fault::Clock => broker.clock.set(now),
+-        Fault::Hang => {
+-            hung.unwrap().let_go().await;
+-            broker.state().audit.set_statement_wait(USUAL_STATEMENT);
+-        }
++        Fault::Hang => hung.unwrap().let_go().await,
+     }
+ }
+ 
+@@ -213,17 +231,10 @@ async fn waiting(requests: &Requests) -> usize {
+     usize::try_from(count).unwrap()
+ }
+ 
+-/// Wait until the `count` appends that hang in the cases before have all ended: no writer is
+-/// left that could wait for the write lock in the place of the next ending.
+-async fn until_over(hung: &HungLog, pool: &sqlx::PgPool, count: i64) {
+-    hung.until_hung(count).await;
+-    let last = hold_write_lock(pool).await;
+-    last.rollback().await.unwrap();
+-    assert_eq!(hung.count().await, count, "appends that hung");
+-}
+-
+ /// Deny the first request of `case`, and end its second while the append of that denial hangs
+-/// with the write lock held. The append ends only once the ending is seen waiting for the lock.
++/// with the write lock held. The append ends only once the ending is seen waiting for the lock,
++/// and each append after it once it hangs. When all have, no writer is left that could wait for
++/// the lock in the place of the next ending.
+ async fn ends_behind_a_hung_append(
+     broker: &TestBroker,
+     case: &Case,
+@@ -232,24 +243,24 @@ async fn ends_behind_a_hung_append(
+     let state = broker.state();
+     let pool = &state.pool;
+     let before = hung.count().await;
+-    state.audit.set_statement_wait(USUAL_STATEMENT);
+     let ending = async {
+         hung.until_hung(before + 1).await;
+-        assert!(!is_lock_awaited(pool).await, "only the ending is to wait");
+-        // For the appends after this one.
+-        state.audit.set_statement_wait(HUNG_STATEMENT);
+-        let meeting = async {
+-            until_lock_awaited(pool).await;
+-            assert_eq!(hung.count().await, before + 1, "the denial's own append");
++        hung.end_one_before(case.end(broker, Fault::Hang)).await
++    };
++    let all = before + case.ending.hangs();
++    let later_appends = async {
++        for count in before + 2..=all {
++            hung.until_hung(count).await;
+             hung.end_one().await;
+-        };
+-        tokio::join!(case.end(broker, Fault::Hang), meeting).0
++        }
+     };
+-    let ended = tokio::join!(state.requests.deny(&case.first.1), ending);
+-    // And it leaves the lock to the next, with the log as it was.
++    let denial = state.requests.deny(&case.first.1);
++    let (denied, ended, ()) = tokio::join!(denial, ending, later_appends);
++    // And the last leaves the lock to the next, with the log as it was.
+     let other = hold_write_lock(pool).await;
+     other.rollback().await.unwrap();
+-    ended
++    assert_eq!(hung.count().await, all, "appends that hung");
++    (denied, ended)
+ }
+ 
+ /// The kinds of the entries in the log after number `before`, then of those that wait. One
+@@ -279,7 +290,7 @@ async fn ends(
+     let what = format!("{:?} with {fault:?}", case.ending);
+     let requests = &broker.state().requests;
+     let (denied, outcome) = if let Some(hung) = hung {
+-        ends_behind_a_hung_append(broker, case, hung).await
++        Box::pin(ends_behind_a_hung_append(broker, case, hung)).await
+     } else {
+         let denied = requests.deny(&case.first.1).await;
+         assert_eq!(waiting(requests).await, before + 1, "{what}");
+@@ -303,7 +314,6 @@ async fn ends(
+ /// They are written once the fault is gone, in order.
+ async fn all_end(fault: Fault, endings: &[Ending]) {
+     let broker = TestBroker::new().await;
+-    broker.enroll_soft_passkey().await;
+     let names: Vec<_> = (0..endings.len()).map(|n| format!("bot-{n}")).collect();
+     let cases = endings.iter().zip(&names);
+     let cases = cases.map(|(ending, name)| Case::new(&broker, *ending, name));
+@@ -312,8 +322,7 @@ async fn all_end(fault: Fault, endings: &[Ending]) {
+         .wait_for_audit_kind("notified", 2 * cases.len())
+         .await;
+     for case in cases.iter().filter(|case| case.ending.is_of_a_grant()) {
+-        let approved = broker.approve(&case.second.1, Window::M15).await;
+-        assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
++        case.approve(&broker).await;
+     }
+     let requests = &broker.state().requests;
+     let pool = &broker.state().pool;
+@@ -321,13 +330,9 @@ async fn all_end(fault: Fault, endings: &[Ending]) {
+     let now = broker.clock.now();
+ 
+     let hung = begin_fault(&broker, fault).await;
+-    let (mut entries, mut hangs) = (0, 0);
++    let mut entries = 0;
+     for case in &cases {
+-        if let Some(hung) = &hung {
+-            until_over(hung, pool, hangs).await;
+-        }
+         entries = Box::pin(ends(&broker, case, (fault, hung.as_ref()), entries)).await;
+-        hangs += case.ending.hangs();
+     }
+ 
+     end_fault(&broker, fault, now, hung).await;
+@@ -440,8 +445,9 @@ async fn access_ends_with_an_unusable_clock() {
+     Box::pin(all_end(Fault::Clock, &EVERY[..5])).await;
+ }
+ 
+-/// Two appends hang one after the other for as long as the database lets them, each with the
+-/// write lock held: that of the ending, and that of one before it.
++/// Two appends hang one after the other, each with the write lock held: that of one before the
++/// ending, and that of the ending. The database ends each, which is the test's doing here, as
++/// waiting for its limit takes longer. The limit is checked.
+ #[tokio::test]
+ async fn access_ends_while_appends_hang() {
+     Box::pin(all_end(Fault::Hang, &EVERY)).await;
+diff --git a/crates/broker/tests/it/launcher/asking/create.rs b/crates/broker/tests/it/launcher/asking/create.rs
+index b42d8bad..fc52fa69 100644
+--- a/crates/broker/tests/it/launcher/asking/create.rs
++++ b/crates/broker/tests/it/launcher/asking/create.rs
+@@ -315,7 +315,7 @@ async fn copy(broker: &TestBroker, request: &RequestId, count: usize) {
+ 
+ #[tokio::test]
+ async fn an_app_can_ask_for_so_many_calls_in_a_minute() {
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let (launcher, _) = with_calls(&broker, "desk-app").await;
+     let (_, other) = with_calls(&broker, "other-app").await;
+     let mut last = None;
+diff --git a/crates/broker/tests/it/launcher/asking/create/watching/approving/changed.rs b/crates/broker/tests/it/launcher/asking/create/watching/approving/changed.rs
+index d1209cdc..bf740170 100644
+--- a/crates/broker/tests/it/launcher/asking/create/watching/approving/changed.rs
++++ b/crates/broker/tests/it/launcher/asking/create/watching/approving/changed.rs
+@@ -82,25 +82,25 @@ async fn a_call_that_changed_since_it_was_shown_is_not_approved() {
+         NoApp,
+     }
+     use Change::{AnotherApp, GivenAgain, NoApp, Withdrawn};
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let (launcher, launch) = with_calls(&broker, "desk-app").await;
+-    let launcher = launcher.kept();
+-    let mut scenes = broker.into_scenes().await;
++    let same = json!([may_ask(PROJECT, "example/service", "issues:write")]);
+     for (what, change, why) in [
+         ("withdrawn", Withdrawn, NOT_ENROLLED),
+         ("given again", GivenAgain, NOT_ENROLLED),
+         ("another App", AnotherApp, OTHER_APP),
+         ("no App", NoApp, OTHER_APP),
+     ] {
+-        let broker = scenes.next().await;
+-        let launcher = launcher.on(&broker);
++        // As it is before each change.
++        launcher.enrol(&same).await;
++        let github = warden_broker::testkit::github_app_key().0;
++        broker.backend.set_github_app(Some(github));
+         let signed = signed(&broker, &launch).await;
+         let other = json!([may_ask(PROJECT, "example/other", "issues:write")]);
+         match change {
+             Withdrawn => launcher.enrol(&other).await,
+             GivenAgain => {
+                 launcher.enrol(&other).await;
+-                let same = json!([may_ask(PROJECT, "example/service", "issues:write")]);
+                 launcher.enrol(&same).await;
+             }
+             AnotherApp => {
+@@ -123,11 +123,8 @@ async fn a_call_that_changed_since_it_was_shown_is_not_approved() {
+ /// What ends a launch or a call cancels the request with it, and the owner is told of that.
+ #[tokio::test]
+ async fn a_call_that_ended_since_it_was_shown_is_not_approved() {
+-    let broker = TestBroker::new().await;
+-    let (launcher, _) = with_calls(&broker, "desk-app").await;
+-    let launcher = launcher.kept();
+-    let mut scenes = broker.into_scenes().await;
+-    let mut broker = scenes.next().await;
++    let mut broker = TestBroker::with_sessions(2, TestBroker::new()).await;
++    let mut launcher = with_calls(&broker, "desk-app").await.0.kept();
+     for (what, why) in [
+         ("closed", "launch"),
+         ("lapsed", "expired before it was approved"),
+@@ -136,10 +133,12 @@ async fn a_call_that_ended_since_it_was_shown_is_not_approved() {
+         ("removed", "launch"),
+         ("restarted", "restarted"),
+     ] {
++        if what == "removed" {
++            remove(&broker, None).await;
++        }
+         if ["removed", "restarted"].contains(&what) {
+-            // Nothing else gives the app its role back.
+-            drop(broker);
+-            broker = scenes.next().await;
++            // Only another app of that name has the role again.
++            launcher = with_calls(&broker, "desk-app").await.0.kept();
+         }
+         let launch = launcher.on(&broker).register(&Id::random()).await;
+         let mut signed = signed(&broker, &launch).await;
+@@ -188,9 +187,7 @@ async fn a_call_that_ended_since_it_was_shown_is_not_approved() {
+ #[tokio::test]
+ async fn what_changes_right_before_the_commit_is_found_in_it() {
+     let policy = "proxy_launcher_policy";
+-    let broker = TestBroker::new().await;
+-    let (_, launch) = with_calls(&broker, "desk-app").await;
+-    let mut scenes = broker.into_scenes().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     for (what, change, why) in [
+         ("withdrawn", format!("DELETE FROM {policy}"), NOT_ENROLLED),
+         (
+@@ -227,7 +224,9 @@ async fn what_changes_right_before_the_commit_is_found_in_it() {
+             LAUNCH_OVER,
+         ),
+     ] {
+-        let broker = scenes.next().await;
++        // Another app for each, as a change is of all that there are.
++        let name = format!("{}-app", what.replace(' ', "-"));
++        let (_, launch) = with_calls(&broker, &name).await;
+         broker.clock.advance(1);
+         let signed = signed(&broker, &launch).await;
+         let answer = overtaken(&broker, signed.finish(&broker), async |lock| {
+diff --git a/crates/broker/tests/it/launcher/asking/create/watching/approving/decided.rs b/crates/broker/tests/it/launcher/asking/create/watching/approving/decided.rs
+index 845baa38..8a59d598 100644
+--- a/crates/broker/tests/it/launcher/asking/create/watching/approving/decided.rs
++++ b/crates/broker/tests/it/launcher/asking/create/watching/approving/decided.rs
+@@ -183,9 +183,8 @@ async fn the_owner_revokes_an_approved_call() {
+ 
+ #[tokio::test]
+ async fn the_end_of_its_launch_ends_an_approved_call() {
+-    let broker = TestBroker::new().await;
+-    let (_, launch) = with_calls(&broker, "desk-app").await;
+-    let mut scenes = broker.into_scenes().await;
++    let mut broker = TestBroker::with_sessions(2, TestBroker::new()).await;
++    let mut ended = Vec::new();
+     for (what, by) in [
+         ("closed", "launch closed"),
+         ("without the role", "launch closed"),
+@@ -193,7 +192,8 @@ async fn the_end_of_its_launch_ends_an_approved_call() {
+         ("lapsed", "launch not renewed"),
+         ("restarted", "broker restarted"),
+     ] {
+-        let mut broker = scenes.next().await;
++        // Each time another app of the same name.
++        let (_, launch) = with_calls(&broker, "desk-app").await;
+         // So that its own time is not over with the lease.
+         broker.clock.advance(LEASE - 1);
+         let (operation, _) = approved(&broker, &launch).await;
+@@ -214,15 +214,20 @@ async fn the_end_of_its_launch_ends_an_approved_call() {
+         }
+         // The operator's command leaves its entries for the broker to write.
+         broker.state().requests.flush_waiting_entries().await;
+-        let row = row(&broker).await;
+-        assert_eq!(row["operation"], json!(operation), "{what}");
++        let row: Value =
++            sqlx::query_scalar("SELECT to_jsonb(o) FROM proxy_operations o WHERE operation = $1")
++                .bind(operation.as_str())
++                .fetch_one(&broker.state().pool)
++                .await
++                .unwrap();
+         assert_eq!(row["phase"], "revoked", "{what}");
+         assert_eq!(row["ended_by"], by, "{what}");
+-        assert_eq!(
+-            ends(&broker).await,
+-            [(json!("revoked"), json!(by))],
+-            "{what}"
+-        );
++        ended.push((json!("revoked"), json!(by)));
++        assert_eq!(ends(&broker).await, ended, "{what}");
++        if what != "removed" {
++            let (pool, now) = (&broker.state().pool, broker.clock.now());
++            assert!(remove_app(pool, &name, None, now).await.is_ok(), "{what}");
++        }
+     }
+ }
+ 
+diff --git a/crates/broker/tests/it/launcher/asking/create/watching/approving/device.rs b/crates/broker/tests/it/launcher/asking/create/watching/approving/device.rs
+index 2692a897..71274afe 100644
+--- a/crates/broker/tests/it/launcher/asking/create/watching/approving/device.rs
++++ b/crates/broker/tests/it/launcher/asking/create/watching/approving/device.rs
+@@ -181,7 +181,7 @@ async fn a_device_approves_a_call_once() {
+ async fn a_device_is_not_offered_what_it_cannot_show() {
+     let long = vec![b'x'; Shown::MAX + 1];
+     let left_out = Shown::unshown(br#"{"title":"a new one"}"#);
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let (screen, _, _, launch) = with_phone(&broker).await;
+     let mut scenes = broker.into_scenes().await;
+     for (what, sent) in [
+diff --git a/crates/broker/tests/it/launcher/asking/create/watching/approving/device/refused.rs b/crates/broker/tests/it/launcher/asking/create/watching/approving/device/refused.rs
+index 33c028e4..90734a66 100644
+--- a/crates/broker/tests/it/launcher/asking/create/watching/approving/device/refused.rs
++++ b/crates/broker/tests/it/launcher/asking/create/watching/approving/device/refused.rs
+@@ -22,7 +22,7 @@ async fn nothing_decided(broker: &TestBroker, what: &str) {
+ /// do.
+ #[tokio::test]
+ async fn a_device_does_not_approve_a_call_that_changed_since_it_was_shown() {
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let (screen, phone, launcher, _) = with_phone(&broker).await;
+     for (what, why) in [
+         ("withdrawn", NOT_ENROLLED),
+@@ -146,7 +146,7 @@ async fn a_role_that_ends_right_before_a_devices_approval_is_stored_is_found() {
+ 
+ #[tokio::test]
+ async fn what_changes_right_before_a_devices_approval_is_stored_is_found() {
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let (screen, phone, _, launch) = with_phone(&broker).await;
+     let mut scenes = broker.into_scenes().await;
+     for (what, change, why) in [
+diff --git a/crates/broker/tests/it/launcher/asking/create/watching/approving/spending.rs b/crates/broker/tests/it/launcher/asking/create/watching/approving/spending.rs
+index 5b4b1351..fbcfb6f9 100644
+--- a/crates/broker/tests/it/launcher/asking/create/watching/approving/spending.rs
++++ b/crates/broker/tests/it/launcher/asking/create/watching/approving/spending.rs
+@@ -146,7 +146,7 @@ async fn a_spent_call_is_sent_while_its_project_may_ask_for_it() {
+ #[tokio::test]
+ async fn a_call_is_not_spent_once_its_approval_does_not_hold() {
+     use Unspent::{Ended, Late, LaunchOver, NotEnrolled};
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let (launcher, _) = with_calls(&broker, "desk-app").await;
+     let launcher = launcher.kept();
+     let mut scenes = broker.into_scenes().await;
+diff --git a/crates/broker/tests/it/launcher/asks/ends.rs b/crates/broker/tests/it/launcher/asks/ends.rs
+index e45559d6..40946f89 100644
+--- a/crates/broker/tests/it/launcher/asks/ends.rs
++++ b/crates/broker/tests/it/launcher/asks/ends.rs
+@@ -5,7 +5,7 @@ use serde_json::json;
+ use super::super::endings::{Cause, happen};
+ use super::super::github::{at_github, issue, launcher};
+ use super::super::launches::renew;
+-use super::super::rules::{APP, always};
++use super::super::rules::{APP, always, stop};
+ use super::*;
+ 
+ /// Most ends that a stream is told of at once, as `docs/approver-devices.md` says.
+@@ -15,18 +15,15 @@ const ENDS_TOLD: usize = 256;
+ async fn every_way_to_end_is_told() {
+     let _soon = read_asks_again_soon();
+     let upstream = HttpsUpstream::start().await;
+-    let broker = TestBroker::new().await;
+-    let (app, launch) = reader(&broker, &upstream).await;
+-    let app = app.kept();
+-    let mut scenes = broker.into_scenes().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
++    let (app, _) = reader(&broker, &upstream).await;
++    let mut asks = app.asks().await;
+     for (cause, status, by) in [
+         (Cause::Cancelled, "cancelled", "agent"),
+         (Cause::LaunchClosed, "cancelled", "launch closed"),
+         (Cause::Denied, "denied", "owner"),
+     ] {
+-        let broker = scenes.next().await;
+-        let app = app.on(&broker);
+-        let mut asks = app.asks().await;
++        let launch = app.register(&Id::random()).await;
+         let call = waits(&broker, &launch, &reading(&launch).0).await;
+         expect(&mut asks, "waiting", &call.request).await;
+         happen(cause, &app, &broker, (&launch, &call.operation), None).await;
+@@ -96,20 +93,22 @@ async fn an_ask_expires_with_the_sweep() {
+ #[tokio::test]
+ async fn an_end_says_how_far_the_rule_reaches() {
+     let _soon = read_asks_again_soon();
+-    let (broker, _upstream) = at_github(10).await;
++    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (app, launch) = launcher(&broker, APP, &["issues:write"]).await;
+-    let app = app.kept();
+-    let mut scenes = broker.into_scenes().await;
+     for reach in ["session", "repository", "project", "all_sessions"] {
+-        let broker = scenes.next().await;
+-        let app = app.on(&broker);
+         let asked = launch.asking(&broker, &issue("a new one")).await;
+         always(&broker, &launch, &asked, reach).await;
+         let end = app.asks().await.next().await.unwrap();
+         assert_eq!(end.name, "ended", "{reach}");
+         assert_eq!(end.data["status"], "approved", "{reach}");
+         assert_eq!(end.data["scope"], reach);
+-        assert_eq!(end.data["rule"], json!(the_rule(&broker).await), "{reach}");
++        let rule = the_rule(&broker).await;
++        assert_eq!(end.data["rule"], json!(rule), "{reach}");
++        // The next stream begins with the next end, and no rule is for that call.
++        let request: Id = end.data["request"].as_str().unwrap().parse().unwrap();
++        let answer = app.app.ack(&broker, &request, "ended").await;
++        assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
++        stop(&broker, &rule, "delete").await;
+     }
+ }
+ 
+diff --git a/crates/broker/tests/it/launcher/devices.rs b/crates/broker/tests/it/launcher/devices.rs
+index 25ffef30..82f18d08 100644
+--- a/crates/broker/tests/it/launcher/devices.rs
++++ b/crates/broker/tests/it/launcher/devices.rs
+@@ -146,7 +146,7 @@ async fn a_device_saves_a_rule_with_the_scope_it_signed() {
+     // What the launcher calls the session cannot close the quotes of the notice.
+     let named = r#"Only in the session "fix \u{22}it\u{22}" (from the launcher)."#;
+     let of_project = r#"Any session of the project "service" (from the launcher)"#;
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let places = signs_in(&[(PROJECT, REPOSITORY), (PROJECT, other)]);
+     let app = TestLauncher::stored(&broker, APP, &places).await;
+     let phone = Phone::enrol(&broker, &app.app).await;
+diff --git a/crates/broker/tests/it/launcher/devices/changed.rs b/crates/broker/tests/it/launcher/devices/changed.rs
+index e3f90438..7cec83f8 100644
+--- a/crates/broker/tests/it/launcher/devices/changed.rs
++++ b/crates/broker/tests/it/launcher/devices/changed.rs
+@@ -39,7 +39,7 @@ async fn prefixes(broker: &TestBroker, rule: &str) -> Value {
+ #[tokio::test]
+ async fn the_rule_is_the_one_that_was_displayed() {
+     let two = ["topic/", "fix/"];
+-    let (broker, _github) = at_github(10).await;
++    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
+     let app = TestLauncher::stored(&broker, APP, &may_push(&two)).await;
+     let phone = Phone::enrol(&broker, &app.app).await;
+     let mut launches = Vec::new();
+@@ -89,7 +89,7 @@ async fn the_rule_is_the_one_that_was_displayed() {
+ async fn nothing_is_saved_for_a_call_that_goes_elsewhere_or_is_not_enrolled_any_more() {
+     let (upstream, other) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
+     let entries = may_call(&[("GET", "/v1/status")]);
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     serves(&broker, &upstream);
+     let app = TestLauncher::stored(&broker, APP, &entries).await;
+     let phone = Phone::enrol(&broker, &app.app).await;
+@@ -124,7 +124,7 @@ async fn nothing_is_saved_for_a_call_that_goes_elsewhere_or_is_not_enrolled_any_
+ /// After all checks, while the approval waits to be stored.
+ #[tokio::test]
+ async fn what_changes_right_before_the_rule_is_stored_is_found() {
+-    let (broker, _github) = at_github(10).await;
++    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (app, launch) = pusher(&broker, APP).await;
+     let phone = Phone::enrol(&broker, &app.app).await;
+     let app = app.kept();
+diff --git a/crates/broker/tests/it/launcher/devices/overlap.rs b/crates/broker/tests/it/launcher/devices/overlap.rs
+index 09cbd1c9..f8cd3511 100644
+--- a/crates/broker/tests/it/launcher/devices/overlap.rs
++++ b/crates/broker/tests/it/launcher/devices/overlap.rs
+@@ -49,7 +49,7 @@ fn a_fix(launch: &TestLaunch) -> CreateCall {
+ /// with the call has both, and would approve what was stopped.
+ #[tokio::test]
+ async fn a_call_with_a_right_more_brings_no_stopped_right_back() {
+-    let (broker, _github) = at_github(10).await;
++    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
+     let rights = ["issues:write", "pull_requests:read"];
+     let (app, launch) = launcher(&broker, APP, &rights).await;
+     let phone = Phone::enrol(&broker, &app.app).await;
+@@ -76,7 +76,7 @@ async fn a_call_with_a_right_more_brings_no_stopped_right_back() {
+ /// prefix of the project, so a push there would bring `topic/` back.
+ #[tokio::test]
+ async fn a_push_to_a_later_prefix_brings_no_stopped_prefix_back() {
+-    let (broker, _github) = at_github(10).await;
++    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (app, launch) = pusher(&broker, APP).await;
+     let phone = Phone::enrol(&broker, &app.app).await;
+     let topic = pushing(&launch, &pack());
+@@ -108,7 +108,7 @@ async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
+         (PROJECT, OTHER),
+         (OTHER_PROJECT, REPOSITORY),
+     ];
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
+     let phone = Phone::enrol(&broker, &app.app).await;
+     let launch = app.register(&Id::random()).await;
+@@ -161,7 +161,7 @@ async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
+ #[tokio::test]
+ async fn a_stopped_rule_for_other_calls_is_in_no_way() {
+     let upstream = HttpsUpstream::start().await;
+-    let (broker, _github) = at_github(10).await;
++    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
+     serves(&broker, &upstream);
+     has_targets(&broker);
+     let rights = may(&["issues:write", "pull_requests:read"]);
+@@ -219,7 +219,7 @@ async fn a_stopped_rule_for_other_calls_is_in_no_way() {
+ /// stored. It would cover none of these calls.
+ #[tokio::test]
+ async fn a_rule_stopped_during_the_decision_is_not_brought_back_by_another_call() {
+-    let (broker, _github) = at_github(10).await;
++    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
+     let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;
+     let phone = Phone::enrol(&broker, &app.app).await;
+     for (kind, scope) in [
+diff --git a/crates/broker/tests/it/launcher/devices/removed.rs b/crates/broker/tests/it/launcher/devices/removed.rs
+index 32c4a605..6b21fe32 100644
+--- a/crates/broker/tests/it/launcher/devices/removed.rs
++++ b/crates/broker/tests/it/launcher/devices/removed.rs
+@@ -17,7 +17,7 @@ async fn remove(broker: &TestBroker, app: &TrustedAppKey, phone: &Phone, by: &st
+ 
+ #[tokio::test]
+ async fn a_rule_outlives_the_device_that_saved_it() {
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let app = TestLauncher::stored(&broker, APP, &signs_in(&[(PROJECT, REPOSITORY)])).await;
+     let phone = Phone::enrol(&broker, &app.app).await;
+     let launch = app.register(&Id::random()).await;
+diff --git a/crates/broker/tests/it/launcher/devices/undone.rs b/crates/broker/tests/it/launcher/devices/undone.rs
+index 539adb89..d0143f3c 100644
+--- a/crates/broker/tests/it/launcher/devices/undone.rs
++++ b/crates/broker/tests/it/launcher/devices/undone.rs
+@@ -78,7 +78,7 @@ impl Ruled<'_> {
+ /// device from saving any rule for it. Once the owner removed it, every scope is on offer again.
+ #[tokio::test]
+ async fn a_stopped_rule_that_would_cover_the_call_leaves_only_once() {
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let signing = signing(&broker).await;
+     for (reach, state) in [
+         ("session", "paused"),
+@@ -108,7 +108,7 @@ async fn a_stopped_rule_that_would_cover_the_call_leaves_only_once() {
+ /// longer keep a device from saving one for the same calls.
+ #[tokio::test]
+ async fn an_app_takes_no_stopped_rule_out_of_the_way() {
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let signing = signing(&broker).await;
+     for by in ["owner", "app", "review"] {
+         let ruled = ruled(&broker, &signing, "session").await;
+@@ -165,7 +165,7 @@ async fn a_stopped_rule_that_has_ended_still_leaves_only_once() {
+ /// The rule that is stopped need not be the one that the device saves.
+ #[tokio::test]
+ async fn a_rule_stopped_right_before_another_scope_is_stored_saves_nothing() {
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let signing = signing(&broker).await;
+     let mut scenes = broker.into_scenes().await;
+     for state in ["paused", "needs_review"] {
+@@ -187,7 +187,7 @@ async fn a_rule_stopped_right_before_another_scope_is_stored_saves_nothing() {
+ 
+ #[tokio::test]
+ async fn a_device_does_not_bring_back_a_stopped_rule() {
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let signing = signing(&broker).await;
+     for state in ["paused", "needs_review"] {
+         let ruled = ruled(&broker, &signing, "session").await;
+diff --git a/crates/broker/tests/it/launcher/git/limits.rs b/crates/broker/tests/it/launcher/git/limits.rs
+index 4853ab7d..471e16e1 100644
+--- a/crates/broker/tests/it/launcher/git/limits.rs
++++ b/crates/broker/tests/it/launcher/git/limits.rs
+@@ -100,7 +100,7 @@ pub(in crate::launcher) async fn every_place_is_free(
+ #[tokio::test]
+ async fn a_fetch_holds_its_place_until_it_ends_and_gives_it_back_once() {
+     let _sooner = warden_broker::testkit::look_at_calls_every(50);
+-    let (broker, upstream) = at_github(100).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(100)).await;
+     let (_, launch) = fetcher(&broker, "desk-app").await;
+     let mut streams = streaming(&broker, &upstream, &[&launch; AT_ONCE]).await;
+     let waiting = approved(&broker, &launch, ADVERTISE).await;
+diff --git a/crates/broker/tests/it/launcher/git/refusals.rs b/crates/broker/tests/it/launcher/git/refusals.rs
+index b82e6bfe..77e4e17e 100644
+--- a/crates/broker/tests/it/launcher/git/refusals.rs
++++ b/crates/broker/tests/it/launcher/git/refusals.rs
+@@ -90,7 +90,7 @@ async fn a_fetch_that_never_began_is_not_sent() {
+ async fn what_git_does_not_answer_as_git_has_no_head() {
+     let refusal = || Scripted::with_body(403, "no").header("content-type", REFS_MEDIA);
+     let page = || Scripted::with_body(200, "hello").header("content-type", "text/html");
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_, launch) = fetcher(&broker, "desk-app").await;
+     let mut scenes = broker.into_scenes().await;
+     for answer in [refusal(), page(), Scripted::unanswered()] {
+@@ -114,7 +114,7 @@ async fn what_git_does_not_answer_as_git_has_no_head() {
+ /// also if the app gave its true hash.
+ #[tokio::test]
+ async fn bytes_that_are_no_fetch_or_another_one_send_nothing() {
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_, launch) = fetcher(&broker, "desk-app").await;
+     let push = crate::native::git::push("refs/heads/topic/ok");
+     let push: &[u8] = push.leak();
+diff --git a/crates/broker/tests/it/launcher/git/wire.rs b/crates/broker/tests/it/launcher/git/wire.rs
+index a9d7cd69..43e930b3 100644
+--- a/crates/broker/tests/it/launcher/git/wire.rs
++++ b/crates/broker/tests/it/launcher/git/wire.rs
+@@ -77,7 +77,7 @@ async fn a_fetch_over_http_1_0_is_refused_and_keeps_its_approval() {
+ #[tokio::test]
+ async fn only_a_whole_fetch_has_a_last_chunk() {
+     let _sooner = warden_broker::testkit::look_at_calls_every(50);
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_, launch) = fetcher(&broker, "desk-app").await;
+     let mut scenes = broker.into_scenes().await;
+     for is_cut in [false, true] {
+diff --git a/crates/broker/tests/it/launcher/github.rs b/crates/broker/tests/it/launcher/github.rs
+index c3014795..3ede70cd 100644
+--- a/crates/broker/tests/it/launcher/github.rs
++++ b/crates/broker/tests/it/launcher/github.rs
+@@ -345,7 +345,7 @@ fn lying(mut asked: CreateCall, payload: &Value) -> CreateCall {
+ #[tokio::test]
+ async fn bytes_that_are_not_the_described_call_send_nothing() {
+     let rights = ["issues:read", "issues:write", "pull_requests:read"];
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_, launch) = launcher(&broker, "desk-app", &rights).await;
+     let other_path = "/repos/example/service/pulls";
+     let get = |path: &str, query: &str| github_payload("GET", path, query, "");
+diff --git a/crates/broker/tests/it/launcher/github/approver.rs b/crates/broker/tests/it/launcher/github/approver.rs
+index 3b3e1a11..f9d3006a 100644
+--- a/crates/broker/tests/it/launcher/github/approver.rs
++++ b/crates/broker/tests/it/launcher/github/approver.rs
+@@ -104,7 +104,7 @@ async fn phase(broker: &TestBroker) -> String {
+ 
+ #[tokio::test]
+ async fn an_approval_ends_with_the_trust_in_who_gave_it() {
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_, launch) = launcher(&broker, "launch-app", &["issues:write"]).await;
+     let mut scenes = broker.into_scenes().await;
+     for kind in KINDS {
+@@ -167,7 +167,7 @@ async fn an_approver_that_is_removed_right_before_the_approval_is_spent_counts()
+ /// everything else that ends a call under way.
+ #[tokio::test]
+ async fn an_approver_that_is_removed_during_the_mint_stops_the_call() {
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_, launch) = launcher(&broker, "launch-app", &["issues:write"]).await;
+     let mut scenes = broker.into_scenes().await;
+     for kind in KINDS {
+diff --git a/crates/broker/tests/it/launcher/github/ended.rs b/crates/broker/tests/it/launcher/github/ended.rs
+index 76b94dc9..c3d0a2de 100644
+--- a/crates/broker/tests/it/launcher/github/ended.rs
++++ b/crates/broker/tests/it/launcher/github/ended.rs
+@@ -27,7 +27,7 @@ async fn sends(
+ 
+ #[tokio::test]
+ async fn a_changed_enrolment_sends_nothing() {
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (launcher, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+     let launcher = launcher.kept();
+     let mut scenes = broker.into_scenes().await;
+@@ -56,7 +56,7 @@ async fn a_changed_enrolment_sends_nothing() {
+ /// is, or too much is read for the app, nothing is known, and the app can try again.
+ #[tokio::test]
+ async fn a_changed_github_app_sends_nothing() {
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (launcher, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+     for what in [
+         "another",
+@@ -115,7 +115,7 @@ async fn a_changed_github_app_sends_nothing() {
+ 
+ #[tokio::test]
+ async fn a_launch_that_is_over_sends_nothing() {
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+     let mut scenes = broker.into_scenes().await;
+     for what in ["closed", "lapsed", "without the role", "removed"] {
+diff --git a/crates/broker/tests/it/launcher/github/held.rs b/crates/broker/tests/it/launcher/github/held.rs
+index fabce43e..f564e5f5 100644
+--- a/crates/broker/tests/it/launcher/github/held.rs
++++ b/crates/broker/tests/it/launcher/github/held.rs
+@@ -53,7 +53,7 @@ pub(in crate::launcher) async fn owner_revokes(
+ 
+ #[tokio::test]
+ async fn an_owner_who_revokes_a_call_under_way_is_not_told_that_it_was_not_sent() {
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+     let mut scenes = broker.into_scenes().await;
+     for (held, sent) in [("the mint", 0), ("the call", 1)] {
+@@ -118,7 +118,7 @@ async fn a_launch_that_lapses_during_the_mint_stops_its_call() {
+ /// again.
+ #[tokio::test]
+ async fn a_call_whose_app_or_broker_goes_away_is_uncertain() {
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+     let mut scenes = broker.into_scenes().await;
+     for is_restarted in [false, true] {
+diff --git a/crates/broker/tests/it/launcher/github/hidden.rs b/crates/broker/tests/it/launcher/github/hidden.rs
+index 95c35bcb..3706bd24 100644
+--- a/crates/broker/tests/it/launcher/github/hidden.rs
++++ b/crates/broker/tests/it/launcher/github/hidden.rs
+@@ -96,7 +96,7 @@ async fn a_body_that_was_not_shown_is_sent_if_it_is_the_one() {
+ /// Each of these can be asked for and approved, as only the bytes show the lie.
+ #[tokio::test]
+ async fn a_lie_about_a_body_that_was_not_shown_sends_nothing() {
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_, launch) = launcher(&broker, "desk-app", &RIGHTS).await;
+     let other = launch.asking(&broker, &issue("a new two")).await;
+     let size = json!(other)["call"]["body"]["bytes"].as_u64().unwrap() + 1;
+@@ -221,7 +221,7 @@ async fn a_credential_for_anything_else_is_not_used() {
+     let read = [("issues", "read")];
+     let more = [("issues", "read"), ("contents", "read")];
+     let write = [("issues", "write")];
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_, launch) = launcher(&broker, "desk-app", &RIGHTS).await;
+     for (what, repositories, permissions) in [
+         ("another name", vec![(1001, "example/renamed")], &read[..]),
+diff --git a/crates/broker/tests/it/launcher/github/under_way.rs b/crates/broker/tests/it/launcher/github/under_way.rs
+index 02240561..a006977e 100644
+--- a/crates/broker/tests/it/launcher/github/under_way.rs
++++ b/crates/broker/tests/it/launcher/github/under_way.rs
+@@ -44,7 +44,7 @@ async fn one_of_two_uses_at_once_is_sent() {
+ /// Between the last look at the backend and the spending, and between that and the mint.
+ #[tokio::test]
+ async fn what_changes_right_before_the_approval_is_spent_counts() {
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+     let mut scenes = broker.into_scenes().await;
+     for what in ["the enrolment", "the GitHub App", "an outage"] {
+@@ -79,7 +79,7 @@ async fn what_changes_right_before_the_approval_is_spent_counts() {
+ /// may have been sent, as one of an agent does.
+ #[tokio::test]
+ async fn what_ends_during_the_mint_stops_the_call() {
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (launcher, _) = launcher(&broker, "desk-app", &["issues:write"]).await;
+     for (what, code) in [
+         ("closed", "uncertain"),
+diff --git a/crates/broker/tests/it/launcher/github/unprepared.rs b/crates/broker/tests/it/launcher/github/unprepared.rs
+index c9bc5cdc..47b51789 100644
+--- a/crates/broker/tests/it/launcher/github/unprepared.rs
++++ b/crates/broker/tests/it/launcher/github/unprepared.rs
+@@ -34,7 +34,7 @@ async fn ended_by(broker: &TestBroker, launch: &TestLaunch, operation: &Id) -> [
+ #[tokio::test]
+ async fn a_check_that_refuses_a_spent_call_is_not_told_as_a_refused_login() {
+     let right = [("issues", "write"), ("pull_requests", "read")];
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let rights = ["issues:write", "pull_requests:read"];
+     let (_, launch) = launcher(&broker, "desk-app", &rights).await;
+     for (earlier, what) in (0..).zip([
+diff --git a/crates/broker/tests/it/launcher/ledger.rs b/crates/broker/tests/it/launcher/ledger.rs
+index bed160bc..96d99c27 100644
+--- a/crates/broker/tests/it/launcher/ledger.rs
++++ b/crates/broker/tests/it/launcher/ledger.rs
+@@ -472,7 +472,7 @@ async fn the_sweep_closes_the_idle_launches_of_apps_in_batches() {
+ /// The launches of an app end with its role, also if it gets the role again before a sweep.
+ #[tokio::test]
+ async fn a_role_given_again_after_a_gap_revives_no_launch() {
+-    let (broker, key) = with_agent().await;
++    let (broker, key) = TestBroker::with_sessions(2, with_agent()).await;
+     let app = TrustedAppKey::new(&broker, "desk-app");
+     trusted(&broker, &app, AppRole::Launcher).await;
+     let who = principal_of(&broker, &app).await;
+diff --git a/crates/broker/tests/it/launcher/ledger/removal.rs b/crates/broker/tests/it/launcher/ledger/removal.rs
+index cd3940e9..e7a6293d 100644
+--- a/crates/broker/tests/it/launcher/ledger/removal.rs
++++ b/crates/broker/tests/it/launcher/ledger/removal.rs
+@@ -40,7 +40,7 @@ async fn is_stopped(broker: &TestBroker, op: &Operation) -> bool {
+ 
+ #[tokio::test]
+ async fn removing_the_app_or_its_role_ends_its_launches_in_the_same_transaction() {
+-    let (broker, _) = with_agent().await;
++    let (broker, _) = TestBroker::with_sessions(2, with_agent()).await;
+     let other = launcher(&broker, "other-app").await;
+     let others = with_launches(&broker, [agent(), other]).await;
+     for way in [Way::Page, Way::Command] {
+diff --git a/crates/broker/tests/it/launcher/left/carried.rs b/crates/broker/tests/it/launcher/left/carried.rs
+index 7522a0fa..d8cd08ad 100644
+--- a/crates/broker/tests/it/launcher/left/carried.rs
++++ b/crates/broker/tests/it/launcher/left/carried.rs
+@@ -324,7 +324,7 @@ async fn the_status_of_an_answered_call_says_what_its_approval_covers() {
+ #[tokio::test]
+ async fn the_status_of_an_answered_call_names_no_pass_that_is_over() {
+     let upstream = HttpsUpstream::start().await;
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let (_app, launch) = reader(&broker, &upstream).await;
+     let mut scenes = broker.into_scenes().await;
+     for what in ["time", "revoked", "approver"] {
+diff --git a/crates/broker/tests/it/launcher/left/ends.rs b/crates/broker/tests/it/launcher/left/ends.rs
+index 74c8d9e7..3ba11685 100644
+--- a/crates/broker/tests/it/launcher/left/ends.rs
++++ b/crates/broker/tests/it/launcher/left/ends.rs
+@@ -1,7 +1,7 @@
+ //! What ends a pass before it is used, or refuses it: it lasts no longer than what let the app ask and
+ //! than the trust in whoever answered.
+ 
+-use warden_broker::requests::FAR_FUTURE;
++use warden_broker::requests::{Clock as _, FAR_FUTURE, remove_app};
+ 
+ use super::super::endings::{Cause, happen};
+ use super::super::github::approver::Approver;
+@@ -39,10 +39,11 @@ async fn given_to<'a>(
+     launch: TestLaunch,
+ ) -> Given<'a> {
+     let (asked, _) = reading(&launch);
++    let mut open = passes_of(broker).await;
+     let call = left(broker, &launch, &asked).await;
+     approve(broker, &call.link).await;
+-    let open = [(call.request.to_string(), None, false)];
+-    assert_eq!(passes_of(broker).await, open);
++    open.push((call.request.to_string(), None, false));
++    assert_eq!(sorted(passes_of(broker).await), sorted(open));
+     Given {
+         app,
+         launch,
+@@ -51,6 +52,11 @@ async fn given_to<'a>(
+     }
+ }
+ 
++fn sorted<T: Ord>(mut rows: Vec<T>) -> Vec<T> {
++    rows.sort();
++    rows
++}
++
+ /// How the entries of the audit log say that a pass ended.
+ async fn ended_by(broker: &TestBroker) -> Vec<Value> {
+     let mut entries = broker.audit_events("launch_pass").await;
+@@ -61,10 +67,8 @@ async fn ended_by(broker: &TestBroker) -> Vec<Value> {
+ #[tokio::test]
+ async fn a_pass_does_not_outlive_its_authority() {
+     let upstream = HttpsUpstream::start().await;
+-    let broker = TestBroker::new().await;
+-    let (app, launch) = asker(&broker, &upstream).await;
+-    let app = app.kept();
+-    let mut scenes = broker.into_scenes().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
++    let (mut passes, mut ends) = (Vec::new(), Vec::new());
+     for (cause, by) in [
+         (Cause::LaunchClosed, "launch closed"),
+         (Cause::AppRemoved, "launch closed"),
+@@ -72,14 +76,16 @@ async fn a_pass_does_not_outlive_its_authority() {
+         (Cause::RoleRemoved, "launch closed"),
+         (Cause::RoleOver, "launch closed"),
+     ] {
+-        let broker = scenes.next().await;
+-        let pass = given_to(&broker, app.on(&broker), launch.clone()).await;
++        // Each time another app of the same name, which the owner trusted anew.
++        let pass = given(&broker, &upstream).await;
+         let named = (&pass.launch, &pass.call.operation);
+         happen(cause, &pass.app, &broker, named, None).await;
+         broker.state().requests.flush_waiting_entries().await;
+-        let ended = [(pass.call.request.to_string(), None, true)];
+-        assert_eq!(passes_of(&broker).await, ended, "{cause:?}");
+-        assert_eq!(ended_by(&broker).await, [json!(by)], "{cause:?}");
++        passes.push((pass.call.request.to_string(), None, true));
++        let stored = sorted(passes_of(&broker).await);
++        assert_eq!(stored, sorted(passes.clone()), "{cause:?}");
++        ends.push(json!(by));
++        assert_eq!(ended_by(&broker).await, ends, "{cause:?}");
+         let retry = json!(again(&pass.launch, &pass.asked));
+         let answer = pass.launch.post(&broker, "/v1/launch/create", &retry).await;
+         assert!(
+@@ -87,6 +93,11 @@ async fn a_pass_does_not_outlive_its_authority() {
+             "{cause:?}: {}",
+             answer.body
+         );
++        if !matches!(cause, Cause::AppRemoved | Cause::AppRemovedByCommand) {
++            let (name, now) = ("launch-app".parse().unwrap(), broker.clock.now());
++            let removed = remove_app(&broker.state().pool, &name, None, now).await;
++            assert!(removed.is_ok(), "{cause:?}");
++        }
+     }
+ }
+ 
+@@ -168,28 +179,29 @@ async fn a_pass_ends_with_the_passkey_that_answered() {
+ #[tokio::test]
+ async fn a_restart_ends_a_pass() {
+     let upstream = HttpsUpstream::start().await;
+-    let broker = TestBroker::new().await;
+-    let (app, launch) = asker(&broker, &upstream).await;
+-    let app = app.kept();
+-    let mut scenes = broker.into_scenes().await;
++    let mut broker = TestBroker::with_sessions(2, TestBroker::new()).await;
++    let app = asker(&broker, &upstream).await.0.kept();
++    let mut passes = Vec::new();
+     for is_clock_usable in [true, false] {
+-        let broker = scenes.next().await;
++        let launch = app.on(&broker).register(&Id::random()).await;
+         let Given {
+             launch,
+             asked,
+             call,
+             ..
+-        } = given_to(&broker, app.on(&broker), launch.clone()).await;
++        } = given_to(&broker, app.on(&broker), launch).await;
+         let now = broker.clock.now();
+         if !is_clock_usable {
+             broker.clock.set(FAR_FUTURE);
+         }
+-        let broker = broker.restart().await;
++        broker = broker.restart().await;
+         broker.clock.set(now);
+-        let ended = [(call.request.to_string(), None, true)];
+-        assert_eq!(passes_of(&broker).await, ended, "{is_clock_usable}");
++        passes.push((call.request.to_string(), None, true));
++        let stored = sorted(passes_of(&broker).await);
++        assert_eq!(stored, sorted(passes.clone()), "{is_clock_usable}");
+         broker.state().requests.flush_waiting_entries().await;
+-        assert_eq!(ended_by(&broker).await, [json!("broker restarted")]);
++        let ends = vec![json!("broker restarted"); passes.len()];
++        assert_eq!(ended_by(&broker).await, ends, "{is_clock_usable}");
+         let retry = by_pass(&broker, &launch, &again(&launch, &asked)).await;
+         assert_eq!(retry, None, "{is_clock_usable}");
+     }
+diff --git a/crates/broker/tests/it/launcher/left_pages.rs b/crates/broker/tests/it/launcher/left_pages.rs
+index 3a67bb28..2d520a92 100644
+--- a/crates/broker/tests/it/launcher/left_pages.rs
++++ b/crates/broker/tests/it/launcher/left_pages.rs
+@@ -235,7 +235,7 @@ async fn the_review_of_a_rule_does_not_say_that_a_left_call_is_sent() {
+ #[tokio::test]
+ async fn the_display_says_that_the_command_left() {
+     let upstream = HttpsUpstream::start().await;
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let (app, launch) = reader(&broker, &upstream).await;
+     let phone = Phone::enrol(&broker, &app.app).await;
+     let (asked, _) = reading(&launch);
+@@ -337,7 +337,7 @@ async fn a_pass_is_listed_and_ended_on_access() {
+ #[tokio::test]
+ async fn access_does_not_offer_a_pass_that_covers_nothing_any_more() {
+     let (upstream, elsewhere) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let (app, launch) = reader(&broker, &upstream).await;
+     let app = app.kept();
+     let mut scenes = broker.into_scenes().await;
+diff --git a/crates/broker/tests/it/launcher/never_ask.rs b/crates/broker/tests/it/launcher/never_ask.rs
+index cfdc6ec7..5d036549 100644
+--- a/crates/broker/tests/it/launcher/never_ask.rs
++++ b/crates/broker/tests/it/launcher/never_ask.rs
+@@ -153,7 +153,7 @@ async fn once_found(
+ #[tokio::test]
+ async fn a_rule_that_is_stopped_once_it_was_found_leaves_nothing_waiting() {
+     let (upstream, elsewhere) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let (_app, launch) = reader(&broker, &upstream).await;
+     let (asked, _) = reading(&launch);
+     always(&broker, &launch, &asked, "session").await;
+diff --git a/crates/broker/tests/it/launcher/never_ask/checking.rs b/crates/broker/tests/it/launcher/never_ask/checking.rs
+index 2fa77da1..e434128c 100644
+--- a/crates/broker/tests/it/launcher/never_ask/checking.rs
++++ b/crates/broker/tests/it/launcher/never_ask/checking.rs
+@@ -126,7 +126,7 @@ async fn a_check_says_what_create_would_and_asks_nobody() {
+ 
+ #[tokio::test]
+ async fn every_kind_of_call_is_checked_as_it_is_asked_for() {
+-    let (broker, _upstream) = at_github(10).await;
++    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     has_targets(&broker);
+     let commits = signs_in(&[(PROJECT, REPOSITORY)]);
+     let app = TestLauncher::stored(&broker, APP, &commits).await;
+@@ -174,7 +174,7 @@ async fn covered_once_saved(
+ #[tokio::test]
+ async fn a_rule_that_does_not_hold_any_more_covers_nothing_and_is_left_as_it_is() {
+     let (upstream, elsewhere) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let (app, launch) = reader(&broker, &upstream).await;
+     let (asked, _) = reading(&launch);
+     always(&broker, &launch, &asked, "session").await;
+@@ -277,7 +277,7 @@ async fn a_launcher_learns_nothing_of_another_one() {
+ #[tokio::test]
+ async fn a_call_that_is_not_taken_at_all_has_no_reason() {
+     let upstream = HttpsUpstream::start().await;
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let (app, launch) = reader(&broker, &upstream).await;
+     let (asked, _) = reading(&launch);
+     always(&broker, &launch, &asked, "session").await;
+diff --git a/crates/broker/tests/it/launcher/push.rs b/crates/broker/tests/it/launcher/push.rs
+index 55c9f203..44607b44 100644
+--- a/crates/broker/tests/it/launcher/push.rs
++++ b/crates/broker/tests/it/launcher/push.rs
+@@ -282,7 +282,7 @@ async fn a_push_creates_a_branch_only_if_there_is_none() {
+         &[(ZERO, NEW, &format!("refs/heads/{BRANCH}"))],
+         CAPABILITIES,
+     );
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_, launch) = pusher(&broker, "desk-app").await;
+     let mut scenes = broker.into_scenes().await;
+     for exists in [false, true] {
+@@ -319,7 +319,7 @@ async fn a_push_creates_a_branch_only_if_there_is_none() {
+ /// The app gave the true hash of its bytes, and described another push than they make.
+ #[tokio::test]
+ async fn a_push_goes_to_the_described_branch_only() {
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_, launch) = pusher(&broker, "desk-app").await;
+     let bytes = pack();
+     let other = "c".repeat(40);
+@@ -376,7 +376,7 @@ async fn a_push_goes_to_the_described_branch_only() {
+ 
+ #[tokio::test]
+ async fn a_push_outside_the_prefixes_or_to_a_protected_branch_is_refused() {
+-    let (broker, upstream) = at_github(20).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(20)).await;
+     let launcher = TestLauncher::stored(&broker, "desk-app", &may_push(&["topic/"])).await;
+     let launch = launcher.register(&Id::random()).await;
+     let bytes = pack();
+diff --git a/crates/broker/tests/it/launcher/read.rs b/crates/broker/tests/it/launcher/read.rs
+index 3acf4bf0..2b0e3332 100644
+--- a/crates/broker/tests/it/launcher/read.rs
++++ b/crates/broker/tests/it/launcher/read.rs
+@@ -228,7 +228,7 @@ async fn a_launcher_lists_its_rules_and_requests() {
+ 
+ #[tokio::test]
+ async fn a_request_is_told_as_history_tells_it() {
+-    let (broker, _upstream) = at_github(50).await;
++    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(50)).await;
+     let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;
+     let launch = app.register(&Id::random()).await;
+     let phone = Phone::enrol(&broker, &app.app).await;
+diff --git a/crates/broker/tests/it/launcher/read/kinds.rs b/crates/broker/tests/it/launcher/read/kinds.rs
+index af4687f3..1a843495 100644
+--- a/crates/broker/tests/it/launcher/read/kinds.rs
++++ b/crates/broker/tests/it/launcher/read/kinds.rs
+@@ -43,7 +43,7 @@ async fn states(broker: &TestBroker, app: Signer<'_>) -> Vec<(Value, Value)> {
+ 
+ #[tokio::test]
+ async fn a_rule_of_each_kind_and_reach_is_told() {
+-    let (broker, _github) = at_github(10).await;
++    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
+     let service = HttpsUpstream::start().await;
+     let (app, launch) = of_every_kind(&broker, &service).await;
+     let me = (APP, &app.app);
+diff --git a/crates/broker/tests/it/launcher/reduce.rs b/crates/broker/tests/it/launcher/reduce.rs
+index cb26b720..275df80a 100644
+--- a/crates/broker/tests/it/launcher/reduce.rs
++++ b/crates/broker/tests/it/launcher/reduce.rs
+@@ -72,7 +72,7 @@ async fn stops(broker: &TestBroker) -> Vec<(Value, Value)> {
+ #[tokio::test]
+ async fn a_launcher_pauses_and_removes_a_rule_and_its_calls_end() {
+     let _sooner = warden_broker::testkit::look_at_calls_every(50);
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (app, launch) = fetcher(&broker, APP).await;
+     let me = (APP, &app.app);
+     let asked = fetching(&launch, ADVERTISE);
+@@ -161,7 +161,7 @@ async fn a_launcher_pauses_and_removes_a_rule_and_its_calls_end() {
+ 
+ #[tokio::test]
+ async fn a_launcher_reaches_no_other_rules() {
+-    let (broker, _upstream) = at_github(10).await;
++    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let rights = may(&["issues:write"]);
+     let agents = a_rule_of_an_agent(&broker).await;
+     let earlier = TestLauncher::stored(&broker, APP, &rights).await;
+@@ -259,7 +259,7 @@ async fn nothing_here_gives_access() {
+ #[tokio::test]
+ async fn a_rule_is_removed_while_the_audit_log_is_unusable() {
+     for (change, state) in [("pause", "paused"), ("remove", "deleted")] {
+-        let (broker, _upstream) = at_github(10).await;
++        let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+         let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;
+         let launch = app.register(&Id::random()).await;
+         let asked = launch.asking(&broker, &issue("mine")).await;
+diff --git a/crates/broker/tests/it/launcher/rules.rs b/crates/broker/tests/it/launcher/rules.rs
+index ac54aeca..7bb7969e 100644
+--- a/crates/broker/tests/it/launcher/rules.rs
++++ b/crates/broker/tests/it/launcher/rules.rs
+@@ -272,7 +272,7 @@ async fn a_rule_reaches_what_it_says_and_no_further() {
+         (PROJECT, other),
+         (OTHER_PROJECT, REPOSITORY),
+     ];
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
+     let another = TestLauncher::stored(&broker, "other-app", &signs_in(&places)).await;
+     let session = Id::random();
+@@ -319,7 +319,7 @@ async fn a_right_is_covered_at_exactly_its_level() {
+     let reads = github_payload("GET", pulls, "", "");
+     let body = json!({"title": "Fix it", "head": "topic/a", "base": "main"}).to_string();
+     let writes = github_payload("POST", pulls, "", &body);
+-    let (broker, _upstream) = at_github(10).await;
++    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let rights = ["pull_requests:read", "pull_requests:write"];
+     let (_launcher, launch) = launcher(&broker, APP, &rights).await;
+     let mut scenes = broker.into_scenes().await;
+@@ -479,7 +479,7 @@ async fn an_app_with_an_old_name_gets_nothing_of_the_old_one() {
+ #[tokio::test]
+ async fn a_rule_that_is_stopped_ends_what_it_approved() {
+     let _sooner = warden_broker::testkit::look_at_calls_every(50);
+-    let (broker, upstream) = at_github(10).await;
++    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_app, launch) = fetcher(&broker, APP).await;
+     let asked = fetching(&launch, ADVERTISE);
+     always(&broker, &launch, &asked, "session").await;
+diff --git a/crates/broker/tests/it/launcher/rules/bounds.rs b/crates/broker/tests/it/launcher/rules/bounds.rs
+index 46670c75..b4db84d4 100644
+--- a/crates/broker/tests/it/launcher/rules/bounds.rs
++++ b/crates/broker/tests/it/launcher/rules/bounds.rs
+@@ -10,7 +10,7 @@ use super::*;
+ #[tokio::test]
+ async fn a_call_with_two_rights_needs_a_rule_for_both() {
+     let reads = github_payload("GET", "/repos/example/service/pulls", "", "");
+-    let (broker, _upstream) = at_github(10).await;
++    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let rights = ["issues:write", "pull_requests:read"];
+     let (_app, launch) = launcher(&broker, APP, &rights).await;
+     let mut scenes = broker.into_scenes().await;
+diff --git a/crates/broker/tests/it/launcher/rules/enrolled.rs b/crates/broker/tests/it/launcher/rules/enrolled.rs
+index 834a1d65..71ec271e 100644
+--- a/crates/broker/tests/it/launcher/rules/enrolled.rs
++++ b/crates/broker/tests/it/launcher/rules/enrolled.rs
+@@ -20,7 +20,7 @@ fn and(entries: &Value, more: &Value) -> Value {
+ #[tokio::test]
+ async fn a_permission_that_is_given_again_wakes_no_rule_for_one_repository() {
+     let places = [(PROJECT, REPOSITORY)];
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
+     let launch = app.register(&Id::random()).await;
+     let app = app.kept();
+@@ -52,7 +52,7 @@ async fn a_permission_that_is_given_again_wakes_no_rule_for_one_repository() {
+ #[tokio::test]
+ async fn a_rule_for_one_repository_that_lost_its_enrolment_approves_nothing() {
+     let places = [(PROJECT, REPOSITORY)];
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
+     let launch = app.register(&Id::random()).await;
+     let mut scenes = broker.into_scenes().await;
+@@ -108,7 +108,7 @@ async fn a_wide_rule_is_for_a_permission_that_is_given_again() {
+ 
+ #[tokio::test]
+ async fn a_change_of_another_permission_leaves_a_rule_alone() {
+-    let (broker, _upstream) = at_github(10).await;
++    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let fetches = in_each(&[(REPOSITORY, 1001)]);
+     let app = TestLauncher::stored(&broker, APP, &fetches).await;
+     let launch = app.register(&Id::random()).await;
+@@ -145,7 +145,7 @@ async fn a_change_of_another_permission_leaves_a_rule_alone() {
+ 
+ #[tokio::test]
+ async fn a_wide_rule_is_for_a_repository_that_is_enrolled_later() {
+-    let (broker, _upstream) = at_github(10).await;
++    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let later = "example/later";
+     let app = TestLauncher::stored(&broker, APP, &in_each(&[(REPOSITORY, 1001)])).await;
+     let launch = app.register(&Id::random()).await;
+@@ -172,7 +172,7 @@ async fn a_wide_rule_is_for_a_repository_that_is_enrolled_later() {
+ #[tokio::test]
+ async fn a_rule_for_all_sessions_is_for_a_project_that_is_enrolled_later() {
+     let (later, of_other) = ("example/later", "example-org/service");
+-    let (broker, _upstream) = at_github(10).await;
++    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     two_accounts(&broker);
+     let before = and(
+         &in_each(&[(REPOSITORY, 1001)]),
+diff --git a/crates/broker/tests/it/launcher/rules/forms.rs b/crates/broker/tests/it/launcher/rules/forms.rs
+index 45622379..5bf862a9 100644
+--- a/crates/broker/tests/it/launcher/rules/forms.rs
++++ b/crates/broker/tests/it/launcher/rules/forms.rs
+@@ -40,7 +40,7 @@ async fn a_review_says_what_becomes_of_the_rule_that_it_replaces() {
+ #[tokio::test]
+ async fn the_forms_for_agents_neither_change_nor_enable_a_rule_of_an_app() {
+     const WHY: &str = "this rule is for the calls of a launcher";
+-    let (broker, _upstream) = at_github(10).await;
++    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (app, launch) = fetcher(&broker, APP).await;
+     let asked = || fetching(&launch, ADVERTISE);
+     always(&broker, &launch, &asked(), "session").await;
+diff --git a/crates/broker/tests/it/launcher/rules/found.rs b/crates/broker/tests/it/launcher/rules/found.rs
+index 80a71090..5858e60b 100644
+--- a/crates/broker/tests/it/launcher/rules/found.rs
++++ b/crates/broker/tests/it/launcher/rules/found.rs
+@@ -39,7 +39,7 @@ async fn a_rule_that_cannot_be_read_approves_nothing_and_leaves_the_others() {
+         "UPDATE automatic_rule_versions SET scope = '{}' WHERE rule_id = $1",
+         "UPDATE automatic_rules SET repository = 'launch:another' WHERE id = $1",
+     ];
+-    let (broker, _upstream) = at_github(10).await;
++    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let (_app, launch) = fetcher(&broker, APP).await;
+     let fetches = || fetching(&launch, ADVERTISE);
+     always(&broker, &launch, &fetches(), "session").await;
+diff --git a/crates/broker/tests/it/launcher/rules/pages/saving.rs b/crates/broker/tests/it/launcher/rules/pages/saving.rs
+index 934dd74f..ef49d05b 100644
+--- a/crates/broker/tests/it/launcher/rules/pages/saving.rs
++++ b/crates/broker/tests/it/launcher/rules/pages/saving.rs
+@@ -148,7 +148,7 @@ async fn an_end_that_has_passed_is_asked_for_again() {
+ /// The card of a stopped rule says to choose the same reach. Another one saves another rule.
+ #[tokio::test]
+ async fn a_stopped_rule_comes_back_by_its_own_reach_only() {
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let (_app, launch) = command_asker(&broker).await;
+     for (reach, place) in [
+         ("repository", " (from the launcher) on example/service</p>"),
+diff --git a/crates/broker/tests/it/launcher/rules/race.rs b/crates/broker/tests/it/launcher/rules/race.rs
+index 3798cae2..3533bd74 100644
+--- a/crates/broker/tests/it/launcher/rules/race.rs
++++ b/crates/broker/tests/it/launcher/rules/race.rs
+@@ -189,7 +189,7 @@ async fn an_enrolment_that_changes_once_a_rule_was_found_leaves_it_nothing_to_ap
+         (StatusCode::FORBIDDEN, "not_enrolled"),
+         (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+     );
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let kept = ruled(&broker, &upstream).await.kept();
+     let mut scenes = broker.into_scenes().await;
+     for (what, entries, (status, code)) in [
+@@ -227,7 +227,7 @@ async fn an_enrolment_that_changes_once_a_rule_was_found_leaves_it_nothing_to_ap
+ #[tokio::test]
+ async fn an_app_that_is_no_launcher_once_its_rule_was_found_gets_nothing_by_it() {
+     let upstream = HttpsUpstream::start().await;
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let kept = ruled(&broker, &upstream).await.kept();
+     let mut scenes = broker.into_scenes().await;
+     for end in ["remove", "roles/launcher/remove"] {
+diff --git a/crates/broker/tests/it/launcher/rules/reach.rs b/crates/broker/tests/it/launcher/rules/reach.rs
+index 9e09a5bc..4f448345 100644
+--- a/crates/broker/tests/it/launcher/rules/reach.rs
++++ b/crates/broker/tests/it/launcher/rules/reach.rs
+@@ -52,7 +52,7 @@ pub(super) async fn writing_to(
+ /// The name of a repository can come to mean another one, which GitHub gives another ID.
+ #[tokio::test]
+ async fn another_repository_with_the_same_name_has_a_rule_of_its_own() {
+-    let (broker, _upstream) = at_github(10).await;
++    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     let app = TestLauncher::stored(&broker, APP, &in_each(&[(REPOSITORY, 1001)])).await;
+     let launch = app.register(&Id::random()).await;
+     let app = app.kept();
+@@ -79,7 +79,7 @@ async fn another_repository_with_the_same_name_has_a_rule_of_its_own() {
+ #[tokio::test]
+ async fn a_rule_stays_in_the_account_of_its_call() {
+     let (same, other) = ("example/other", "example-org/service");
+-    let (broker, _upstream) = at_github(10).await;
++    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
+     two_accounts(&broker);
+     let places = in_each(&[(REPOSITORY, 1001), (same, 1002), (other, 2001)]);
+     let app = TestLauncher::stored(&broker, APP, &places).await;
+diff --git a/crates/broker/tests/it/launcher/services.rs b/crates/broker/tests/it/launcher/services.rs
+index 7bfc79e0..57468262 100644
+--- a/crates/broker/tests/it/launcher/services.rs
++++ b/crates/broker/tests/it/launcher/services.rs
+@@ -218,7 +218,7 @@ async fn a_service_that_changed_after_the_approval_is_not_called() {
+ #[tokio::test]
+ async fn a_service_call_that_was_described_falsely_is_not_sent() {
+     let upstream = HttpsUpstream::start().await;
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     serves(&broker, &upstream);
+     let launcher = TestLauncher::stored(&broker, APP, &may_call(&[("POST", "/v1")])).await;
+     let launch = launcher.register(&Id::random()).await;
+@@ -338,7 +338,7 @@ async fn a_service_that_warden_does_not_have_asks_nobody() {
+ #[tokio::test]
+ async fn a_service_that_changes_while_its_call_is_spent_gets_nothing() {
+     let (upstream, other) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     serves(&broker, &upstream);
+     let (_launcher, launch) = reader(&broker).await;
+     let mut scenes = broker.into_scenes().await;
+@@ -391,7 +391,7 @@ async fn a_service_that_is_not_reached_is_not_sent_the_call() {
+     let mut stranger = other.policy(SERVICE);
+     stranger.origin = upstream.policy(SERVICE).origin;
+     for (what, policy) in [("no connection", refuses), ("no trust", stranger)] {
+-        let broker = TestBroker::new().await;
++        let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+         broker.backend.set_api_secret(policy, CREDENTIAL);
+         let (_launcher, launch) = reader(&broker).await;
+         let (operation, bytes) = approved_reading(&broker, &launch).await;
+@@ -474,7 +474,7 @@ async fn an_app_without_a_free_place_keeps_its_approval() {
+         max_calls_per_agent: 1,
+         ..ProxyLimits::default()
+     };
+-    let broker = TestBroker::with_proxy_limits(one).await;
++    let broker = TestBroker::with_sessions(2, TestBroker::with_proxy_limits(one)).await;
+     serves(&broker, &upstream);
+     let (_launcher, launch) = reader(&broker).await;
+     let entries = may_call(&[("GET", "/v1/status")]);
+diff --git a/crates/broker/tests/it/launcher/signing.rs b/crates/broker/tests/it/launcher/signing.rs
+index 796b3836..f2e30ad6 100644
+--- a/crates/broker/tests/it/launcher/signing.rs
++++ b/crates/broker/tests/it/launcher/signing.rs
+@@ -226,7 +226,7 @@ async fn at_once(broker: &TestBroker, uses: [(&TestLaunch, &Id, Vec<u8>); 2]) ->
+ 
+ #[tokio::test]
+ async fn only_a_commit_object_is_signed() {
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     broker
+         .backend
+         .set_commit_tagger("Builder", "builder@example.com");
+@@ -497,7 +497,7 @@ async fn a_changed_signing_key_after_the_approval_signs_nothing() {
+ /// The limit is that of the app, whichever launch has the commit signed. Other apps have their own.
+ #[tokio::test]
+ async fn a_day_has_its_signatures() {
+-    let broker = TestBroker::with_commit_signing_per_day(1).await;
++    let broker = TestBroker::with_sessions(2, TestBroker::with_commit_signing_per_day(1)).await;
+     let (launcher, launch) = signer(&broker).await;
+     let (_, of_other) = signer_as("other-app", &broker).await;
+     let (asked, bytes) = a_commit(&launch);
+@@ -543,7 +543,7 @@ async fn a_commit_whose_approval_ends_before_it_is_signed_has_no_signature() {
+ /// Nor has one whose launch or whose app is gone by then.
+ #[tokio::test]
+ async fn a_commit_whose_launch_or_app_goes_before_it_is_signed_has_no_signature() {
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let (launcher, launch) = signer(&broker).await;
+     let launcher = launcher.kept();
+     let mut scenes = broker.into_scenes().await;
+diff --git a/crates/broker/tests/it/launcher/ssh.rs b/crates/broker/tests/it/launcher/ssh.rs
+index 3e991acd..1bfcb697 100644
+--- a/crates/broker/tests/it/launcher/ssh.rs
++++ b/crates/broker/tests/it/launcher/ssh.rs
+@@ -114,7 +114,7 @@ impl Held {
+         // One whose connection was closed runs on. It ends with the directory of its test, so that
+         // no test leaves one behind.
+         let command = format!(
+-            "printf ready > {0} && while [ -e {0} ] && [ ! -e {1} ]; do sleep 0.1; done",
++            "printf ready > {0} && while [ -e {0} ] && [ ! -e {1} ]; do sleep 0.02; done",
+             quoted(&started),
+             quoted(&end)
+         );
+@@ -252,6 +252,15 @@ pub(super) async fn command_asker(broker: &TestBroker) -> (TestLauncher<'_>, Tes
+     commander(broker, "deploy").await
+ }
+ 
++/// How the ledger has the call `operation`: its phase, and its exit status.
++async fn kept_of(broker: &TestBroker, operation: &Id) -> (String, Option<i64>) {
++    sqlx::query_as("SELECT phase, exit_status FROM proxy_operations WHERE operation = $1")
++        .bind(operation.as_str())
++        .fetch_one(&broker.state().pool)
++        .await
++        .unwrap()
++}
++
+ /// How the ledger has the only call: its phase, and its exit status.
+ async fn kept(broker: &TestBroker) -> (String, Option<i64>) {
+     sqlx::query_as("SELECT phase, exit_status FROM proxy_operations")
+@@ -262,7 +271,7 @@ async fn kept(broker: &TestBroker) -> (String, Option<i64>) {
+ 
+ #[tokio::test]
+ async fn a_command_is_shown_whole_and_only_it_runs() {
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let user = current_user();
+     let principal = ssh_ca::principal(&TARGET.parse().unwrap(), &user.parse().unwrap());
+     let ca = broker.backend.ca_public_key().clone();
+@@ -470,7 +479,7 @@ enum Meanwhile {
+ /// command starts.
+ #[tokio::test]
+ async fn a_command_does_not_start_after_a_change_while_warden_logs_in() {
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let (host, user) = (Host::start(), current_user());
+     let (_launcher, launch) = commander(&broker, &user).await;
+     let mut scenes = broker.into_scenes().await;
+@@ -513,7 +522,7 @@ async fn a_command_that_never_started_is_not_sent() {
+     let mut other_key = host.here();
+     other_key.host_keys = vec![random_key().public_key().clone()];
+     let stranger = RelayCredential::Key(random_key().to_openssh(LineEnding::LF).unwrap());
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let user = current_user();
+     let (_launcher, launch) = commander(&broker, &user).await;
+     let mut scenes = broker.into_scenes().await;
+@@ -566,7 +575,7 @@ async fn a_command_whose_connection_is_lost_is_uncertain() {
+ 
+ #[tokio::test]
+ async fn a_day_has_its_uses_of_commands() {
+-    let broker = TestBroker::with_relay_sessions_per_day(1).await;
++    let broker = TestBroker::with_sessions(2, TestBroker::with_relay_sessions_per_day(1)).await;
+     let host = Host::start();
+     host.logs_in(&broker, host.here());
+     let user = current_user();
+diff --git a/crates/broker/tests/it/launcher/ssh/limits.rs b/crates/broker/tests/it/launcher/ssh/limits.rs
+index 71859daf..d65bb6a8 100644
+--- a/crates/broker/tests/it/launcher/ssh/limits.rs
++++ b/crates/broker/tests/it/launcher/ssh/limits.rs
+@@ -63,7 +63,7 @@ async fn finds_no_place(
+ /// The sessions of agents take places too, so there can be none before an app has its two commands.
+ #[tokio::test]
+ async fn a_command_without_a_free_session_keeps_its_approval() {
+-    let broker = TestBroker::with_relay_sessions(1).await;
++    let broker = TestBroker::with_sessions(2, TestBroker::with_relay_sessions(1)).await;
+     let host = Host::start();
+     host.logs_in(&broker, host.here());
+     let user = current_user();
+@@ -164,7 +164,7 @@ async fn running_commands_leave_every_app_the_room_for_its_other_calls() {
+ #[tokio::test]
+ async fn a_command_gives_its_place_back_once() {
+     let _sooner = warden_broker::testkit::look_at_calls_every(50);
+-    let broker = TestBroker::new().await;
++    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
+     let host = Host::start();
+     host.logs_in(&broker, host.here());
+     let user = current_user();
+@@ -220,13 +220,11 @@ async fn a_command_that_says_too_much_is_uncertain() {
+     let broker = TestBroker::new().await;
+     let (host, user) = (Host::start(), current_user());
+     let (_launcher, launch) = commander(&broker, &user).await;
+-    let mut scenes = broker.into_scenes().await;
+     for (command, whole) in [
+         (format!("head -c {MOST} /dev/zero"), true),
+         (format!("head -c {MOST} /dev/zero; printf x >&2"), false),
+         ("exec yes".to_owned(), false),
+     ] {
+-        let broker = scenes.next().await;
+         let between = Between::before(&host).await;
+         host.logs_in(&broker, host.at(between.port()));
+         let (asked, bytes) = running(&launch, &user, &command, "");
+@@ -250,6 +248,6 @@ async fn a_command_that_says_too_much_is_uncertain() {
+             "{command}: {why}"
+         );
+         let left = ("consumed".to_owned(), None);
+-        assert_eq!(kept(&broker).await, left, "{command}");
++        assert_eq!(kept_of(&broker, &operation).await, left, "{command}");
+     }
+ }
+diff --git a/crates/broker/tests/it/proxy_ended_calls.rs b/crates/broker/tests/it/proxy_ended_calls.rs
+index 348cb404..09bc598b 100644
+--- a/crates/broker/tests/it/proxy_ended_calls.rs
++++ b/crates/broker/tests/it/proxy_ended_calls.rs
+@@ -14,7 +14,7 @@ use serde_json::{Value, json};
+ use warden_broker::audit::{AuditEvent, ProxyCall};
+ use warden_broker::proxy::{CallEnd, CallInfo, GrantChecks, ProxyLimits};
+ use warden_broker::requests::{AuditOutcome, Clock as _, unwritten_entries};
+-use warden_broker::testkit::wait::HANG;
++use warden_broker::testkit::wait::{HANG, pass};
+ use warden_broker::testkit::{HttpsUpstream, TestBroker, TestResponse};
+ use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
+ 
+@@ -362,22 +362,11 @@ async fn expiry_stops_the_call() {
+     within("the connection closing", s.upstream.wait_for_abandoned(1)).await;
+ }
+ 
+-/// With nothing able to say the grant still holds, the call stops. The checks
+-/// keep the broker's order, a period shorter than the time one check may take,
+-/// which is shorter than the time without a good check after which the call
+-/// stops (the broker's are 1 s, 1.5 s and 10 s), only with shorter times, so
+-/// that one slow check cannot stop the call.
++/// With nothing able to say the grant still holds, the call stops once the broker's own 10 s
++/// without a good check are over.
+ #[tokio::test]
+ async fn a_grant_state_that_stays_unreadable_stops_the_call() {
+-    let s = setup_with(ProxyLimits {
+-        grant_checks: GrantChecks {
+-            every: Duration::from_millis(20),
+-            check_limit: Duration::from_millis(100),
+-            lost_after: Duration::from_millis(300),
+-        },
+-        ..ProxyLimits::default()
+-    })
+-    .await;
++    let s = setup().await;
+     let (resp, ()) = tokio::join!(within("the call ending", get(&s, "/hang")), async {
+         reached(&s, 1).await;
+         // Only the grants: the audit log is in the database as well.
+@@ -385,6 +374,7 @@ async fn a_grant_state_that_stays_unreadable_stops_the_call() {
+             .execute(&s.broker.state().pool)
+             .await
+             .unwrap();
++        pass(GrantChecks::default().lost_after).await;
+     });
+     assert_eq!(
+         resp.status,
+@@ -409,18 +399,11 @@ async fn a_grant_state_that_stays_unreadable_stops_the_call() {
+ #[tokio::test]
+ async fn a_database_that_is_gone_stops_the_call() {
+     let logs = Logs::capture();
+-    let s = setup_with(ProxyLimits {
+-        grant_checks: GrantChecks {
+-            every: Duration::from_millis(20),
+-            check_limit: Duration::from_millis(100),
+-            lost_after: Duration::from_millis(300),
+-        },
+-        ..ProxyLimits::default()
+-    })
+-    .await;
++    let s = setup().await;
+     let (resp, ()) = tokio::join!(within("the call ending", get(&s, "/hang")), async {
+         reached(&s, 1).await;
+         s.broker.state().pool.close().await;
++        pass(GrantChecks::default().lost_after).await;
+     });
+     assert_eq!(
+         resp.status,
+diff --git a/crates/broker/tests/it/recorded_together.rs b/crates/broker/tests/it/recorded_together.rs
+index ff41c5c7..389dfe23 100644
+--- a/crates/broker/tests/it/recorded_together.rs
++++ b/crates/broker/tests/it/recorded_together.rs
+@@ -120,10 +120,11 @@ impl Fixture {
+         broker
+             .backend
+             .set_api_secret(FakeBackend::example_api_secret(), "not-a-real-secret");
+-        for name in ["bot", "other"] {
+-            broker.add_agent(name).await;
+-        }
+-        broker.enroll_soft_passkey().await;
++        tokio::join!(
++            broker.add_agent("bot"),
++            broker.add_agent("other"),
++            broker.enroll_soft_passkey(),
++        );
+         let (ssh, token) = broker
+             .create_request("bot", TestBroker::pi_request("restart", Window::M15))
+             .await;
+diff --git a/crates/proto/src/aws/catalog.rs b/crates/proto/src/aws/catalog.rs
+index e16a8a38..4d477da6 100644
+--- a/crates/proto/src/aws/catalog.rs
++++ b/crates/proto/src/aws/catalog.rs
+@@ -2,12 +2,21 @@
+ //! The actions are what AWS says an operation may need. This is not an
+ //! authorization decision.
+ 
+-use std::sync::LazyLock;
++use std::sync::{LazyLock, OnceLock};
+ 
+ /// A file that does not parse leaves no catalog, so every service is unknown.
+ static SERVICES: LazyLock<Vec<Service>> =
+     LazyLock::new(|| parse(include_str!("catalog.tsv")).unwrap_or_default());
+ 
++/// Each service with a global host, by that host.
++static GLOBAL_HOSTS: LazyLock<Vec<(&str, &Service)>> = LazyLock::new(|| {
++    let hosts = SERVICES.iter();
++    let mut hosts: Vec<_> = hosts.filter_map(|s| Some((s.global_host?, s))).collect();
++    // Of two with one host, the first in the catalog stays first.
++    hosts.sort_by_key(|(host, _)| *host);
++    hosts
++});
++
+ /// How a request names its operation.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub enum Protocol {
+@@ -52,6 +61,20 @@ pub struct Service {
+     /// It takes a bearer token instead of a signature.
+     pub bearer: bool,
+     operations: &'static [Operation],
++    /// Made when a path is first looked for in it.
++    routes: &'static OnceLock<Vec<Route>>,
++}
++
++/// One of [`Operation::routes`].
++#[derive(Clone, Copy, Debug)]
++pub struct Route {
++    pub operation: &'static Operation,
++    pub method: &'static str,
++    pub template: &'static str,
++    /// The last part of its path that is no label. Empty if there is none.
++    literal: &'static str,
++    /// Its place in the order of the catalog.
++    place: usize,
+ }
+ 
+ /// An operation, by its name on the wire. APIs that share a host and need different
+@@ -163,7 +186,9 @@ pub fn like(service: &Service, name: &str) -> Option<&'static str> {
+ /// The service with this exact global host.
+ #[must_use]
+ pub fn service_of_host(host: &str) -> Option<&'static Service> {
+-    SERVICES.iter().find(|s| s.global_host == Some(host))
++    let start = GLOBAL_HOSTS.partition_point(|(known, _)| *known < host);
++    let (known, service) = GLOBAL_HOSTS.get(start)?;
++    (*known == host).then_some(*service)
+ }
+ 
+ /// Every entry of `service` with this exact name: one, unless its APIs need
+@@ -181,6 +206,46 @@ pub fn routes(service: &Service) -> impl Iterator<Item = &'static Operation> + u
+     service.operations.iter().filter(|o| !o.routes.is_empty())
+ }
+ 
++/// The routes of `service` that a path of `parts` can match, in the order of the catalog: those
++/// without a literal part, and those whose last one is among `parts`.
++pub fn routes_with<'a>(service: &Service, parts: impl Iterator<Item = &'a [u8]>) -> Vec<Route> {
++    let all = service.routes.get_or_init(|| by_literal(service));
++    let mut found: Vec<Route> = Vec::new();
++    for part in parts.filter(|part| !part.is_empty()).chain([&[][..]]) {
++        let start = all.partition_point(|route| route.literal.as_bytes() < part);
++        let same = all.iter().skip(start);
++        found.extend(same.take_while(|route| route.literal.as_bytes() == part));
++    }
++    // A path can have one part twice.
++    found.sort_unstable_by_key(|route| route.place);
++    found.dedup_by_key(|route| route.place);
++    found
++}
++
++/// Every route of `service`, by its last literal part.
++fn by_literal(service: &Service) -> Vec<Route> {
++    let all = routes(service).flat_map(|operation| {
++        let routes = operation.routes.iter();
++        routes.map(move |&(method, template)| (operation, method, template))
++    });
++    let mut all: Vec<_> = all
++        .enumerate()
++        .map(|(place, (operation, method, template))| {
++            let path = template.split_once('?').map_or(template, |(path, _)| path);
++            let is_literal = |part: &&str| !part.is_empty() && !part.starts_with('{');
++            Route {
++                operation,
++                method,
++                template,
++                literal: path.rsplit('/').find(is_literal).unwrap_or_default(),
++                place,
++            }
++        })
++        .collect();
++    all.sort_unstable_by_key(|route| route.literal);
++    all
++}
++
+ /// Read the generated file, or nothing if any line is not as the generator writes it.
+ pub(super) fn parse(text: &'static str) -> Option<Vec<Service>> {
+     let mut services: Vec<(Service, Vec<Operation>)> = Vec::new();
+@@ -241,6 +306,7 @@ pub(super) fn parse(text: &'static str) -> Option<Vec<Service>> {
+                     cbor_name: optional(written(cbor)?),
+                     global_host: optional(written(host)?),
+                     operations: &[],
++                    routes: Box::leak(Box::default()),
+                 },
+                 Vec::new(),
+             )),
+diff --git a/crates/proto/src/aws_policy.rs b/crates/proto/src/aws_policy.rs
+index 3041abe0..db415ab9 100644
+--- a/crates/proto/src/aws_policy.rs
++++ b/crates/proto/src/aws_policy.rs
+@@ -14,6 +14,13 @@ fn invalid() -> ParseError {
+     ParseError::new("AWS session policy", "invalid or ambiguous policy document")
+ }
+ 
++fn too_long() -> ParseError {
++    ParseError::new(
++        "AWS session policy",
++        "canonical policy exceeds 1800 characters",
++    )
++}
++
+ /// Validated, compact JSON for the supported IAM session policy grammar.
+ #[derive(Clone, PartialEq, Eq)]
+ pub struct PolicyDocument {
+@@ -64,10 +71,7 @@ impl PolicyDocument {
+         }
+         let canonical = Value::Object(root).to_string();
+         if canonical.chars().count() > MAX_CANONICAL {
+-            return Err(ParseError::new(
+-                "AWS session policy",
+-                "canonical policy exceeds 1800 characters",
+-            ));
++            return Err(too_long());
+         }
+         Ok(Self {
+             canonical,
+@@ -75,6 +79,35 @@ impl PolicyDocument {
+         })
+     }
+ 
++    /// The policy that allows `actions` on everything, and denies every other action: what
++    /// [`Self::parse`] makes of that text. The deny also limits what the policy of a resource
++    /// allows.
++    ///
++    /// # Errors
++    /// If there is no action, one is none, or the policy is too long.
++    pub fn only(actions: &[&str]) -> Result<Self, ParseError> {
++        if actions.is_empty() || !actions.iter().all(|action| valid_action(action)) {
++            return Err(invalid());
++        }
++        let mut actions = actions.to_vec();
++        actions.sort_unstable();
++        actions.dedup();
++        // No action has a character that JSON escapes.
++        let listed = actions.join("\",\"");
++        let canonical = format!(
++            "{{\"Statement\":[{{\"Action\":[\"{listed}\"],\"Effect\":\"Allow\",\
++             \"Resource\":[\"*\"]}},{{\"Effect\":\"Deny\",\"NotAction\":[\"{listed}\"],\
++             \"Resource\":[\"*\"]}}],\"Version\":\"{VERSION}\"}}"
++        );
++        if canonical.len() > MAX_CANONICAL {
++            return Err(too_long());
++        }
++        Ok(Self {
++            canonical,
++            sensitive: actions.iter().any(|action| action_is_sensitive(action)),
++        })
++    }
++
+     /// Only explicitly reviewed actions may take the ordinary approval path.
+     #[must_use]
+     pub fn is_sensitive(&self) -> bool {
+@@ -247,3 +280,65 @@ impl<'de> Visitor<'de> for CheckedVisitor {
+         Ok(Checked(Value::Object(values)))
      }
  }
 +
 +#[cfg(test)]
-+mod tests;
-diff --git a/crates/broker/tests/it/aws/ahead.rs b/crates/broker/tests/it/aws/ahead.rs
-index 1ce68f21..142f897c 100644
---- a/crates/broker/tests/it/aws/ahead.rs
-+++ b/crates/broker/tests/it/aws/ahead.rs
-@@ -1,7 +1,6 @@
- //! Calls to AWS that an agent asks for ahead: what the owner approves is a rule that the real calls
- //! then match, and that no other call does.
- 
--use futures_util::future::join_all;
- use http::StatusCode;
- use serde_json::{Value, json};
- use warden_broker::testkit::{CapturingNotifier, TestResponse};
-@@ -12,6 +11,7 @@ use warden_broker_proto::{Window, fingerprint};
- use super::WHOLE_ROLE;
- use super::calls::{Calls, EC2, Shared, ec2, instances, request, users};
- use crate::common::ahead::{PATH, need};
-+use crate::common::tasks::side_by_side;
- 
- const HOUR: i64 = 3600;
- const TWO_REGIONS: (&str, &str) = ("regions", "eu-west-1 eu-central-1");
-@@ -65,10 +65,10 @@ async fn comes_to(calls: &Calls, raw: &Value) -> String {
- }
- 
- /// The agent names the target alone, which its owner can have hidden: the broker knows the role.
--#[tokio::test]
-+#[tokio::test(flavor = "multi_thread")]
- async fn the_name_of_the_target_is_enough() {
-     // Each at a broker of its own, which remembers what it last read of the target.
--    let rows = ["full", "name", "hidden"].map(async |listed| {
-+    side_by_side(["full", "name", "hidden"], |listed| async move {
-         let fields = [("list", listed), TWO_REGIONS];
-         let calls = Box::pin(Calls::new(&fields)).await;
-         let offers = calls.api("GET", "/v1/offers", &[]).await;
-@@ -122,8 +122,8 @@ async fn the_name_of_the_target_is_enough() {
-         };
-         assert!(!reason.contains("warden-build"), "{reason}");
-         assert!(!ask(&calls, &access).await.status.is_success());
--    });
--    join_all(rows).await;
-+    })
-+    .await;
- }
- 
- /// The name of a target of AWS can also be that of a cluster, and an agent that may launch at the
-@@ -261,7 +261,7 @@ async fn a_service_without_regions_is_asked_for_in_any_of_the_target() {
- 
- /// The page of an operation that the agent asks for says what that of a real call says, and that
- /// what the call sends does not matter.
--#[tokio::test]
-+#[tokio::test(flavor = "multi_thread")]
- async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
-     // Each at a broker of its own, which remembers what it last read of the target.
-     let rows = [
-@@ -282,7 +282,7 @@ async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
-              in whole_role.",
-         ),
-     ];
--    let rows = rows.map(async |(operation, fields, said)| {
-+    side_by_side(rows, |(operation, fields, said)| async move {
-         let calls = Box::pin(Calls::new(fields)).await;
-         let (_, token) = calls
-             .propose(&ec2(&format!("Action={operation}&Version=2016-11-15")))
-@@ -298,8 +298,8 @@ async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
-         ] {
-             assert!(ahead.contains(said), "{said}: {ahead}");
-         }
--    });
--    join_all(rows).await;
-+    })
-+    .await;
- }
- 
- /// The notification, the pending list and History say whether anything but the role limits them, and
-diff --git a/crates/broker/tests/it/aws/answers.rs b/crates/broker/tests/it/aws/answers.rs
-index 563e3e38..f0b9df3e 100644
---- a/crates/broker/tests/it/aws/answers.rs
-+++ b/crates/broker/tests/it/aws/answers.rs
-@@ -1,11 +1,11 @@
- //! What the session gets of an answer of AWS, and which ones it does not get at all.
- 
--use futures_util::future::join_all;
- use http::StatusCode;
- use warden_broker::proxy::ProxyLimits;
- use warden_broker::testkit::TestBroker;
- 
- use super::calls::{Calls, body, headers, instances, request};
-+use crate::common::tasks::side_by_side;
- 
- /// The longest answer that is passed on.
- const MAX: usize = 1024 * 1024;
-@@ -112,14 +112,14 @@ async fn an_answer_that_cannot_be_passed_on_whole_is_withheld() {
-     withheld(&calls, &answers).await;
- }
- 
--#[tokio::test]
-+#[tokio::test(flavor = "multi_thread")]
- async fn an_answer_is_passed_on_up_to_the_lower_of_both_limits() {
-     let limits = ProxyLimits {
-         max_response_bytes: 4,
-         ..ProxyLimits::default()
-     };
-     let rows = [(ProxyLimits::default(), MAX), (limits, 4)];
--    let rows = rows.map(async |(limits, limit)| {
-+    side_by_side(rows, |(limits, limit)| async move {
-         let said = if limit == MAX { "1 MiB" } else { "4 bytes" };
-         let made = TestBroker::with_sessions(2, TestBroker::with_proxy_limits(limits));
-         let broker = Box::pin(made).await;
-@@ -133,8 +133,8 @@ async fn an_answer_is_passed_on_up_to_the_lower_of_both_limits() {
-         let sent = calls.run(&instances()).await;
-         assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE, "{limit}");
-         assert!(sent.body.contains(said), "{}", sent.body);
--    });
--    join_all(rows).await;
-+    })
-+    .await;
- }
- 
- /// AWS names the key in some of its errors, and the rest of those is of use.
-diff --git a/crates/broker/tests/it/common/mod.rs b/crates/broker/tests/it/common/mod.rs
-index b7df7c11..111a3173 100644
---- a/crates/broker/tests/it/common/mod.rs
-+++ b/crates/broker/tests/it/common/mod.rs
-@@ -9,4 +9,5 @@ pub(crate) mod pinned_deployment;
- pub(crate) mod removal;
- pub(crate) mod saved_rule;
- pub(crate) mod still;
-+pub(crate) mod tasks;
- pub(crate) mod together;
-diff --git a/crates/broker/tests/it/common/saved_rule.rs b/crates/broker/tests/it/common/saved_rule.rs
-index cbe84e79..fa409480 100644
---- a/crates/broker/tests/it/common/saved_rule.rs
-+++ b/crates/broker/tests/it/common/saved_rule.rs
-@@ -9,8 +9,10 @@ use webauthn_rs::prelude::PublicKeyCredential;
- /// broker's own passkey. Returns the review.
- pub(crate) async fn save(broker: &TestBroker, path: &str, input: &Value) -> TestResponse {
-     broker.enroll_default().await;
--    let sign = async |started: &TestResponse| broker.sign_with_default(started).await;
--    save_signed(broker, path, input, sign).await
-+    let review = review(broker, path).await;
-+    let started = begin(broker, &review, input).await;
-+    finish(broker, input, broker.sign_with_default(&started).await).await;
-+    review
- }
- 
- /// [`save`], signed with `passkey`.
-@@ -20,25 +22,42 @@ pub(crate) async fn save_with(
-     path: &str,
-     input: &Value,
- ) -> TestResponse {
--    let sign = async |started: &TestResponse| TestBroker::sign(passkey, started);
--    save_signed(broker, path, input, sign).await
-+    let review = review(broker, path).await;
-+    sign(broker, passkey, &review, input).await;
-+    review
- }
- 
--async fn save_signed(
--    broker: &TestBroker,
--    path: &str,
--    input: &Value,
--    sign: impl AsyncFnOnce(&TestResponse) -> (Value, PublicKeyCredential),
--) -> TestResponse {
-+/// The review at `path`, which shows a rule.
-+pub(crate) async fn review(broker: &TestBroker, path: &str) -> TestResponse {
-     let review = broker.get(path).await;
-     assert_eq!(review.status, StatusCode::OK, "{}", review.body);
-+    review
-+}
++mod tests {
++    use serde_json::json;
 +
-+/// Sign the rule that `review` shows with `passkey`, and save it with `input`.
-+pub(crate) async fn sign(
-+    broker: &TestBroker,
-+    passkey: &mut SoftAuthenticator,
-+    review: &TestResponse,
-+    input: &Value,
-+) {
-+    let started = begin(broker, review, input).await;
-+    finish(broker, input, TestBroker::sign(passkey, &started)).await;
-+}
++    use super::PolicyDocument;
 +
-+async fn begin(broker: &TestBroker, review: &TestResponse, input: &Value) -> TestResponse {
-     let digest = review.body.split_once("data-digest=\"").unwrap().1;
-     let digest = digest.split_once('"').unwrap().0;
-     let begin = json!({"input":input,"digest":digest});
--    let started = broker.post_json("/automatic/begin", &begin).await;
--    let (ceremony, credential) = sign(&started).await;
-+    broker.post_json("/automatic/begin", &begin).await
-+}
-+
-+async fn finish(
-+    broker: &TestBroker,
-+    input: &Value,
-+    (ceremony, credential): (Value, PublicKeyCredential),
-+) {
-     let finish = json!({"input":input,"ceremony":ceremony,"credential":credential});
-     let saved = broker.post_json("/automatic/finish", &finish).await;
-     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
--    review
- }
-diff --git a/crates/broker/tests/it/native/nomad/exchange/launch.rs b/crates/broker/tests/it/native/nomad/exchange/launch.rs
-index 0214e6ef..068c2e84 100644
---- a/crates/broker/tests/it/native/nomad/exchange/launch.rs
-+++ b/crates/broker/tests/it/native/nomad/exchange/launch.rs
-@@ -134,7 +134,15 @@ impl Fixture {
- 
-     /// [`Self::several`], approved with one passkey.
-     async fn several_with_a_passkey(count: usize) -> Vec<Self> {
--        let mut launches = Self::several(count).await;
-+        Self::with_one_passkey(Self::several(count).await)
++    /// What `PolicyDocument::parse` makes of the same policy as a text.
++    fn parsed(actions: &[&str]) -> Option<(String, bool)> {
++        let text = json!({"Version": "2012-10-17", "Statement": [
++            {"Effect": "Allow", "Action": actions, "Resource": "*"},
++            {"Effect": "Deny", "NotAction": actions, "Resource": "*"},
++        ]});
++        let policy = PolicyDocument::parse(&text.to_string()).ok()?;
++        Some((policy.canonical().to_owned(), policy.is_sensitive()))
 +    }
 +
-+    /// [`Self::several_with_a_passkey`], each for a task of its own.
-+    async fn several_in_tasks(count: usize) -> Vec<Self> {
-+        Self::with_one_passkey(Self::all_in_tasks(&vec![Some(2); count]).await)
-+    }
-+
-+    fn with_one_passkey(mut launches: Vec<Self>) -> Vec<Self> {
-         let passkey = launches[0].passkey.clone();
-         for launch in &mut launches {
-             launch.passkey = passkey.clone();
-@@ -144,7 +152,17 @@ impl Fixture {
- 
-     /// Launches on one broker whose launchers speak `protocols`.
-     async fn all_speaking(protocols: &[Option<u8>]) -> Vec<Self> {
--        let first = Box::pin(Self::speaking(protocols[0])).await;
-+        Self::all_with_sessions(2, protocols).await
-+    }
-+
-+    /// [`Self::all_speaking`], each for a task of its own: their broker has a connection to its
-+    /// database for each of the threads that they share.
-+    async fn all_in_tasks(protocols: &[Option<u8>]) -> Vec<Self> {
-+        Self::all_with_sessions(4, protocols).await
-+    }
-+
-+    async fn all_with_sessions(sessions: u32, protocols: &[Option<u8>]) -> Vec<Self> {
-+        let first = Box::pin(Self::with_sessions(sessions, protocols[0])).await;
-         let others = protocols
-             .iter()
-             .enumerate()
-diff --git a/crates/broker/tests/it/native/nomad/exchange/launch/credential_over.rs b/crates/broker/tests/it/native/nomad/exchange/launch/credential_over.rs
-index db047c24..b84816a5 100644
---- a/crates/broker/tests/it/native/nomad/exchange/launch/credential_over.rs
-+++ b/crates/broker/tests/it/native/nomad/exchange/launch/credential_over.rs
-@@ -1,5 +1,7 @@
- //! What a credential can still do once its launch is over, and what ends a launch for good.
- 
-+use std::sync::Arc;
-+
- use futures_util::future::join_all;
- use warden_broker::agents::{self, AgentPublicKey, set_key_audited};
- use warden_broker::requests::{Clock as _, FAR_FUTURE};
-@@ -11,6 +13,7 @@ use super::credential::{is_denied, recorded, register};
- use super::key_change::set_key;
- use super::rules::proposal;
- use super::{Algorithm, Fixture, Id, StatusCode, TEST_START, Value, json, request};
-+use crate::common::tasks::side_by_side;
- 
- const V3: Option<u8> = Some(3);
- 
-@@ -32,7 +35,7 @@ async fn withdraw_policy(f: &Fixture) {
- 
- /// The launcher learns what became of its calls and withdraws them, with a credential as with a
- /// signature.
--#[tokio::test]
-+#[tokio::test(flavor = "multi_thread")]
- async fn a_launch_that_is_over_is_told_of_its_calls_and_ends_them() {
-     // Each in a launch of protocol 2 and in one of protocol 3, with a call that waits and one
-     // that is approved. So late that the approval has time left when the lease is over.
-@@ -43,41 +46,43 @@ async fn a_launch_that_is_over_is_told_of_its_calls_and_ends_them() {
-         Over::Swept,
-     ];
-     let protocols = [Some(2), V3].repeat(rows.len());
--    let launches = Fixture::all_speaking(&protocols).await;
--    let clock = &launches[0].broker.clock;
--    clock.advance(890);
--    let calls = join_all(launches.iter().map(async |f| {
-+    let launches = Fixture::all_in_tasks(&protocols).await;
-+    let broker = launches[0].broker.clone();
-+    broker.clock.advance(890);
-+    let launches = side_by_side(launches, |f| async move {
-         let (waiting, _, _) = f.propose().await;
-         let (approved, url, _) = f.propose().await;
-         f.approve(&url).await;
--        [waiting, approved]
--    }))
-+        Arc::new((f, [waiting, approved]))
-+    })
-     .await;
--    let launches: Vec<_> = launches.iter().zip(&calls).collect();
--    for (over, pair) in rows.iter().zip(launches.chunks(2)) {
-+    for (over, pair) in rows.into_iter().zip(launches.chunks(2)) {
-         match over {
-             Over::Closed => {
--                join_all(pair.iter().map(|(f, _)| close(f))).await;
-+                join_all(pair.iter().map(|launch| close(&launch.0))).await;
-             }
-             Over::PolicyWithdrawn => {
--                join_all(pair.iter().map(|(f, _)| withdraw_policy(f))).await;
-+                join_all(pair.iter().map(|launch| withdraw_policy(&launch.0))).await;
-             }
--            Over::Lapsed => clock.advance(10),
-+            Over::Lapsed => broker.clock.advance(10),
-             // Their lease is over too by now.
-             Over::Swept => {
-                 assert_eq!(closed(pair).await, 0);
--                let requests = &pair[0].0.broker.state().requests;
-+                let requests = &broker.state().requests;
-                 assert!(requests.sweep_launches().await.unwrap() >= 2);
-                 assert_eq!(closed(pair).await, 2);
-             }
-         }
--        let told = join_all(pair.iter().map(|(f, calls)| told_of(f, calls, *over))).await;
-+        let told = side_by_side(pair.to_vec(), |launch| async move {
-+            told_of(&launch.0, &launch.1, over).await
-+        })
-+        .await;
-         assert_eq!(told[0], told[1], "{over:?}");
-     }
- }
- 
- /// How many of `launches` have an entry that they were ended.
--async fn closed(launches: &[(&Fixture, &[Value; 2])]) -> usize {
-+async fn closed(launches: &[Arc<(Fixture, [Value; 2])>]) -> usize {
-     let broker = &launches[0].0.broker;
-     let entries = broker.audit_events("proxy_launch_closed").await;
-     let has_entry = |f: &Fixture| {
-@@ -86,7 +91,10 @@ async fn closed(launches: &[(&Fixture, &[Value; 2])]) -> usize {
-             .iter()
-             .any(|entry| entry["generation"] == generation)
-     };
--    launches.iter().filter(|(f, _)| has_entry(f)).count()
-+    launches
-+        .iter()
-+        .filter(|launch| has_entry(&launch.0))
-+        .count()
- }
- 
- /// What `f`, whose launch is over, is told of its two calls while it ends them.
-diff --git a/crates/broker/tests/it/native/nomad/exchange/launch/deploy.rs b/crates/broker/tests/it/native/nomad/exchange/launch/deploy.rs
-index cac896dc..e759dac1 100644
---- a/crates/broker/tests/it/native/nomad/exchange/launch/deploy.rs
-+++ b/crates/broker/tests/it/native/nomad/exchange/launch/deploy.rs
-@@ -1,7 +1,9 @@
- use super::rules::always;
- use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, operation, request};
-+use crate::common::tasks::side_by_side;
- use base64::Engine as _;
- use futures_util::future::join_all;
-+use std::sync::Arc;
- 
- pub(super) const EVAL: &str = "11111111-1111-4111-8111-111111111111";
- const ALLOC: &str = "22222222-2222-4222-8222-222222222222";
-@@ -603,7 +605,7 @@ async fn a_launch_can_deploy_again_once_its_deployment_is_over() {
- }
- 
- // warden-wnic.20: both lookups must resolve the registered revision.
--#[tokio::test]
-+#[tokio::test(flavor = "multi_thread")]
- async fn cleanup_rejects_other_jobs_and_revision_changes() {
-     let wrong = [
-         ("ID", None),
-@@ -613,14 +615,21 @@ async fn cleanup_rejects_other_jobs_and_revision_changes() {
-     // Each in a deployment of its own: those with the wrong list in one launch, those with the
-     // wrong job in another, which go through them together. A rule that approves the first
-     // deployment of a launch approves its others.
--    let launches = Fixture::several_with_a_passkey(2).await;
--    let scenes = [(&launches[0], true), (&launches[1], false)];
--    for (nth, (field, value)) in wrong.iter().enumerate() {
-+    let launches = Fixture::several_in_tasks(2).await;
-+    let broker = launches[0].broker.clone();
-+    let scenes: Vec<_> = launches
-+        .into_iter()
-+        .map(Arc::new)
-+        .zip([true, false])
-+        .collect();
-+    for (nth, (field, value)) in wrong.into_iter().enumerate() {
-         if nth > 0 {
-             // The ones before are over.
--            launches[0].broker.clock.advance(300);
-+            broker.clock.advance(300);
-         }
--        join_all(scenes.map(async |(f, in_list)| {
-+        let scenes = scenes.iter().map(|scene| (scene.clone(), value.clone()));
-+        side_by_side(scenes, |((f, in_list), value)| async move {
-+            let f = &*f;
-             let mut body = deploy(f);
-             body["cleanup"] = json!(true);
-             body["logs"] = Value::Null;
-@@ -636,7 +645,7 @@ async fn cleanup_rejects_other_jobs_and_revision_changes() {
-             register_approved(f, &root, &body).await;
-             let mut wrong = revision(f);
-             let other_job = || json!(format!("{}-other", f.job()));
--            wrong[field] = value.clone().unwrap_or_else(other_job);
-+            wrong[field] = value.unwrap_or_else(other_job);
-             let status = if in_list {
-                 step(f, &list(f), json!([wrong])).await
-             } else {
-@@ -649,7 +658,7 @@ async fn cleanup_rejects_other_jobs_and_revision_changes() {
-                 StatusCode::BAD_GATEWAY,
-                 "{field}, in the list: {in_list}"
-             );
--        }))
-+        })
-         .await;
-     }
- }
-diff --git a/crates/broker/tests/it/native/nomad/exchange/launch/rules.rs b/crates/broker/tests/it/native/nomad/exchange/launch/rules.rs
-index bb270d9d..6062c1b5 100644
---- a/crates/broker/tests/it/native/nomad/exchange/launch/rules.rs
-+++ b/crates/broker/tests/it/native/nomad/exchange/launch/rules.rs
-@@ -42,8 +42,10 @@ pub(super) fn deployment(f: &Fixture, image: &str, logs: bool) -> Value {
- 
- /// Have the owner sign the rule that the review at `path` shows, saved with `input`.
- pub(super) async fn save(f: &Fixture, path: &str, input: &Value) -> TestResponse {
-+    let review = saved_rule::review(&f.broker, path).await;
-     let mut passkey = f.passkey().await;
--    saved_rule::save_with(&f.broker, &mut passkey, path, input).await
-+    saved_rule::sign(&f.broker, &mut passkey, &review, input).await;
-+    review
- }
- 
- /// Always approve what `body` proposes to `action`. Returns the rule, the page that the
-diff --git a/crates/broker/tests/it/native/nomad/exchange/launch/rules/types.rs b/crates/broker/tests/it/native/nomad/exchange/launch/rules/types.rs
-index d4ad3350..1a9696d2 100644
---- a/crates/broker/tests/it/native/nomad/exchange/launch/rules/types.rs
-+++ b/crates/broker/tests/it/native/nomad/exchange/launch/rules/types.rs
-@@ -1,9 +1,12 @@
- //! Which calls a rule that always approves covers, for each type of call.
- 
-+use std::sync::Arc;
-+
- use futures_util::future::join_all;
- 
--use super::{Fixture, StatusCode, request, state, stop};
-+use super::{Fixture, Id, StatusCode, request, state, stop};
- use super::{TEST_START, Value, always, asked, call, enable, json, proposal};
-+use crate::common::tasks::side_by_side;
- 
- const NODE: &str = "01234567-89ab-cdef-0123-456789abcdef";
- const ALLOC: &str = "22222222-2222-4222-8222-222222222222";
-@@ -85,22 +88,47 @@ fn types_of_call() -> [(&'static str, Value, Value); 10] {
-     ]
- }
- 
--#[tokio::test]
-+/// A type of call, and the launch whose rule approves it.
-+struct Row {
-+    f: Fixture,
-+    says: &'static str,
-+    /// A call of the type with other arguments than the one that the rule is made from.
-+    same: Value,
-+    rule: Id,
-+    /// What links to the rule.
-+    version: String,
-+}
-+
-+/// What each of `rows` asks for comes to `outcome`.
-+async fn all_come_to(rows: &[Arc<Row>], outcome: &'static str) {
-+    side_by_side(rows.to_vec(), |row| async move {
-+        let got = asked(&row.f, "create", &row.same).await;
-+        assert_eq!(got, outcome, "{}", row.says);
-+    })
-+    .await;
-+}
-+
-+#[tokio::test(flavor = "multi_thread")]
- async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
-     let table = types_of_call();
-     // Each row has an agent of its own, and all go through the same steps together.
--    let launches = Fixture::several_with_a_passkey(table.len()).await;
--    let broker = &launches[0].broker;
--    let rows = join_all(
--        launches
--            .iter()
--            .zip(&table)
--            .map(async |(f, (says, first, same))| {
--                let (rule, review, _) = Box::pin(always(f, "create", &proposal(f, first))).await;
--                assert!(review.contains(says), "{says}: {review}");
--                let version = format!("href=\"/automatic/{rule}/versions/1\"");
--                (f, *says, proposal(f, same), rule, version)
--            }),
-+    let launches = Fixture::several_in_tasks(table.len()).await;
-+    let broker = launches[0].broker.clone();
-+    let rows = side_by_side(
-+        launches.into_iter().zip(table),
-+        |(f, (says, first, same))| async move {
-+            let (rule, review, _) = Box::pin(always(&f, "create", &proposal(&f, &first))).await;
-+            assert!(review.contains(says), "{says}: {review}");
-+            let version = format!("href=\"/automatic/{rule}/versions/1\"");
-+            let same = proposal(&f, &same);
-+            Arc::new(Row {
-+                f,
-+                says,
-+                same,
-+                rule,
-+                version,
++    #[test]
++    fn a_policy_of_only_some_actions_is_what_its_text_parses_to() {
++        let numbered = |count: usize| (0..count).map(|n| format!("service:Operation{n:03}"));
++        // The lengths around the longest policy, one character apart.
++        let long: Vec<Vec<String>> = (1..=60)
++            .map(|name| {
++                numbered(34)
++                    .chain([format!("s:{}", "N".repeat(name))])
++                    .collect()
 +            })
-+        },
-     )
-     .await;
-     let rung = broker.capture.rung().len();
-@@ -111,18 +139,13 @@ async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
-         "{access}"
-     );
-     assert!(!access.contains("Auto-approved"), "{access}");
--    for (_, says, _, _, version) in &rows {
--        assert_eq!(access.matches(version).count(), 1, "{says}: {access}");
-+    for row in &rows {
-+        let linked = access.matches(&row.version).count();
-+        assert_eq!(linked, 1, "{}: {access}", row.says);
-     }
- 
-     let before = broker.audit_events("proxy_operation").await.len();
--    let come_to = async |outcome: &str| {
--        join_all(rows.iter().map(async |(f, says, same, ..)| {
--            assert_eq!(asked(f, "create", same).await, outcome, "{says}");
--        }))
--        .await;
--    };
--    come_to("approved").await;
-+    all_come_to(&rows, "approved").await;
-     let access = broker.get("/grants").await.body;
-     let auto_approved = access.matches("Auto-approved").count();
-     assert_eq!(auto_approved, rows.len(), "{access}");
-@@ -133,31 +156,28 @@ async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
-     assert!(approved.iter().all(|event| event["outcome"] == "approved"));
-     // Of every agent, with room for all their calls.
-     let history = broker.get("/history").await.body;
--    join_all(rows.iter().map(async |(f, says, _, rule, version)| {
-+    for row in &rows {
-+        let (says, version) = (row.says, &row.version);
-         assert_eq!(access.matches(version).count(), 2, "{says}: {access}");
-         assert_eq!(history.matches(version).count(), 1, "{says}");
-         // It is in the row of its own agent.
--        let row = history.split("<tr>").find(|row| row.contains(version));
--        let agent = format!("<bdi>{}</bdi>", f.launcher());
--        assert!(row.unwrap().contains(&agent), "{says}: {row:?}");
--        let by_rule = approved.iter().filter(|e| e["rule_id"] == json!(rule));
-+        let shown = history.split("<tr>").find(|shown| shown.contains(version));
-+        let agent = format!("<bdi>{}</bdi>", row.f.launcher());
-+        assert!(shown.unwrap().contains(&agent), "{says}: {shown:?}");
-+        let by_rule = approved.iter().filter(|e| e["rule_id"] == json!(row.rule));
-         assert_eq!(by_rule.count(), 1, "{says}");
--        stop(f, rule, "pause").await;
--    }))
--    .await;
--    come_to("pending").await;
--    join_all(
--        rows.iter()
--            .map(|(f, _, _, rule, _)| enable(f, rule, Some(TEST_START + 86_400))),
--    )
--    .await;
--    come_to("approved").await;
--    join_all(
--        rows.iter()
--            .map(|(f, _, _, rule, _)| stop(f, rule, "delete")),
--    )
--    .await;
--    come_to("pending").await;
-+    }
-+    let pause = |row: Arc<Row>| async move { stop(&row.f, &row.rule, "pause").await };
-+    side_by_side(rows.clone(), pause).await;
-+    all_come_to(&rows, "pending").await;
-+    let resume = |row: Arc<Row>| async move {
-+        enable(&row.f, &row.rule, Some(TEST_START + 86_400)).await;
-+    };
-+    side_by_side(rows.clone(), resume).await;
-+    all_come_to(&rows, "approved").await;
-+    let delete = |row: Arc<Row>| async move { stop(&row.f, &row.rule, "delete").await };
-+    side_by_side(rows.clone(), delete).await;
-+    all_come_to(&rows, "pending").await;
- }
- 
- /// Calls that name one object by its ID: what a rule for them says, whether the region that
-@@ -203,45 +223,36 @@ fn by_id(line: &str, id: &str, place: &str) -> Value {
- 
- /// Nomad finds these by ID, so neither the rule nor its text is held to the namespace that a
- /// call names, nor to its region where a Nomad agent may not check that.
--#[tokio::test]
-+#[tokio::test(flavor = "multi_thread")]
- async fn a_rule_for_calls_by_id_says_and_covers_every_namespace() {
--    let launches = Fixture::several_with_a_passkey(BY_ID.len()).await;
--    let rules = join_all(
--        launches
--            .iter()
--            .zip(BY_ID)
--            .map(async |(f, (says, in_region, line))| {
--                let first = proposal(f, &by_id(line, ALLOC, "namespace=default"));
--                let (rule, review, _) = Box::pin(always(f, "create", &first)).await;
--                assert_covers(&review, says, *in_region);
--                rule
--            }),
--    )
-+    let launches = Fixture::several_in_tasks(BY_ID.len()).await;
-+    let broker = launches[0].broker.clone();
-+    let rows = side_by_side(launches.into_iter().zip(BY_ID), |(f, row)| async move {
-+        let (says, in_region, line) = *row;
-+        let first = proposal(&f, &by_id(line, ALLOC, "namespace=default"));
-+        let (rule, review, _) = Box::pin(always(&f, "create", &first)).await;
-+        assert_covers(&review, says, in_region);
-+        (f, row, rule)
-+    })
-     .await;
--    let saved = launches[0].broker.get("/automatic").await.body;
--    join_all(
--        launches
--            .iter()
--            .zip(BY_ID)
--            .zip(&rules)
--            .map(async |((f, row), rule)| {
--                let (says, in_region, line) = row;
--                let mut cards = saved.split("<section class=\"card rule-card").skip(1);
--                let card = cards.find(|card| card.contains(rule.as_str())).unwrap();
--                assert_covers(card, says, *in_region);
--                assert_eq!(card.contains("region <bdi>"), *in_region, "{says}");
--
--                let elsewhere = if *in_region { "pending" } else { "approved" };
--                for (place, outcome) in [
--                    ("namespace=prod", "approved"),
--                    ("namespace=prod&region=west", elsewhere),
--                ] {
--                    let other = proposal(f, &by_id(line, OTHER_ALLOC, place));
--                    let asked = asked(f, "create", &other).await;
--                    assert_eq!(asked, outcome, "{says} {place}");
--                }
--            }),
--    )
-+    let saved = broker.get("/automatic").await.body;
-+    for (_, (says, in_region, _), rule) in &rows {
-+        let mut cards = saved.split("<section class=\"card rule-card").skip(1);
-+        let card = cards.find(|card| card.contains(rule.as_str())).unwrap();
-+        assert_covers(card, says, *in_region);
-+        assert_eq!(card.contains("region <bdi>"), *in_region, "{says}");
-+    }
-+    side_by_side(rows, |(f, (says, in_region, line), _)| async move {
-+        let elsewhere = if *in_region { "pending" } else { "approved" };
-+        for (place, outcome) in [
-+            ("namespace=prod", "approved"),
-+            ("namespace=prod&region=west", elsewhere),
-+        ] {
-+            let other = proposal(&f, &by_id(line, OTHER_ALLOC, place));
-+            let asked = asked(&f, "create", &other).await;
-+            assert_eq!(asked, outcome, "{says} {place}");
++            .collect();
++        let long: Vec<Vec<&str>> = long
++            .iter()
++            .map(|actions| actions.iter().map(String::as_str).collect())
++            .collect();
++        let short: [&[&str]; 13] = [
++            &["ec2:DescribeInstances"],
++            &["sts:GetCallerIdentity", "ec2:DescribeInstances"],
++            &["ec2:DescribeInstances", "ec2:RunInstances"],
++            &["iam:PassRole", "ec2:RunInstances", "iam:PassRole"],
++            &["s3:Get*", "a-b:C_d-?"],
++            &["*"],
++            &[],
++            &[""],
++            &["ec2"],
++            &["ec2:"],
++            &["ec2:Describe Instances"],
++            &["ec2:DescribeInstances", "ec2:\"],\"Action\":[\"*"],
++            &["ec2:D\u{e9}crire"],
++        ];
++        let (mut made, mut refused) = (0, 0);
++        for actions in short.into_iter().chain(long.iter().map(Vec::as_slice)) {
++            let only = PolicyDocument::only(actions).ok();
++            let only = only.map(|policy| (policy.canonical().to_owned(), policy.is_sensitive()));
++            assert_eq!(only, parsed(actions), "{actions:?}");
++            *(if only.is_some() {
++                &mut made
++            } else {
++                &mut refused
++            }) += 1;
 +        }
-+    })
-     .await;
++        // Some of the long ones fit, and some do not.
++        assert!(made > 6 && refused > 7, "{made} {refused}");
++    }
++}
+diff --git a/crates/proto/src/operation.rs b/crates/proto/src/operation.rs
+index d61f6643..0a64f5e0 100644
+--- a/crates/proto/src/operation.rs
++++ b/crates/proto/src/operation.rs
+@@ -455,14 +455,6 @@ impl Request<'_> {
+     /// # Errors
+     /// Rejects reserved headers, unsupported request targets or methods.
+     pub fn validate(self) -> Result<(), ParseError> {
+-        self.digest().map(drop)
+-    }
+-
+-    /// Compute the canonical request fingerprint used by deployment steps.
+-    ///
+-    /// # Errors
+-    /// Rejects invalid requests using the same checks as operation binding.
+-    pub fn digest(self) -> Result<Digest, ParseError> {
+         let target = self.path_and_query.as_str();
+         if self.method == Method::CONNECT
+             || !target.starts_with('/')
+@@ -475,24 +467,13 @@ impl Request<'_> {
+         if !self.host.is_none_or(is_host) {
+             return Err(invalid("invalid host"));
+         }
+-        let mut hash = Sha256::new();
+-        // Its own tag, so that no request with a host hashes as one without.
+-        hash.update(match self.host {
+-            None => b"warden-proxy-request-v1\0",
+-            Some(_) => b"warden-proxy-request-v2\0",
+-        });
+-        hash.update(match self.transport {
+-            Transport::Http => [0],
+-            Transport::WebSocket if self.method == Method::GET && self.body.is_empty() => [1],
+-            Transport::WebSocket => return Err(invalid("invalid WebSocket handshake")),
+-        });
+-        frame(&mut hash, self.method.as_str().as_bytes())?;
+-        frame(&mut hash, target.as_bytes())?;
+-        if let Some(host) = self.host {
+-            frame(&mut hash, host.as_bytes())?;
++        if self.transport == Transport::WebSocket
++            && (self.method != Method::GET || !self.body.is_empty())
++        {
++            return Err(invalid("invalid WebSocket handshake"));
+         }
+-        for (name, value) in self.headers {
+-            if matches!(
++        let is_reserved = |name: &HeaderName| {
++            matches!(
+                 name.as_str(),
+                 "authorization"
+                     | "connection"
+@@ -509,9 +490,36 @@ impl Request<'_> {
+                     | "x-nomad-token"
+                     | "sec-websocket-key"
+                     | "sec-websocket-version"
+-            ) {
+-                return Err(invalid("reserved header"));
+-            }
++            )
++        };
++        if self.headers.iter().any(|(name, _)| is_reserved(name)) {
++            return Err(invalid("reserved header"));
++        }
++        Ok(())
++    }
++
++    /// Compute the canonical request fingerprint used by deployment steps.
++    ///
++    /// # Errors
++    /// Rejects invalid requests using the same checks as operation binding.
++    pub fn digest(self) -> Result<Digest, ParseError> {
++        self.validate()?;
++        let mut hash = Sha256::new();
++        // Its own tag, so that no request with a host hashes as one without.
++        hash.update(match self.host {
++            None => b"warden-proxy-request-v1\0",
++            Some(_) => b"warden-proxy-request-v2\0",
++        });
++        hash.update(match self.transport {
++            Transport::Http => [0],
++            Transport::WebSocket => [1],
++        });
++        frame(&mut hash, self.method.as_str().as_bytes())?;
++        frame(&mut hash, self.path_and_query.as_str().as_bytes())?;
++        if let Some(host) = self.host {
++            frame(&mut hash, host.as_bytes())?;
++        }
++        for (name, value) in self.headers {
+             frame(&mut hash, name.as_str().as_bytes())?;
+             frame(&mut hash, value.as_bytes())?;
+         }
+diff --git a/scripts/postgres-test.sh b/scripts/postgres-test.sh
+index cd26928f..88b612eb 100644
+--- a/scripts/postgres-test.sh
++++ b/scripts/postgres-test.sh
+@@ -98,11 +98,13 @@ fi
+ # runner, it compiles a query that it expects to be costly. It knows nothing of tables that were
+ # just made, so it expects that of joins over a few rows, and can compile for over a second.
+ # By default it also plans a prepared statement anew for each of its first five uses, which takes
+-# longer than running it over a few rows.
++# longer than running it over a few rows. The tables of a test are too small and too short-lived
++# to be vacuumed, or for workers to build an index of one.
+ start_cluster() {
+     "$bindir/pg_ctl" -D "$1" -l "$root/log" \
+         -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 -c jit=off \
+-            -c plan_cache_mode=force_generic_plan ${3:-}" \
++            -c plan_cache_mode=force_generic_plan -c autovacuum=off \
++            -c max_parallel_maintenance_workers=0 ${3:-}" \
+         -w start >/dev/null
  }
- 
+ start_cluster "$data" "$root"
