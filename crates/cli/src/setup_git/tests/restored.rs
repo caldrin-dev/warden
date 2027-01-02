@@ -202,8 +202,8 @@ fn a_signer_set_in_the_same_file_since_goes_on_signing_after_undo() {
     let check = |case: usize, again: bool| {
         let machine = &Machine::new();
         let home = Home::new(machine);
-        let signer = home.signer.to_str().unwrap();
-        let (own, since, named, signed) = &cases(signer, key)[case];
+        let program = home.signer.to_str().unwrap();
+        let (own, since, named, signed) = &cases(program, key)[case];
         fs::write(&home.global, own).unwrap();
         let format = home.get("gpg.format");
         let sign_commits = home.get("commit.gpgsign");

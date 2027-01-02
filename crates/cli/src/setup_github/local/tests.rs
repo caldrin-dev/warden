@@ -146,8 +146,8 @@ fn a_setting_later_in_the_file_is_kept_and_wardens_moved_after_it() {
             "{later}: {said}"
         );
     }
-    assert!(!machine.local(HELPER_KEY).is_empty());
-    assert!(!machine.local(USE_HTTP_PATH_KEY).is_empty());
+    assert_ne!(machine.local(HELPER_KEY), Vec::<String>::new());
+    assert_ne!(machine.local(USE_HTTP_PATH_KEY), Vec::<String>::new());
     // What was moved is still all there is to undo.
     settings::undo(machine.at(Scope::Local)).unwrap();
     assert_eq!(machine.local(HELPER_KEY), Vec::<String>::new());

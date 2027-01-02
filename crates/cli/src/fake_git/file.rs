@@ -396,10 +396,9 @@ fn emptied_section(
     let mut next = matching[at] + 1;
     while let Some(part) = parts.get(next) {
         match &part.kind {
-            Kind::Comment => return None,
             Kind::Section(name) if name != section => break,
             Kind::Entry(_) if matching.get(last + 1) == Some(&next) => last += 1,
-            Kind::Entry(_) => return None,
+            Kind::Comment | Kind::Entry(_) => return None,
             Kind::Section(_) | Kind::Space => {}
         }
         next += 1;
