@@ -15,7 +15,7 @@ use crate::approval::passkeys::Assertion;
 use crate::approver::ApproverState;
 use crate::approver::enrolment::{Enrolments, Waiting};
 use crate::approver::store::sha256;
-use crate::audit::{AuditEvent, Log};
+use crate::audit::{ApproverDeviceEnrolled, ApproverDeviceRemoved, AuditEvent, Log};
 use crate::identity::is_held;
 use crate::notify::Doorbell;
 use crate::operation::stop_without_approver;
@@ -77,10 +77,10 @@ async fn remove_to(
     if removed.rows_affected() == 0 {
         return Err(RequestError::NotFound);
     }
-    let mut events = vec![AuditEvent::ApproverDeviceRemoved {
+    let mut events = vec![AuditEvent::ApproverDeviceRemoved(ApproverDeviceRemoved {
         device_id: id.clone(),
         app: by.map(|app| app.name.clone()),
-    }];
+    })];
     let ended = stop_without_approver(&mut tx, now).await?;
     events.extend(ended.events);
     let entries = commit_ending(&log, tx, events, now).await?;
@@ -150,12 +150,14 @@ impl Requests {
             app,
             ..
         } = waiting;
-        let entry = |passkey_id: &str| AuditEvent::ApproverDeviceEnrolled {
-            device_id: binding.enrolment.clone(),
-            label: label.clone(),
-            key_sha256: hex::encode(sha256(&binding.key)),
-            app: app.clone(),
-            passkey_id: passkey_id.to_owned(),
+        let entry = |passkey_id: &str| {
+            AuditEvent::ApproverDeviceEnrolled(ApproverDeviceEnrolled {
+                device_id: binding.enrolment.clone(),
+                label: label.clone(),
+                key_sha256: hex::encode(sha256(&binding.key)),
+                app: app.clone(),
+                passkey_id: passkey_id.to_owned(),
+            })
         };
         let (tx, passkey, events) = assertion
             .begin_recorded(&self.audit, &self.pool, |passkey| vec![entry(passkey)])

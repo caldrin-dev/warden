@@ -616,7 +616,7 @@ async fn enabling_a_rule_for_an_agent_revoked_meanwhile_says_so() {
     let stall = broker
         .state()
         .audit
-        .stall_appends(|event| matches!(event, AuditEvent::AutomaticRuleEnabled { .. }));
+        .stall_appends(|event| matches!(event, AuditEvent::AutomaticRuleEnabled(_)));
     let finish = json!({"input":input(),"ceremony":ceremony,"credential":credential});
     let (refused, ()) = tokio::join!(broker.post_json("/automatic/finish", &finish), async {
         stall.until_holding(1).await;
