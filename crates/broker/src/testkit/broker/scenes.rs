@@ -11,10 +11,14 @@ use crate::store;
 use crate::testkit::ManualClock;
 use crate::testkit::backend::KeptItems;
 
-/// Each broker that this gives finds stored what the prepared one had, whatever the scenes before
-/// did. In memory it has nothing, as after a restart: no begun ceremony, no open stream, no call
-/// that waits and no doorbell. Of the fake backend, the GitHub App, the services and the key that
-/// signs commits are as they were too, and the rest is as the last scene left it.
+/// Each broker that this gives finds in every table of its schema the rows that the prepared one had,
+/// whatever the scenes before did with them. In memory it has nothing, as after a restart: no begun
+/// ceremony, no open stream, no call that waits and no doorbell. Of the fake backend, the GitHub App,
+/// the services and the key that signs commits are as they were too.
+///
+/// The rest is as the last scene left it: the numbers that the database gives go on, and a trigger,
+/// a constraint or a function that a scene made or dropped stays so. A scene undoes what it changed
+/// of these.
 pub struct TestScenes {
     /// Of the last broker. What that still does in the background cannot reach the database once
     /// this is closed.

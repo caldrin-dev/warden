@@ -142,6 +142,10 @@ async fn every_kind_of_call_is_checked_as_it_is_asked_for() {
     ] {
         let broker = scenes.next().await;
         let app = app.on(&broker);
+        if matches!(asked.call, Call::Commit { .. } | Call::Ssh { .. }) {
+            // These take no GitHub App.
+            broker.backend.set_github_app(None);
+        }
         app.enrol(&entries).await;
         covered_once_saved(&broker, (&app, &launch), &asked).await;
         if matches!(asked.call, Call::Push { .. }) {

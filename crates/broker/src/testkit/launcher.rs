@@ -93,7 +93,7 @@ impl<'a> TestLauncher<'a> {
     }
 
     /// As [`TestLauncher::new`], with the app stored as [`TrustedAppKey::store_trust`] does instead
-    /// of through the requests and the page, so that nothing is audited and nobody is notified.
+    /// of through the requests and the page, so that nobody is notified.
     ///
     /// # Panics
     /// If it cannot be stored or enrolled.

@@ -6,6 +6,9 @@ use super::*;
 /// A moment after a stream may read again. Timers count in whole milliseconds.
 const AGAIN_AFTER: Duration = Duration::from_millis(1002);
 
+/// A moment before that.
+const NOT_YET: Duration = Duration::from_millis(998);
+
 #[tokio::test]
 async fn a_new_ask_wakes_the_stream() {
     let upstream = HttpsUpstream::start().await;
@@ -97,7 +100,13 @@ async fn many_messages_are_one_read() {
     }
     assert_eq!(broker.deny(&second.link).await.status, StatusCode::OK);
     assert!(!next.is_finished());
-    tokio::time::advance(AGAIN_AFTER).await;
+    tokio::time::advance(NOT_YET).await;
+    for _ in 0..20 {
+        // As before: one that waited for less would read meanwhile, and say `ended`.
+        row(&broker, &second.request).await;
+    }
+    assert!(!next.is_finished());
+    tokio::time::advance(AGAIN_AFTER - NOT_YET).await;
     let event = next.await.unwrap();
     assert!(event.is("ended", &second.request), "{}", event.name);
 }

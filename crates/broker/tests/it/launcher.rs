@@ -26,6 +26,7 @@ mod read;
 mod reduce;
 mod ringing;
 mod rules;
+mod scenes;
 mod services;
 mod signing;
 mod ssh;
