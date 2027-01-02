@@ -7,13 +7,13 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use futures_util::future::join_all;
 use warden_broker::audit::{self, AuditEvent};
-use warden_broker::requests::{self, AuditOutcome, Clock, FAR_FUTURE, Requests};
+use warden_broker::requests::{self, AuditOutcome, Clock, FAR_FUTURE, RequestError, Requests};
 use warden_broker::testkit::{
     TestBroker, break_audit_log, hold_write_lock, repair_audit_log, wait,
 };
 use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
 
-use crate::common::hung::{HungLog, is_lock_held};
+use crate::common::hung::{HungLog, is_lock_awaited, until_lock_awaited};
 
 /// What keeps the log from taking an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,9 @@ enum Fault {
 /// waits for the log: shorter than the real 30 s and 2 s, and given up in the same way.
 const HUNG_STATEMENT: Duration = Duration::from_millis(15);
 const HUNG_WRITE: Duration = Duration::from_millis(5);
+
+/// The real limit, with which a statement of an append hangs for 2 s: until the test ends it.
+const USUAL_STATEMENT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ending {
@@ -69,6 +72,13 @@ impl Ending {
     /// How many entries it makes. Revoking an agent also says which of its requests ended.
     fn entries(self) -> usize {
         1 + usize::from(matches!(self, Self::RevokeAgent | Self::RevokeAgentCommand))
+    }
+
+    /// How many appends hang in its case: that of the denial, that of the ending, and after
+    /// each the one that tries again to write what waits. The command leaves its own entries
+    /// to the latter.
+    fn hangs(self) -> i64 {
+        4 - i64::from(self == Self::RevokeAgentCommand)
     }
 }
 
@@ -170,7 +180,6 @@ async fn begin_fault(broker: &TestBroker, fault: Fault) -> Option<HungLog> {
         Fault::Clock => broker.clock.set(FAR_FUTURE),
         Fault::Hang => {
             let state = broker.state();
-            state.audit.set_statement_wait(HUNG_STATEMENT);
             state.requests.set_audit_write_wait(HUNG_WRITE).await;
             return Some(HungLog::new(pool).await);
         }
@@ -186,8 +195,7 @@ async fn end_fault(broker: &TestBroker, fault: Fault, now: i64, hung: Option<Hun
         Fault::Clock => broker.clock.set(now),
         Fault::Hang => {
             hung.unwrap().let_go().await;
-            let usual = Duration::from_secs(30);
-            broker.state().audit.set_statement_wait(usual);
+            broker.state().audit.set_statement_wait(USUAL_STATEMENT);
         }
     }
 }
@@ -205,30 +213,43 @@ async fn waiting(requests: &Requests) -> usize {
     usize::try_from(count).unwrap()
 }
 
-/// Wait until `count` entries wait and an append hangs with the write lock held. One that the
-/// database ended before this saw it is tried again, as the sweep does.
-async fn until_one_hangs(requests: &Requests, pool: &sqlx::PgPool, count: usize) {
-    wait::within_hang("an append that hangs", async {
-        while waiting(requests).await < count {
-            tokio::task::yield_now().await;
-        }
-        let hangs = async {
-            while !is_lock_held(pool).await {
-                tokio::task::yield_now().await;
-            }
+/// Wait until the `count` appends that hang in the cases before have all ended: no writer is
+/// left that could wait for the write lock in the place of the next ending.
+async fn until_over(hung: &HungLog, pool: &sqlx::PgPool, count: i64) {
+    hung.until_hung(count).await;
+    let last = hold_write_lock(pool).await;
+    last.rollback().await.unwrap();
+    assert_eq!(hung.count().await, count, "appends that hung");
+}
+
+/// Deny the first request of `case`, and end its second while the append of that denial hangs
+/// with the write lock held. The append ends only once the ending is seen waiting for the lock.
+async fn ends_behind_a_hung_append(
+    broker: &TestBroker,
+    case: &Case,
+    hung: &HungLog,
+) -> (Result<AuditOutcome, RequestError>, Option<AuditOutcome>) {
+    let state = broker.state();
+    let pool = &state.pool;
+    let before = hung.count().await;
+    state.audit.set_statement_wait(USUAL_STATEMENT);
+    let ending = async {
+        hung.until_hung(before + 1).await;
+        assert!(!is_lock_awaited(pool).await, "only the ending is to wait");
+        // For the appends after this one.
+        state.audit.set_statement_wait(HUNG_STATEMENT);
+        let meeting = async {
+            until_lock_awaited(pool).await;
+            assert_eq!(hung.count().await, before + 1, "the denial's own append");
+            hung.end_one().await;
         };
-        let again = async {
-            loop {
-                tokio::time::sleep(HUNG_STATEMENT).await;
-                requests.flush_waiting_entries().await;
-            }
-        };
-        tokio::select! {
-            () = hangs => {}
-            () = again => {}
-        }
-    })
-    .await;
+        tokio::join!(case.end(broker, Fault::Hang), meeting).0
+    };
+    let ended = tokio::join!(state.requests.deny(&case.first.1), ending);
+    // And it leaves the lock to the next, with the log as it was.
+    let other = hold_write_lock(pool).await;
+    other.rollback().await.unwrap();
+    ended
 }
 
 /// The kinds of the entries in the log after number `before`, then of those that wait. One
@@ -249,24 +270,18 @@ async fn new_and_waiting(pool: &sqlx::PgPool, before: u64) -> Vec<String> {
 
 /// Deny the first request of `case`, then end its second, with `fault`. Access has ended and
 /// the entries wait, after the `before` that did already. Returns how many wait now.
-async fn ends(broker: &TestBroker, case: &Case, fault: Fault, before: usize) -> usize {
+async fn ends(
+    broker: &TestBroker,
+    case: &Case,
+    (fault, hung): (Fault, Option<&HungLog>),
+    before: usize,
+) -> usize {
     let what = format!("{:?} with {fault:?}", case.ending);
     let requests = &broker.state().requests;
-    let pool = &broker.state().pool;
-    let deny = requests.deny(&case.first.1);
-    let (denied, outcome) = if fault == Fault::Hang {
-        // The second needs the write lock while the append of the first hangs with it.
-        let ending = async {
-            until_one_hangs(requests, pool, before + 1).await;
-            case.end(broker, fault).await
-        };
-        let ended = tokio::join!(deny, ending);
-        // And it leaves the lock to the next, with the log as it was.
-        let other = hold_write_lock(pool).await;
-        other.rollback().await.unwrap();
-        ended
+    let (denied, outcome) = if let Some(hung) = hung {
+        ends_behind_a_hung_append(broker, case, hung).await
     } else {
-        let denied = deny.await;
+        let denied = requests.deny(&case.first.1).await;
         assert_eq!(waiting(requests).await, before + 1, "{what}");
         (denied, case.end(broker, fault).await)
     };
@@ -306,9 +321,13 @@ async fn all_end(fault: Fault, endings: &[Ending]) {
     let now = broker.clock.now();
 
     let hung = begin_fault(&broker, fault).await;
-    let mut entries = 0;
+    let (mut entries, mut hangs) = (0, 0);
     for case in &cases {
-        entries = Box::pin(ends(&broker, case, fault, entries)).await;
+        if let Some(hung) = &hung {
+            until_over(hung, pool, hangs).await;
+        }
+        entries = Box::pin(ends(&broker, case, (fault, hung.as_ref()), entries)).await;
+        hangs += case.ending.hangs();
     }
 
     end_fault(&broker, fault, now, hung).await;
