@@ -40,57 +40,60 @@ async fn is_stopped(broker: &TestBroker, op: &Operation) -> bool {
 
 #[tokio::test]
 async fn removing_the_app_or_its_role_ends_its_launches_in_the_same_transaction() {
+    let (broker, _) = with_agent().await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    trusted(&broker, &app, AppRole::Launcher).await;
+    trusted(&broker, &app, AppRole::ApprovalScreen).await;
+    let who = principal_of(&broker, &app).await;
+    let other = launcher(&broker, "other-app").await;
+    let generation = launch(&broker, &who).await;
+    let idle = launch(&broker, &who).await;
+    let others = with_launches(&broker, [agent(), other]).await;
+    let launches = [&generation, &idle];
+    let mut scenes = broker.into_scenes().await;
     for way in [Way::Page, Way::Command] {
         for role in [None, Some(AppRole::Launcher)] {
             for is_broken in [false, true] {
-                ends_at_once(way, role, is_broken).await;
+                let broker = scenes.next().await;
+                ends_at_once(&broker, (way, role, is_broken), (&who, launches), &others).await;
             }
         }
     }
 }
 
-async fn ends_at_once(way: Way, role: Option<AppRole>, is_broken: bool) {
+/// That the removal of `role` ends both `launches` of `who`, and an approved call of the first, but
+/// none of `others`.
+async fn ends_at_once(
+    broker: &TestBroker,
+    (way, role, is_broken): (Way, Option<AppRole>, bool),
+    (who, launches): (&Principal, [&Id; 2]),
+    others: &[(Principal, Id)],
+) {
     let case = format!("{way:?} {role:?} {is_broken}");
-    let (broker, _) = with_agent().await;
-    let app = TrustedAppKey::new(&broker, "desk-app");
-    trust(&broker, &app, AppRole::Launcher).await;
-    trust(&broker, &app, AppRole::ApprovalScreen).await;
-    let who = principal_of(&broker, &app).await;
-    let Principal::Launcher(id) = &who else {
+    let Principal::Launcher(id) = who else {
         panic!("{who:?}")
     };
-    let other = launcher(&broker, "other-app").await;
-    let generation = launch(&broker, &who).await;
-    let op = approved(&broker, &who, &generation).await;
-    let idle = launch(&broker, &who).await;
-    let mut kept = Vec::new();
-    for who in [agent(), other] {
-        let generation = launch(&broker, &who).await;
-        kept.push(approved(&broker, &who, &generation).await);
-    }
-
-    remove_by(&broker, way, id, Some(AppRole::ApprovalScreen)).await;
-    assert_eq!(closed(&broker).await, [], "{case}");
-    assert_eq!(status(&broker, &op).await, Status::Approved, "{case}");
+    let op = &approved(broker, who, launches[0]).await;
+    let kept = all_approved(broker, others).await;
+    remove_by(broker, way, id, Some(AppRole::ApprovalScreen)).await;
+    assert_eq!(closed(broker).await, [], "{case}");
+    assert_eq!(status(broker, op).await, Status::Approved, "{case}");
 
     let pool = &broker.state().pool;
     if is_broken {
         break_audit_log(pool).await;
     }
-    remove_by(&broker, way, id, role).await;
+    remove_by(broker, way, id, role).await;
     // No sweep came in between.
-    let mut ended = [
-        (named(&who), generation.to_string()),
-        (named(&who), idle.to_string()),
-    ];
+    let mut ended = launches.map(|generation| (named(who), generation.to_string()));
     ended.sort();
-    assert_eq!(closed(&broker).await, ended, "{case}");
-    assert!(is_stopped(&broker, &op).await, "{case}");
-    let by = stored_ending(&broker, &op).await;
+    assert_eq!(closed(broker).await, ended, "{case}");
+    assert!(is_stopped(broker, op).await, "{case}");
+    let by = stored_ending(broker, op).await;
     assert_eq!(by.as_deref(), Some("launch closed"), "{case}");
-    is_dead(&broker, &op).await;
+    is_dead(broker, op).await;
     for op in &kept {
-        assert_eq!(status(&broker, op).await, Status::Approved, "{case}");
+        assert_eq!(status(broker, op).await, Status::Approved, "{case}");
     }
 
     if is_broken {
@@ -111,7 +114,7 @@ async fn ends_at_once(way: Way, role: Option<AppRole>, is_broken: bool) {
         "proxy_launch_closed",
     ];
     assert_eq!(of_removal, expected, "{case}");
-    assert_eq!(sweep(&broker).await, 0, "{case}");
+    assert_eq!(sweep(broker).await, 0, "{case}");
 }
 
 /// If the launches cannot be ended, the app is not removed either: it is one transaction.

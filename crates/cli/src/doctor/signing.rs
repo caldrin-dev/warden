@@ -8,7 +8,7 @@ use super::FIX_EARLIER;
 use super::github::{Entry, READ_GIT, Source, places, signing_entries};
 use crate::client::CallError;
 use crate::exe_path::{self, Problem};
-use crate::git_settings::{Scope, is_warden};
+use crate::git_settings::{Host, Scope, is_warden};
 use crate::setup_git::{FORMAT, KEY, PROGRAM, SIGN_COMMITS, finished_key, wrote_key};
 
 /// The name of the check of git's signing setup.
@@ -167,16 +167,16 @@ pub(crate) fn own_choices<'a>(found: &'a [Entry], wanted: &[(&str, String)]) -> 
         .collect()
 }
 
-/// How git is set up to sign here.
-pub(crate) fn live_setup() -> GitSigning {
-    read_setup().unwrap_or_else(|reason| GitSigning {
+/// How git is set up to sign on the machine `on`.
+pub(crate) fn live_setup(on: &dyn Host) -> GitSigning {
+    read_setup(on).unwrap_or_else(|reason| GitSigning {
         unreadable: Some(reason),
         ..GitSigning::default()
     })
 }
 
-fn read_setup() -> Result<GitSigning, String> {
-    let found = signing_entries(&[])?;
+fn read_setup(on: &dyn Host) -> Result<GitSigning, String> {
+    let found = signing_entries(on, &[])?;
     let used: Vec<&Entry> = [PROGRAM, FORMAT, KEY, SIGN_COMMITS]
         .into_iter()
         .filter_map(|name| in_force(&found, name))
@@ -189,7 +189,7 @@ fn read_setup() -> Result<GitSigning, String> {
     };
     // Those of the file that setup writes to, without what it includes.
     let own = if used.iter().any(|entry| entry.source == target) {
-        signing_entries(&[scope.flag()])?
+        signing_entries(on, &[scope.flag()])?
     } else {
         Vec::new()
     };

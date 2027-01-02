@@ -232,7 +232,7 @@ async fn a_timeout_before_sending_does_not_say_the_call_may_have_taken_effect() 
     let silent = Silent::start().await;
     let short = Duration::from_millis(200);
     let long = Duration::from_secs(600);
-    for (connect_timeout, timeout) in [(short, long), (long, short)] {
+    let times_out = async |connect_timeout, timeout| {
         let s = silent
             .setup(ProxyLimits {
                 connect_timeout,
@@ -256,7 +256,8 @@ async fn a_timeout_before_sending_does_not_say_the_call_may_have_taken_effect() 
         );
         audit::verify(&s.broker.state().pool).await.unwrap();
         assert_clean(&resp.body, SECRET, "timeout response");
-    }
+    };
+    tokio::join!(times_out(short, long), times_out(long, short));
 }
 
 #[tokio::test]

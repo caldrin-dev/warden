@@ -24,29 +24,33 @@ async fn signed(set: &mut Set) -> Value {
 /// was replaced.
 #[tokio::test]
 async fn the_transaction_refuses_what_changed_after_the_check() {
-    for (change, at, statuses) in [
+    let mut set = Set::waiting().await;
+    for (next, change, at, statuses) in [
         (
+            "bot-2",
             "UPDATE requests SET status = 'cancelled', ended_by = 'agent' WHERE id = $1",
             0,
             ["cancelled", "pending", "pending"],
         ),
         (
+            "bot-3",
             "UPDATE requests SET status = 'cancelled', ended_by = 'agent' WHERE id = $1",
             2,
             ["pending", "pending", "cancelled"],
         ),
         (
+            "bot-4",
             "UPDATE requests SET set_token_hash = repeat('0', 64) WHERE id = $1",
             0,
             PENDING,
         ),
         (
+            "bot-5",
             "UPDATE requests SET set_token_hash = repeat('0', 64) WHERE id = $1",
             2,
             PENDING,
         ),
     ] {
-        let mut set = Set::waiting().await;
         let finish = signed(&mut set).await;
         let stall = set
             .broker
@@ -66,6 +70,7 @@ async fn the_transaction_refuses_what_changed_after_the_check() {
         assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
         set.assert_nothing_approved(&statuses).await;
         assert_eq!(set.broker.audit_events("denied").await, [] as [Value; 0]);
+        set = set.by_another(next).await;
     }
 }
 

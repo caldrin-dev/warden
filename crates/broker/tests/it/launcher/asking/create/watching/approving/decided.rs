@@ -40,8 +40,8 @@ async fn asking_again_for_an_approved_call_gives_the_same_approval() {
     let (_, launch) = with_calls(&broker, "desk-app").await;
     let asked = launch.asking(&broker, &issue("a title")).await;
     let (operation, request, _) = waiting(&create(&broker, &launch, &asked).await);
-    until_rung(&broker, 3).await;
-    let link = CapturingNotifier::token(&broker.capture.rung()[2]);
+    until_rung(&broker, 1).await;
+    let link = CapturingNotifier::token(&broker.capture.rung()[0]);
     approve(&broker, &link).await;
     let use_before = broker.clock.now() + LIVE_SECS;
     let expected = json!({"status": "approved", "operation": operation, "request": request,
@@ -67,8 +67,8 @@ async fn a_denied_call_says_so() {
     let (_, launch) = with_calls(&broker, "desk-app").await;
     let asked = launch.asking(&broker, &issue("a title")).await;
     let (operation, request, _) = waiting(&create(&broker, &launch, &asked).await);
-    until_rung(&broker, 3).await;
-    let link = CapturingNotifier::token(&broker.capture.rung()[2]);
+    until_rung(&broker, 1).await;
+    let link = CapturingNotifier::token(&broker.capture.rung()[0]);
     for _ in 1..WAITING {
         waiting(&create_new(&broker, &launch).await);
     }
@@ -183,6 +183,9 @@ async fn the_owner_revokes_an_approved_call() {
 
 #[tokio::test]
 async fn the_end_of_its_launch_ends_an_approved_call() {
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let mut scenes = broker.into_scenes().await;
     for (what, by) in [
         ("closed", "launch closed"),
         ("without the role", "launch closed"),
@@ -190,8 +193,7 @@ async fn the_end_of_its_launch_ends_an_approved_call() {
         ("lapsed", "launch not renewed"),
         ("restarted", "broker restarted"),
     ] {
-        let mut broker = TestBroker::new().await;
-        let (_, launch) = with_calls(&broker, "desk-app").await;
+        let mut broker = scenes.next().await;
         // So that its own time is not over with the lease.
         broker.clock.advance(LEASE - 1);
         let (operation, _) = approved(&broker, &launch).await;

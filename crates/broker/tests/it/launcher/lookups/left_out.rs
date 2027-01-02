@@ -36,7 +36,7 @@ async fn one_line_says_what_was_left_out_and_why() {
         ssh(PROJECT, "long", "backup"),
         ssh(PROJECT, "no-keys", "backup"),
     ]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &json!(entries)).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &json!(entries)).await;
     let found = reachable(&register(&launcher).await);
     assert_eq!(found["services"].as_array().unwrap().len(), 1);
     assert_eq!(found["ssh"].as_array().unwrap().len(), 1);
@@ -71,7 +71,7 @@ async fn an_item_that_cannot_be_read_refuses_the_registration() {
         service(PROJECT, "monitor", "GET"),
         service(PROJECT, "faulty", "GET"),
     ]);
-    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &entries).await;
     broker
         .backend
         .set_item_fault("faulty", ItemFault::Unreadable);
@@ -93,7 +93,7 @@ async fn a_key_that_cannot_be_compared_refuses_the_registration() {
     broker
         .backend
         .set_commit_tagger("Example Builder", "builder@example.com");
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launcher = TestLauncher::stored(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let down = Some("connect down");
     for (ca, release) in [(down, None), (None, down)] {
         broker.backend.set_ca_outage(ca);
@@ -124,8 +124,8 @@ async fn an_app_is_told_only_what_it_is_enrolled_for_itself() {
         service(PROJECT, "elsewhere", "GET"),
         ssh(PROJECT, "build", "backup"),
     ]);
-    let one = TestLauncher::new(&broker, "desk-app", &first).await;
-    let two = TestLauncher::new(&broker, "other-app", &second).await;
+    let one = TestLauncher::stored(&broker, "desk-app", &first).await;
+    let two = TestLauncher::stored(&broker, "other-app", &second).await;
     let of_one = reachable(&register(&one).await);
     assert_eq!(
         of_one,

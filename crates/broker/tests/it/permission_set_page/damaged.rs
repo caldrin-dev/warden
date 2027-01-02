@@ -42,9 +42,9 @@ impl Set {
 /// Also when it is the first, from which the page takes what is the same for all.
 #[tokio::test]
 async fn the_others_are_decided_and_the_damaged_one_is_denied() {
-    for how in DAMAGES {
+    let mut set = Set::waiting().await;
+    for (n, how) in DAMAGES.into_iter().enumerate() {
         for at in [0, 2] {
-            let mut set = Set::waiting().await;
             let whole = set
                 .entries(&[approve("15m"), approve("15m"), approve("15m")])
                 .await;
@@ -73,6 +73,7 @@ async fn the_others_are_decided_and_the_damaged_one_is_denied() {
             let mut expected = ["approved"; 3];
             expected[at] = "denied";
             set.assert_stored(expected, how).await;
+            set = set.by_another(&format!("bot-{n}-{at}")).await;
         }
     }
 }
@@ -81,13 +82,13 @@ async fn the_others_are_decided_and_the_damaged_one_is_denied() {
 /// names the other one, and every grant is for the agent on the page.
 #[tokio::test]
 async fn a_set_that_names_two_agents_cannot_be_approved() {
-    for at in 0..3 {
-        let mut set = Set::waiting().await;
+    let mut set = Set::waiting().await;
+    set.broker.add_agent("other").await;
+    for (at, granted_before) in [(0, 0), (1, 3), (2, 6)] {
         let all = [approve("15m"), approve("15m"), approve("15m")];
         let entries = set.entries(&all).await;
         let begin = set.begin(&entries).await;
         let signed = set.signed(&begin);
-        set.broker.add_agent("other").await;
         let moved = "UPDATE requests SET agent = 'other' WHERE id = $1";
         set.damage(moved, at).await;
 
@@ -111,17 +112,22 @@ async fn a_set_that_names_two_agents_cannot_be_approved() {
             assert!(refused.status.is_client_error(), "{at}: {}", refused.body);
         }
         set.assert_stored(["pending"; 3], moved).await;
-        assert_eq!(set.count("SELECT count(*) FROM grants").await, 0);
+        let granted = "SELECT count(*) FROM grants";
+        assert_eq!(set.count(granted).await, granted_before);
 
-        let back = "UPDATE requests SET agent = 'bot' WHERE id = $1";
+        let back = "UPDATE requests SET agent = (SELECT r.agent FROM requests r
+                        WHERE r.set_id = requests.set_id AND r.agent <> 'other' LIMIT 1)
+                    WHERE id = $1";
         set.damage(back, at).await;
         let entries = set.entries(&all).await;
         let begin = set.begin(&entries).await;
         let signed = set.signed(&begin);
         let done = set.post("finish", &signed).await;
         assert_eq!(done.status, StatusCode::OK, "{at}: {}", done.body);
-        let of_bot = "SELECT count(*) FROM grants WHERE agent = 'bot'";
-        assert_eq!(set.count(of_bot).await, 3);
+        assert_eq!(set.count(granted).await, granted_before + 3);
+        let of_other = "SELECT count(*) FROM grants WHERE agent = 'other'";
+        assert_eq!(set.count(of_other).await, 0);
+        set = set.by_another(&format!("bot-{at}")).await;
     }
 }
 

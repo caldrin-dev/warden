@@ -199,10 +199,14 @@ async fn a_duplicate_of_a_pending_request_is_answered_at_the_limit() {
 
 /// With every policy lookup failing, a request that reached the backend would get 503.
 fn break_the_backend(broker: &TestBroker) {
-    broker.backend.set_target_outage(Some("out"));
-    broker.backend.set_api_outage(Some("out"));
-    broker.backend.set_commit_signing_outage(Some("out"));
-    broker.backend.set_github_permissions_outage(Some("out"));
+    set_outage(broker, Some("out"));
+}
+
+fn set_outage(broker: &TestBroker, why: Option<&str>) {
+    broker.backend.set_target_outage(why);
+    broker.backend.set_api_outage(why);
+    broker.backend.set_commit_signing_outage(why);
+    broker.backend.set_github_permissions_outage(why);
 }
 
 #[tokio::test]
@@ -259,17 +263,17 @@ async fn a_request_over_the_limit_is_refused_without_reading_the_backend() {
 
 #[tokio::test]
 async fn duplicates_of_every_kind_are_answered_at_the_limit() {
-    for request in [
+    let broker = broker().await;
+    broker
+        .backend
+        .set_github_app(Some(warden_broker::testkit::github_app_key().0));
+    for (agent, request) in ["ssh", "api", "signing", "github"].into_iter().zip([
         TestBroker::pi_request("restart the job", Window::M15),
         TestBroker::api_request("github", "read status", Window::M15),
         TestBroker::commit_signing_request("sign my commits", Window::D30),
         TestBroker::github_token_request("push a fix", Window::H1, &["example-owner/repo"]),
-    ] {
-        let broker = broker().await;
-        broker
-            .backend
-            .set_github_app(Some(warden_broker::testkit::github_app_key().0));
-        let key = broker.add_agent("build-agent").await;
+    ]) {
+        let key = broker.add_agent(agent).await;
         let request = serde_json::to_value(&request).unwrap();
         let first = broker.api_post_json(&key, "/v1/requests", &request).await;
         assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
@@ -376,17 +380,17 @@ async fn requests_made_at_once_cannot_read_the_backend_past_the_limit() {
 
 #[tokio::test]
 async fn repeating_a_pending_request_neither_reads_the_backend_nor_counts() {
-    for request in [
+    let broker = broker().await;
+    broker
+        .backend
+        .set_github_app(Some(warden_broker::testkit::github_app_key().0));
+    for (agent, request) in ["ssh", "api", "signing", "github"].into_iter().zip([
         TestBroker::pi_request("restart the job", Window::M15),
         TestBroker::api_request("github", "read status", Window::M15),
         TestBroker::commit_signing_request("sign my commits", Window::D30),
         TestBroker::github_token_request("push a fix", Window::H1, &["example-owner/repo"]),
-    ] {
-        let broker = broker().await;
-        broker
-            .backend
-            .set_github_app(Some(warden_broker::testkit::github_app_key().0));
-        let key = broker.add_agent("build-agent").await;
+    ]) {
+        let key = broker.add_agent(agent).await;
         let request = serde_json::to_value(&request).unwrap();
         let first = broker.api_post_json(&key, "/v1/requests", &request).await;
         assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
@@ -396,7 +400,7 @@ async fn repeating_a_pending_request_neither_reads_the_backend_nor_counts() {
             assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
             assert_eq!(again.json()["id"], first.json()["id"]);
         }
-        broker.backend.set_api_outage(None);
+        set_outage(&broker, None);
         created_id(&broker, &key, 7).await;
     }
 }

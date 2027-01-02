@@ -44,6 +44,8 @@ mod transition;
 
 use crate::api::launch::AppCall;
 
+#[cfg(feature = "testkit")]
+pub(crate) use self::github_token::TOKEN_CALLS;
 pub(crate) use self::renewal::renewable;
 pub(crate) use self::revocation::store_ending;
 #[cfg(feature = "testkit")]

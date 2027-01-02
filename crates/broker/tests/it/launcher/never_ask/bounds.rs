@@ -84,7 +84,8 @@ async fn one_app_checks_only_so_often_at_once() {
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
-    let other = TestLauncher::new(&broker, "other-app", &may_call(&[("GET", "/v1/status")])).await;
+    let other =
+        TestLauncher::stored(&broker, "other-app", &may_call(&[("GET", "/v1/status")])).await;
     let (asked, _) = reading(&launch);
     always(&broker, &launch, &asked, "session").await;
     let body = checking(&launch, &[asked.call.action()]);
