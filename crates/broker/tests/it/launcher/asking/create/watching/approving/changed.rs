@@ -82,8 +82,7 @@ async fn a_call_that_changed_since_it_was_shown_is_not_approved() {
         NoApp,
     }
     use Change::{AnotherApp, GivenAgain, NoApp, Withdrawn};
-    let _few = warden_broker::testkit::few_sessions();
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (launcher, launch) = with_calls(&broker, "desk-app").await;
     let same = json!([may_ask(PROJECT, "example/service", "issues:write")]);
     for (what, change, why) in [
@@ -124,8 +123,7 @@ async fn a_call_that_changed_since_it_was_shown_is_not_approved() {
 /// What ends a launch or a call cancels the request with it, and the owner is told of that.
 #[tokio::test]
 async fn a_call_that_ended_since_it_was_shown_is_not_approved() {
-    let _few = warden_broker::testkit::few_sessions();
-    let mut broker = TestBroker::new().await;
+    let mut broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let mut launcher = with_calls(&broker, "desk-app").await.0.kept();
     for (what, why) in [
         ("closed", "launch"),
@@ -188,9 +186,8 @@ async fn a_call_that_ended_since_it_was_shown_is_not_approved() {
 /// these is the only thing that changed, so each is found by what looks for it.
 #[tokio::test]
 async fn what_changes_right_before_the_commit_is_found_in_it() {
-    let _few = warden_broker::testkit::few_sessions();
     let policy = "proxy_launcher_policy";
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     for (what, change, why) in [
         ("withdrawn", format!("DELETE FROM {policy}"), NOT_ENROLLED),
         (

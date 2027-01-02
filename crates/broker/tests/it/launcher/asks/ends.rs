@@ -13,10 +13,9 @@ const ENDS_TOLD: usize = 256;
 
 #[tokio::test]
 async fn every_way_to_end_is_told() {
-    let _few = warden_broker::testkit::few_sessions();
     let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (app, _) = reader(&broker, &upstream).await;
     let mut asks = app.asks().await;
     for (cause, status, by) in [
@@ -93,9 +92,8 @@ async fn an_ask_expires_with_the_sweep() {
 
 #[tokio::test]
 async fn an_end_says_how_far_the_rule_reaches() {
-    let _few = warden_broker::testkit::few_sessions();
     let _soon = read_asks_again_soon();
-    let (broker, _upstream) = at_github(10).await;
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (app, launch) = launcher(&broker, APP, &["issues:write"]).await;
     for reach in ["session", "repository", "project", "all_sessions"] {
         let asked = launch.asking(&broker, &issue("a new one")).await;

@@ -104,8 +104,7 @@ async fn phase(broker: &TestBroker) -> String {
 
 #[tokio::test]
 async fn an_approval_ends_with_the_trust_in_who_gave_it() {
-    let _few = warden_broker::testkit::few_sessions();
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = launcher(&broker, "launch-app", &["issues:write"]).await;
     let mut scenes = broker.into_scenes().await;
     for kind in KINDS {
@@ -168,8 +167,7 @@ async fn an_approver_that_is_removed_right_before_the_approval_is_spent_counts()
 /// everything else that ends a call under way.
 #[tokio::test]
 async fn an_approver_that_is_removed_during_the_mint_stops_the_call() {
-    let _few = warden_broker::testkit::few_sessions();
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = launcher(&broker, "launch-app", &["issues:write"]).await;
     let mut scenes = broker.into_scenes().await;
     for kind in KINDS {

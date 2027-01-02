@@ -6,6 +6,9 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use futures_util::future::join_all;
+use warden_broker::audit::AuditEvent;
+use warden_broker::requests::sha256_hex;
+use warden_broker::testkit::wait::within_hang;
 use warden_broker_proto::Id;
 
 use super::recorded::signed;
@@ -175,21 +178,29 @@ async fn stores_nothing_of_the_call_but_the_name_of_its_job() {
     let mut unknown = request();
     unknown["path_and_query"] = json!(format!("/v1/job/demo?{QUERY}=1"));
 
+    // Each list has all the calls, first as they wait and then as they are approved.
+    let lists = async |has_all: &str, card: &str| {
+        for list in ["/pending", "/grants", "/history"] {
+            let page = f.broker.get(list).await.body;
+            assert!(!page.contains("marker-in-"), "{list}: {page}");
+            assert!(!page.contains("purge=true"), "{list}: {page}");
+            if list == has_all {
+                assert_eq!(page.matches(card).count(), 5, "{list}: {page}");
+            }
+        }
+    };
     let mut pages = String::new();
+    let mut urls = Vec::new();
     for raw in [read, plan, search, purge, unknown] {
         let (_, url, _) = f.propose_request(&raw).await;
         pages.push_str(&f.broker.get(&url).await.body);
-        let lists = async || {
-            for list in ["/pending", "/grants", "/history"] {
-                let page = f.broker.get(list).await.body;
-                assert!(!page.contains("marker-in-"), "{list}: {page}");
-                assert!(!page.contains("purge=true"), "{list}: {page}");
-            }
-        };
-        lists().await;
-        f.approve(&url).await;
-        lists().await;
+        urls.push(url);
     }
+    lists("/pending", "<section class=\"card pending\"").await;
+    for url in &urls {
+        f.approve(url).await;
+    }
+    lists("/grants", "<section class=\"card grant\"").await;
     let stored = dump(&f).await;
     let told = format!("{:?}", f.broker.capture.rung());
     for marker in [QUERY, HEADER, BODY] {
@@ -222,6 +233,7 @@ enum Rival {
 /// A call that waits, with the signed answer that approves it.
 struct Waiting<'a> {
     f: &'a Fixture,
+    request: Id,
     reference: Value,
     url: String,
     finish: Value,
@@ -235,8 +247,17 @@ impl<'a> Waiting<'a> {
 
     async fn of(f: &'a Fixture, (reference, url, digest): (Value, String, String)) -> Self {
         let finish = signed(f, &url, &digest).await;
+        let token = url.strip_prefix("/approve/").unwrap();
+        let request = sqlx::query_scalar::<_, String>(
+            "SELECT id FROM requests WHERE approval_token_hash = $1",
+        )
+        .bind(sha256_hex(token))
+        .fetch_one(&f.broker.state().pool)
+        .await
+        .unwrap();
         Self {
             f,
+            request: Id::try_from(request).unwrap(),
             reference,
             url,
             finish,
@@ -245,9 +266,21 @@ impl<'a> Waiting<'a> {
 
     /// Have the launcher listen for the answer, and stop.
     async fn stop_listening(&self) {
-        let id = Id::try_from(self.f.pending().await.remove(0)).unwrap();
         let requests = &self.f.broker.state().requests;
-        drop(requests.listen(&id).await);
+        drop(requests.listen(&self.request).await);
+    }
+
+    /// The state of the request, and those of its rows in the ledger.
+    async fn stored(&self) -> (String, Vec<String>) {
+        let pool = &self.f.broker.state().pool;
+        let status = sqlx::query_scalar("SELECT status FROM requests WHERE id = $1");
+        let ledger = sqlx::query_scalar("SELECT phase FROM proxy_operations WHERE request_id = $1");
+        let id = self.request.as_str();
+        tokio::try_join!(
+            status.bind(id).fetch_one(pool),
+            ledger.bind(id).fetch_all(pool)
+        )
+        .unwrap()
     }
 
     async fn approve(&self) -> StatusCode {
@@ -277,13 +310,8 @@ impl<'a> Waiting<'a> {
                 at_once.cancel_unheard().await.unwrap();
             }
             Rival::Cancel => {
-                let id =
-                    sqlx::query_scalar::<_, String>("SELECT id FROM requests WHERE agent = $1")
-                        .bind(f.launcher())
-                        .fetch_one(&f.broker.state().pool)
-                        .await
-                        .unwrap();
-                drop(f.api("POST", &format!("/v1/requests/{id}/cancel")).await);
+                let path = format!("/v1/requests/{}/cancel", self.request);
+                drop(f.api("POST", &path).await);
             }
             Rival::Abandon => {
                 let ended = f.post("abandon", &self.reference).await;
@@ -304,101 +332,115 @@ impl<'a> Waiting<'a> {
     /// `rival` ended the call, which the owner approves after that.
     async fn lost_to(&self, rival: Rival) {
         assert!(!self.approve().await.is_success(), "{rival:?}");
-        let (requests, ledger) = stored(self.f).await;
-        assert_ne!(requests, ["approved"], "{rival:?}");
+        self.stays_ended(rival).await;
+    }
+
+    async fn stays_ended(&self, rival: Rival) {
+        let (status, ledger) = self.stored().await;
+        assert_ne!(status, "approved", "{rival:?}");
         if matches!(rival, Rival::Expiry) {
-            assert_eq!(requests, ["expired"]);
+            assert_eq!(status, "expired");
         }
         assert!(ledger.is_empty(), "{rival:?}: {ledger:?}");
         assert!(!self.is_usable().await, "{rival:?}");
     }
 
-    /// The owner approves the call while `rival` ends it.
-    async fn races(&self, rival: Rival) {
-        let (approved, ()) = tokio::join!(self.approve(), self.end(rival));
-        let (requests, ledger) = stored(self.f).await;
-        assert_eq!(
-            approved.is_success(),
-            requests == ["approved"],
-            "{rival:?}: {approved} {requests:?}"
+    /// The owner approves the call, and `rival` ends it after the broker found that it still
+    /// waits and before it stores the approval. Returns what the owner is told, which has to be
+    /// that the request is over: a constraint of the database refuses the approval of most as
+    /// well, but as a failure of the broker.
+    async fn approved_during(&self, rival: Rival) -> StatusCode {
+        let audit = &self.f.broker.state().audit;
+        let stall = audit.stall_appends(
+            |event| matches!(event, AuditEvent::ProxyOperation(call) if call.outcome == "approved"),
         );
-        assert_eq!(
-            ledger.len(),
-            usize::from(approved.is_success()),
-            "{rival:?}: {ledger:?}"
-        );
-        if matches!(rival, Rival::Close | Rival::Abandon) {
-            assert!(!self.is_usable().await, "{rival:?}: the call was sent");
-        }
+        let ending = async {
+            let what = format!("the approval that {rival:?} comes before");
+            within_hang(&what, stall.until_holding(1)).await;
+            self.end(rival).await;
+            drop(stall);
+        };
+        let (told, ()) = tokio::join!(self.approve(), ending);
+        told
     }
 }
 
-/// What ends the one call, whenever that is.
+/// What ends a call, whenever that is. The last one ends all those of its launch.
 const RIVALS: [Rival; 5] = [
-    Rival::Close,
     Rival::Deny,
     Rival::Unheard,
     Rival::Cancel,
     Rival::Abandon,
+    Rival::Close,
 ];
 
-/// Each rival ends one call before the owner's approval, and another at the same time.
+/// Each rival ends one call before the owner's approval, and another during it.
 #[tokio::test]
 async fn one_decision_wins() {
-    let mut launches = Fixture::several(2 * RIVALS.len() + 4).await;
-    let late = launches.split_off(2 * RIVALS.len());
-    let waiting = join_all(launches.iter().map(Waiting::now)).await;
-    let (ended, raced) = waiting.split_at(RIVALS.len());
-    join_all(
-        RIVALS
-            .iter()
-            .zip(ended.iter().zip(raced))
-            .map(async |(&rival, (one, other))| {
-                // One after the other, as this ends every call whose launcher has stopped listening.
-                for (w, is_over) in [(one, true), (other, false)] {
-                    if matches!(rival, Rival::Unheard) {
-                        w.stop_listening().await;
-                    }
-                    if is_over {
-                        w.end(rival).await;
-                        w.lost_to(rival).await;
-                    } else {
-                        w.races(rival).await;
-                    }
-                }
-            }),
-    )
-    .await;
-    Box::pin(one_decision_wins_over_time(&late)).await;
-    assert!(late[0].upstream.received().is_empty(), "a call was sent");
+    // A launch has room for five calls that wait.
+    let launches = Fixture::several(3).await;
+    let of_each = launches[..2].iter().map(|f| proposals(f, RIVALS.len()));
+    let mut of_each = join_all(of_each).await;
+    let raced = of_each.pop().unwrap();
+    let ended = of_each.pop().unwrap();
+    for (rival, call) in RIVALS.into_iter().zip(ended) {
+        let w = Waiting::of(&launches[0], call).await;
+        if matches!(rival, Rival::Unheard) {
+            w.stop_listening().await;
+        }
+        w.end(rival).await;
+        w.lost_to(rival).await;
+    }
+    let mut wrong = Vec::new();
+    for (rival, call) in RIVALS.into_iter().zip(raced) {
+        let w = Waiting::of(&launches[1], call).await;
+        if matches!(rival, Rival::Unheard) {
+            w.stop_listening().await;
+        }
+        let told = w.approved_during(rival).await;
+        if told != StatusCode::CONFLICT {
+            wrong.push((rival, told));
+        }
+        if !told.is_success() {
+            w.stays_ended(rival).await;
+        }
+    }
+    assert!(wrong.is_empty(), "told once it had ended: {wrong:?}");
+    Box::pin(one_decision_wins_over_time(&launches[2])).await;
+    let sent = launches[0].upstream.received();
+    assert!(sent.is_empty(), "a call was sent");
+}
+
+/// Ask for `count` calls.
+async fn proposals(f: &Fixture, count: usize) -> Vec<(Value, String, String)> {
+    let mut proposed = Vec::new();
+    for _ in 0..count {
+        proposed.push(f.propose().await);
+    }
+    proposed
 }
 
 /// The same for the end of the time of a call. Two calls have a minute less than the other two.
-async fn one_decision_wins_over_time(launches: &[Fixture]) {
-    let clock = &launches[0].broker.clock;
-    let renew = async || {
-        join_all(launches.iter().map(Fixture::renew)).await;
-    };
-    let (deadline, expiry) = launches.split_at(2);
-    let of_deadline = join_all(deadline.iter().map(Fixture::propose)).await;
+async fn one_decision_wins_over_time(f: &Fixture) {
+    let clock = &f.broker.clock;
+    let of_deadline = proposals(f, 2).await;
     clock.advance(60);
-    let of_expiry = join_all(expiry.iter().map(Fixture::propose)).await;
+    let of_expiry = proposals(f, 2).await;
     for _ in 0..2 {
         clock.advance(800);
-        renew().await;
+        f.renew().await;
     }
     clock.advance(80);
     // The last minute of each, in which neither the lease nor the signed answer ends.
-    for (rival, launches, proposed) in [
-        (Rival::Deadline, deadline, of_deadline),
-        (Rival::Expiry, expiry, of_expiry),
-    ] {
-        let waiting = launches
-            .iter()
-            .zip(proposed)
-            .map(|(f, call)| Waiting::of(f, call));
-        let waiting = join_all(waiting).await;
-        waiting[0].races(rival).await;
+    for (rival, proposed) in [(Rival::Deadline, of_deadline), (Rival::Expiry, of_expiry)] {
+        // Both are signed while the calls wait, and sent in that order.
+        let mut waiting = Vec::new();
+        for call in proposed {
+            waiting.push(Waiting::of(f, call).await);
+        }
+        let told = waiting[0].approved_during(rival).await;
+        assert_eq!(told, StatusCode::GONE, "{rival:?}");
+        waiting[0].stays_ended(rival).await;
         waiting[1].lost_to(rival).await;
     }
 }
@@ -470,8 +512,12 @@ async fn restart_cancels_waiting_operations() {
 #[tokio::test]
 async fn an_approval_is_sent_once() {
     let f = Fixture::new().await;
-    let (reference, url, _) = f.propose().await;
-    f.approve(&url).await;
+    let w = Waiting::now(&f).await;
+    assert!(w.approve().await.is_success());
+    // What ends only a request that waits comes too late.
+    w.end(Rival::Deny).await;
+    w.end(Rival::Cancel).await;
+    let Waiting { reference, url, .. } = w;
     answer(&f);
     let send = json!({"operation_b64":reference["operation_b64"],"request":request()});
     assert!(f.broker.holds_calls());

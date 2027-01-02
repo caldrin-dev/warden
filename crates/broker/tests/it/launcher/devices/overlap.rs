@@ -49,8 +49,7 @@ fn a_fix(launch: &TestLaunch) -> CreateCall {
 /// with the call has both, and would approve what was stopped.
 #[tokio::test]
 async fn a_call_with_a_right_more_brings_no_stopped_right_back() {
-    let _few = warden_broker::testkit::few_sessions();
-    let (broker, _github) = at_github(10).await;
+    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
     let rights = ["issues:write", "pull_requests:read"];
     let (app, launch) = launcher(&broker, APP, &rights).await;
     let phone = Phone::enrol(&broker, &app.app).await;
@@ -77,8 +76,7 @@ async fn a_call_with_a_right_more_brings_no_stopped_right_back() {
 /// prefix of the project, so a push there would bring `topic/` back.
 #[tokio::test]
 async fn a_push_to_a_later_prefix_brings_no_stopped_prefix_back() {
-    let _few = warden_broker::testkit::few_sessions();
-    let (broker, _github) = at_github(10).await;
+    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
     let (app, launch) = pusher(&broker, APP).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let topic = pushing(&launch, &pack());
@@ -104,14 +102,13 @@ async fn a_push_to_a_later_prefix_brings_no_stopped_prefix_back() {
 /// that session is. Each rule is removed in the end, so that only the next one counts after it.
 #[tokio::test]
 async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
-    let _few = warden_broker::testkit::few_sessions();
     let apart = "once,session";
     let places = [
         (PROJECT, REPOSITORY),
         (PROJECT, OTHER),
         (OTHER_PROJECT, REPOSITORY),
     ];
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let launch = app.register(&Id::random()).await;
@@ -163,9 +160,8 @@ async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
 /// A stopped rule of another app, and one for something else, are in no way.
 #[tokio::test]
 async fn a_stopped_rule_for_other_calls_is_in_no_way() {
-    let _few = warden_broker::testkit::few_sessions();
     let upstream = HttpsUpstream::start().await;
-    let (broker, _github) = at_github(10).await;
+    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
     serves(&broker, &upstream);
     has_targets(&broker);
     let rights = may(&["issues:write", "pull_requests:read"]);
@@ -223,8 +219,7 @@ async fn a_stopped_rule_for_other_calls_is_in_no_way() {
 /// stored. It would cover none of these calls.
 #[tokio::test]
 async fn a_rule_stopped_during_the_decision_is_not_brought_back_by_another_call() {
-    let _few = warden_broker::testkit::few_sessions();
-    let (broker, _github) = at_github(10).await;
+    let (broker, _github) = TestBroker::with_sessions(2, at_github(10)).await;
     let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     for (kind, scope) in [

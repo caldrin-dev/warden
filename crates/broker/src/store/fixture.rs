@@ -101,16 +101,6 @@ const BRIEF_MS: u64 = 100;
 #[cfg(feature = "testkit")]
 pub(crate) const SHORT_RUN_WAIT: &str = "TESTKIT_SHORT_RUN_WAIT";
 
-/// Have each pool that is opened from now on use 2 sessions at most instead of 8, until the result is
-/// dropped. A query that directly follows another one otherwise opens a session, as the first has not
-/// given its own back yet, and each session parses and plans every statement for itself. Only for a
-/// test that does one thing after another: calls at once would wait for a session here and not where
-/// the test wants them to meet.
-#[cfg(feature = "testkit")]
-pub fn few_sessions() -> crate::limit::Lowered {
-    super::SESSIONS.lower(2)
-}
-
 /// With the other session already holding the advisory lock, exercise the
 /// same timed retries in a tenth of a second. Restore the wait on drop.
 #[cfg(feature = "testkit")]
@@ -239,6 +229,17 @@ pub async fn open(path: &Path) -> Result<PgPool> {
     } else {
         initialize(path).await
     }
+}
+
+/// Open the database that `path` names once more, with as many connections at most as `before` had.
+///
+/// # Panics
+/// If it cannot be opened.
+#[cfg(feature = "testkit")]
+pub(crate) async fn reopen(path: &Path, before: &PgPool) -> PgPool {
+    let sessions = before.options().get_max_connections();
+    let opened = super::FEWER_SESSIONS.scope(sessions, open(path)).await;
+    opened.expect("open database")
 }
 
 /// The value of `WARDEN_DEPLOYMENT` for a program that uses the database `path` names.

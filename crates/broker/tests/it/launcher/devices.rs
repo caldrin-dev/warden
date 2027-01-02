@@ -142,12 +142,11 @@ fn hash_in(answer: &Value) -> [u8; 32] {
 
 #[tokio::test]
 async fn a_device_saves_a_rule_with_the_scope_it_signed() {
-    let _few = warden_broker::testkit::few_sessions();
     let other = "example/other";
     // What the launcher calls the session cannot close the quotes of the notice.
     let named = r#"Only in the session "fix \u{22}it\u{22}" (from the launcher)."#;
     let of_project = r#"Any session of the project "service" (from the launcher)"#;
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let places = signs_in(&[(PROJECT, REPOSITORY), (PROJECT, other)]);
     let app = TestLauncher::stored(&broker, APP, &places).await;
     let phone = Phone::enrol(&broker, &app.app).await;

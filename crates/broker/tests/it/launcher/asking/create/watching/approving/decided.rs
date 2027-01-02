@@ -183,8 +183,7 @@ async fn the_owner_revokes_an_approved_call() {
 
 #[tokio::test]
 async fn the_end_of_its_launch_ends_an_approved_call() {
-    let _few = warden_broker::testkit::few_sessions();
-    let mut broker = TestBroker::new().await;
+    let mut broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let mut ended = Vec::new();
     for (what, by) in [
         ("closed", "launch closed"),

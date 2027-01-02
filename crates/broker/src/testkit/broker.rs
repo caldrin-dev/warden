@@ -240,6 +240,13 @@ impl TestBroker {
         Self::with_proxy_limits(ProxyLimits::default()).await
     }
 
+    /// What `made` gives, where a broker that it starts has at most `sessions` connections to its
+    /// database instead of 8, also once restarted and in later scenes. Two are enough for a change
+    /// and a read at the same time. A test that holds some itself, or has calls meet, needs more.
+    pub async fn with_sessions<T>(sessions: u32, made: impl Future<Output = T>) -> T {
+        store::FEWER_SESSIONS.scope(sessions, made).await
+    }
+
     /// Like [`TestBroker::new`], on the database that the file `warden.db` in `dir` names, where
     /// the broker logs in as `role`. `operator` is an administrator's pool on it.
     ///
@@ -617,7 +624,7 @@ impl TestBroker {
         let operator = self.operator.take();
         let pool = match &operator {
             Some(operator) => log_in_as(operator, login.get_username()).await,
-            None => store::open(&self.db_path).await.expect("open database"),
+            None => store::fixture::reopen(&self.db_path, &self.state.pool).await,
         };
         let files = Files {
             pool,

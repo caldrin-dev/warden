@@ -35,12 +35,11 @@ async fn of_two_rules_that_cover_a_push_the_same_one_is_always_taken() {
 
 #[tokio::test]
 async fn a_rule_that_cannot_be_read_approves_nothing_and_leaves_the_others() {
-    let _few = warden_broker::testkit::few_sessions();
     let ways = [
         "UPDATE automatic_rule_versions SET scope = '{}' WHERE rule_id = $1",
         "UPDATE automatic_rules SET repository = 'launch:another' WHERE id = $1",
     ];
-    let (broker, _upstream) = at_github(10).await;
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_app, launch) = fetcher(&broker, APP).await;
     let fetches = || fetching(&launch, ADVERTISE);
     always(&broker, &launch, &fetches(), "session").await;

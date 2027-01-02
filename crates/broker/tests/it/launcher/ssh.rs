@@ -271,8 +271,7 @@ async fn kept(broker: &TestBroker) -> (String, Option<i64>) {
 
 #[tokio::test]
 async fn a_command_is_shown_whole_and_only_it_runs() {
-    let _few = warden_broker::testkit::few_sessions();
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let user = current_user();
     let principal = ssh_ca::principal(&TARGET.parse().unwrap(), &user.parse().unwrap());
     let ca = broker.backend.ca_public_key().clone();
@@ -480,8 +479,7 @@ enum Meanwhile {
 /// command starts.
 #[tokio::test]
 async fn a_command_does_not_start_after_a_change_while_warden_logs_in() {
-    let _few = warden_broker::testkit::few_sessions();
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (host, user) = (Host::start(), current_user());
     let (_launcher, launch) = commander(&broker, &user).await;
     let mut scenes = broker.into_scenes().await;
@@ -517,7 +515,6 @@ async fn a_command_does_not_start_after_a_change_while_warden_logs_in() {
 
 #[tokio::test]
 async fn a_command_that_never_started_is_not_sent() {
-    let _few = warden_broker::testkit::few_sessions();
     let host = Host::start();
     let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let nobody = free.local_addr().unwrap().port();
@@ -525,7 +522,7 @@ async fn a_command_that_never_started_is_not_sent() {
     let mut other_key = host.here();
     other_key.host_keys = vec![random_key().public_key().clone()];
     let stranger = RelayCredential::Key(random_key().to_openssh(LineEnding::LF).unwrap());
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let user = current_user();
     let (_launcher, launch) = commander(&broker, &user).await;
     let mut scenes = broker.into_scenes().await;
@@ -578,8 +575,7 @@ async fn a_command_whose_connection_is_lost_is_uncertain() {
 
 #[tokio::test]
 async fn a_day_has_its_uses_of_commands() {
-    let _few = warden_broker::testkit::few_sessions();
-    let broker = TestBroker::with_relay_sessions_per_day(1).await;
+    let broker = TestBroker::with_sessions(2, TestBroker::with_relay_sessions_per_day(1)).await;
     let host = Host::start();
     host.logs_in(&broker, host.here());
     let user = current_user();

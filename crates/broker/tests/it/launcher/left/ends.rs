@@ -66,9 +66,8 @@ async fn ended_by(broker: &TestBroker) -> Vec<Value> {
 
 #[tokio::test]
 async fn a_pass_does_not_outlive_its_authority() {
-    let _few = warden_broker::testkit::few_sessions();
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (mut passes, mut ends) = (Vec::new(), Vec::new());
     for (cause, by) in [
         (Cause::LaunchClosed, "launch closed"),
@@ -179,9 +178,8 @@ async fn a_pass_ends_with_the_passkey_that_answered() {
 /// Also by an unusable clock, as nothing else would refuse the pass once that is right again.
 #[tokio::test]
 async fn a_restart_ends_a_pass() {
-    let _few = warden_broker::testkit::few_sessions();
     let upstream = HttpsUpstream::start().await;
-    let mut broker = TestBroker::new().await;
+    let mut broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let app = asker(&broker, &upstream).await.0.kept();
     let mut passes = Vec::new();
     for is_clock_usable in [true, false] {

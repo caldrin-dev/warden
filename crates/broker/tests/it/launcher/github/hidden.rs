@@ -96,8 +96,7 @@ async fn a_body_that_was_not_shown_is_sent_if_it_is_the_one() {
 /// Each of these can be asked for and approved, as only the bytes show the lie.
 #[tokio::test]
 async fn a_lie_about_a_body_that_was_not_shown_sends_nothing() {
-    let _few = warden_broker::testkit::few_sessions();
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = launcher(&broker, "desk-app", &RIGHTS).await;
     let other = launch.asking(&broker, &issue("a new two")).await;
     let size = json!(other)["call"]["body"]["bytes"].as_u64().unwrap() + 1;
@@ -219,11 +218,10 @@ async fn what_a_body_names_must_be_in_the_approved_repository() {
 /// A repository that was renamed, or whose name another one has now, is not the approved one.
 #[tokio::test]
 async fn a_credential_for_anything_else_is_not_used() {
-    let _few = warden_broker::testkit::few_sessions();
     let read = [("issues", "read")];
     let more = [("issues", "read"), ("contents", "read")];
     let write = [("issues", "write")];
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = launcher(&broker, "desk-app", &RIGHTS).await;
     for (what, repositories, permissions) in [
         ("another name", vec![(1001, "example/renamed")], &read[..]),

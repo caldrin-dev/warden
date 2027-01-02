@@ -1,5 +1,5 @@
 //! Full signed launcher → owner listener → local TLS Nomad service.
-use super::{Scripted, jobs, setup, token, token_at};
+use super::{Scripted, jobs, setup_with_sessions, token, token_at};
 use axum::body::Body;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::future::join_all;
@@ -101,8 +101,13 @@ impl Fixture {
 
     /// The launch of an agent with a key whose launcher speaks `protocol`.
     async fn speaking(protocol: Option<u8>) -> Self {
+        Box::pin(Self::with_sessions(2, protocol)).await
+    }
+
+    /// [`Self::speaking`], at a broker with at most `sessions` connections to its database.
+    async fn with_sessions(sessions: u32, protocol: Option<u8>) -> Self {
         let path = PathAndQuery::from_static("/v1/jobs");
-        let (catalog, upstream, broker, _, item) = setup(jobs(&path)).await;
+        let (catalog, upstream, broker, _, item) = setup_with_sessions(sessions, jobs(&path)).await;
         let on = (Arc::new(catalog), Arc::new(upstream), Arc::new(broker));
         Box::pin(Self::launched("launcher", protocol, item, on)).await
     }

@@ -217,9 +217,8 @@ async fn a_service_that_changed_after_the_approval_is_not_called() {
 /// then nothing is sent. What is true is, also if the owner saw only the size and hash of its body.
 #[tokio::test]
 async fn a_service_call_that_was_described_falsely_is_not_sent() {
-    let _few = warden_broker::testkit::few_sessions();
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     serves(&broker, &upstream);
     let launcher = TestLauncher::stored(&broker, APP, &may_call(&[("POST", "/v1")])).await;
     let launch = launcher.register(&Id::random()).await;
@@ -338,9 +337,8 @@ async fn a_service_that_warden_does_not_have_asks_nobody() {
 /// the approval as it is. Nothing but the look right before the call is left to find that.
 #[tokio::test]
 async fn a_service_that_changes_while_its_call_is_spent_gets_nothing() {
-    let _few = warden_broker::testkit::few_sessions();
     let (upstream, other) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     serves(&broker, &upstream);
     let (_launcher, launch) = reader(&broker).await;
     let mut scenes = broker.into_scenes().await;
@@ -383,7 +381,6 @@ async fn phase(broker: &TestBroker) -> String {
 /// Without a connection no byte of the call can have left, so the app may ask again.
 #[tokio::test]
 async fn a_service_that_is_not_reached_is_not_sent_the_call() {
-    let _few = warden_broker::testkit::few_sessions();
     let (upstream, other) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
     let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let nobody = format!("https://{}", free.local_addr().unwrap());
@@ -394,7 +391,7 @@ async fn a_service_that_is_not_reached_is_not_sent_the_call() {
     let mut stranger = other.policy(SERVICE);
     stranger.origin = upstream.policy(SERVICE).origin;
     for (what, policy) in [("no connection", refuses), ("no trust", stranger)] {
-        let broker = TestBroker::new().await;
+        let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
         broker.backend.set_api_secret(policy, CREDENTIAL);
         let (_launcher, launch) = reader(&broker).await;
         let (operation, bytes) = approved_reading(&broker, &launch).await;
@@ -472,13 +469,12 @@ async fn a_service_call_that_gets_no_whole_answer_is_uncertain() {
 /// The places are those of the calls that the proxy sends for everybody, and each app has its own.
 #[tokio::test]
 async fn an_app_without_a_free_place_keeps_its_approval() {
-    let _few = warden_broker::testkit::few_sessions();
     let upstream = HttpsUpstream::start().await;
     let one = ProxyLimits {
         max_calls_per_agent: 1,
         ..ProxyLimits::default()
     };
-    let broker = TestBroker::with_proxy_limits(one).await;
+    let broker = TestBroker::with_sessions(2, TestBroker::with_proxy_limits(one)).await;
     serves(&broker, &upstream);
     let (_launcher, launch) = reader(&broker).await;
     let entries = may_call(&[("GET", "/v1/status")]);

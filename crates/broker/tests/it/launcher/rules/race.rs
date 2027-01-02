@@ -183,14 +183,13 @@ async fn a_rule_that_is_stopped_once_it_was_found_approves_nothing() {
 /// A project that may still ask for something else is told to ask again, and then that it may not.
 #[tokio::test]
 async fn an_enrolment_that_changes_once_a_rule_was_found_leaves_it_nothing_to_approve() {
-    let _few = warden_broker::testkit::few_sessions();
     let upstream = HttpsUpstream::start().await;
     let narrowed = may_call(&[("GET", "/v1/other")]);
     let (withdrawn, unavailable) = (
         (StatusCode::FORBIDDEN, "not_enrolled"),
         (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     );
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let kept = ruled(&broker, &upstream).await.kept();
     let mut scenes = broker.into_scenes().await;
     for (what, entries, (status, code)) in [
@@ -227,9 +226,8 @@ async fn an_enrolment_that_changes_once_a_rule_was_found_leaves_it_nothing_to_ap
 
 #[tokio::test]
 async fn an_app_that_is_no_launcher_once_its_rule_was_found_gets_nothing_by_it() {
-    let _few = warden_broker::testkit::few_sessions();
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let kept = ruled(&broker, &upstream).await.kept();
     let mut scenes = broker.into_scenes().await;
     for end in ["remove", "roles/launcher/remove"] {

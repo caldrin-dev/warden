@@ -146,8 +146,7 @@ async fn a_spent_call_is_sent_while_its_project_may_ask_for_it() {
 #[tokio::test]
 async fn a_call_is_not_spent_once_its_approval_does_not_hold() {
     use Unspent::{Ended, Late, LaunchOver, NotEnrolled};
-    let _few = warden_broker::testkit::few_sessions();
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (launcher, _) = with_calls(&broker, "desk-app").await;
     let launcher = launcher.kept();
     let mut scenes = broker.into_scenes().await;

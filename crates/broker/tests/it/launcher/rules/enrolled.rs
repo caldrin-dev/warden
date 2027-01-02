@@ -19,9 +19,8 @@ fn and(entries: &Value, more: &Value) -> Value {
 
 #[tokio::test]
 async fn a_permission_that_is_given_again_wakes_no_rule_for_one_repository() {
-    let _few = warden_broker::testkit::few_sessions();
     let places = [(PROJECT, REPOSITORY)];
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
     let launch = app.register(&Id::random()).await;
     let app = app.kept();
@@ -52,9 +51,8 @@ async fn a_permission_that_is_given_again_wakes_no_rule_for_one_repository() {
 /// Without it nothing says what was enrolled when it was saved. A wider rule never has it.
 #[tokio::test]
 async fn a_rule_for_one_repository_that_lost_its_enrolment_approves_nothing() {
-    let _few = warden_broker::testkit::few_sessions();
     let places = [(PROJECT, REPOSITORY)];
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
     let launch = app.register(&Id::random()).await;
     let mut scenes = broker.into_scenes().await;
@@ -110,8 +108,7 @@ async fn a_wide_rule_is_for_a_permission_that_is_given_again() {
 
 #[tokio::test]
 async fn a_change_of_another_permission_leaves_a_rule_alone() {
-    let _few = warden_broker::testkit::few_sessions();
-    let (broker, _upstream) = at_github(10).await;
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let fetches = in_each(&[(REPOSITORY, 1001)]);
     let app = TestLauncher::stored(&broker, APP, &fetches).await;
     let launch = app.register(&Id::random()).await;
@@ -148,8 +145,7 @@ async fn a_change_of_another_permission_leaves_a_rule_alone() {
 
 #[tokio::test]
 async fn a_wide_rule_is_for_a_repository_that_is_enrolled_later() {
-    let _few = warden_broker::testkit::few_sessions();
-    let (broker, _upstream) = at_github(10).await;
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let later = "example/later";
     let app = TestLauncher::stored(&broker, APP, &in_each(&[(REPOSITORY, 1001)])).await;
     let launch = app.register(&Id::random()).await;
@@ -175,9 +171,8 @@ async fn a_wide_rule_is_for_a_repository_that_is_enrolled_later() {
 /// For calls of GitHub it stays in the account that it was saved for.
 #[tokio::test]
 async fn a_rule_for_all_sessions_is_for_a_project_that_is_enrolled_later() {
-    let _few = warden_broker::testkit::few_sessions();
     let (later, of_other) = ("example/later", "example-org/service");
-    let (broker, _upstream) = at_github(10).await;
+    let (broker, _upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     two_accounts(&broker);
     let before = and(
         &in_each(&[(REPOSITORY, 1001)]),

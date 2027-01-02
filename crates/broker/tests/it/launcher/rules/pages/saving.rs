@@ -148,8 +148,7 @@ async fn an_end_that_has_passed_is_asked_for_again() {
 /// The card of a stopped rule says to choose the same reach. Another one saves another rule.
 #[tokio::test]
 async fn a_stopped_rule_comes_back_by_its_own_reach_only() {
-    let _few = warden_broker::testkit::few_sessions();
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let (_app, launch) = command_asker(&broker).await;
     for (reach, place) in [
         ("repository", " (from the launcher) on example/service</p>"),
