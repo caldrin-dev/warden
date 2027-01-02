@@ -543,15 +543,17 @@ async fn unreadable_grant_extras_refuse() {
 /// once the owner has revoked the damaged grant.
 #[tokio::test]
 async fn a_damaged_grant_refuses_its_agents_mints_until_it_is_revoked() {
+    let (broker, key, upstream, everyday, _) = everyday_and_sensitive().await;
+    let helper = broker.add_agent("helper").await;
+    approve(&broker, &upstream, "helper", Window::D30).await;
+    let waiting = TestBroker::github_token_request("push the fix", Window::H1, &[REPO]);
+    let (_, token) = broker.create_request("bot", waiting).await;
+    let mut scenes = Arc::into_inner(broker).unwrap().into_scenes().await;
     for sql in [
         "UPDATE grants SET view = 'planted' WHERE id = $1",
         "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = $1",
     ] {
-        let (broker, key, upstream, everyday, _) = everyday_and_sensitive().await;
-        let helper = broker.add_agent("helper").await;
-        approve(&broker, &upstream, "helper", Window::D30).await;
-        let waiting = TestBroker::github_token_request("push the fix", Window::H1, &[REPO]);
-        let (_, token) = broker.create_request("bot", waiting).await;
+        let broker = scenes.next().await;
         sqlx::query(sql)
             .bind(everyday.as_str())
             .execute(&broker.state().pool)

@@ -422,6 +422,7 @@ async fn the_server_refuses_to_start_on_loose_permissions_and_audits_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_server_refuses_to_start_on_an_invalid_policy() {
+    let server = Server::new().await;
     for (name, policy) in [
         ("missing file", None),
         ("syntax", Some("[targets")),
@@ -431,7 +432,6 @@ async fn the_server_refuses_to_start_on_an_invalid_policy() {
         ),
         ("needs a CA", Some("[targets.pi]\nmode = \"relay\"\n")),
     ] {
-        let server = Server::new().await;
         if let Some(policy) = policy {
             server.files.policy(policy);
         }

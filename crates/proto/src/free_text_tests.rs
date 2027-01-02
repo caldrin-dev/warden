@@ -170,14 +170,19 @@ fn a_new_request_refuses_what_draws_nothing_between_spaces() {
 fn a_plain_line_follows_the_rules_for_new_text() {
     // Planes 0, 1 and 14 and the ends of the private-use planes: the rest holds
     // only ideographs, private-use and unassigned code points.
+    let mut checked = String::new();
     for c in ('\0'..='\u{1ffff}')
         .chain('\u{e0000}'..='\u{e0fff}')
         .chain(['\u{f0000}', '\u{ffffd}', '\u{100000}', '\u{10fffd}'])
     {
         let text = format!("{c}x{c}{c} {c} {c}{c}{c}{c}{c}{c}y");
         let plain: String = plain_line(&text).collect();
-        assert!(Goal::try_from(plain.clone()).is_ok(), "{text:?}");
-        assert!(plain_line(&plain).eq(plain.chars()), "{text:?}");
+        // Most characters in a row that are left out leave the same line, which needs one look.
+        if plain != checked {
+            assert!(Goal::try_from(plain.clone()).is_ok(), "{text:?}");
+            assert!(plain_line(&plain).eq(plain.chars()), "{text:?}");
+            checked.clone_from(&plain);
+        }
         if Goal::try_from(text.clone()).is_ok_and(|goal| goal.as_str() == text) {
             assert_eq!(plain, text);
         }
