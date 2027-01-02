@@ -1,7 +1,7 @@
 //! The matrix of what ends a call, for one kind of call. Each cell has an app of its own on one broker,
 //! where everything happens to all of them before anything is asked about one.
 
-use warden_broker::testkit::look_at_calls_every;
+use warden_broker::testkit::looking_again;
 
 use super::board::{Asked, Cell, SENT_AT_ONCE, has_its_places};
 use super::*;
@@ -24,13 +24,13 @@ impl Row {
     }
 }
 
-/// The cells for calls of `kind`.
-fn rows(kind: Kind) -> Vec<Row> {
+/// The cells for calls of `kind` that are in one of `of`.
+fn rows(kind: Kind, of: &[State]) -> Vec<Row> {
     let mut rows = Vec::new();
-    let mut history = told::Expectations::for_kind(kind);
+    let mut history = told::Expectations::for_kind(kind, of);
     for (cause, states) in MATRIX {
         for &(state, left) in states {
-            if kind == Kind::Issue || state != State::Sent {
+            if of.contains(&state) {
                 let words = history.take(kind, cause, state);
                 rows.push(Row {
                     cause,
@@ -45,15 +45,15 @@ fn rows(kind: Kind) -> Vec<Row> {
     rows
 }
 
-/// A restart ends every call, so it comes last. Until then its cells are calls that nothing else ends.
-pub(super) async fn ends_every_way(kind: Kind) {
-    let _t = warden_broker::testkit::timed("ALL");
-    let rows = rows(kind);
+/// For calls of `kind` that are in one of `of`. A restart ends every call, so it comes last. Until then
+/// its cells are calls that nothing else ends.
+pub(super) async fn ends_every_way(kind: Kind, of: &[State]) {
+    let rows = rows(kind, of);
     let sent = rows.iter().filter(|row| row.is_sent()).count();
-    let (broker, upstream) = at_github(100).await;
-    let _sooner = look_at_calls_every(50);
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(100)).await;
     let (launcher, launch) = asker(kind, &broker, &upstream).await;
     let asked = asking(kind, &broker, &launch).await;
+    let another = launch.asking(&broker, &issue("another one")).await;
     let wanted: Vec<_> = rows
         .iter()
         .map(|row| (row.state, Some(row.cause)))
@@ -79,13 +79,13 @@ pub(super) async fn ends_every_way(kind: Kind) {
     });
     last.extend(first.split_off(first.len().min(SENT_AT_ONCE)));
     let mut ended = Vec::new();
-    for batch in [first, last] {
+    for batch in [first, last].into_iter().filter(|batch| !batch.is_empty()) {
         let nexts = end_all(&broker, &upstream, &batch).await;
         let of = batch.into_iter().zip(nexts);
         ended.extend(of.map(|((row, cell), next)| (row, &cell.asked, next)));
     }
     let mut failed = Failed::default();
-    are_left(kind, &broker, &ended, &mut failed).await;
+    are_left((kind, &another), &broker, &ended, &mut failed).await;
 
     let of_original = is_untouched(&broker, &original, State::Approved);
     let mut untouched = vec![("the original".to_owned(), of_original)];
@@ -94,6 +94,8 @@ pub(super) async fn ends_every_way(kind: Kind) {
         (format!("{}, before it", row.name(kind)), of)
     }));
     failed.look_at(untouched).await;
+    let kept: Vec<_> = restarted.iter().map(|(_, cell)| &cell.asked).collect();
+    forget_the_others(&broker, &kept).await;
     let restarted: Vec<_> = restarted
         .into_iter()
         .map(|(row, cell)| (row, cell.asked))
@@ -104,11 +106,27 @@ pub(super) async fn ends_every_way(kind: Kind) {
     let same = restarted
         .iter()
         .map(|(row, asked)| (row, asked, Next::TheSame));
-    are_left(kind, &broker, &same.collect::<Vec<_>>(), &mut failed).await;
+    let same: Vec<_> = same.collect();
+    are_left((kind, &another), &broker, &same, &mut failed).await;
     // Nothing more, and no credential that nothing used.
     assert_eq!(calls(&upstream).len(), sent);
     assert_eq!(upstream.received().len(), 2 * sent);
     failed.report();
+}
+
+/// Withdraw the calls that wait, but for `kept`. Those that showed how many can wait are nothing that a
+/// restart is to end, which it would do for each of them.
+async fn forget_the_others(broker: &TestBroker, kept: &[&Asked]) {
+    let kept: Vec<_> = kept.iter().map(|asked| asked.request.as_str()).collect();
+    sqlx::query(
+        "UPDATE requests SET status = 'cancelled', ended_by = 'agent', decided_at = $1
+         WHERE status = 'pending' AND id <> ALL($2)",
+    )
+    .bind(broker.clock.now())
+    .bind(kept)
+    .execute(broker.operator())
+    .await
+    .unwrap();
 }
 
 /// That nothing ended the call `operation`, which is in `state`.
@@ -140,12 +158,15 @@ async fn end_all(
     for _ in &sent {
         holds_by(&gate, broker, upstream);
     }
+    let are_cut = Gate::new();
     let using = join_all(sent.iter().map(|(_, cell)| used(broker, &cell.asked)));
+    let using = using.inspect(|_| are_cut.open());
     let change = async {
         let called = upstream.wait_for_requests(before + sent.len(), is_call);
         within_hang("the calls", called).await;
         let cells = batch.iter().map(|(row, cell)| (row.cause, cell));
         let nexts = happen_to(broker, &cells.collect::<Vec<_>>()).await;
+        looking_again(are_cut.opened()).await;
         gate.open();
         nexts
     };
@@ -157,10 +178,10 @@ async fn end_all(
     nexts
 }
 
-/// That of each of `cells` is left what its row says, with who can ask now. Adds what is not to
-/// `failed`.
+/// That of each of `cells` is left what its row says, with who can ask now, also for as many calls like
+/// `asked` as there are places. Adds what is not to `failed`.
 async fn are_left(
-    kind: Kind,
+    (kind, asked): (Kind, &CreateCall),
     broker: &TestBroker,
     cells: &[(&Row, &Asked, Next)],
     failed: &mut Failed,
@@ -174,24 +195,24 @@ async fn are_left(
         None
     };
     let mut checks = Vec::new();
-    for (row, asked, next) in cells {
+    for (row, cell, next) in cells {
         let name = row.name(kind);
         if let (Some(pages), Some(words)) = (&pages, row.words) {
-            let history = async move { pages.have(&asked.app, words) };
+            let history = async move { pages.have(&cell.app, words) };
             checks.push((format!("{name}, History"), history.boxed_local()));
         }
         let retry = async move {
-            is_left(kind, broker, asked.named(), row.left).await;
+            is_left(kind, broker, cell.named(), row.left).await;
             let is_waiting = row.left.stored.0 == "pending";
-            has_its_places(broker, asked, is_waiting, next).await;
+            has_its_places(broker, cell, is_waiting, next).await;
         };
         checks.push((format!("{name}, retry and capacity"), retry.boxed_local()));
     }
     failed.look_at(checks).await;
     // The routes count the same, for a launch that goes on and for one that came after.
     let whose = |row: &Row| format!("{}, every place", row.name(kind));
-    let same = cells.iter().find_map(|(row, asked, next)| match next {
-        Next::TheSame => Some((whose(row), &asked.launch)),
+    let same = cells.iter().find_map(|(row, cell, next)| match next {
+        Next::TheSame => Some((whose(row), &cell.launch)),
         Next::Another(_) | Next::Nobody => None,
     });
     let another = cells.iter().find_map(|(row, _, next)| match next {
@@ -199,6 +220,6 @@ async fn are_left(
         Next::TheSame | Next::Nobody => None,
     });
     let launches = [same, another].into_iter().flatten();
-    let places = launches.map(|(name, launch)| (name, has_every_place(broker, launch)));
+    let places = launches.map(|(name, launch)| (name, has_every_place(broker, launch, asked)));
     failed.look_at(places.collect()).await;
 }

@@ -68,7 +68,7 @@ pub(in crate::launcher) async fn placed<'a>(
     let approvers = approvers(broker, phone, wanted).await;
 
     let (original, link) = wait_for_owner(broker, launch, asked).await;
-    let held = waiting_call(broker, launch, &original).await;
+    let held = waiting_call(broker, &original).await;
 
     let causes = wanted.iter().map(|(_, cause)| *cause);
     let (launchers, begun) = apps(broker, (launcher, launch), causes).await;
@@ -120,6 +120,7 @@ pub(in crate::launcher) async fn apps<'a>(
     (launcher, launch): (&TestLauncher<'a>, &TestLaunch),
     causes: impl Iterator<Item = Option<Cause>>,
 ) -> (Vec<TestLauncher<'a>>, Vec<TestLaunch>) {
+    let _t = warden_broker::testkit::timed("L_APPS");
     let causes: Vec<_> = causes.collect();
     let names: Vec<_> = (0..causes.len()).map(|at| format!("cell-{at}")).collect();
     let launchers = launcher.copies(&names).await;
@@ -156,6 +157,7 @@ async fn approvers(
     phone: Option<&Id>,
     wanted: &[(State, Option<Cause>)],
 ) -> Vec<Option<Approver>> {
+    let _t = warden_broker::testkit::timed("L_APPROVERS");
     let count = |is: &dyn Fn(Option<Cause>) -> bool| wanted.iter().filter(|w| is(w.1)).count();
     let devices = match phone {
         Some(phone) => broker.copies_of_device(phone, count(&is_device)).await,

@@ -73,6 +73,7 @@ pub(in crate::launcher) async fn approved_by_phone(
     launch: &TestLaunch,
     asked: &CreateCall,
 ) -> (Id, HeldCall, Id) {
+    let _t = warden_broker::testkit::timed("PHONE");
     let phone = Phone::enrol(broker, screen).await;
     let (operation, _) = wait_for_owner(broker, launch, asked).await;
     let status = told(broker, launch, &operation).await;

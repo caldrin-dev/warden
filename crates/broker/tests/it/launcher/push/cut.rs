@@ -4,7 +4,7 @@
 use axum::http::Request;
 use futures_util::FutureExt as _;
 use futures_util::future::{LocalBoxFuture, join_all, select_all};
-use warden_broker::testkit::look_at_calls_every;
+use warden_broker::testkit::looking_again;
 use warden_broker::testkit::upstream::{Gate, Received};
 use warden_broker::testkit::wait::within_hang;
 use warden_broker_proto::launch::LIVE_SECS;
@@ -86,10 +86,8 @@ async fn a_push_cut_while_git_answers_never_looks_complete() {
 /// That a push that each of [`CUTS`] ended while git was `at` it is uncertain, and nothing sends it
 /// again.
 async fn each_is_uncertain(at: At) {
-    let _t = warden_broker::testkit::timed("ALL");
-    let (broker, upstream) = at_github(100).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(100)).await;
     upstream.answer_in_any_order();
-    let _sooner = look_at_calls_every(50);
     let (launcher, launch) = pusher(&broker, APP).await;
     let wanted = CUTS.map(|cut| (State::Approved, cut.cause()));
     let asked = pushing(&launch, &pack());
@@ -157,6 +155,7 @@ impl<'a> Sent<'a> {
         cells: &[&'a Sending<'a>],
         gate: &Gate,
     ) {
+        let _t = warden_broker::testkit::timed("L_SEND");
         if cells.is_empty() {
             return;
         }
@@ -197,6 +196,7 @@ impl<'a> Sent<'a> {
         upstream: &HttpsUpstream,
         cells: &[&Sending<'_>],
     ) {
+        let _t = warden_broker::testkit::timed("L_SEND");
         let beginning = cells.iter().map(|(cut, cell)| {
             // Whatever git still sends, only the broker closes the connection.
             let held = Held::endless();
@@ -213,6 +213,7 @@ impl<'a> Sent<'a> {
 
     /// That each ends by the broker alone, which closes the connection to git, unless its app leaves it.
     async fn end(self) {
+        let _t = warden_broker::testkit::timed("L_END");
         for (cut, using) in self.unanswered {
             if cut == Cut::AppGone {
                 drop(using);
@@ -265,7 +266,7 @@ async fn are_cut(
         }
     }
     let [others, by_time] = sent;
-    others.end().await;
+    looking_again(others.end()).await;
     for (cut, cell) in wave.iter().filter(|(cut, _)| *cut == Cut::AppGone) {
         // Nobody else sees when the broker is done with it: it has its place until then. The end of
         // its time would give that back too.
@@ -276,15 +277,15 @@ async fn are_cut(
     }
     if !timed.is_empty() {
         broker.clock.advance(LIVE_SECS);
+        looking_again(by_time.end()).await;
     }
-    by_time.end().await;
     gate.open();
 }
 
 /// The list changes nothing, and is still given for one use alone.
 #[tokio::test]
 async fn a_list_for_a_push_that_is_revoked_while_git_holds_it_is_uncertain() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (launcher, launch) = pusher(&broker, APP).await;
     let operation = approved_as(&broker, &launch, &listing(&launch)).await;
     let named = (&launch, &operation);

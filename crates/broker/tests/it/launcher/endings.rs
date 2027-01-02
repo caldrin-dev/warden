@@ -324,7 +324,7 @@ macro_rules! a_test_for_each_kind {
         $(
             #[tokio::test]
             async fn $test() {
-                ends_every_way(Kind::$kind).await;
+                ends_every_way(Kind::$kind, &[State::Waiting, State::Approved]).await;
             }
         )*
 
@@ -344,9 +344,17 @@ a_test_for_each_kind! {
     Commit: everything_that_ends_a_call_ends_a_signing,
 }
 
+/// Once GitHub has the call, nobody knows whether it was carried out, and nothing that ends it says
+/// that it was not. The other kinds have a test of their own for that too: see [`Kind`].
+#[tokio::test]
+async fn everything_that_ends_a_github_call_that_was_sent_leaves_it_uncertain() {
+    ends_every_way(Kind::Issue, &[State::Sent]).await;
+}
+
 /// Which call it happens to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
+    /// Its state [`State::Sent`] has a test of its own, as that of the others has.
     Issue,
     /// Its answer is a stream, so its state [`State::Sent`] is in `launcher::git::cut`, with what a
     /// later use and the status answer after each ending.
@@ -490,7 +498,7 @@ async fn a_waiting_call_that_cannot_be_read_ends_with_its_app() {
         Cause::AppRemovedByCommand,
         Cause::RoleRemoved,
     ];
-    let (broker, _) = at_github(10).await;
+    let (broker, _) = TestBroker::with_sessions(2, at_github(10)).await;
     let (launcher, launch) = launcher(&broker, APP, &["issues:write"]).await;
     let asked = asking(Kind::Issue, &broker, &launch).await;
     let wanted = causes.map(|cause| (State::Waiting, Some(cause)));
@@ -524,7 +532,7 @@ async fn a_waiting_call_that_cannot_be_read_ends_with_its_app() {
 /// in the same transaction.
 #[tokio::test]
 async fn a_waiting_call_ends_once_another_call_with_its_nonce_is_approved() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
     let (_, other) = launcher(&broker, "other-app", &["issues:write"]).await;
     let first = launch.asking(&broker, &issue("a new one")).await;
@@ -553,7 +561,8 @@ async fn a_waiting_call_ends_once_another_call_with_its_nonce_is_approved() {
         page.contains("Another call with its nonce was approved"),
         "{page}"
     );
-    has_every_place(&broker, &other).await;
+    let another = other.asking(&broker, &issue("another one")).await;
+    has_every_place(&broker, &other, &another).await;
     assert_eq!(
         told(&broker, &launch, &approved).await["status"],
         "approved"
@@ -564,7 +573,7 @@ async fn a_waiting_call_ends_once_another_call_with_its_nonce_is_approved() {
 /// That approval found no call to end yet, so the other one is not stored after it.
 #[tokio::test]
 async fn a_call_whose_nonce_is_used_while_it_is_asked_for_never_waits() {
-    let (broker, _) = at_github(10).await;
+    let (broker, _) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
     let (_, other) = launcher(&broker, "other-app", &["issues:write"]).await;
     let first = launch.asking(&broker, &issue("a new one")).await;
@@ -580,7 +589,8 @@ async fn a_call_whose_nonce_is_used_while_it_is_asked_for_never_waits() {
     .await;
     refused(&answer, StatusCode::CONFLICT, "conflict");
     assert!(!broker.holds_calls());
-    has_every_place(&broker, &other).await;
+    let another = other.asking(&broker, &issue("another one")).await;
+    has_every_place(&broker, &other, &another).await;
 }
 
 async fn sweep(broker: &TestBroker) -> usize {
@@ -672,14 +682,13 @@ async fn stored(broker: &TestBroker, operation: &Id) -> (String, Option<String>)
 
 /// That as many calls of `launch` can wait as if there never was another: what ended took no place
 /// with it, and gave back no more than its own.
-async fn has_every_place(broker: &TestBroker, launch: &TestLaunch) {
-    let _t = warden_broker::testkit::timed("EVERY_PLACE");
-    // The payload and launch stay the same. Describe them once and give each
-    // independent capacity check its own nonce. The calls between the first and the last that fit
-    // are copies of the first.
-    let asked = json!(launch.asking(broker, &issue("another one")).await);
+///
+/// Each call asks for the same as `asked`, which the broker described for any launch of the project.
+/// Those between the first and the last that fit are copies of the first.
+async fn has_every_place(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) {
     let ask = async || {
-        let mut asked = asked.clone();
+        let mut asked = json!(asked);
+        asked["generation"] = json!(launch.generation);
         asked["nonce"] = json!(Id::random());
         launch.post(broker, "/v1/launch/create", &asked).await
     };
@@ -687,9 +696,9 @@ async fn has_every_place(broker: &TestBroker, launch: &TestLaunch) {
         let answer = ask().await;
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
         assert_eq!(answer.json()["status"], "waiting", "{}", answer.body);
-        serde_json::from_value::<Id>(answer.json()["operation"].clone()).unwrap()
+        serde_json::from_value::<Id>(answer.json()["request"].clone()).unwrap()
     };
-    let first = waiting_call(broker, launch, &waits().await).await;
+    let first = broker.held_call(&waits().await);
     broker.more_of_call(&first, launch, WAITING - 2).await;
     waits().await;
     refused(&ask().await, StatusCode::TOO_MANY_REQUESTS, "busy");

@@ -23,6 +23,7 @@ pub(super) async fn fetch_soon(
 
 /// What `using` gives once there is a place for it.
 pub(in crate::launcher) async fn soon(using: impl AsyncFn() -> Response) -> Response {
+    let _t = warden_broker::testkit::timed("soon");
     within_hang("a place", async {
         loop {
             let response = using().await;
@@ -83,7 +84,7 @@ pub(in crate::launcher) async fn every_place_is_free(
     let _t = warden_broker::testkit::timed("PLACE_FREE");
     let asked = fetching(launch, ADVERTISE);
     let (operation, link) = wait_for_owner(broker, launch, &asked).await;
-    let original = waiting_call(broker, launch, &operation).await;
+    let original = waiting_call(broker, &operation).await;
     approve(broker, &link).await;
     let more = broker.more_of_call(&original, launch, AT_ONCE + 1).await;
     let (last, fetches) = more.split_last().unwrap();

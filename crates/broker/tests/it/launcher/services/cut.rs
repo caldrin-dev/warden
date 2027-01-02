@@ -1,9 +1,10 @@
 //! A call that ends while the service has it. Whether it was carried out is not known then, so nobody
 //! is told that it was or that it was not, and nothing sends it again.
 
+use futures_util::FutureExt as _;
 use futures_util::future::join_all;
 use warden_broker::proxy::ProxyLimits;
-use warden_broker::testkit::look_at_calls_every;
+use warden_broker::testkit::looking_again;
 use warden_broker::testkit::upstream::Gate;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker_proto::launch::LIVE_SECS;
@@ -61,8 +62,7 @@ impl Cut {
 #[tokio::test]
 async fn a_service_call_cut_in_the_middle_is_uncertain() {
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
-    let _sooner = look_at_calls_every(50);
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     serves(&broker, &upstream);
     let (launcher, launch) = reader(&broker).await;
     let wanted = CUTS.map(|cut| (State::Approved, cut.cause()));
@@ -111,6 +111,7 @@ async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[(Cut, Ce
             refused(&answer, StatusCode::BAD_GATEWAY, "uncertain");
         }))
     };
+    let (are_cut, are_over) = (Gate::new(), Gate::new());
     let change = async {
         let sent = upstream.wait_for_requests(before + wave.len(), |_| true);
         within_hang("the calls", sent).await;
@@ -125,15 +126,17 @@ async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[(Cut, Ce
                 cell.launcher.enrol(&other).await;
             }
         }
+        looking_again(are_cut.opened()).await;
     };
     // The end of their time would cut the others too, so that comes once the others are cut.
     let others = async {
-        tokio::join!(answers(false), change);
+        tokio::join!(answers(false).map(|_| are_cut.open()), change);
         if wave.iter().any(|(cut, _)| *cut == Cut::TimeOver) {
             broker.clock.advance(LIVE_SECS);
+            looking_again(are_over.opened()).await;
         }
     };
-    tokio::join!(answers(true), others);
+    tokio::join!(answers(true).map(|_| are_over.open()), others);
     gate.open();
 }
 
@@ -146,7 +149,7 @@ async fn a_service_call_whose_app_goes_away_is_uncertain_and_leaves_its_place() 
         max_calls_per_agent: 1,
         ..ProxyLimits::default()
     };
-    let broker = TestBroker::with_proxy_limits(one).await;
+    let broker = TestBroker::with_sessions(2, TestBroker::with_proxy_limits(one)).await;
     serves(&broker, &upstream);
     let entries = may_call(&[("GET", "/v1/status"), ("GET", "/hang")]);
     let launcher = TestLauncher::new(&broker, APP, &entries).await;

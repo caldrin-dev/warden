@@ -169,9 +169,9 @@ fn is_longer_escaped(body: &[u8], limit: usize) -> bool {
 
 /// The headers and the body of `request`, or what `upload` says of contents that are not in it.
 fn details(request: Request<'_>, upload: Option<&Manifest>) -> Zeroizing<String> {
+    use std::fmt::Write as _;
     let mut details = Zeroizing::new(String::new());
     if let Some(info) = upload {
-        use std::fmt::Write as _;
         let _ = writeln!(
             details,
             "Large upload: {} bytes. Contents not displayed. SHA-256 {}",
@@ -182,7 +182,7 @@ fn details(request: Request<'_>, upload: Option<&Manifest>) -> Zeroizing<String>
     for (name, value) in request.headers {
         details.push_str(name.as_str());
         details.push_str(": ");
-        details.extend(value.as_bytes().escape_ascii().map(char::from));
+        let _ = write!(details, "{}", value.as_bytes().escape_ascii());
         details.push('\n');
     }
     if upload.is_some() {
@@ -195,7 +195,8 @@ fn details(request: Request<'_>, upload: Option<&Manifest>) -> Zeroizing<String>
         STANDARD.encode_string(request.body, &mut details);
     } else {
         details.push_str("Body: ");
-        details.extend(request.body.escape_ascii().map(char::from));
+        // Whole runs of plain text at a time. Writing to a string does not fail.
+        let _ = write!(details, "{}", request.body.escape_ascii());
     }
     details
 }

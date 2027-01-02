@@ -12,28 +12,23 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
 jobs:
-  ab:
+  perf:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        machine: [a, b, c, d]
+        machine: [a, b, c]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, path: lab}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: main, path: base}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: warden-wvll-33-endings, path: mine}
+        with: {persist-credentials: false}
       - run: |
-          cd mine && scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
+          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
           rustup default 1.100.1
       - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with: {tool: cargo-nextest@0.9.151, fallback: none}
-      - run: cd mine && cargo nextest run --workspace --all-features --locked --no-run
-      - run: cd base && cargo nextest run --workspace --all-features --locked --no-run
-      - run: bash lab/lab/ab.sh
+      - run: cargo nextest run --workspace --all-features --locked --no-run
+      - run: bash lab/perf.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: {name: "out-${{ matrix.machine }}", path: "${{ runner.temp }}/out", retention-days: 3}

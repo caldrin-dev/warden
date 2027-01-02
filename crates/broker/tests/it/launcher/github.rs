@@ -40,8 +40,9 @@ const MINT: &str = "/access_tokens";
 
 /// A broker whose GitHub is `upstream`, where an app may use `per_hour` calls.
 pub(super) async fn at_github(per_hour: u32) -> (TestBroker, HttpsUpstream) {
-    let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::with_github(api_of(&upstream), per_hour).await;
+    let _t = warden_broker::testkit::timed("AT_GITHUB");
+    let upstream = HttpsUpstream::start();
+    let (broker, upstream) = TestBroker::beside_github(upstream, api_of, per_hour).await;
     broker.backend.set_github_app(Some(github_app_key().0));
     (broker, upstream)
 }
@@ -174,14 +175,16 @@ pub(super) async fn told(broker: &TestBroker, launch: &TestLaunch, operation: &I
     answer.json()
 }
 
-/// The call `operation` of `launch`, which waits for the owner, for copies of it.
-pub(super) async fn waiting_call(
-    broker: &TestBroker,
-    launch: &TestLaunch,
-    operation: &Id,
-) -> HeldCall {
-    let request = told(broker, launch, operation).await["request"].clone();
-    broker.held_call(&serde_json::from_value(request).unwrap())
+/// The call `operation`, which waits for the owner, for copies of it.
+pub(super) async fn waiting_call(broker: &TestBroker, operation: &Id) -> HeldCall {
+    let request: String = sqlx::query_scalar(
+        "SELECT id FROM requests WHERE launcher_app IS NOT NULL AND dedupe_key LIKE '%|' || $1",
+    )
+    .bind(operation.as_str())
+    .fetch_one(&broker.state().pool)
+    .await
+    .unwrap();
+    broker.held_call(&request.parse().unwrap())
 }
 
 /// Hand over exactly `bytes` as those of `operation`, by `launch`.

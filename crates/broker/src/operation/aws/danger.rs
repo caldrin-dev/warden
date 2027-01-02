@@ -4,7 +4,7 @@
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
-use warden_broker_proto::aws::catalog::{self, Action};
+use warden_broker_proto::aws::catalog::{self, Action, Operation};
 
 /// `service:Operation`, group and reason on each line, sorted. The service is the endpoint
 /// prefix, and the group is `permissions`, `secret`, `code` or `deletes`. The last is for one whose
@@ -72,7 +72,7 @@ pub(super) fn of(prefix: &str, operation: &str, whole: bool) -> Vec<Warning> {
     let actions = || entries.iter().flat_map(|entry| entry.actions);
     let is_known = !entries.is_empty() && entries.iter().all(|entry| !entry.actions.is_empty());
     let deletes = deletes(operation);
-    let writes = !is_known || surely_changes(prefix, operation);
+    let writes = !is_known || says_change(operation, entries);
     let of_access = service.is_some_and(|service| decides_access(service.iam));
 
     let name = format!("{prefix}:{operation}");
@@ -115,6 +115,11 @@ pub(super) fn of(prefix: &str, operation: &str, whole: bool) -> Vec<Warning> {
 pub(super) fn surely_changes(prefix: &str, operation: &str) -> bool {
     let entries =
         catalog::service(prefix).map_or(&[][..], |service| catalog::operations(service, operation));
+    says_change(operation, entries)
+}
+
+/// [`surely_changes`], for an operation that has these `entries` in the catalog.
+fn says_change(operation: &str, entries: &[Operation]) -> bool {
     let mut actions = entries.iter().flat_map(|entry| entry.actions);
     deletes(operation) || changes(operation) || actions.any(|action| action.write)
 }

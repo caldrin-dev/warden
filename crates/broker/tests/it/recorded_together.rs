@@ -120,10 +120,11 @@ impl Fixture {
         broker
             .backend
             .set_api_secret(FakeBackend::example_api_secret(), "not-a-real-secret");
-        for name in ["bot", "other"] {
-            broker.add_agent(name).await;
-        }
-        broker.enroll_soft_passkey().await;
+        tokio::join!(
+            broker.add_agent("bot"),
+            broker.add_agent("other"),
+            broker.enroll_soft_passkey(),
+        );
         let (ssh, token) = broker
             .create_request("bot", TestBroker::pi_request("restart", Window::M15))
             .await;

@@ -7,7 +7,7 @@ use futures_util::future::join_all;
 
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::github_app::token_answer;
-use warden_broker::testkit::look_at_calls_every;
+use warden_broker::testkit::looking_again;
 use warden_broker_proto::launch::LIVE_SECS;
 
 use super::super::endings::board::{
@@ -75,9 +75,7 @@ const fn after(cut: Cut) -> (StatusCode, &'static str) {
 
 #[tokio::test]
 async fn a_cut_fetch_never_looks_complete() {
-    let _t = warden_broker::testkit::timed("ALL");
-    let (broker, upstream) = at_github(100).await;
-    let _sooner = look_at_calls_every(50);
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(100)).await;
     let (launcher, launch) = fetcher(&broker, APP).await;
     let wanted = CUTS.map(|cut| (State::Approved, cut.cause()));
     let asked = fetching(&launch, ADVERTISE);
@@ -168,7 +166,7 @@ async fn are_cut(broker: &TestBroker, upstream: &HttpsUpstream, wave: &[(Cut, Ce
         // The broker closes them while nobody reads what it gives out.
         // Any of those that began together can have any of their connections.
         let closed = join_all(connections.iter().map(|held| held.done.opened()));
-        within_hang("the end of each connection to git", closed).await;
+        within_hang("the end of each connection to git", looking_again(closed)).await;
         for (cut, body) in bodies {
             let what = format!("the end of the stream: {cut:?}");
             within_hang(&what, ends_in_error(body)).await;
@@ -241,7 +239,7 @@ pub(in crate::launcher) async fn ends_in_error(mut body: Body) {
 /// What the broker had taken from git, and the app not yet, is not given out either.
 #[tokio::test]
 async fn what_waits_for_a_slow_reader_is_withheld_once_the_fetch_is_over() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (launcher, launch) = fetcher(&broker, APP).await;
     let operation = approved(&broker, &launch, ADVERTISE).await;
     let held = Held::new();
@@ -256,7 +254,7 @@ async fn what_waits_for_a_slow_reader_is_withheld_once_the_fetch_is_over() {
 /// Nor once the credential of the fetch is over, although nothing has cut the stream yet.
 #[tokio::test]
 async fn nothing_is_given_out_once_the_credential_is_over() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = fetcher(&broker, APP).await;
     let operation = approved(&broker, &launch, ADVERTISE).await;
     let held = Held::endless();
@@ -276,7 +274,7 @@ async fn nothing_is_given_out_once_the_credential_is_over() {
 /// restart closes the database pool: this says nothing of a connection whose process dies.
 #[tokio::test]
 async fn after_a_restart_a_fetch_that_was_under_way_counts_as_used() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = fetcher(&broker, APP).await;
     let operation = approved(&broker, &launch, ADVERTISE).await;
     let held = Held::endless();
@@ -297,7 +295,7 @@ async fn after_a_restart_a_fetch_that_was_under_way_counts_as_used() {
 /// The broker goes on by itself, so the ledger has the use although nobody waited for it.
 #[tokio::test]
 async fn an_app_that_leaves_before_the_answer_begins_has_used_its_approval() {
-    let (broker, upstream) = at_github(10).await;
+    let (broker, upstream) = TestBroker::with_sessions(2, at_github(10)).await;
     let (_, launch) = fetcher(&broker, APP).await;
     let operation = approved(&broker, &launch, ADVERTISE).await;
     let gate = Gate::new();

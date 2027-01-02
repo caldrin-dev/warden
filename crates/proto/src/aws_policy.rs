@@ -14,6 +14,13 @@ fn invalid() -> ParseError {
     ParseError::new("AWS session policy", "invalid or ambiguous policy document")
 }
 
+fn too_long() -> ParseError {
+    ParseError::new(
+        "AWS session policy",
+        "canonical policy exceeds 1800 characters",
+    )
+}
+
 /// Validated, compact JSON for the supported IAM session policy grammar.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PolicyDocument {
@@ -64,14 +71,40 @@ impl PolicyDocument {
         }
         let canonical = Value::Object(root).to_string();
         if canonical.chars().count() > MAX_CANONICAL {
-            return Err(ParseError::new(
-                "AWS session policy",
-                "canonical policy exceeds 1800 characters",
-            ));
+            return Err(too_long());
         }
         Ok(Self {
             canonical,
             sensitive,
+        })
+    }
+
+    /// The policy that allows `actions` on everything, and denies every other action: what
+    /// [`Self::parse`] makes of that text. The deny also limits what the policy of a resource
+    /// allows.
+    ///
+    /// # Errors
+    /// If there is no action, one is none, or the policy is too long.
+    pub fn only(actions: &[&str]) -> Result<Self, ParseError> {
+        if actions.is_empty() || !actions.iter().all(|action| valid_action(action)) {
+            return Err(invalid());
+        }
+        let mut actions = actions.to_vec();
+        actions.sort_unstable();
+        actions.dedup();
+        // No action has a character that JSON escapes.
+        let listed = actions.join("\",\"");
+        let canonical = format!(
+            "{{\"Statement\":[{{\"Action\":[\"{listed}\"],\"Effect\":\"Allow\",\
+             \"Resource\":[\"*\"]}},{{\"Effect\":\"Deny\",\"NotAction\":[\"{listed}\"],\
+             \"Resource\":[\"*\"]}}],\"Version\":\"{VERSION}\"}}"
+        );
+        if canonical.len() > MAX_CANONICAL {
+            return Err(too_long());
+        }
+        Ok(Self {
+            canonical,
+            sensitive: actions.iter().any(|action| action_is_sensitive(action)),
         })
     }
 
@@ -245,5 +278,67 @@ impl<'de> Visitor<'de> for CheckedVisitor {
             values.insert(key, value);
         }
         Ok(Checked(Value::Object(values)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::PolicyDocument;
+
+    /// What `PolicyDocument::parse` makes of the same policy as a text.
+    fn parsed(actions: &[&str]) -> Option<(String, bool)> {
+        let text = json!({"Version": "2012-10-17", "Statement": [
+            {"Effect": "Allow", "Action": actions, "Resource": "*"},
+            {"Effect": "Deny", "NotAction": actions, "Resource": "*"},
+        ]});
+        let policy = PolicyDocument::parse(&text.to_string()).ok()?;
+        Some((policy.canonical().to_owned(), policy.is_sensitive()))
+    }
+
+    #[test]
+    fn a_policy_of_only_some_actions_is_what_its_text_parses_to() {
+        let numbered = |count: usize| (0..count).map(|n| format!("service:Operation{n:03}"));
+        // The lengths around the longest policy, one character apart.
+        let long: Vec<Vec<String>> = (1..=60)
+            .map(|name| {
+                numbered(34)
+                    .chain([format!("s:{}", "N".repeat(name))])
+                    .collect()
+            })
+            .collect();
+        let long: Vec<Vec<&str>> = long
+            .iter()
+            .map(|actions| actions.iter().map(String::as_str).collect())
+            .collect();
+        let short: [&[&str]; 13] = [
+            &["ec2:DescribeInstances"],
+            &["sts:GetCallerIdentity", "ec2:DescribeInstances"],
+            &["ec2:DescribeInstances", "ec2:RunInstances"],
+            &["iam:PassRole", "ec2:RunInstances", "iam:PassRole"],
+            &["s3:Get*", "a-b:C_d-?"],
+            &["*"],
+            &[],
+            &[""],
+            &["ec2"],
+            &["ec2:"],
+            &["ec2:Describe Instances"],
+            &["ec2:DescribeInstances", "ec2:\"],\"Action\":[\"*"],
+            &["ec2:D\u{e9}crire"],
+        ];
+        let (mut made, mut refused) = (0, 0);
+        for actions in short.into_iter().chain(long.iter().map(Vec::as_slice)) {
+            let only = PolicyDocument::only(actions).ok();
+            let only = only.map(|policy| (policy.canonical().to_owned(), policy.is_sensitive()));
+            assert_eq!(only, parsed(actions), "{actions:?}");
+            *(if only.is_some() {
+                &mut made
+            } else {
+                &mut refused
+            }) += 1;
+        }
+        // Some of the long ones fit, and some do not.
+        assert!(made > 6 && refused > 7, "{made} {refused}");
     }
 }

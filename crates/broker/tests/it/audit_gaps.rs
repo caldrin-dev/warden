@@ -22,7 +22,7 @@ use warden_broker_proto::{
     Window,
 };
 
-use crate::common::hung::{HungLog, SHORT_STATEMENT};
+use crate::common::hung::HungLog;
 
 async fn audit_events(broker: &TestBroker) -> Vec<Value> {
     broker
@@ -292,7 +292,6 @@ async fn api_grant() -> (TestBroker, String, CreatedResponse, Id) {
         .backend
         .set_api_secret(FakeBackend::example_api_secret(), "not-a-real-secret");
     let key = broker.add_agent("bot").await;
-    broker.enroll_soft_passkey().await;
     let (created, token) = broker
         .create_request(
             "bot",
@@ -545,7 +544,7 @@ async fn an_audit_log_that_has_stalled_does_not_stop_a_revocation() {
 /// How long a revocation waits for its entry while another writer holds the log's
 /// lock: shorter than the real 2 s, so that these tests do not wait it out. The lock
 /// is held throughout, so the revocation gives up the same way however long it waits.
-const SHORT_WRITE_WAIT: Duration = Duration::from_millis(50);
+const SHORT_WRITE_WAIT: Duration = Duration::from_millis(5);
 
 // --- writing the log never holds up the database ------------------------------
 
@@ -598,22 +597,18 @@ async fn assert_no_write_lock_while_log_waits<T: Send + 'static>(
     );
 }
 
-/// Have each append hang in the database, with the write lock held.
-async fn hang_the_log(broker: &TestBroker) -> HungLog {
-    broker.state().audit.set_statement_wait(SHORT_STATEMENT);
-    HungLog::new(&broker.state().pool).await
-}
-
 /// A change that gives access holds the write lock while its entries are written, as both
 /// are one commit. Check that `change` does not keep it when the log hangs: it is given
-/// up, and another writer gets the lock although the log still hangs.
+/// up once the database ends its append, and another writer gets the lock although the log
+/// still hangs.
 async fn assert_lock_given_back<T: Send + 'static, E: Send + 'static>(
     broker: &TestBroker,
     change: impl Future<Output = Result<T, E>> + Send + 'static,
 ) {
-    let hanging = hang_the_log(broker).await;
+    let hanging = HungLog::new(&broker.state().pool).await;
     let change = tokio::spawn(change);
     hanging.until_hung(1).await;
+    hanging.end_last(&broker.state().audit).await;
     let made = within_hang("the change giving up", change).await.unwrap();
     assert!(made.is_err(), "made without its entry");
     let other = hold_write_lock(&broker.state().pool).await;
@@ -744,17 +739,15 @@ async fn a_revocation_goes_through_once_a_change_that_hangs_on_the_log_is_given_
         .requests
         .set_audit_write_wait(SHORT_WRITE_WAIT)
         .await;
-    let hanging = hang_the_log(&broker).await;
+    let state = broker.state();
+    let hanging = HungLog::new(&state.pool).await;
 
-    let passkeys = broker.state().passkeys.clone();
+    let passkeys = state.passkeys.clone();
     let other = tokio::spawn(async move { passkeys.create_enrollment_code().await });
     hanging.until_hung(1).await;
-    let outcome = broker
-        .state()
-        .requests
-        .revoke_grant(&grant, "owner")
-        .await
-        .unwrap();
+    let revoke = state.requests.revoke_grant(&grant, "owner");
+    let revoke = Box::pin(hanging.end_both_before(&state.audit, revoke));
+    let outcome = revoke.await.unwrap();
     assert_eq!(outcome, AuditOutcome::Missing);
     assert_eq!(status(&broker, &created).await, RequestStatus::Revoked);
     assert!(other.await.unwrap().is_err(), "made without its entry");
