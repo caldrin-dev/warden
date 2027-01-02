@@ -12,13 +12,13 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
 jobs:
-  perf:
+  ab:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
-        machine: [a, b]
+        machine: [a, b, c, d]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -29,7 +29,7 @@ jobs:
           sudo sysctl -w vm.nr_hugepages=200
       - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with: {tool: cargo-nextest@0.9.151, fallback: none}
-      - run: bash lab/perf.sh
+      - run: bash lab/ab.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: {name: "out-${{ matrix.machine }}", path: "${{ runner.temp }}/out", retention-days: 3}

@@ -21,7 +21,4 @@ if [ ! -d "$PGHOST" ]; then
     echo "No PostgreSQL server in $PGHOST: set NEXTEST_TEST_THREADS, not --test-threads" >&2
     exit 1
 fi
-if [ -n "${LAB_PERF:-}" ] && [ -n "${NEXTEST_TEST_GLOBAL_SLOT:-}" ]; then
-    exec "$LAB_PERF" record -q -a -g -e cpu-clock -F 1999 -o "$LAB_DATA" -- "$@"
-fi
 exec "$@"
