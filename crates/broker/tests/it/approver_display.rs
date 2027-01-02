@@ -345,20 +345,18 @@ async fn what_keeps_the_passkey_is_refused_before_a_challenge() {
     // It is described, so what is refused is only the display that nobody was shown.
     assert_refused(&challenge, StatusCode::CONFLICT, "display_changed");
 
-    let calls = Box::pin(Calls::new(SCOPES)).await;
-    let app = screen(&calls.broker, "launcher").await;
+    let calls = Box::pin(Calls::unread_on(broker, SCOPES)).await;
+    calls.read_ceiling().await;
     // Each byte of the body takes four in the text.
     let long = "\u{1}".repeat(4 * 1024);
     let path = "/api/v2/tailnet/-/other";
     calls.propose(&request("POST", path, &long)).await;
     let pool = &calls.broker.state().pool;
-    let id: String = sqlx::query_scalar("SELECT id FROM requests WHERE status = 'pending'")
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let waiting = "SELECT id FROM requests WHERE status = 'pending' AND agent = 'launcher'";
+    let id: String = sqlx::query_scalar(waiting).fetch_one(pool).await.unwrap();
     let id = id.parse().unwrap();
     needs_passkey(&show(&calls.broker, &app, &id).await);
-    needs_passkey(&challenge_after(&calls.broker, &app, &id).await);
+    needs_passkey(&challenge_unseen(&calls.broker, &app, &device, &id).await);
 }
 
 #[tokio::test]

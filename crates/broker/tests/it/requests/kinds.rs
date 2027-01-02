@@ -1,11 +1,14 @@
 //! Every kind of access is asked for, shown and ended in the same way.
 
+use std::ptr;
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::requests::Clock as _;
-use warden_broker::testkit::{CapturingNotifier, HttpsUpstream, TestBroker, TrustedAppKey};
+use warden_broker::testkit::{
+    CapturingNotifier, HttpsUpstream, TestBroker, TestResponse, TrustedAppKey,
+};
 use warden_broker_proto::{Access, AppRole, CreateRequest, Window};
 
 use crate::native::nomad::exchange::launch::Fixture;
@@ -35,25 +38,30 @@ const KINDS: [&str; 8] = [
     "github_token",
     "release",
     "release_permission",
-    "operation",
     "trusted_app",
+    // At a broker of its own, so the others, who share one, are next to each other.
+    "operation",
 ];
 
-/// Where an agent with a key asks for every kind but `operation`.
+/// Where agents with a key ask for every kind but `operation`.
 struct Ready {
     broker: TestBroker,
-    key: String,
     github: HttpsUpstream,
 }
 
 impl Ready {
     async fn new() -> Self {
-        let (broker, key, github) = super::ready_for_every_kind().await;
-        Self {
-            broker,
-            key,
-            github,
+        let (broker, _, github) = super::ready_for_every_kind().await;
+        Self { broker, github }
+    }
+
+    /// Who asks for each of [`KINDS`], in that order.
+    async fn askers(&self) -> Vec<(&'static str, Asker<'_>)> {
+        let mut askers = Vec::new();
+        for kind in KINDS {
+            askers.push((kind, Box::pin(Asker::of(kind, self)).await));
         }
+        askers
     }
 }
 
@@ -66,6 +74,8 @@ enum Asker<'a> {
 /// An agent with a key, where it asks and what for.
 struct Keyed<'a> {
     at: &'a Ready,
+    /// That of an agent of its own, as so many requests of one agent could not wait at once.
+    key: String,
     /// Only the requests of its kind say this.
     goal: String,
     request: CreateRequest,
@@ -94,8 +104,11 @@ impl<'a> Asker<'a> {
             "release_permission" => crate::release::asked_for_two(goal),
             _ => crate::release::asked(goal),
         };
+        // No name of an agent has the underscore of a kind.
+        let agent = kind.replace('_', "-");
         Self::Key(Keyed {
             at,
+            key: at.broker.add_agent(&agent).await,
             goal: goal.to_owned(),
             request,
         })
@@ -120,7 +133,7 @@ impl<'a> Asker<'a> {
     async fn ask(&self) -> (String, String) {
         match self {
             Self::Key(keyed) => {
-                let Ready { broker, key, .. } = keyed.at;
+                let (broker, key) = (&keyed.at.broker, &keyed.key);
                 let body = serde_json::to_value(&keyed.request).unwrap();
                 let created = broker.api_post_json(key, "/v1/requests", &body).await;
                 assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
@@ -138,7 +151,7 @@ impl<'a> Asker<'a> {
     async fn cancel(&self, id: &str) -> StatusCode {
         let path = format!("/v1/requests/{id}/cancel");
         match self {
-            Self::Key(Keyed { at, .. }) => at.broker.api_post(&at.key, &path).await.status,
+            Self::Key(Keyed { at, key, .. }) => at.broker.api_post(key, &path).await.status,
             Self::Launcher(f) => f.api("POST", &path).await.status,
         }
     }
@@ -154,42 +167,93 @@ impl<'a> Asker<'a> {
         kind(&request.access)
     }
 
-    /// Whether Pending shows request `id` with a way to review it.
-    async fn is_pending(&self, id: &str) -> bool {
-        let page = self.broker().get("/pending").await;
-        page.body.contains(self.goal()) && page.body.contains(id)
-    }
-
-    /// Request `id` is stored as `stored`, and History finds it as `outcome`.
-    async fn assert_ended_as(&self, id: &str, stored: &str, outcome: &str) {
-        assert!(!self.is_pending(id).await, "{outcome} and still pending");
-        let path = format!("/history?outcome={outcome}");
-        let page = self.broker().get(&path).await;
-        assert!(page.body.contains(self.goal()), "{outcome}: {}", page.body);
-        let status: String = sqlx::query_scalar("SELECT status FROM requests WHERE id = $1")
+    /// The status of request `id`, as it is stored.
+    async fn stored_status(&self, id: &str) -> String {
+        sqlx::query_scalar("SELECT status FROM requests WHERE id = $1")
             .bind(id)
             .fetch_one(&self.broker().state().pool)
             .await
-            .unwrap();
-        assert_eq!(status, stored);
+            .unwrap()
+    }
+}
+
+/// The brokers of `askers`, each once: who share one are next to each other in [`KINDS`].
+fn brokers<'a>(askers: &'a [(&'static str, Asker<'_>)]) -> Vec<&'a TestBroker> {
+    let mut brokers: Vec<&TestBroker> = askers.iter().map(|(_, asker)| asker.broker()).collect();
+    brokers.dedup_by(|one, other| ptr::eq(*one, *other));
+    brokers
+}
+
+/// What a page shows at the broker of each asker, by broker. All who share one read the same page.
+struct Shown<'a>(Vec<(&'a TestBroker, TestResponse)>);
+
+impl<'a> Shown<'a> {
+    async fn at(path: &str, askers: &'a [(&'static str, Asker<'_>)]) -> Self {
+        let mut pages = Vec::new();
+        for broker in brokers(askers) {
+            let page = broker.get(path).await;
+            assert_eq!(page.status, StatusCode::OK, "{path}: {}", page.body);
+            pages.push((broker, page));
+        }
+        Self(pages)
+    }
+
+    fn to(&self, asker: &Asker<'_>) -> &str {
+        let broker = asker.broker();
+        let mut pages = self.0.iter();
+        &pages.find(|(at, _)| ptr::eq(*at, broker)).unwrap().1.body
+    }
+
+    /// Whether this is Pending with request `id` of `asker` and a way to review it.
+    fn is_pending(&self, asker: &Asker<'_>, id: &str) -> bool {
+        let page = self.to(asker);
+        page.contains(asker.goal()) && page.contains(id)
+    }
+}
+
+/// The request in `ids` of each of `askers` is stored as `stored`, and History finds it as
+/// `outcome`.
+async fn assert_ended_as(
+    askers: &[(&'static str, Asker<'_>)],
+    ids: &[String],
+    stored: &str,
+    outcome: &str,
+) {
+    assert_eq!(ids.len(), askers.len());
+    let pending = Shown::at("/pending", askers).await;
+    let history = Shown::at(&format!("/history?outcome={outcome}"), askers).await;
+    for ((kind, asker), id) in askers.iter().zip(ids) {
+        let is_pending = pending.is_pending(asker, id);
+        assert!(!is_pending, "{kind}: {outcome} and still pending");
+        let page = history.to(asker);
+        assert!(page.contains(asker.goal()), "{kind}: {outcome}: {page}");
+        assert_eq!(asker.stored_status(id).await, stored, "{kind}");
     }
 }
 
 #[tokio::test]
 async fn every_kind_is_an_ordinary_request() {
     let ready = Ready::new().await;
-    for kind in KINDS {
-        let github = ready.github.github_release();
-        github.end_tokens_at(ready.broker.clock.now() + 3600);
-        let asker = Box::pin(Asker::of(kind, &ready)).await;
-        let broker = asker.broker();
-        let rung = broker.capture.rung().len();
+    let github = ready.github.github_release();
+    github.end_tokens_at(ready.broker.clock.now() + 3600);
+    let askers = &*ready.askers().await;
+    let rung = |asker: &Asker<'_>| asker.broker().capture.rung().len();
 
-        // Its link is replaced by Review, and the new one denies it.
-        let (id, old) = asker.ask().await;
-        assert_eq!(asker.stored_kind(&id).await, kind);
-        assert_eq!(broker.capture.rung().len(), rung + 1, "{kind}");
-        assert!(asker.is_pending(&id).await, "{kind}");
+    // The link of each is replaced by Review, and the new one denies it.
+    let (mut ids, mut links) = (Vec::new(), Vec::new());
+    for (kind, asker) in askers {
+        let before = rung(asker);
+        let (id, link) = asker.ask().await;
+        assert_eq!(asker.stored_kind(&id).await, *kind);
+        assert_eq!(rung(asker), before + 1, "{kind}");
+        ids.push(id);
+        links.push(link);
+    }
+    let pending = Shown::at("/pending", askers).await;
+    for (((kind, asker), id), old) in askers.iter().zip(&ids).zip(&links) {
+        assert!(pending.is_pending(asker, id), "{kind}");
+        let broker = asker.broker();
+        let before = rung(asker);
         let opened = broker
             .post_json(&format!("/pending/{id}/open"), &json!({}))
             .await;
@@ -202,34 +266,50 @@ async fn every_kind_is_an_ordinary_request() {
         assert_eq!(page.status, StatusCode::OK, "{kind}: {}", page.body);
         let denied = broker.deny(new).await;
         assert_eq!(denied.status, StatusCode::OK, "{kind}: {}", denied.body);
-        asker.assert_ended_as(&id, "denied", "denied").await;
+        assert_eq!(rung(asker), before, "{kind}");
+    }
+    assert_ended_as(askers, &ids, "denied", "denied").await;
 
-        // Its agent withdraws it.
+    // Its agent withdraws it.
+    let mut ids = Vec::new();
+    for (kind, asker) in askers {
+        let before = rung(asker);
         let (id, _) = asker.ask().await;
         assert_eq!(asker.cancel(&id).await, StatusCode::NO_CONTENT, "{kind}");
-        asker.assert_ended_as(&id, "cancelled", "cancelled").await;
+        assert_eq!(rung(asker), before + 1, "{kind}");
+        ids.push(id);
+    }
+    assert_ended_as(askers, &ids, "cancelled", "cancelled").await;
 
-        // Nobody decides.
+    // Nobody decides.
+    let mut ids = Vec::new();
+    for (kind, asker) in askers {
+        let before = rung(asker);
         let (id, _) = asker.ask().await;
+        assert_eq!(rung(asker), before + 1, "{kind}");
+        ids.push(id);
+    }
+    for broker in brokers(askers) {
+        let before = broker.capture.rung().len();
         broker.clock.advance(1800);
         broker.state().requests.sweep_expired().await.unwrap();
-        asker.assert_ended_as(&id, "expired", "expired").await;
-        assert_eq!(broker.capture.rung().len(), rung + 3, "{kind}");
+        assert_eq!(broker.capture.rung().len(), before);
     }
+    assert_ended_as(askers, &ids, "expired", "expired").await;
 }
 
 #[tokio::test]
 async fn every_kind_ends_as_a_caller_timeout() {
     let ready = Ready::new().await;
-    for kind in KINDS {
-        let asker = Box::pin(Asker::of(kind, &ready)).await;
+    let askers = &*ready.askers().await;
+    let mut ids = Vec::new();
+    for (kind, asker) in askers {
         let (id, _) = asker.ask().await;
         let requests = asker.broker().state().requests.clone();
         let requests = requests.with_unheard_after(Duration::ZERO);
         drop(requests.listen(&id.parse().unwrap()).await);
         assert_eq!(requests.cancel_unheard().await.unwrap(), 1, "{kind}");
-        asker
-            .assert_ended_as(&id, "cancelled", "caller_timeout")
-            .await;
+        ids.push(id);
     }
+    assert_ended_as(askers, &ids, "cancelled", "caller_timeout").await;
 }

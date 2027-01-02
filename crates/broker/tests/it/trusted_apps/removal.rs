@@ -52,9 +52,26 @@ async fn with_both_roles() -> (TestBroker, TrustedAppKey, Id, Id) {
 /// for the approval screen.
 async fn trust_in_both_roles(broker: &TestBroker, name: &str) -> (TrustedAppKey, Id, Id) {
     let app = TrustedAppKey::new(broker, name);
-    let launcher = trust(broker, &app, AppRole::Launcher, Window::D1).await;
-    let screen = trust(broker, &app, AppRole::ApprovalScreen, Window::D1).await;
+    let roles = [AppRole::Launcher, AppRole::ApprovalScreen];
+    app.store_trust(broker, AGENT, (&roles, Window::D1)).await;
+    let launcher = request_for(broker, &app, AppRole::Launcher).await;
+    let screen = request_for(broker, &app, AppRole::ApprovalScreen).await;
     (app, launcher, screen)
+}
+
+/// The one request that gave `app` the role.
+async fn request_for(broker: &TestBroker, app: &TrustedAppKey, role: AppRole) -> Id {
+    let id: String = sqlx::query_scalar(
+        "SELECT given.request_id FROM trusted_app_roles given
+         JOIN trusted_apps app ON app.id = given.app_id
+         WHERE app.key_fingerprint = $1 AND given.role = $2",
+    )
+    .bind(app.fingerprint())
+    .bind(role.as_str())
+    .fetch_one(&broker.state().pool)
+    .await
+    .unwrap();
+    id.parse().unwrap()
 }
 
 #[tokio::test]
@@ -183,8 +200,10 @@ async fn an_app_cannot_be_removed_from_another_origin_or_without_the_owner() {
 /// still holds.
 #[tokio::test]
 async fn an_app_is_removed_while_the_clock_is_wrong() {
+    let (broker, app, launcher, screen) = with_both_roles().await;
+    let mut scenes = broker.into_scenes().await;
     for role in [None, Some(AppRole::Launcher)] {
-        let (broker, app, launcher, screen) = with_both_roles().await;
+        let broker = scenes.next().await;
         let id = app_id(&broker).await;
         let now = broker.clock.now();
         broker.clock.set(FAR_FUTURE);
@@ -293,7 +312,9 @@ async fn a_replaced_role_keeps_its_own_time_when_its_app_is_removed() {
     broker.add_agent(AGENT).await;
     for (name, is_clock_wrong) in [("desk-app", false), ("other-app", true)] {
         let app = TrustedAppKey::new(&broker, name);
-        let replaced = trust(&broker, &app, AppRole::Launcher, Window::D1).await;
+        app.store_trust(&broker, AGENT, (&[AppRole::Launcher], Window::D1))
+            .await;
+        let replaced = request_for(&broker, &app, AppRole::Launcher).await;
         broker.clock.advance(60);
         let revoked = format!("Revoked {}", utc(broker.clock.now()));
         trust(&broker, &app, AppRole::Launcher, Window::D1).await;
@@ -318,8 +339,10 @@ async fn a_replaced_role_keeps_its_own_time_when_its_app_is_removed() {
 /// remove.
 #[tokio::test]
 async fn a_wrong_clock_offers_no_removal_of_what_was_removed() {
+    let (broker, _, _, _) = with_both_roles().await;
+    let mut scenes = broker.into_scenes().await;
     for role in [None, Some(AppRole::Launcher)] {
-        let (broker, _, _, _) = with_both_roles().await;
+        let broker = scenes.next().await;
         let id = app_id(&broker).await;
         let end = broker.clock.now() + 86_400;
         broker.clock.advance(86_400 + 60);
