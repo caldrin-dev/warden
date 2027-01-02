@@ -430,14 +430,14 @@ async fn the_size_of_an_object_is_the_one_of_aws() {
 async fn an_object_is_uploaded_and_downloaded() {
     let (agent, fake) = enrolled("s3").await;
     fake.answer_next(200, "");
-    let asking = launch(&agent, &["-X", "PUT", "--data-binary", "hello", OBJECT]);
+    let uploading = launch(&agent, &["-X", "PUT", "--data-binary", "hello", OBJECT]);
     agent.approve(&agent.rung().await, Window::M15).await;
-    let (_, said) = ended(asking, 0).await;
-    assert!(said.contains("PUT /bucket/key at AWS"));
-
+    // The download is asked for while the upload, which has read its configuration, goes on.
     let ask = ["request", "aws", "build", "s3:GetObject", "--goal", "Look"];
     let asking = agent.start(&[&ask[..], &["--for", "1h"]].concat());
     agent.approve(&agent.rung().await, Window::H1).await;
+    let (_, said) = ended(uploading, 0).await;
+    assert!(said.contains("PUT /bucket/key at AWS"));
     ended(asking, 0).await;
     fake.answer_next(200, "hello");
     let (answer, _) = ended(launch(&agent, &[OBJECT]), 0).await;

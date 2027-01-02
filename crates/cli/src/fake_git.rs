@@ -60,6 +60,14 @@ pub(crate) fn make_repository(dir: &Path) {
     fs::write(dir.join(".git/config"), config).unwrap();
 }
 
+/// Such a repository whose `origin` is `url`, in place of any that `dir` had.
+pub(crate) fn make_repository_of(dir: &Path, url: &str) {
+    make_repository(dir);
+    let config = dir.join(".git/config");
+    let mut config = fs::File::options().append(true).open(config).unwrap();
+    writeln!(config, "[remote \"origin\"]\n\turl = {url}").unwrap();
+}
+
 /// `text` as git reads it. Each is built once and kept, as building one takes longer than all else
 /// here, and so does the first match of each copy.
 fn pattern(text: &str) -> &'static Regex {

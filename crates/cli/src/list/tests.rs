@@ -1,6 +1,3 @@
-use std::path::Path;
-use std::process::Command;
-
 use warden_broker_proto::Window;
 use warden_broker_proto::github_permissions::GrantedPermissions;
 use warden_broker_proto::offers::{
@@ -14,6 +11,7 @@ use super::{
     Fetched, Repository, checkout_repository, fetch, json_output, json_text, render, render_at, run,
 };
 use crate::client::{Auth, Client, OffersError, read_offer};
+use crate::fake_git::{make_repository, make_repository_of};
 use crate::{EXIT_ERROR, EXIT_USAGE, Exit};
 
 #[test]
@@ -353,45 +351,19 @@ fn render_makes_broker_text_safe_to_print() {
     );
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .status()
-        .unwrap();
-    assert!(status.success(), "{args:?}");
-}
-
 #[test]
 fn no_repository_section_outside_github_checkout() {
     let plain = tempfile::tempdir().unwrap();
     assert_eq!(checkout_repository(plain.path()), None);
 
     let repo = tempfile::tempdir().unwrap();
-    git(repo.path(), &["init", "--quiet"]);
+    make_repository(repo.path());
     assert_eq!(checkout_repository(repo.path()), None);
 
-    git(
-        repo.path(),
-        &[
-            "remote",
-            "add",
-            "origin",
-            "https://git.example.internal/a/b.git",
-        ],
-    );
+    make_repository_of(repo.path(), "https://git.example.internal/a/b.git");
     assert_eq!(checkout_repository(repo.path()), None);
 
-    git(
-        repo.path(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "git@github.com:example-org/example-repo.git",
-        ],
-    );
+    make_repository_of(repo.path(), "git@github.com:example-org/example-repo.git");
     assert_eq!(
         checkout_repository(repo.path()),
         Some("example-org/example-repo".parse().unwrap())
