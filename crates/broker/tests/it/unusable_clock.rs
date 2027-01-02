@@ -96,7 +96,8 @@ async fn revoking_an_agent_ends_its_grants() {
             told_of_the_log(&broker).await;
         }
         broker.clock.set(now);
-        assert!(state.requests.grants_for(&agent).await.unwrap().is_empty());
+        let live = state.requests.grants_for(&agent).await.unwrap();
+        assert_eq!(live.len(), 0);
         let ended = state.requests.status(&agent, &request, Duration::ZERO);
         assert_eq!(ended.await.unwrap(), RequestStatus::Revoked);
     }

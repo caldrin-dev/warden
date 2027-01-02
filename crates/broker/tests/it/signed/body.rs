@@ -290,17 +290,14 @@ async fn a_place_comes_back_however_reading_the_body_ends() {
         let ending = held.pop().unwrap();
         // A body that is sent ends there, with its sender; one that is not
         // stays open.
-        let open = match chunk {
-            Some(chunk) => {
-                let body = ending.body;
-                body.send(chunk).unwrap();
-                None
-            }
+        let open = if let Some(chunk) = chunk {
+            let body = ending.body;
+            body.send(chunk).unwrap();
+            None
+        } else {
             // The others keep their places: only what is polled finds its time over.
-            None => {
-                pass(timeout.floor).await;
-                Some(ending.body)
-            }
+            pass(timeout.floor).await;
+            Some(ending.body)
         };
         let resp = tokio::time::timeout(HANG, ending.answer)
             .await
