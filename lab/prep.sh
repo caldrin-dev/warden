@@ -17,14 +17,16 @@ dump $seed >"$dir/base.sql"
 awk -f "$here/inline.awk" "$dir/base.sql" >"$dir/inline.sql"
 grep -v '^SELECT pg_catalog.setval(.*, 1, false);$' "$dir/inline.sql" >"$dir/noset.sql"
 grep -v '^--$' "$dir/noset.sql" | grep -v '^-- Name: ' | grep . >"$dir/lean.sql"
+grep -v '^SELECT pg_catalog.setval(.*, 1, false);$' "$dir/base.sql" | awk -f "$here/near.awk" >"$dir/near.sql"
+awk '/^CREATE TABLE /{t=$3; sub(/.*\./,"",t); inside=1} /^\);/{inside=0} inside && /^    [a-z_]+ .*NOT NULL/ && !/^    CONSTRAINT/{n=t "_" $1 "_not_null"; if(length(n)<=63) sub(/NOT NULL/, "CONSTRAINT " n " NOT NULL")} {print}' "$dir/near.sql" >"$dir/named.sql"
 # keys alone, foreign keys still one by one after
 awk -f "$here/keys.awk" "$dir/base.sql" >"$dir/keys.sql"
 $psql -c 'CREATE SCHEMA testkit_snapshot'
 mk() { { echo "CREATE OR REPLACE FUNCTION testkit_snapshot.$1(destination text) RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp SET check_function_bodies = off AS \$factory\$ BEGIN EXECUTE replace(\$snapshot\$"; cat "$2"; echo "\$snapshot\$, '$seed', destination); END; \$factory\$;"; } | $psql -1 -f -; }
-for v in base keys inline noset lean; do
+for v in base keys inline noset near named; do
   mk $v "$dir/$v.sql"; c=warden_$(printf '%032d' 7)
   $psql -c "SELECT testkit_snapshot.$v('$c')" >/dev/null
-  dump $c | sed "s/$c/$seed/g" | diff -q - "$dir/base.sql" && echo "$v: same schema"
+  dump $c | sed "s/$c/$seed/g" | diff - "$dir/base.sql" | head -5; echo "$v: same schema"
   $psql -c "SET client_min_messages=warning; DROP SCHEMA $c CASCADE"
 done
 $psql -c "SET client_min_messages=warning; DROP SCHEMA $seed CASCADE"

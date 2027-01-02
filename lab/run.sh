@@ -1,34 +1,36 @@
 set -uo pipefail
-lscpu | grep 'Model name'; psql --version; nproc; cat /sys/kernel/mm/transparent_hugepage/{enabled,shmem_enabled}; grep -i huge /proc/meminfo
-d=/dev/shm/w; mkdir -p $d; here=$PWD/lab
+lscpu | grep 'Model name'; cat /sys/kernel/mm/transparent_hugepage/{enabled,shmem_enabled}
+d=/dev/shm/w; mkdir -p $d; here=$PWD/lab; bindir=$(pg_config --bindir)
 bash lab/prep.sh "$PWD" $d/src
+cp -R $d/src $d/nosum; $bindir/pg_checksums --disable -D $d/nosum/data | tail -1
 b() { bash $here/bench.sh $d/src $d/run "$@"; }
+T="GLIBC_TUNABLES=glibc.malloc.hugetlb=1"
 M="MALLOC_TRIM_THRESHOLD_=268435456 MALLOC_TOP_PAD_=8388608 MALLOC_MMAP_THRESHOLD_=67108864"
-echo "== A"; b 4 60 4 <<X
+echo "== A"; b 4 60 3 <<X
 base|base|
-inline|inline|
 noset|noset|
-lean|lean|
-malloc|noset||$M
-thp|noset||$M GLIBC_TUNABLES=glibc.malloc.hugetlb=1
-preload|noset|-c shared_preload_libraries=plpgsql
-quiet|noset|-c track_counts=off -c track_activities=off -c bgwriter_lru_maxpages=0 -c io_method=sync
+near|near|
+named|named|
+thp|near||$T
+thpM|near||$T $M
+thptop|near||$T MALLOC_TOP_PAD_=4194304
 X
-sudo sysctl -qw vm.nr_hugepages=200; echo "== huge"; printf 'huge|noset|\nhugeoff|noset|-c huge_pages=off\n' | b 4 60 2; sudo sysctl -qw vm.nr_hugepages=0
-echo "== per statement"
-bindir=$(pg_config --bindir); export PGHOST=$d/src PGDATABASE=postgres PGUSER=warden_test
-$bindir/pg_ctl -D $d/src/data -l /tmp/log -o "-k $d/src -h ''" -w start >/dev/null
-for v in base lean; do for i in 1 2 3; do { echo 'set check_function_bodies=off;'; sed "s/warden_a\{32\}/warden_$(printf '%032d' $i)/g" $d/src/$v.sql; } >/tmp/$v$i.sql; psql -Xqa -c '\timing on' -f /tmp/$v$i.sql | awk -v v=$v '
-  /^(CREATE|ALTER|SELECT|INSERT)/ && !inb {k=$1" "$2; if($2=="UNIQUE")k="CREATE INDEX"; nk=0; st=$0} /FOREIGN KEY/ && k~/^ALTER/ {k="ALTER fk"} /(PRIMARY KEY|ADD CONSTRAINT.*UNIQUE)/ && k~/^ALTER/ {k="ALTER key"} /IDENTITY/ && k~/^ALTER/ {k="ALTER identity"}
-  /^Time/{n[k]++; t[k]+=$2} END{for(k in n){printf "STMT %s %-18s n %d total %.1f mean %.2f\n", v,k,n[k],t[k],t[k]/n[k]; a+=t[k]} print "STMT", v, "all", a}'; done; done
-$bindir/pg_ctl -D $d/src/data -m fast -w stop >/dev/null; unset PGHOST
+echo "== nosum"; printf 'nosum|near|\n' | bash $here/bench.sh $d/nosum $d/run 4 60 2; printf 'near|near|\n' | b 4 60 2
+echo "== sessions"
+export PGDATABASE=postgres PGUSER=warden_test PGPORT=5432
+ses() { l=$1; e=$2; shift 2; rm -rf $d/s; cp -R $d/src/data $d/s; mkdir -p $d/sock; env $e $bindir/pg_ctl -D $d/s -l /tmp/log -o "-k $d/sock -h '' -c shared_buffers=32MB -c jit=off $*" -w start >/dev/null
+  echo "select count(*) from pg_class where relname='x'" >/tmp/q; echo "DO 'BEGIN END'" >/tmp/q2
+  for q in q q2; do echo "SES $l $q $($bindir/pgbench -n -C -c 4 -j 4 -T 4 -f /tmp/$q -h $d/sock | grep 'latency average')"; done
+  for v in near; do echo "TWICE $l $(for i in 1 2 3; do echo "select testkit_snapshot.$v('warden_'||replace(gen_random_uuid()::text,'-',''));"; done | psql -Xqt -h $d/sock -c '\timing on' -f - | awk '/^Time/{printf "%s ", $2}')"; done
+  $bindir/pg_ctl -D $d/s -m fast -w stop >/dev/null; }
+for r in 1 2; do ses plain ""; ses preload "" -c shared_preload_libraries=plpgsql; ses thp "$T"; ses thpM "$T $M"; sudo sysctl -qw vm.nr_hugepages=100; ses huge ""; ses all "$T $M" -c shared_preload_libraries=plpgsql; sudo sysctl -qw vm.nr_hugepages=0; done
 echo "== perf"
 sudo sysctl -qw kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-perf=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | head -1)
-( sleep 4; exec sudo $perf record -q -e cpu-clock -F 999 -a -g -o /tmp/p.data -- sleep 8 ) >/dev/null 2>&1 & p=$!
-printf "noset|noset|\n" | b 4 200 1; wait $p; sudo chmod a+r /tmp/p.data
-$perf report -i /tmp/p.data --comm postgres --children -g none --stdio 2>/dev/null | grep -v '^#' | grep -v '0x0000' | grep . | sed -n 1,260p
-echo "-- who faults"; $perf script -i /tmp/p.data --comm postgres -F ip,sym 2>/dev/null | awk '
+perf=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | head -1); perf=${perf:-perf}; $perf --version
+( sleep 4; exec sudo $perf record -q -e cpu-clock -F 999 -a -g -o /tmp/p.data -- sleep 8 ) >/tmp/perr 2>&1 & p=$!
+printf "near|near|\n" | b 4 200 1; wait $p; tail -3 /tmp/perr; sudo chmod a+r /tmp/p.data
+$perf report -i /tmp/p.data --comm postgres --children -g none --stdio 2>/dev/null | grep -v '^#' | grep -v '0x0000' | grep . | sed -n 1,260p | awk '{print "PERF", $1, $2, $NF}'
+$perf script -i /tmp/p.data --comm postgres -F ip,sym 2>/dev/null | awk '
   /^$/ { if (pf) { t++; c[u]++ } n++; pf=0; u=""; next } { s=$2 } s=="asm_exc_page_fault"{pf=1; next} pf && u=="" && s!="[unknown]" {u=s} 
-  END { print t, "of", n; for (k in c) print c[k], k }' | sort -rn | head -40
+  END { print "FAULT", t, "of", n; for (k in c) print "FAULT", c[k], k }' | sort -k2 -rn | head -25
 true
