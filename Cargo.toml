@@ -179,11 +179,6 @@ opt-level = 1
 [profile.test.package.zerovec]
 opt-level = 1
 
-# The table of character categories, which every free text is checked against. A test goes
-# through all of Unicode.
-[profile.test.package.unicode-properties]
-opt-level = 2
-
 # The body of a launched call has up to 5 MiB, which are wiped one by one. At 2, a crate does
 # not share its instances of generic code, and each user builds its own without optimization.
 [profile.test.package.zeroize]

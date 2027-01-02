@@ -77,7 +77,7 @@ async fn approved(calls: &Calls, access: &Value) -> String {
 }
 
 /// Go on at the same broker as if nothing had been asked for yet, with `fields` of the target.
-async fn start_over(calls: &Calls, fields: &[(&str, &str)]) {
+async fn start_over(calls: &mut Calls, fields: &[(&str, &str)]) {
     put_rules_in(&calls.broker, "deleted").await;
     // Longer than a request waits and than a grant here lasts.
     calls.broker.clock.advance(HOUR);
@@ -88,6 +88,7 @@ async fn start_over(calls: &Calls, fields: &[(&str, &str)]) {
     let waiting: i64 = waiting.await.unwrap();
     assert_eq!(waiting, 0);
     calls.change(fields);
+    calls.launch().await;
 }
 
 async fn comes_to(calls: &Calls, raw: &Value) -> String {
@@ -100,9 +101,9 @@ async fn comes_to(calls: &Calls, raw: &Value) -> String {
 /// The agent names the target alone, which its owner can have hidden: the broker knows the role.
 #[tokio::test]
 async fn the_name_of_the_target_is_enough() {
-    let calls = Box::pin(Calls::new(&[])).await;
+    let mut calls = Box::pin(Calls::new(&[])).await;
     for listed in ["full", "name", "hidden"] {
-        start_over(&calls, &[("list", listed), TWO_REGIONS]).await;
+        start_over(&mut calls, &[("list", listed), TWO_REGIONS]).await;
         let offers = calls
             .broker
             .api_signed(&calls.key, "launcher", "GET", "/v1/offers", &[])
@@ -234,10 +235,10 @@ fn elsewhere() -> Value {
 
 #[tokio::test]
 async fn a_real_call_matches_what_was_approved_ahead_and_no_other_does() {
-    let calls = Box::pin(Calls::new(&[])).await;
+    let mut calls = Box::pin(Calls::new(&[])).await;
     for fields in [&[TWO_REGIONS][..], &[TWO_REGIONS, WHOLE_ROLE[0]]] {
         let is_whole = fields.len() > 1;
-        start_over(&calls, fields).await;
+        start_over(&mut calls, fields).await;
         let (logins_before, services_before) = calls.seen();
         let access = describe(&calls);
         let (answer, note) = check(&calls, &access).await;
@@ -297,7 +298,7 @@ async fn a_service_without_regions_is_asked_for_in_any_of_the_target() {
 /// what the call sends does not matter.
 #[tokio::test]
 async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
-    let calls = Box::pin(Calls::new(&[])).await;
+    let mut calls = Box::pin(Calls::new(&[])).await;
     for (operation, fields, said) in [
         (
             "DescribeInstances",
@@ -316,7 +317,7 @@ async fn the_page_says_of_the_calls_what_the_page_of_one_says() {
              in whole_role.",
         ),
     ] {
-        start_over(&calls, fields).await;
+        start_over(&mut calls, fields).await;
         let (_, token) = calls
             .propose(&ec2(&format!("Action={operation}&Version=2016-11-15")))
             .await;
