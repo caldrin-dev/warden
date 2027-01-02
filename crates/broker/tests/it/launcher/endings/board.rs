@@ -72,26 +72,26 @@ pub(in crate::launcher) async fn placed<'a>(
     let causes = wanted.iter().map(|(_, cause)| *cause);
     let (launchers, begun) = apps(broker, (launcher, launch), causes).await;
 
-    let copies = async |held: &HeldCall, of: Vec<usize>| {
+    let duplicate = async |held: &HeldCall, of: Vec<usize>| {
         let copied = |at: &usize| CopiedCall {
             launcher: &launchers[*at],
             launch: &begun[*at],
             approver: approvers[*at].as_ref().map(copied_as),
         };
         let copied: Vec<_> = of.iter().map(copied).collect();
-        let copies = broker.copies_of_call(held, &copied).await;
-        of.into_iter().zip(copies).collect::<Vec<_>>()
+        let calls = broker.copies_of_call(held, &copied).await;
+        of.into_iter().zip(calls).collect::<Vec<_>>()
     };
     let (waiting, approved): (Vec<_>, Vec<_>) =
         (0..wanted.len()).partition(|at| wanted[*at].0 == State::Waiting);
     let (on_phone, approved): (Vec<_>, Vec<_>) = approved
         .into_iter()
         .partition(|at| is_device(wanted[*at].1));
-    let mut made = copies(&held, waiting).await;
+    let mut made = duplicate(&held, waiting).await;
     approve(broker, &link).await;
-    made.extend(copies(&held, approved).await);
+    made.extend(duplicate(&held, approved).await);
     if let Some((held, _)) = &by_phone {
-        made.extend(copies(held, on_phone).await);
+        made.extend(duplicate(held, on_phone).await);
     }
     made.sort_by_key(|(at, _)| *at);
 

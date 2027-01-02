@@ -73,7 +73,7 @@ async fn a_service_call_cut_in_the_middle_is_uncertain() {
         matches!(cut, Cut::Ended(Cause::LaunchLapsed) | Cut::TimeOver)
     });
     for wave in &waves {
-        are_cut(&broker, &upstream, wave).await;
+        Box::pin(are_cut(&broker, &upstream, wave)).await;
     }
     let cells: Vec<_> = waves.iter().flatten().collect();
     let checks = cells.iter().map(|(cut, cell)| {
