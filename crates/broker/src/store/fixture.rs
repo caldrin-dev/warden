@@ -254,13 +254,12 @@ pub(crate) async fn fresh_broker(path: &Path) -> Result<PgPool> {
     );
     std::mem::forget(crate::lease::SETTLE_MS.lower(0));
     let deployment = Deployment::random();
-    let pool = match std::env::var("TESTKIT_READY_DATABASE") {
-        Ok(ready) => on_own_database(&ready, &deployment).await?,
-        Err(_) => {
-            let pool = connect(&deployment, For::Command, true).await?;
-            fill_snapshot(&pool, &deployment, "SELECT testkit_snapshot.make_state($1)").await?;
-            pool
-        }
+    let pool = if let Ok(ready) = std::env::var("TESTKIT_READY_DATABASE") {
+        on_own_database(&ready, &deployment).await?
+    } else {
+        let pool = connect(&deployment, For::Command, true).await?;
+        fill_snapshot(&pool, &deployment, "SELECT testkit_snapshot.make_state($1)").await?;
+        pool
     };
     tokio::fs::write(path, deployment.to_string()).await?;
     Ok(pool)
