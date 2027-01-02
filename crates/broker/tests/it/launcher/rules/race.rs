@@ -156,7 +156,7 @@ fn asks_the_owner(answer: &TestResponse, what: &str) {
 #[tokio::test]
 async fn a_rule_that_is_stopped_once_it_was_found_approves_nothing() {
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(2, TestBroker::new()).await;
     let kept = ruled(&broker, &upstream).await.kept();
     let mut scenes = broker.into_scenes().await;
     for how in ["pause", "delete"] {

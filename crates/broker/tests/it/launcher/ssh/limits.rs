@@ -5,9 +5,9 @@ use futures_util::future::join_all;
 use warden_broker::relay::RelayLimits;
 use warden_broker::testkit::upstream::Gate;
 
-use super::super::git::limits::every_place_is_free;
+use super::super::git::limits::every_place_of_each_is_free;
 use super::super::git::may_fetch;
-use super::super::github::{approved_at_once, at_github};
+use super::super::github::{approved_at_once, approved_for_each, at_github};
 use super::*;
 use crate::relay::{approved_agent, hold_session, key_target};
 
@@ -17,6 +17,11 @@ const MOST: usize = 4 * 1024 * 1024;
 /// What an app is told whose command would be one too many.
 const NO_PLACE: &str = "as many commands of this launcher, or of all, are running as there may be: \
                         this one did not start, and the approval can still be used while it lasts";
+
+/// What it is told while its calls that are sent have all the room for bytes.
+const NO_ROOM: &str = "as many calls of this launcher, or of all, are being read or sent as there \
+                       may be: nothing was run, and the approval can still be used while it lasts. \
+                       Try again in a moment";
 
 /// The operation of `command`, which the owner approved, and its bytes.
 async fn approved(
@@ -47,17 +52,64 @@ async fn all_approved(
 }
 
 /// That `launch` finds no place for the command `approved`, because of `why`, and can still use it.
+/// The room for its bytes can be taken for a moment still, by a call that just ended.
 async fn finds_no_place(
     broker: &TestBroker,
     launch: &TestLaunch,
     (operation, bytes): &(Id, Vec<u8>),
     why: &str,
 ) {
-    let answer = hand_over(broker, launch, operation.as_str(), bytes.clone()).await;
-    refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
+    let answer = within_hang("the room for its bytes", async {
+        loop {
+            let answer = hand_over(broker, launch, operation.as_str(), bytes.clone()).await;
+            refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
+            if answer.json()["error"] != NO_ROOM {
+                return answer;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     assert_eq!(answer.json()["error"], why);
     let said = told(broker, launch, operation).await;
     assert_eq!(said["status"], "approved", "{said}");
+}
+
+/// A command that says that it started, as often as it runs, and ends once all are told to. After
+/// that it ends at once.
+struct Gated {
+    command: String,
+    dir: tempfile::TempDir,
+    gate: PathBuf,
+}
+
+impl Gated {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = dir.path().join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let started = dir.path().join("started.XXXXXX");
+        // All end with the directory of their test, so that no test leaves one behind. To wait for
+        // the end of a named pipe does not do: macOS wakes only some of those that read it.
+        let command = format!(
+            "mktemp {} && while [ -e {} ]; do sleep 0.02; done",
+            quoted(&started),
+            quoted(&gate)
+        );
+        Self { command, dir, gate }
+    }
+
+    /// Once `count` of them started.
+    async fn started(&self, count: usize) {
+        // The gate is there too.
+        let files = || std::fs::read_dir(self.dir.path()).unwrap().count() - 1;
+        until("the commands started", || files() >= count).await;
+        assert_eq!(files(), count);
+    }
+
+    fn end(&self) {
+        std::fs::remove_file(&self.gate).unwrap();
+    }
 }
 
 /// The sessions of agents take places too, so there can be none before an app has its two commands.
@@ -116,48 +168,50 @@ async fn a_launch_does_not_share_the_places_of_a_relay_grant() {
 /// handed over, so every app sends as many other calls as ever.
 #[tokio::test]
 async fn running_commands_leave_every_app_the_room_for_its_other_calls() {
-    let (broker, upstream) = at_github(100).await;
+    let (broker, upstream) = TestBroker::with_sessions(3, at_github(100)).await;
     let host = Host::start();
     host.logs_in(&broker, host.here());
     let user = current_user();
-    let (_, one) = commander_as("desk-app", &broker, &user, may_fetch()).await;
-    let ((_, other), (_, third)) = tokio::join!(
+    let (app, one) = commander_as("desk-app", &broker, &user, may_fetch()).await;
+    let ((other_app, other), (third_app, third)) = tokio::join!(
         commander_as("other-app", &broker, &user, may_fetch()),
         commander_as("third-app", &broker, &user, may_fetch()),
     );
-    let by = [&one, &one, &other, &other];
-    let held = ["a", "b", "c", "d"].map(|name| Held::named(&host, name));
-    let of_held = by.into_iter().zip(&held);
-    let mut asked: Vec<_> = of_held
-        .map(|(launch, held)| (launch, held.command.as_str()))
-        .collect();
-    asked.extend([(&one, "exit 0"), (&third, "exit 0")]);
-    let mut commands = all_approved(&broker, &user, &asked).await;
+    let (of_app, of_other) = ((&app, &one), (&other_app, &other));
+    let of_third_app = (&third_app, &third);
+    let by = [of_app, of_app, of_other, of_other, of_app, of_third_app];
+    let held = Gated::new();
+    let (asked, bytes) = running(&one, &user, &held.command, "");
+    let operations = approved_for_each(&broker, &by, &asked).await;
+    let commands = operations.into_iter().map(|of| (of, bytes.clone()));
+    let mut commands: Vec<_> = commands.collect();
     let of_third = commands.pop().unwrap();
     let of_one = commands.pop().unwrap();
 
     let meanwhile = async {
-        join_all(held.iter().map(Held::started)).await;
-        every_place_is_free(&broker, &upstream, &one).await;
-        every_place_is_free(&broker, &upstream, &third).await;
+        held.started(4).await;
+        every_place_of_each_is_free(&broker, &upstream, &[of_app, of_third_app]).await;
         tokio::join!(
             finds_no_place(&broker, &one, &of_one, NO_PLACE),
             finds_no_place(&broker, &third, &of_third, NO_PLACE),
         );
-        held.iter().for_each(Held::end);
+        held.end();
     };
     let using = by
         .into_iter()
         .zip(commands)
-        .map(async |(launch, (operation, bytes))| {
+        .map(async |((_, launch), (operation, bytes))| {
             hand_over(&broker, launch, operation.as_str(), bytes).await
         });
     let (answers, ()) = tokio::join!(join_all(using), meanwhile);
     for answer in answers {
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     }
-    for (launch, (operation, bytes)) in [(&one, of_one), (&third, of_third)] {
-        let answer = hand_over(&broker, launch, operation.as_str(), bytes).await;
+    let (of_one, of_third) = tokio::join!(
+        hand_over(&broker, &one, of_one.0.as_str(), of_one.1),
+        hand_over(&broker, &third, of_third.0.as_str(), of_third.1),
+    );
+    for answer in [of_one, of_third] {
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     }
 }
@@ -220,7 +274,7 @@ async fn a_command_gives_its_place_back_once() {
 /// an app has two places.
 #[tokio::test]
 async fn a_command_that_says_too_much_is_uncertain() {
-    let broker = TestBroker::new().await;
+    let broker = TestBroker::with_sessions(3, TestBroker::new()).await;
     let (host, user) = (Host::start(), current_user());
     let (_, launch) = commander(&broker, &user).await;
     let (_, other) = commander_as("other-app", &broker, &user, may(&["issues:write"])).await;

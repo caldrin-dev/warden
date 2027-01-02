@@ -5,6 +5,7 @@
 use warden_broker_proto::Access;
 use warden_broker_proto::approver::DecisionScope;
 
+use super::call::key_of_app;
 use super::{
     CallScope, Eligibility, ReachKind, RulePlan, RuleScope, RuleTarget, StoppedRules, offered,
 };
@@ -86,10 +87,9 @@ impl Requests {
         let (enrolment, newest) = self
             .enrolled_for((&held.op, access), destination, now)
             .await?;
-        let stopped = {
-            let mut conn = self.pool.acquire().await?;
-            StoppedRules::of(&mut conn, &access.app).await?
-        };
+        let mut conn = self.pool.acquire().await?;
+        let stopped = StoppedRules::of(&mut conn, &access.app).await?;
+        let key = key_of_app(&mut conn, &access.app).await?;
         let mut plans = Vec::new();
         for (reach, scope) in offered(access)
             .iter()
@@ -99,8 +99,8 @@ impl Requests {
             let Some(covered) = CallScope::of(access, reach, enrolled, destination.clone()) else {
                 continue;
             };
-            let name = view.agent.clone();
-            match self.plan_for_app(covered, name, None, now).await {
+            let of = (view.agent.clone(), key.clone());
+            match RulePlan::for_app(&mut conn, covered, of, None, now).await {
                 Ok(plan) if stopped.overlap(&plan) => {}
                 Ok(plan) => plans.push((scope, plan)),
                 // It has to be removed before another one can be saved in its place.
