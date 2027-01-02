@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [hot, long, long1]
+        v: [hot1, mid1, all1]
         mangle: [""]
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -66,29 +66,36 @@ jobs:
           name: timings-${{ matrix.v }}
           path: ${{ runner.temp }}/out
           retention-days: 2
-  compare:
-    name: compare ${{ matrix.order }}
-    needs: build
-    if: ${{ !cancelled() }}
+  cold:
+    name: cold builds on one machine
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        order: ["main hot long long1 deps2", "deps2 long1 long hot main"]
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - *checkout
       - *toolchain
       - *nextest
-      - &download
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: tests-*
-          path: ${{ runner.temp }}/tests
+      - run: |
+          cp Cargo.toml "$RUNNER_TEMP/Cargo.toml"
+          for v in main hot1 mid1 all1; do
+            cp "$RUNNER_TEMP/Cargo.toml" Cargo.toml
+            python3 -I lab/variant.py "$v"
+            rm -rf target
+            TIMEFORMAT="LAB $v cold wall %R user %U sys %S"
+            time cargo nextest archive --workspace --all-features --locked --zstd-level 1 --archive-file "$RUNNER_TEMP/$v.tar.zst" > /dev/null 2>&1
+          done
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *toolchain
+      - *nextest
       - name: Get the archives of an earlier run
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          for v in main deps2; do
+          for v in main-v0 deps1-v0; do
             gh run download 53232154557 -n "tests-$v" -D "$RUNNER_TEMP/tests/tests-$v"
           done
       - &machine
@@ -107,11 +114,59 @@ jobs:
           sudo mount --bind "$mounted/source.toml" "$mounted/mounted.toml"
           echo "WARDEN_TEST_BIND_MOUNT_SOURCE=$mounted/source.toml" >> "$GITHUB_ENV"
           echo "WARDEN_TEST_BIND_MOUNTED_FILE=$mounted/mounted.toml" >> "$GITHUB_ENV"
+      - name: Sample the processor
+        env:
+          NEXTEST_TEST_THREADS: "4"
+          WARDEN_TEST_PART: "slice:1/3"
+        run: |
+          sudo apt-get install -y -qq linux-tools-azure linux-tools-common > /dev/null
+          perf=$(sudo find /usr/lib /usr/bin -name perf -type f -size +500k | tail -1)
+          "$perf" --version
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          mkdir -p "$RUNNER_TEMP/out"
+          for v in main-v0 deps1-v0; do
+            sudo "$perf" record -a -e cpu-clock -F 249 -o "$RUNNER_TEMP/perf-$v" -- sleep 1200 & sleep 1
+            lab/run.sh "$RUNNER_TEMP/tests/tests-$v/tests.tar.zst" "$v"
+            sudo pkill -TERM -x perf; wait || true
+            sudo "$perf" report -i "$RUNNER_TEMP/perf-$v" --no-demangle --sort comm,dso,sym --stdio -n -t '|' > "$RUNNER_TEMP/out/$v.perf" 2> "$RUNNER_TEMP/out/$v.perf.err" || true
+            wc "$RUNNER_TEMP/out/$v.perf"; tail -3 "$RUNNER_TEMP/out/$v.perf.err"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: profile
+          path: ${{ runner.temp }}/out
+          retention-days: 2
+  compare:
+    name: compare ${{ matrix.order }}
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ["main hot1 mid1 all1 long1", "long1 all1 mid1 hot1 main"]
+    steps:
+      - *checkout
+      - *toolchain
+      - *nextest
+      - &download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tests-*
+          path: ${{ runner.temp }}/tests
+      - name: Get the archives of an earlier run
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 53232154557 -n tests-main -D "$RUNNER_TEMP/tests/tests-main"
+          gh run download 53234211040 -n tests-long1 -D "$RUNNER_TEMP/tests/tests-long1"
+      - *machine
       - name: Run each variant on this one machine
         env:
           ORDER: ${{ matrix.order }}
           NEXTEST_TEST_THREADS: "4"
-          WARDEN_TEST_PART: "slice:3/3"
+          WARDEN_TEST_PART: "slice:1/3"
         run: |
           for v in $ORDER; do
             f=$RUNNER_TEMP/tests/tests-$v/tests.tar.zst
