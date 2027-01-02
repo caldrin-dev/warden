@@ -225,6 +225,9 @@ async fn documented_shell_client_works() {
             "{tool} is not installed; the shell client test needs it"
         );
     }
-    run_session(Algorithm::Ed25519).await;
-    run_session(P256).await;
+    // Each has a broker, an agent and a directory of its own.
+    tokio::join!(
+        Box::pin(run_session(Algorithm::Ed25519)),
+        Box::pin(run_session(P256))
+    );
 }

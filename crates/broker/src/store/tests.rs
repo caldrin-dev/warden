@@ -17,9 +17,12 @@ async fn fresh_brokers_have_isolated_state_after_reopen() {
     let baseline = dir.path().join("baseline");
     let first = dir.path().join("first");
     let second = dir.path().join("second");
-    let real = fixture::initialize(&baseline).await.unwrap();
-    let one = fixture::fresh_broker(&first).await.unwrap();
-    let two = fixture::fresh_broker(&second).await.unwrap();
+    let (real, one, two) = tokio::try_join!(
+        fixture::initialize(&baseline),
+        fixture::fresh_broker(&first),
+        fixture::fresh_broker(&second)
+    )
+    .unwrap();
     let initial = async |pool: &sqlx::PgPool| {
         sqlx::query_as::<_, (i64, i64, String, Option<String>)>(
             "SELECT i.version, r.secs, row_to_json(l)::text, i.catalog
