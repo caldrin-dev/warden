@@ -125,9 +125,9 @@ async fn stop_rule(broker: &TestBroker, key: &PrivateKey, request: &CreateReques
 }
 
 async fn save(broker: &TestBroker, review: &TestResponse, input: &Value) {
-    let mut authenticator = broker.enroll_soft_passkey().await;
+    broker.enroll_default().await;
     let begun = begin(broker, input, review).await;
-    let (ceremony, credential) = TestBroker::sign(&mut authenticator, &begun);
+    let (ceremony, credential) = broker.sign_with_default(&begun).await;
     let finish = json!({"input": input, "ceremony": ceremony, "credential": credential});
     let saved = broker.post_json("/automatic/finish", &finish).await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);

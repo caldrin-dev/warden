@@ -12,6 +12,11 @@ if [ -f "$root/ca.pem" ]; then
     export SSL_CERT_FILE
     unset SSL_CERT_DIR
 fi
+# Where postgres-test.sh wants the files of the tests, if not in the usual place.
+if [ -d "$root/tmp" ]; then
+    TMPDIR=$root/tmp
+    export TMPDIR
+fi
 if [ ! -d "$PGHOST" ]; then
     echo "No PostgreSQL server in $PGHOST: set NEXTEST_TEST_THREADS, not --test-threads" >&2
     exit 1
