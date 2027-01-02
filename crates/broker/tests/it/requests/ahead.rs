@@ -15,7 +15,7 @@ use warden_broker_proto::commit_signing::DAILY_LIMIT;
 use warden_broker_proto::permissions::Answer;
 use warden_broker_proto::{Access, AutomaticApproval, CreateRequest, CreatedResponse, Id, Window};
 
-use crate::common::ahead::{PATH, answer, need, put_rules_in, stored, stored_but_checks};
+use crate::common::ahead::{PATH, answer, answers, need, put_rules_in, stored, stored_but_checks};
 use crate::common::automatic::{
     AGENT, Credential as _, begin, change_agent_key, create, enable, submit,
 };
@@ -23,6 +23,8 @@ use crate::proxy::device_post;
 
 const KINDS: [&str; 5] = ["ssh", "api", "commit_signing", "github_token", "release"];
 const REPO: &str = "acme/home-lab";
+/// What the check says about [`KINDS`] when the owner has to approve each.
+const NONE: [Answer; KINDS.len()] = [const { Answer::NeedsApproval }; KINDS.len()];
 /// An agent that has nothing and asks for nothing.
 const OTHER: &str = "other";
 const QUARTER: i64 = 900;
@@ -58,29 +60,80 @@ impl Ready {
         }
     }
 
-    fn asker(&self, kind: &'static str) -> Asker {
-        // What was for the kind before is not for this one.
+    /// An asker of every kind, in the order of [`KINDS`], and what it asks for.
+    fn askers(&self) -> [(Asker, CreateRequest); KINDS.len()] {
+        KINDS.map(|kind| {
+            let asker = Asker {
+                kind,
+                broker: self.broker.clone(),
+                key: self.key.clone(),
+                github: Some(self.github.clone()),
+            };
+            let request = asker.request(Window::M15);
+            (asker, request)
+        })
+    }
+
+    /// Have GitHub answer `asker` from now on, for an hour, and none of the others.
+    fn turn_to(&self, asker: &Asker) {
         self.github.clear_github_tokens();
         let now = self.broker.clock.now();
         self.github.github_release().end_tokens_at(now + 3600);
-        let asker = Asker {
-            kind,
-            broker: self.broker.clone(),
-            key: self.key.clone(),
-            github: Some(self.github.clone()),
-        };
         asker.let_github_answer();
-        asker
+    }
+
+    /// What one check says to `agent` about each of `wanted` for each of `times`: all for the
+    /// first time, then all for the next.
+    async fn check_as(
+        &self,
+        (agent, key): (&str, &PrivateKey),
+        wanted: &[(Asker, CreateRequest)],
+        times: &[i64],
+    ) -> Vec<Vec<Answer>> {
+        let needs: Vec<Value> = times
+            .iter()
+            .flat_map(|secs| {
+                let need = move |(_, request): &(Asker, CreateRequest)| {
+                    json!({"access": request.access, "secs": secs})
+                };
+                wanted.iter().map(need)
+            })
+            .collect();
+        let body = json!({"needs": needs}).to_string();
+        let response = self
+            .broker
+            .api_signed(key, agent, "POST", PATH, body.as_bytes())
+            .await;
+        let answers = answers(&response);
+        assert_eq!(answers.len(), needs.len());
+        answers.chunks(wanted.len()).map(<[_]>::to_vec).collect()
+    }
+
+    /// What the check says about each of `wanted` for `secs`.
+    async fn check(&self, wanted: &[(Asker, CreateRequest)], secs: i64) -> Vec<Answer> {
+        let of_each_time = self.check_as((AGENT, &self.key), wanted, &[secs]).await;
+        of_each_time.concat()
     }
 
     /// What the check says to an agent that has nothing, about the same.
-    async fn check_as_another(&self, access: &Access, secs: i64) -> Answer {
-        let body = need(&serde_json::to_value(access).unwrap(), secs).to_string();
-        let response = self
-            .broker
-            .api_signed(&self.other, OTHER, "POST", PATH, body.as_bytes())
-            .await;
-        answer(&response)
+    async fn check_as_another(&self, wanted: &[(Asker, CreateRequest)], secs: i64) -> Vec<Answer> {
+        let of_each_time = self.check_as((OTHER, &self.other), wanted, &[secs]).await;
+        of_each_time.concat()
+    }
+
+    /// The owner has to approve each of `wanted`, and the real request, denied here, waits for
+    /// that.
+    async fn assert_asks_the_owner(&self, wanted: &[(Asker, CreateRequest)], state: &str) {
+        let answers = self.check(wanted, QUARTER).await;
+        assert_eq!(answers, NONE, "{KINDS:?}: {state}");
+        for (asker, _) in wanted {
+            self.turn_to(asker);
+            let created = create(&self.broker, &self.key, &asker.request(Window::M15)).await;
+            assert_eq!(created.automatic, None, "{}: {state}", asker.kind);
+            let token = CapturingNotifier::token(&self.broker.capture.next().await);
+            let denied = self.broker.deny(&token).await;
+            assert_eq!(denied.status, StatusCode::OK, "{}: {state}", asker.kind);
+        }
     }
 }
 
@@ -154,15 +207,6 @@ impl Asker {
         (answer, create(&self.broker, &self.key, &request).await)
     }
 
-    /// The owner has to approve it, and the real request, denied here, waits for that.
-    async fn assert_asks_the_owner(&self, state: &str) {
-        let (answer, created) = self.check_then_ask(Window::M15).await;
-        assert_eq!(answer, Answer::NeedsApproval, "{}: {state}", self.kind);
-        assert_eq!(created.automatic, None, "{}: {state}", self.kind);
-        let token = CapturingNotifier::token(&self.broker.capture.next().await);
-        assert_eq!(self.broker.deny(&token).await.status, StatusCode::OK);
-    }
-
     async fn pause(&self, rule: &Id) {
         let path = format!("/automatic/{rule}/pause");
         let paused = self.broker.post_json(&path, &json!({})).await;
@@ -199,91 +243,113 @@ impl Asker {
     }
 }
 
+/// Every kind is in the same state at once, so one check is about all of them.
 #[tokio::test]
 async fn check_agrees_with_the_real_request() {
     let ready = Box::pin(Ready::new()).await;
-    for kind in KINDS {
-        let asker = ready.asker(kind);
-        let broker = &asker.broker;
-        let request = asker.request(Window::M15);
-        let access = &request.access;
+    let broker = &ready.broker;
+    let wanted = &ready.askers();
 
-        // Nothing, then a request that waits, which a second one joins.
-        let nothing = asker.check(access, QUARTER).await;
-        assert_eq!(nothing, Answer::NeedsApproval, "{kind}");
-        let waiting = create(broker, &asker.key, &request).await;
-        assert_eq!(waiting.automatic, None, "{kind}");
-        let pending = Answer::Pending {
-            id: waiting.id.clone(),
-        };
-        assert_eq!(asker.check(access, QUARTER).await, pending, "{kind}");
-        let joined = create(broker, &asker.key, &request).await;
-        assert_eq!(joined.id, waiting.id, "{kind}");
-
-        // A grant, for as long as it lasts and no longer.
+    // Nothing, then a request that waits, which a second one joins.
+    assert_eq!(ready.check(wanted, QUARTER).await, NONE, "{KINDS:?}");
+    let mut waiting = Vec::new();
+    let mut pending = Vec::new();
+    for (asker, request) in wanted {
+        ready.turn_to(asker);
+        let created = create(broker, &ready.key, request).await;
+        assert_eq!(created.automatic, None, "{}", asker.kind);
         let token = CapturingNotifier::token(&broker.capture.next().await);
-        let approved = broker.approve(&token, Window::M15).await;
+        pending.push(Answer::Pending {
+            id: created.id.clone(),
+        });
+        waiting.push((created.id, token));
+    }
+    assert_eq!(ready.check(wanted, QUARTER).await, pending, "{KINDS:?}");
+    for ((asker, request), (id, token)) in wanted.iter().zip(&waiting) {
+        let kind = asker.kind;
+        ready.turn_to(asker);
+        let joined = create(broker, &ready.key, request).await;
+        assert_eq!(joined.id, *id, "{kind}");
+        let approved = broker.approve(token, Window::M15).await;
         assert_eq!(approved.status, StatusCode::OK, "{kind}: {}", approved.body);
-        let until = Some(broker.clock.now() + QUARTER);
-        let allowed = Answer::Allowed { until };
-        assert_eq!(asker.check(access, QUARTER).await, allowed, "{kind}");
-        let longer = asker.check(access, QUARTER + 120).await;
-        assert_eq!(longer, Answer::NeedsApproval, "{kind}");
-        broker.clock.advance(60);
-        assert_eq!(asker.check(access, QUARTER - 60).await, allowed, "{kind}");
-        broker.clock.advance(60);
-        asker.assert_asks_the_owner("ends too soon").await;
+    }
 
-        // Another agent learns nothing of the grant, or that its key is taken, as a request
-        // with that key does.
-        let theirs = ready.check_as_another(access, QUARTER - 60).await;
-        if let Answer::Impossible { reason, .. } = &theirs {
-            assert_eq!(kind, "ssh");
-            let refused = submit(broker, &asker.key, &request).await;
+    // A grant, for as long as it lasts and no longer.
+    let until = Some(broker.clock.now() + QUARTER);
+    let allowed = NONE.map(|_| Answer::Allowed { until });
+    assert_eq!(ready.check(wanted, QUARTER).await, allowed, "{KINDS:?}");
+    let longer = ready.check(wanted, QUARTER + 120).await;
+    assert_eq!(longer, NONE, "{KINDS:?}");
+    broker.clock.advance(60);
+    let to_its_end = ready.check(wanted, QUARTER - 60).await;
+    assert_eq!(to_its_end, allowed, "{KINDS:?}");
+    broker.clock.advance(60);
+    ready.assert_asks_the_owner(wanted, "ends too soon").await;
+
+    // Another agent learns nothing of the grant, or that its key is taken, as a request
+    // with that key does.
+    let theirs = ready.check_as_another(wanted, QUARTER - 60).await;
+    for ((asker, request), theirs) in wanted.iter().zip(&theirs) {
+        if let Answer::Impossible { reason, .. } = theirs {
+            assert_eq!(asker.kind, "ssh");
+            let refused = submit(broker, &ready.key, request).await;
             assert_eq!(refused.status, StatusCode::CONFLICT);
             assert!(refused.body.contains(reason), "{}", refused.body);
         } else {
-            assert_ne!(kind, "ssh");
-            assert_eq!(theirs, Answer::NeedsApproval, "{kind}");
+            assert_ne!(asker.kind, "ssh");
+            assert_eq!(*theirs, Answer::NeedsApproval, "{}", asker.kind);
         }
-
-        broker.clock.advance(QUARTER);
-        let ended = asker.check(access, 60).await;
-        assert_eq!(ended, Answer::NeedsApproval, "{kind}");
     }
+
+    broker.clock.advance(QUARTER);
+    assert_eq!(ready.check(wanted, 60).await, NONE, "{KINDS:?}");
 }
 
+/// As [`check_agrees_with_the_real_request`], for all kinds at once.
 #[tokio::test]
 async fn check_agrees_with_what_a_rule_does() {
     let ready = Box::pin(Ready::new()).await;
-    for kind in KINDS {
-        let asker = ready.asker(kind);
-        let broker = &asker.broker;
-        let (_, rule) = Box::pin(enable(broker, &asker.key, &asker.request(Window::M15))).await;
-
-        // The rule approves again and again, so it covers a day with grants of 15 minutes.
-        let (answer, created) = asker.check_then_ask(Window::D1).await;
-        assert_eq!(answer, Answer::Allowed { until: None }, "{kind}");
-        assert!(created.automatic.is_some(), "{kind}");
-        let access = asker.request(Window::M15).access;
-        let theirs = ready.check_as_another(&access, QUARTER).await;
-        assert_eq!(theirs, Answer::NeedsApproval, "{kind}");
-
-        asker.pause(&rule).await;
-        asker.assert_asks_the_owner("paused").await;
-        put_rules_in(broker, "needs_review").await;
-        asker.assert_asks_the_owner("in review").await;
-
-        // One with an end covers no more than the time until then. A rule for a release in
-        // review needs a new request, so this one is only paused.
-        put_rules_in(broker, "paused").await;
-        let end = broker.clock.now() + 2 * QUARTER;
-        asker.enable_until(&rule, end).await;
-        let until_end = Answer::Allowed { until: Some(end) };
-        assert_eq!(asker.check(&access, 2 * QUARTER).await, until_end, "{kind}");
-        let longer = asker.check(&access, 2 * QUARTER + 240).await;
-        assert_eq!(longer, Answer::NeedsApproval, "{kind}");
+    let broker = &ready.broker;
+    let mut rules = Vec::new();
+    for (asker, request) in &ready.askers() {
+        ready.turn_to(asker);
+        let (_, rule) = Box::pin(enable(broker, &ready.key, request)).await;
+        rules.push(rule);
     }
+
+    // The rule approves again and again, so it covers a day with grants of 15 minutes. Also for
+    // another SSH key, which is not taken as that of the grant is.
+    let wanted = &ready.askers();
+    let always = [const { Answer::Allowed { until: None } }; KINDS.len()];
+    assert_eq!(ready.check(wanted, DAY).await, always, "{KINDS:?}");
+    for (asker, _) in wanted {
+        ready.turn_to(asker);
+        let created = create(broker, &ready.key, &asker.request(Window::D1)).await;
+        assert!(created.automatic.is_some(), "{}", asker.kind);
+    }
+    let theirs = ready.check_as_another(wanted, QUARTER).await;
+    assert_eq!(theirs, NONE, "{KINDS:?}");
+
+    for ((asker, _), rule) in wanted.iter().zip(&rules) {
+        asker.pause(rule).await;
+    }
+    ready.assert_asks_the_owner(wanted, "paused").await;
+    put_rules_in(broker, "needs_review").await;
+    ready.assert_asks_the_owner(wanted, "in review").await;
+
+    // One with an end covers no more than the time until then. A rule for a release in
+    // review needs a new request, so this one is only paused.
+    put_rules_in(broker, "paused").await;
+    let end = broker.clock.now() + 2 * QUARTER;
+    for ((asker, _), rule) in wanted.iter().zip(&rules) {
+        ready.turn_to(asker);
+        asker.enable_until(rule, end).await;
+    }
+    let until_end = always.map(|_| Answer::Allowed { until: Some(end) });
+    let covered = ready.check(wanted, 2 * QUARTER).await;
+    assert_eq!(covered, until_end, "{KINDS:?}");
+    let longer = ready.check(wanted, 2 * QUARTER + 240).await;
+    assert_eq!(longer, NONE, "{KINDS:?}");
 }
 
 #[tokio::test]
@@ -545,7 +611,7 @@ async fn traces(at: &Ready) -> (Vec<(String, String)>, usize, usize) {
 }
 
 /// Check every one of `wanted` for a short and a long time while no secret can be read. Returns
-/// the first answer about each.
+/// the answer about each for the short one.
 async fn check_unnoticed(
     at: &Ready,
     wanted: &[(Asker, CreateRequest)],
@@ -562,33 +628,23 @@ async fn check_unnoticed(
     };
     let before = traces(at).await;
     fail(Some("the check must not read this"));
-    let mut answers = Vec::new();
-    for (asker, request) in wanted {
-        answers.push(asker.check(&request.access, QUARTER).await);
-        asker.check(&request.access, DAY).await;
-    }
+    let times = [QUARTER, DAY];
+    let mut answers = at.check_as((AGENT, &at.key), wanted, &times).await;
     fail(None);
     assert_eq!(traces(at).await, before, "{state}");
-    answers
+    answers.swap_remove(0)
 }
 
 #[tokio::test]
 async fn check_changes_nothing() {
     let ready = Box::pin(Ready::new()).await;
     let broker = &ready.broker;
-    let wanted = KINDS.map(|kind| {
-        let asker = ready.asker(kind);
-        let request = asker.request(Window::M15);
-        (asker, request)
-    });
-    let none = vec![Answer::NeedsApproval; KINDS.len()];
-    assert_eq!(check_unnoticed(&ready, &wanted, "nothing").await, none);
+    let wanted = ready.askers();
+    assert_eq!(check_unnoticed(&ready, &wanted, "nothing").await, NONE);
 
     let mut pending = Vec::new();
     for (asker, request) in &wanted {
-        // What was for the kind before is not for this one.
-        ready.github.clear_github_tokens();
-        asker.let_github_answer();
+        ready.turn_to(asker);
         let id = create(broker, &asker.key, request).await.id;
         drop(broker.capture.next().await);
         pending.push(Answer::Pending { id });
@@ -597,12 +653,11 @@ async fn check_changes_nothing() {
 
     // The check does not end a request that nobody answered in time.
     broker.clock.advance(1800);
-    assert_eq!(check_unnoticed(&ready, &wanted, "overdue").await, none);
+    assert_eq!(check_unnoticed(&ready, &wanted, "overdue").await, NONE);
 
     broker.state().requests.sweep_expired().await.unwrap();
     for (asker, request) in &wanted {
-        // GitHub answers from now on, for an hour.
-        ready.asker(asker.kind);
+        ready.turn_to(asker);
         Box::pin(enable(broker, &asker.key, request)).await;
     }
     let answers = check_unnoticed(&ready, &wanted, "grant and rule").await;

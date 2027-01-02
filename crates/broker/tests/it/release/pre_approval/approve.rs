@@ -238,6 +238,7 @@ impl Meanwhile {
 async fn what_changes_during_the_approval_refuses_it() {
     let (h, key) = ready().await;
     let backend = &h.broker.backend;
+    let rule = pre_approve(&h, 3, NOW + 7 * DAY).await;
     for change in [
         Meanwhile::SigningKey,
         Meanwhile::Tagger,
@@ -257,11 +258,10 @@ async fn what_changes_during_the_approval_refuses_it() {
         h.broker.clock.advance(600);
         let github = h.upstream.github_release();
         github.end_tokens_at(h.broker.clock.now() + 3600);
-        let rule = pre_approve(&h, 3, h.broker.clock.now() + 7 * DAY).await;
         // A new key also stops a rule that is there, which would refuse the approval by itself.
-        if matches!(change, Meanwhile::RuleMade | Meanwhile::AgentKey) {
-            put_rules_in(&h.broker, "deleted").await;
-        }
+        let is_there = !matches!(change, Meanwhile::RuleMade | Meanwhile::AgentKey);
+        let state = if is_there { "enabled" } else { "deleted" };
+        put_rules_in(&h.broker, state).await;
         let asked = create(&h.broker, &key, &ahead(5, 30)).await;
         let token = next_token(&h).await;
         let begun = h.broker.begin_approval(&token, Window::D30).await;
