@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use axum::extract::Path;
+use axum::http::header;
 use axum::response::IntoResponse as _;
 use serde_json::Value;
 use warden_broker_proto::launch::call::{CallAccess, CallAction};
@@ -22,8 +23,8 @@ use super::service::use_service;
 use super::ssh::use_command;
 use super::{
     AppBodies, AppCommands, AppLaunch, AppLookups, AppState, DESCRIBE_LIMIT, Digest, Extension,
-    Json, NamedCall, Refused, Request, Response, State, StatusCode, Told, no_call, not_now,
-    not_told, unavailable,
+    NamedCall, Refused, Request, Response, State, StatusCode, Told, no_call, not_now, not_told,
+    unavailable,
 };
 use crate::launcher::call::destination::destination_now;
 use crate::launcher::call::live::LiveCall;
@@ -309,6 +310,15 @@ pub(super) async fn current_destination(
     }
 }
 
+/// `answer`, which can have megabytes. The code that writes it is the one in the library of
+/// [`Value`], which the test profile optimizes. That of [`Json`] is built here, where it does not.
+///
+/// [`Json`]: axum::Json
+fn as_json(answer: &Value) -> Response {
+    let json = (header::CONTENT_TYPE, "application/json");
+    ([json], answer.to_string()).into_response()
+}
+
 /// Send the call that the body makes, once, if the owner approved it as `operation` of this launch.
 pub(in crate::api) async fn use_call(
     State(state): State<AppState>,
@@ -334,23 +344,23 @@ pub(in crate::api) async fn use_call(
     match approved.access.action {
         CallAction::Github { .. } => {
             let answer = use_github(&state, &approved, &bodies, &lookups, request).await?;
-            Ok(Json(answer).into_response())
+            Ok(as_json(&answer))
         }
         CallAction::Fetch {} | CallAction::PushRefs {} | CallAction::Push { .. } => {
             use_git(state, approved, (&bodies, &of_git), &lookups, request).await
         }
         CallAction::Api { .. } => {
             let answer = use_service(&state, &approved, &bodies, &lookups, request).await?;
-            Ok(Json(answer).into_response())
+            Ok(as_json(&answer))
         }
         CallAction::Ssh { .. } => {
             let places = (&bodies, &commands);
             let answer = use_command(&state, &approved, places, &lookups, request).await?;
-            Ok(Json(answer).into_response())
+            Ok(as_json(&answer))
         }
         CallAction::Commit {} => {
             let answer = use_commit(&state, &approved, &bodies, &lookups, request).await?;
-            Ok(Json(answer).into_response())
+            Ok(as_json(&answer))
         }
     }
 }

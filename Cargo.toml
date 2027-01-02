@@ -79,6 +79,9 @@ opt-level = 2
 [profile.test.package.sha2]
 opt-level = 2
 
+[profile.test.package.ssh-encoding]
+opt-level = 2
+
 # The rest is at level 1.
 [profile.test.package.axum]
 opt-level = 1
@@ -153,9 +156,6 @@ opt-level = 1
 opt-level = 1
 
 [profile.test.package.sqlx-postgres]
-opt-level = 1
-
-[profile.test.package.ssh-encoding]
 opt-level = 1
 
 [profile.test.package.ssh-key]
