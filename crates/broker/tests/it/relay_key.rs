@@ -159,18 +159,15 @@ fn an_existing_key_keeps_its_fingerprint_and_is_never_written() {
         }
         shown
     };
-    let (shows, keys) = (&shows, &keys);
-    // At once, each server with a database of its own, which one at a time has.
+    let (shows, keys, setup) = (&shows, &keys, &Setup::new());
     std::thread::scope(|scope| {
         for (mode, key) in keys {
-            scope.spawn(move || {
-                let setup = &Setup::new();
-                std::thread::scope(|scope| {
-                    scope.spawn(move || shows(setup, "doctor", *mode, key));
-                    let served = shows(setup, "serve", *mode, key);
-                    assert!(served.contains(REACHED_THE_PORT), "{mode:o}: {served}");
-                });
-            });
+            scope.spawn(move || shows(setup, "doctor", *mode, key));
+        }
+        // One server at a time has the database.
+        for (mode, key) in keys {
+            let served = shows(setup, "serve", *mode, key);
+            assert!(served.contains(REACHED_THE_PORT), "{mode:o}: {served}");
         }
     });
     for (mode, key) in keys {

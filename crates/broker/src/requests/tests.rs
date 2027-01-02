@@ -141,7 +141,8 @@ async fn seed_rows(pool: &sqlx::PgPool, sql: &'static str) {
 /// do not depend on chance. It names the tables that were filled: without names it locks those of
 /// every test on the server at once, which are more than the server has locks for.
 pub(super) async fn seed_calls_of_a_rule(pool: &sqlx::PgPool) {
-    seed_rows(
+    // At once: no reference is checked, and each half is half of the work.
+    let requests = seed_rows(
         pool,
         "INSERT INTO agents(name,key_hash,created_at) VALUES('bot','b',0),('other','o',0);
         INSERT INTO passkeys(id,label,credential,created_at) VALUES('key','key','{}',0);
@@ -154,16 +155,19 @@ pub(super) async fn seed_calls_of_a_rule(pool: &sqlx::PgPool) {
                 '{\"access\":{\"kind\":\"operation\",\"repository\":\"example/service\"}}',
                 'automatic:call-'||i,'approved',i,i+900 FROM generate_series(1,4000) i;
         INSERT INTO history_repositories(repository,request_id)
-            SELECT 'example/service',id FROM requests;
-        INSERT INTO proxy_operations(operation,nonce,principal,generation,revision,envelope,digest,
+            SELECT 'example/service',id FROM requests;",
+    );
+    let operations = seed_rows(
+        pool,
+        "INSERT INTO proxy_operations(operation,nonce,principal,generation,revision,envelope,digest,
                                      phase,changed,passkey_id,request_id,live_until,deployment,
                                      http_status)
             SELECT 'op-'||i,'n'||i,'agent:bot','g',0,'',repeat('0',64),'completed',i,'key',
                 'call-'||i,i+300,false,200 FROM generate_series(1,4000) i;
         INSERT INTO automatic_decisions(request_id,rule_id,revision,operation,reused)
             SELECT 'call-'||i,repeat('a',32),1,'op-'||i,0 FROM generate_series(1,4000) i;",
-    )
-    .await;
+    );
+    tokio::join!(requests, operations);
 }
 
 /// How many rows of tables PostgreSQL looks at to run `explained`, which is a statement after

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use futures_util::future::join_all;
 use sqlx::PgPool;
 
 use super::{Filter, OUTCOMES, history_statement};
@@ -110,36 +111,40 @@ async fn each_outcome_finds_its_requests_among_the_calls_of_a_rule() {
     let dir = tempfile::tempdir().unwrap();
     let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
     seed(&pool).await;
-    let requests = requests(&pool).await;
-    for (name, expected) in RARE {
-        let got = found(&requests, &outcome(name), 100).await;
-        assert_eq!(got, expected, "{name}");
+    let requests = &requests(&pool).await;
+    // Nothing here changes what is stored, so a few sessions share the questions.
+    let some = RARE.chunks(3).map(async |some| {
+        for &(name, expected) in some {
+            let got = found(requests, &outcome(name), 100).await;
+            assert_eq!(got, expected, "{name}");
 
-        for (agent, repository, prefix) in [
-            ("bot", "", "call-"),
-            ("", "EXAMPLE/service", "call-"),
-            ("other", "example/other", ""),
-        ] {
-            let filter = Filter {
-                agent: agent.to_owned(),
-                repository: repository.to_owned(),
-                ..outcome(name)
-            };
-            let of_rule = prefix == "call-";
-            let narrowed: Vec<_> = expected
-                .iter()
-                .filter(|id| id.starts_with("call-") == of_rule)
-                .copied()
-                .collect();
-            let got = found(&requests, &filter, 100).await;
-            assert_eq!(got, narrowed, "{name}, {agent}, {repository}");
+            for (agent, repository, prefix) in [
+                ("bot", "", "call-"),
+                ("", "EXAMPLE/service", "call-"),
+                ("other", "example/other", ""),
+            ] {
+                let filter = Filter {
+                    agent: agent.to_owned(),
+                    repository: repository.to_owned(),
+                    ..outcome(name)
+                };
+                let of_rule = prefix == "call-";
+                let narrowed: Vec<_> = expected
+                    .iter()
+                    .filter(|id| id.starts_with("call-") == of_rule)
+                    .copied()
+                    .collect();
+                let got = found(requests, &filter, 100).await;
+                assert_eq!(got, narrowed, "{name}, {agent}, {repository}");
+            }
         }
-    }
+    });
+    join_all(some).await;
     for name in ["", "automatic", "approved"] {
-        let newest = found(&requests, &outcome(name), 2).await;
+        let newest = found(requests, &outcome(name), 2).await;
         assert_eq!(newest, ["call-4000", "call-3999"], "{name}");
     }
-    let limited = found(&requests, &outcome("limited"), 100).await;
+    let limited = found(requests, &outcome("limited"), 100).await;
     assert_eq!(limited, Vec::<String>::new());
     let told = RARE.map(|(name, _)| name);
     let others = ["", "automatic", "approved", "limited"];
