@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use sqlx::{ConnectOptions as _, Connection as _, PgConnection, Postgres, Transaction};
+use sqlx::{ConnectOptions as _, Connection as _, PgConnection, PgPool, Postgres, Transaction};
 use tokio::time::Instant;
 use warden_broker_proto::Id;
 
@@ -432,14 +432,14 @@ pub(super) async fn check_others(
     others::check_code(conn, &schemas).await
 }
 
-/// That the role that connects cannot change the audit log of `deployment` or what an earlier
-/// `audit accept` kept of it, nor the stored administrator, through any relation in any schema. It
-/// waits for no transaction and changes nothing, so it says what holds at that moment.
+/// That the role that `pool` logged in as cannot change the audit log of `deployment` or what an
+/// earlier `audit accept` kept of it, nor the stored administrator, through any relation in any
+/// schema. It waits for no transaction and changes nothing, so it says what holds at that moment.
 ///
 /// # Errors
 /// One that holds an `sqlx::Error` is a database that failed. Any other is a refusal.
-pub(crate) async fn check_own_way_to_log(deployment: &Deployment) -> Result<()> {
-    let mut conn = connection_options().await?.connect().await?;
+pub(crate) async fn check_own_way_to_log(deployment: &Deployment, pool: &PgPool) -> Result<()> {
+    let mut conn = pool.acquire().await?;
     let mut tx = begin(&mut conn).await?;
     // The one that logged in, which it can always return to. The name is only bound and shown.
     let role = sqlx::query_scalar("SELECT session_user::text")
@@ -455,7 +455,6 @@ pub(crate) async fn check_own_way_to_log(deployment: &Deployment) -> Result<()> 
             }
         })?;
     tx.rollback().await?;
-    conn.close().await?;
     Ok(())
 }
 

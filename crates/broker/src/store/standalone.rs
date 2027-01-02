@@ -82,13 +82,19 @@ pub enum Found {
 /// The database cannot be reached or read.
 pub async fn look() -> Result<Found> {
     let mut conn = connection_options().await?.connect().await?;
+    let found = look_on(&mut conn).await?;
+    conn.close().await?;
+    Ok(found)
+}
+
+/// [`look`], on `conn`, whose settings it leaves as they were.
+pub(crate) async fn look_on(conn: &mut PgConnection) -> Result<Found> {
     let mut tx = conn
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
     search_no_schema_of_users(&mut tx).await?;
     let found = found(&mut tx, STATE_VERSION).await?;
     tx.rollback().await?;
-    conn.close().await?;
     Ok(found)
 }
 

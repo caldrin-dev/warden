@@ -234,22 +234,20 @@ pub(super) async fn probe(db: &Deployment) -> Result<Option<AuditTable>, String>
 }
 
 /// What is wrong with the rights of the role that connects: a way to change the audit log, a role
-/// that it is a member of, or a right that the log needs and it lacks. Empty when all is well.
+/// that it is a member of, or a right that the log needs and it lacks. Empty when all is well. This
+/// changes nothing on `pool`, which has the schema of the deployment first on its search path.
 ///
 /// # Errors
-/// The database cannot be read, or no longer has the deployment. The text can name a role.
-pub(crate) async fn audit_log_rights(db: &Deployment) -> Result<Vec<String>, String> {
-    let table = probe(db)
-        .await?
-        .ok_or("the database no longer has the deployment")?;
-    Ok(table.faults())
+/// The database cannot be read. The text can name a role.
+pub(crate) async fn audit_log_rights(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
+    Ok(read(pool).await?.faults())
 }
 
 async fn read(pool: &PgPool) -> Result<AuditTable, sqlx::Error> {
     let mut tx = pool.begin().await?;
     // In a database with many tables PostgreSQL overestimates the cost of `POWERS` so much that
     // it compiles the query first, which takes about a second for a millisecond of work.
-    sqlx::raw_sql("SET LOCAL jit = off")
+    sqlx::raw_sql("SET TRANSACTION READ ONLY; SET LOCAL jit = off")
         .execute(&mut *tx)
         .await?;
     let (database, schema, schema_owner, login, role, size) =
