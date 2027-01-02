@@ -16,10 +16,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
-- `warden-server serve`, `stage-catalog` and `issuer files` refuse to run if `WARDEN_MODE`, `WARDEN_CONTROL_SOCKET` or
-  `WARDEN_DATABASE_UID` is set, unless it is blank, and `doctor` reports it as a failure. With `WARDEN_MODE` set, every
-  other command is refused too. They were unknown names that gave a warning at the start, and are now reserved for a mode
-  that no release has yet: unset them.
+- `warden-server serve`, `stage-catalog` and `issuer files` refuse to run if `WARDEN_MODE`, `WARDEN_STATE_DIR`,
+  `WARDEN_CONTROL_SOCKET` or `WARDEN_DATABASE_UID` is set, unless it is blank, and `doctor` reports it as a failure. With
+  `WARDEN_MODE` set, every other command is refused too. They were unknown names that gave a warning at the start, and
+  are now reserved for a mode that no release has yet: unset them.
 
 ### Fixed
 
