@@ -259,12 +259,12 @@ mod tests {
 
     /// End the session `pid` and wait until it has.
     async fn terminate(pool: &PgPool, pid: i32) {
-        let ended: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 30000)")
-            .bind(pid)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-        assert!(ended);
+        sqlx::raw_sql(sqlx::AssertSqlSafe(crate::store::fixture::end_sessions(
+            &format!("pid = {pid}"),
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

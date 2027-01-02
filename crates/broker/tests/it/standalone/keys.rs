@@ -489,9 +489,7 @@ async fn a_lost_database_is_started_over() {
     let _sooner = fixture::wait_for_no_service();
     let (lost, role, old) = prepared().await;
     let state = lost.state_dir();
-    let mut service = Service::start(&lost, &role.to_string()).await;
-    service.until("running", None).await;
-    service.stop().await;
+    opened(&lost, &role, &old, &state).await.unwrap();
     let old = old.id();
     assert!(state.join(old.as_str()).exists());
 
