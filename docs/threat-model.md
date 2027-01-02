@@ -460,7 +460,10 @@ signer can claim launch identity. Keep it out of the tool environment.
 The launcher checks both ends of an established loopback connection and
 restricts one child to that listener. Before entering the sandbox, the
 child replaces itself with only the standard streams and refuses to
-proceed if any extra descriptor remains. A client can disclose any input
+proceed if any extra descriptor remains. The launcher lowers its own soft
+limit on open files to at most 4096, so that it inspects connections
+quickly. The child takes back the original limit first, and refuses to
+proceed if it cannot. A client can disclose any input
 file or output it receives. Never enroll a credential as an input file.
 Host commands approved outside the sandbox remain outside this boundary.
 An interactive exec approval lets the enrolled tool read up to 1 MiB

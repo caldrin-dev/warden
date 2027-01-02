@@ -20,6 +20,7 @@ mod cloudflare;
 mod controller;
 mod credential;
 mod deploy;
+mod open_files;
 mod rehearsal;
 mod relay;
 mod stream;
