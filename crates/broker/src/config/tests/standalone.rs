@@ -48,6 +48,7 @@ const SOCKET: &str = "/run/warden/control.sock";
 fn standalone(changed: &[(&str, &str)]) -> Result<Standalone, ConfigError> {
     let own = [
         ("WARDEN_MODE", "standalone"),
+        ("WARDEN_STATE_DIR", "/var/lib/warden"),
         ("WARDEN_CONTROL_SOCKET", SOCKET),
         ("WARDEN_DATABASE_UID", "70"),
         ("PGHOST", "/run/db"),
@@ -98,6 +99,25 @@ fn the_mode_needs_its_settings_and_a_socket_directory() {
         assert_eq!(invalid(standalone(&[(name, bad)])), name, "{bad}");
     }
     assert!(standalone(&[("WARDEN_CONTROL_SOCKET", &long[..103])]).is_ok());
+}
+
+#[test]
+fn the_state_directory_is_a_setting_of_the_mode() {
+    let name = "WARDEN_STATE_DIR";
+    assert_eq!(
+        standalone(&[]).unwrap().state_dir,
+        Path::new("/var/lib/warden")
+    );
+    for blank in ["", " "] {
+        assert_eq!(
+            standalone(&[(name, blank)]).unwrap_err(),
+            ConfigError::Missing(name)
+        );
+    }
+    for bad in ["warden", "./warden", "/var/../warden"] {
+        assert_eq!(invalid(standalone(&[(name, bad)])), name, "{bad}");
+        assert_eq!(invalid(hosted(&[(name, bad)])), name, "{bad}");
+    }
 }
 
 /// What a connection to the database would refuse each time ends the start instead.
@@ -158,6 +178,7 @@ fn hosted(extra: &[(&str, &str)]) -> Result<Config, ConfigError> {
 #[test]
 fn standalone_settings_without_the_mode_are_refused() {
     for (name, value) in [
+        ("WARDEN_STATE_DIR", "/var/lib/warden"),
         ("WARDEN_CONTROL_SOCKET", SOCKET),
         ("WARDEN_DATABASE_UID", "70"),
     ] {
@@ -178,6 +199,7 @@ fn a_setting_of_the_mode_that_is_not_text_is_refused() {
     };
     for name in [
         "WARDEN_MODE",
+        "WARDEN_STATE_DIR",
         "WARDEN_CONTROL_SOCKET",
         "WARDEN_DATABASE_UID",
     ] {
@@ -216,6 +238,7 @@ fn a_release_refuses_to_be_asked_for_the_mode() {
 fn the_names_of_the_mode_are_known() {
     let names = [
         "WARDEN_MODE",
+        "WARDEN_STATE_DIR",
         "WARDEN_CONTROL_SOCKET",
         "WARDEN_DATABASE_UID",
     ];

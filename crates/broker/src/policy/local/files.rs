@@ -136,7 +136,7 @@ pub(crate) fn open_directory(path: &Path, euid: u32) -> Result<File, Refusal> {
 }
 
 /// Open the file `name` in `directory` without following a link or blocking.
-pub(super) fn open_regular(directory: &File, name: &Path) -> Result<(File, Metadata), Refusal> {
+pub(crate) fn open_regular(directory: &File, name: &Path) -> Result<(File, Metadata), Refusal> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
     let file = File::from(rustix::fs::openat(directory, name, flags, Mode::empty())?);
     let meta = file.metadata().map_err(|e| Refusal::Io(e.kind()))?;
