@@ -64,7 +64,7 @@ show_ended_connections() {
     echo "Connections that PostgreSQL ended or refused, the last 100:" >&2
     grep -E ' (FATAL|PANIC): |terminated by signal' "$root/log" | tail -n 100 >&2 || true
 }
-trap '(( $? == 0 )) || show_ended_connections; cleanup || exit 1' EXIT
+trap '(( $? == 0 )) || show_ended_connections; [[ -z "${LAB_SQL:-}" ]] || cp "$root/log" "$LAB_LOG/$LAB_NAME.sql"; cleanup || exit 1' EXIT
 # A full run leaves hundreds of thousands of relations to unlink on macOS.
 # Keep those files in one sparse image under our private directory. Package
 # runs, the demo and older Macs use the regular temporary directory.
@@ -94,7 +94,7 @@ fi
 # Start the cluster in $1 with its socket in $2.
 start_cluster() {
     "$bindir/pg_ctl" -D "$1" -l "$root/log" \
-        -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 ${3:-}" \
+        -o "-k $2 -h '' -c max_connections=200 -c max_prepared_transactions=10 ${LAB_SQL:+-c log_min_duration_statement=0} ${3:-}" \
         -w start >/dev/null
 }
 start_cluster "$data" "$root"

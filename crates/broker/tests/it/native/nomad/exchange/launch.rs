@@ -31,6 +31,7 @@ mod device_credential;
 mod endings;
 mod job;
 mod key_change;
+mod lab21;
 mod not_sent;
 #[expect(
     clippy::async_yields_async,
