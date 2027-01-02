@@ -5,7 +5,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use warden_broker::requests::{Clock as _, FAR_FUTURE};
 use warden_broker::testkit::wait::within_hang;
-use warden_broker::testkit::{HttpsUpstream, TestAsks, TestBroker, TestLaunch, TestLauncher};
+use warden_broker::testkit::{
+    HttpsUpstream, TestAsks, TestBroker, TestLaunch, TestLauncher, read_asks_again_soon,
+};
 use warden_broker_proto::Id;
 use warden_broker_proto::launch::call::CreateCall;
 
@@ -148,6 +150,7 @@ async fn an_ask_that_is_decided_in_time_does_not_ring() {
 
 #[tokio::test]
 async fn a_deferred_ring_that_fails_ends_the_request() {
+    let _soon = read_asks_again_soon();
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::new().await;
     let (app, launch) = reader(&broker, &upstream).await;
@@ -185,9 +188,13 @@ async fn an_unusable_clock_rings_at_once() {
 #[tokio::test]
 async fn an_acknowledged_ask_rings_once_its_app_is_no_screen_any_more() {
     let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for is_removed in [true, false] {
-        let broker = TestBroker::new().await;
-        let (app, launch) = reader(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         let before = broker.capture.rung().len();
         let mut asks = app.asks().await;
         let request = waiting(&broker, &launch, &reading(&launch).0).await;
@@ -220,9 +227,13 @@ async fn an_acknowledged_ask_rings_once_its_app_is_no_screen_any_more() {
 #[tokio::test]
 async fn an_ask_that_is_over_soon_rings_at_once() {
     let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let app = app.kept();
+    let mut scenes = broker.into_scenes().await;
     for (left, later) in [(59, 0), (60, 1)] {
-        let broker = TestBroker::new().await;
-        let (app, launch) = reader(&broker, &upstream).await;
+        let broker = scenes.next().await;
+        let app = app.on(&broker);
         let _asks = app.asks().await;
         let before = broker.capture.rung().len();
         let (asked, _) = reading(&launch);

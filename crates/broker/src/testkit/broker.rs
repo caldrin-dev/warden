@@ -38,10 +38,13 @@ mod inspect;
 mod operation;
 mod ports;
 mod requests;
+mod scenes;
 mod serve;
 
 pub use inspect::LiveHold;
 pub use requests::request_signature;
+use scenes::LivePool;
+pub use scenes::TestScenes;
 
 /// A response read in full. Must be checked: a test that ignores it
 /// silently passes when the call fails.
@@ -149,8 +152,10 @@ pub struct TestBroker {
     db_path: PathBuf,
     /// See [`Files::operator`].
     operator: Option<PgPool>,
+    /// See [`Files::live`].
+    live: LivePool,
 
-    default_passkey: tokio::sync::Mutex<Option<SoftAuthenticator>>,
+    default_passkey: Passkey,
     servers: Mutex<Vec<JoinHandle<()>>>,
     /// Every port the broker has served on, held across restarts.
     ports: ports::Ports,
@@ -160,6 +165,9 @@ pub struct TestBroker {
     /// `WARDEN_RELAY_PUBLIC_ADDR`, if the relay is configured.
     relay: Option<String>,
 }
+
+/// A broker's own passkey, once it is enrolled.
+type Passkey = Arc<tokio::sync::Mutex<Option<SoftAuthenticator>>>;
 
 /// The fake backend a test can change, and the backend the broker asks: the
 /// same one, unless built with [`TestBroker::with_secret_backend`].
@@ -186,6 +194,8 @@ struct Files {
     db_path: PathBuf,
     /// An administrator's connections, if the broker itself logs in as another role.
     operator: Option<PgPool>,
+    /// Where to note `pool`, if a broker on this database ran before.
+    live: Option<LivePool>,
 }
 
 impl Files {
@@ -199,6 +209,7 @@ impl Files {
             db_path,
             dir: Some(dir),
             operator: None,
+            live: None,
         }
     }
 }
@@ -240,6 +251,7 @@ impl TestBroker {
             db_path: dir.path().join("warden.db"),
             dir: Some(dir),
             operator: Some(operator),
+            live: None,
         };
         let clock = Arc::new(ManualClock::new(TEST_START));
         Box::pin(Self::build(
@@ -591,7 +603,7 @@ impl TestBroker {
         let ports = std::mem::take(&mut self.ports).down();
         let login = self.state.pool.connect_options();
         self.state.pool.close().await;
-        let passkey = std::mem::take(self.default_passkey.get_mut());
+        let passkey = self.default_passkey.clone();
         let operator = self.operator.take();
         let pool = match &operator {
             Some(operator) => log_in_as(operator, login.get_username()).await,
@@ -602,6 +614,7 @@ impl TestBroker {
             dir: self.dir.take(),
             db_path: self.db_path.clone(),
             operator,
+            live: Some(self.live.clone()),
         };
         // Boxed, so that every test that restarts a broker stays small on the stack.
         let mut next = Box::pin(Self::build(
@@ -615,7 +628,7 @@ impl TestBroker {
             relay,
         ))
         .await;
-        *next.default_passkey.lock().await = passkey;
+        next.default_passkey = passkey;
         next.ports = ports;
         next
     }
@@ -626,6 +639,7 @@ impl TestBroker {
             pool,
             db_path,
             operator,
+            live,
         }: Files,
         clock: Arc<ManualClock>,
         sources: PolicySources,
@@ -636,6 +650,8 @@ impl TestBroker {
             fake: backend,
             asked: policy_source,
         } = sources;
+        let live = live.unwrap_or_else(|| Arc::new(Mutex::new(pool.clone())));
+        *live.lock().expect("pool lock poisoned") = pool.clone();
         let audit = AuditLog::open(&pool);
         let audit = Arc::new(audit.await.expect("open audit log"));
         audit.set_clock(clock.clone());
@@ -718,8 +734,9 @@ impl TestBroker {
             policy_source,
             db_path,
             operator,
+            live,
 
-            default_passkey: tokio::sync::Mutex::new(None),
+            default_passkey: Passkey::default(),
             servers: Mutex::new(Vec::new()),
             ports: ports::Ports::default(),
             relays: Mutex::new(Vec::new()),

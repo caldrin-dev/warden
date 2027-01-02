@@ -34,7 +34,7 @@ async fn with_calls<'a>(broker: &'a TestBroker, name: &str) -> (TestLauncher<'a>
     let github = warden_broker::testkit::github_app_key().0;
     broker.backend.set_github_app(Some(github));
     let entries = json!([may_ask(PROJECT, "example/service", "issues:write")]);
-    let launcher = TestLauncher::new(broker, name, &entries).await;
+    let launcher = TestLauncher::stored(broker, name, &entries).await;
     let launch = launcher.register(&Id::random()).await;
     (launcher, launch)
 }
@@ -294,21 +294,45 @@ async fn one_launch_cannot_use_up_the_places() {
     broker.create_request(AGENT, ask).await;
 }
 
+/// Store `count` more calls as `request`, which is over: of its app, and as old.
+async fn copy(broker: &TestBroker, request: &RequestId, count: usize) {
+    let copied = sqlx::query(
+        "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
+             status, created_at, expires_at, decided_at, ended_by, launcher_app, call_nonce,
+             call_description)
+         SELECT md5('copy' || n), agent, fingerprint, 'copy' || n, body, 'copy' || n, status,
+             created_at, expires_at, decided_at, ended_by, launcher_app, md5('nonce' || n),
+             call_description
+         FROM requests, generate_series(1, $2) n WHERE id = $1 AND status = 'cancelled'",
+    )
+    .bind(request.as_str())
+    .bind(i32::try_from(count).unwrap())
+    .execute(broker.operator())
+    .await
+    .unwrap();
+    assert_eq!(copied.rows_affected(), u64::try_from(count).unwrap());
+}
+
 #[tokio::test]
 async fn an_app_can_ask_for_so_many_calls_in_a_minute() {
     let broker = TestBroker::new().await;
     let (launcher, _) = with_calls(&broker, "desk-app").await;
     let (_, other) = with_calls(&broker, "other-app").await;
-    for _ in 0..IN_A_MINUTE / WAITING {
+    let mut last = None;
+    for _ in 0..2 {
         let launch = launcher.register(&Id::random()).await;
         for _ in 0..WAITING {
-            waiting(&create_new(&broker, &launch).await);
+            last = Some(waiting(&create_new(&broker, &launch).await).1);
         }
         // Its calls wait no more, and count all the same.
         let end = json!({"generation": launch.generation});
         let answer = launch.post(&broker, "/v1/launch/close", &end).await;
         assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
     }
+    copy(&broker, &last.unwrap(), IN_A_MINUTE - 2 * WAITING - 1).await;
+    // The last one that it can ask for.
+    let launch = launcher.register(&Id::random()).await;
+    waiting(&create_new(&broker, &launch).await);
     let launch = launcher.register(&Id::random()).await;
     let stored = requests(&broker).await;
     let answer = create_new(&broker, &launch).await;
