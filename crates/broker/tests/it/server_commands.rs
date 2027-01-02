@@ -9,9 +9,9 @@ use std::process::{Child, Command, Output, Stdio};
 
 use rustix::process::{Pid, Signal, kill_process};
 use tempfile::TempDir;
-use warden_broker::audit::verify;
-use warden_broker::store;
+use warden_broker::audit::{AuditLog, verify};
 use warden_broker::testkit::{audit_text, break_audit_log, create_database, with_database};
+use warden_broker::{agents, store};
 
 use crate::common::own_database::at_once;
 
@@ -33,6 +33,20 @@ impl Server {
         Self { dir }
     }
 
+    /// The same with agents, each on record as `agent add` leaves it, for a test of what comes
+    /// after that command.
+    fn with_agents(names: &[&str]) -> Self {
+        let server = Self::new();
+        with_database(&server.path("db.sqlite"), async |pool| {
+            let audit = AuditLog::open(pool).await.unwrap();
+            for name in names {
+                let name = name.parse().unwrap();
+                agents::add_audited(pool, &audit, &name).await.unwrap();
+            }
+        });
+        server
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
@@ -52,6 +66,18 @@ impl Server {
 
     fn run(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
+    }
+
+    /// What each of `commands` says, which must fail. They run at the same time, as none of them
+    /// changes anything.
+    fn all_fail(&self, commands: &[&[&str]]) -> Vec<String> {
+        at_once(commands.iter().map(|args| {
+            move || {
+                let output = self.run(args);
+                assert!(!output.status.success(), "{args:?}: {}", stdout(&output));
+                stderr(&output)
+            }
+        }))
     }
 
     fn succeeds(&self, args: &[&str]) -> Output {
@@ -117,6 +143,7 @@ mod receipt {
     use std::fs::{self, Permissions};
     use std::os::unix::fs::PermissionsExt as _;
 
+    use crate::common::own_database::at_once;
     use crate::relay_key::{REACHED_THE_PORT, Setup, WAITS, command, fingerprint, has_failed};
 
     const SETTING: &str = "WARDEN_RECEIPT_KEY_FILE";
@@ -129,32 +156,38 @@ mod receipt {
         fs::write(&file, &made.stdout).unwrap();
         fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
         let missing = setup.path("missing");
-        for (path, reason) in [(&file, "other users"), (&missing, "No such file")] {
-            let more = [(SETTING, path.to_str().unwrap())];
-            for name in ["serve", "doctor"] {
-                let said = setup.run(name, &more);
-                assert!(said.contains(reason), "{name} {reason}: {said}");
-                assert!(said.contains(SETTING), "{name}: {said}");
-                if name == "doctor" {
-                    assert!(has_failed(&said, "approver.receipt-key"), "{said}");
-                } else {
-                    assert!(!said.contains(REACHED_THE_PORT), "{said}");
-                }
-            }
-        }
-        assert!(!missing.exists(), "warden made a key");
         // Waiting for the database cannot make the file right.
         let id = "0".repeat(32);
-        let database = format!("warden_{id}:{id}");
-        let refused = setup.run(
-            "serve",
-            &[
-                (SETTING, missing.to_str().unwrap()),
-                ("WARDEN_DEPLOYMENT", &database),
-            ],
+        let absent = format!("warden_{id}:{id}");
+        let (open, gone) = ("other users", "No such file");
+        // All at the same time: each ends at the key, which none of them changes.
+        at_once(
+            [
+                ("serve", &file, open, None),
+                ("doctor", &file, open, None),
+                ("serve", &missing, gone, None),
+                ("doctor", &missing, gone, None),
+                ("serve", &missing, gone, Some(&absent)),
+            ]
+            .map(|(name, path, reason, database)| {
+                let setup = &setup;
+                move || {
+                    let mut more = vec![(SETTING, path.to_str().unwrap())];
+                    more.extend(database.map(|absent| ("WARDEN_DEPLOYMENT", absent.as_str())));
+                    let said = setup.run(name, &more);
+                    let case = format!("{name} {reason} {database:?}: {said}");
+                    assert!(said.contains(reason), "{case}");
+                    assert!(said.contains(SETTING), "{case}");
+                    assert!(!said.contains(WAITS), "{case}");
+                    if name == "doctor" {
+                        assert!(has_failed(&said, "approver.receipt-key"), "{case}");
+                    } else {
+                        assert!(!said.contains(REACHED_THE_PORT), "{case}");
+                    }
+                }
+            }),
         );
-        assert!(!refused.contains(WAITS), "{refused}");
-        assert!(refused.contains("No such file"), "{refused}");
+        assert!(!missing.exists(), "warden made a key");
     }
 
     #[test]
@@ -246,10 +279,7 @@ fn verifying_fails_when_the_database_cannot_be_read() {
 /// when the owner puts the whole one back.
 #[test]
 fn nothing_is_lost_when_an_agent_is_revoked_on_a_cut_log_that_is_then_restored() {
-    let server = Server::new();
-    for name in ["first", "second", "third"] {
-        server.succeeds(&["agent", "add", name]);
-    }
+    let server = Server::with_agents(&["first", "second", "third"]);
     let whole = server.audit();
     server.change("CREATE TABLE whole AS TABLE audit_entries");
     let cuts = [
@@ -267,8 +297,7 @@ fn nothing_is_lost_when_an_agent_is_revoked_on_a_cut_log_that_is_then_restored()
         assert!(said.contains("not with entry 3"), "{said}");
         assert!(said.contains("agent_revoked"), "{said}");
         // Nothing else that writes to the log goes on, nor does it verify.
-        assert!(!server.run(&["agent", "add", "another"]).status.success());
-        assert!(!server.run(&["audit", "verify"]).status.success());
+        server.all_fail(&[&["agent", "add", "another"], &["audit", "verify"]]);
         assert_eq!(server.audit(), left);
     }
     let agents = stdout(&server.succeeds(&["agent", "list"]));
@@ -286,9 +315,7 @@ fn nothing_is_lost_when_an_agent_is_revoked_on_a_cut_log_that_is_then_restored()
 
 #[test]
 fn another_log_is_accepted_only_by_naming_the_entry_it_lacks() {
-    let server = Server::new();
-    server.succeeds(&["agent", "add", "first"]);
-    server.succeeds(&["agent", "add", "second"]);
+    let server = Server::with_agents(&["first", "second"]);
     let whole = server.audit();
     // One that verifies is not given up, even when its last entry is named.
     for args in [
@@ -515,8 +542,7 @@ async fn a_passkey_stays_when_the_audit_log_cannot_be_opened() {
 /// The app `desk-app`, trusted as a launcher until long from now and as an approval screen until
 /// 1970, and `old-app`, which was removed before its role ended.
 fn with_apps() -> Server {
-    let server = Server::new();
-    server.succeeds(&["agent", "add", "build-agent"]);
+    let server = Server::with_agents(&["build-agent"]);
     server.change(
         "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash, \
              status, created_at, expires_at) \
@@ -557,10 +583,8 @@ fn removing_a_role_or_an_app_ends_it_and_is_on_record() {
     server.succeeds(&["app", "remove", "desk-app"]);
     let listed = stdout(&server.succeeds(&["app", "list"]));
     assert!(!listed.contains("\ttrusted\t"), "{listed}");
-    for name in ["desk-app", "old-app", "no-such-app"] {
-        let gone = server.run(&["app", "remove", name]);
-        assert!(!gone.status.success());
-        let said = stderr(&gone);
+    let gone = ["desk-app", "old-app", "no-such-app"].map(|name| ["app", "remove", name]);
+    for said in server.all_fail(&gone.each_ref().map(|args| &args[..])) {
         assert!(said.contains("no trusted app is named"), "{said}");
     }
     assert_eq!(server.audited("trusted_app_removed"), 2);

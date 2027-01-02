@@ -10,7 +10,7 @@ use warden_broker::store::{Deployment, fixture};
 use super::others::{log_in, prepared_by_a_plain_owner, run, the_role_is_kept_out, updates};
 use super::start_over::{fails, is_kept_out, lets_nobody_in, nothing_when_dropped, when_dropped};
 use super::update::{NEXT, prepared};
-use super::{ROOT, snapshot};
+use super::{ROOT, rights, rows, snapshot};
 use crate::common::own_database::OwnDatabase;
 
 /// Wait until the command has set the grants, which do not let `role` change `table`, and pauses
@@ -421,13 +421,14 @@ async fn a_relation_that_leads_to_the_audit_log_stops_the_grants_and_an_update()
 }
 
 /// What `prepare`, an update and a start-over say when `role` can change the stored choice, which
-/// stops each of them before it changes anything.
+/// stops each of them before it changes anything. `before` are the rows of the database by then.
 async fn refused_for_the_choice(
     database: &OwnDatabase,
     role: &RoleName,
     deployment: &Deployment,
+    before: &[String],
 ) -> [String; 3] {
-    let before = snapshot(&database.pool).await;
+    let had = rights(&database.pool).await;
     let said = [
         format!("{:#}", prepare(role, ROOT).await.unwrap_err()),
         format!(
@@ -438,7 +439,8 @@ async fn refused_for_the_choice(
         ),
         fails(role, deployment).await,
     ];
-    assert_eq!(snapshot(&database.pool).await, before);
+    assert_eq!(rights(&database.pool).await, had);
+    assert_eq!(rows(&database.pool).await, before);
     said
 }
 
@@ -503,7 +505,8 @@ async fn a_relation_that_leads_to_the_stored_choice_stops_every_command() {
         }
     }
     let listed = listed(doors);
-    for said in refused_for_the_choice(&database, &role, &deployment).await {
+    let before = rows(&database.pool).await;
+    for said in refused_for_the_choice(&database, &role, &deployment, &before).await {
         assert!(said.contains(&listed), "{said}");
         assert!(said.contains("who may start over"), "{said}");
         assert!(said.contains("nothing was changed"), "{said}");
@@ -530,6 +533,8 @@ async fn a_right_on_the_stored_choice_from_another_role_stops_every_command() {
     let (database, role, deployment) = prepared().await;
     let layout = "warden_standalone.layout";
     let third = database.service_role().await;
+    // Below, the test itself changes only rights.
+    let before = rows(&database.pool).await;
     for right in ["INSERT", "UPDATE (administrator)", "DELETE", "TRUNCATE"] {
         database
             .change(format!(
@@ -538,8 +543,8 @@ async fn a_right_on_the_stored_choice_from_another_role_stops_every_command() {
                  GRANT {right} ON {layout} TO {role}; RESET ROLE"
             ))
             .await;
-        for said in refused_for_the_choice(&database, &role, &deployment).await {
-            assert!(said.contains(layout), "{said}");
+        for said in refused_for_the_choice(&database, &role, &deployment, &before).await {
+            assert!(said.contains(layout), "{right}: {said}");
             assert!(said.contains("Take that"), "{said}");
         }
         database
@@ -553,7 +558,7 @@ async fn a_right_on_the_stored_choice_from_another_role_stops_every_command() {
              GRANT {third} TO {role}"
         ))
         .await;
-    for said in refused_for_the_choice(&database, &role, &deployment).await {
+    for said in refused_for_the_choice(&database, &role, &deployment, &before).await {
         assert!(said.contains("a member of another role"), "{said}");
     }
     database

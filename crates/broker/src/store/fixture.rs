@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use sqlx::PgPool;
 use sqlx::postgres::PgConnectOptions;
 use warden_broker_proto::Id;
@@ -143,10 +143,27 @@ pub fn wait_for_no_service() -> crate::limit::Lowered {
 /// # Errors
 /// The database cannot be initialized, or the file cannot be written.
 pub async fn initialize(path: &Path) -> Result<PgPool> {
+    initialize_with(path, &MIGRATIONS, STATE_VERSION).await
+}
+
+/// As [`initialize`], by an earlier version of this program: the one whose last migration came just
+/// before `file`.
+///
+/// # Errors
+/// As [`initialize`], or there is no such version.
+pub async fn initialize_before(path: &Path, file: &str) -> Result<PgPool> {
+    let at = MIGRATIONS.iter().position(|next| next.name == file);
+    let earlier = &MIGRATIONS[..at.context("there is no such migration")?];
+    let version = earlier.iter().rev().find_map(|last| last.makes);
+    let version = version.context("no version came before that migration")?;
+    initialize_with(path, earlier, version).await
+}
+
+async fn initialize_with(path: &Path, migrations: &[Migration], version: i64) -> Result<PgPool> {
     // No broker ran on a new database, so what a test does to it waits for none to end.
     #[cfg(feature = "testkit")]
     std::mem::forget(crate::lease::SETTLE_MS.lower(0));
-    let (pool, deployment) = super::initialize().await?;
+    let (pool, deployment) = super::initialize_with(migrations, version).await?;
     tokio::fs::write(path, deployment.to_string()).await?;
     Ok(pool)
 }
