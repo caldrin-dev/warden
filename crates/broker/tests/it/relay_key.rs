@@ -159,19 +159,20 @@ fn an_existing_key_keeps_its_fingerprint_and_is_never_written() {
         }
         shown
     };
+    let (shows, keys) = (&shows, &keys);
     std::thread::scope(|scope| {
         // One server at a time has the database.
         scope.spawn(|| {
-            for (mode, key) in &keys {
+            for (mode, key) in keys {
                 let served = shows("serve", *mode, key);
                 assert!(served.contains(REACHED_THE_PORT), "{mode:o}: {served}");
             }
         });
-        for (mode, key) in &keys {
-            scope.spawn(|| shows("doctor", *mode, key));
+        for (mode, key) in keys {
+            scope.spawn(move || shows("doctor", *mode, key));
         }
     });
-    for (mode, key) in &keys {
+    for (mode, key) in keys {
         assert_eq!(fs::read_to_string(key).unwrap(), content);
         let after = fs::metadata(key).unwrap().permissions().mode() & 0o777;
         assert_eq!(after, *mode, "warden changed a file it only reads");

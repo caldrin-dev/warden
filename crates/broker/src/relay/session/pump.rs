@@ -234,10 +234,10 @@ impl Queued {
     }
 }
 
-/// Carry the session, holding what `buffers` says, until either side closes it (the agent also when it
-/// leaves with its input held up, see [`agent_left`]), it stops making
-/// progress or sits idle, the relay must end it (`live`: revoked or
-/// expired), or `stop` fires; then close both channels, cutting a
+/// Carry the session, holding what `buffers` says, until either side closes it
+/// (the agent also when it leaves with its input held up, see [`agent_left`]),
+/// it stops making progress or sits idle, the relay must end it (`live`: revoked
+/// or expired), or `stop` fires; then close both channels, cutting a
 /// connection that does not take its close in time. A session ended by
 /// force has both connections cut after [`Watch::forced_close`]. The agent's
 /// data, EOF, window changes and signals go to the target; the target's
