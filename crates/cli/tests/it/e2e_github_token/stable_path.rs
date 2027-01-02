@@ -112,13 +112,15 @@ async fn doctor_reports_a_versioned_or_missing_path_and_setup_corrects_it() {
     let doctor = |machine: &Machine| text(&run(machine, link, link, &["doctor"]).stdout);
     let gone = prefix.versioned.to_str().unwrap().replace("9.9.9", "9.9.8");
 
-    let check = |machine: &Machine, program: &Path, says: &str| {
+    let reported = |machine: &Machine, program: &Path, says: &str| {
         set_global(machine, program);
         let said = doctor(machine);
         assert!(said.contains(says), "{said}");
         assert!(said.contains(program.to_str().unwrap()), "{said}");
         assert!(said.contains("Run `warden setup github`."), "{said}");
-
+    };
+    let check = |machine: &Machine, program: &Path, says: &str| {
+        reported(machine, program, says);
         let out = run(machine, link, link, &["setup", "github"]);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         assert_eq!(recorded(machine), [String::new(), value(link)]);
@@ -134,14 +136,20 @@ async fn doctor_reports_a_versioned_or_missing_path_and_setup_corrects_it() {
         threads.spawn(|| check(&s.machine, Path::new(&gone), "no longer exists"));
     });
 
-    // The gh wrapper names warden on its own.
-    let wrapper = s.machine.home().join(".local/bin/gh");
-    let script = fs::read_to_string(&wrapper).unwrap();
-    let stale = script.replace(prefix.link.to_str().unwrap(), &gone);
-    fs::write(&wrapper, stale).unwrap();
-    let said = doctor(&s.machine);
-    assert!(said.contains("no longer exists"), "{said}");
-    assert!(said.contains(wrapper.to_str().unwrap()), "{said}");
+    // Both machines have the gh wrapper now, which names warden on its own.
+    let stale_wrapper = |machine: &Machine| {
+        let wrapper = machine.home().join(".local/bin/gh");
+        let script = fs::read_to_string(&wrapper).unwrap();
+        let stale = script.replace(link.to_str().unwrap(), &gone);
+        fs::write(&wrapper, stale).unwrap();
+        let said = doctor(machine);
+        assert!(said.contains("no longer exists"), "{said}");
+        assert!(said.contains(wrapper.to_str().unwrap()), "{said}");
+    };
+    thread::scope(|threads| {
+        threads.spawn(|| reported(&other, Path::new(&gone), "no longer exists"));
+        threads.spawn(|| stale_wrapper(&s.machine));
+    });
 }
 
 #[tokio::test(flavor = "multi_thread")]

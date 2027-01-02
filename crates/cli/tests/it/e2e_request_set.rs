@@ -129,6 +129,22 @@ async fn approve_id(broker: &TestBroker, id: &str) {
     approve(broker, &token(broker, id).await).await;
 }
 
+/// Wait until `warden check` finds the SSH grant on this machine. The broker answers the check
+/// on this runtime, so no worker may block on it.
+async fn ssh_is_set_up(cli: &Cli) {
+    within_hang("the SSH grant to be set up", async {
+        loop {
+            let mut check = cli.command();
+            check.args(["check", "ssh", "pi", "--user", "alice"]);
+            let out = tokio::process::Command::from(check).output().await;
+            if out.unwrap().status.success() {
+                return;
+            }
+        }
+    })
+    .await;
+}
+
 fn state(cli: &Cli) -> PathBuf {
     cli.root.path().join(STATE_DIR).join("warden")
 }
@@ -280,13 +296,7 @@ async fn an_interruption_withdraws_what_waits() {
             let mut asking = Asking::start(&cli, &file).await;
             approve_id(&broker, &asking.request("ssh alice@pi")).await;
             let grants = state(&cli).join("grants");
-            within_hang("the SSH grant to be set up", async {
-                let check = ["check", "ssh", "pi", "--user", "alice"];
-                while !cli.run(&check).status.success() {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await;
+            ssh_is_set_up(&cli).await;
             // It finds the signal when it goes on, before it can look at what was approved.
             asking.pause();
             asking.signal(signal);
@@ -312,13 +322,7 @@ async fn one_approved_alone_is_set_up_while_the_others_wait() {
     let file = list(&cli, &json!([api(), signing(), ssh()]));
     let asking = Asking::start(&cli, &file).await;
     approve_id(&broker, &asking.request("ssh alice@pi")).await;
-    within_hang("the SSH grant to be set up", async {
-        let check = ["check", "ssh", "pi", "--user", "alice"];
-        while !cli.run(&check).status.success() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
+    ssh_is_set_up(&cli).await;
     let still = ["approved", "pending", "pending"];
     assert_eq!(statuses(&broker).await, still);
     for what in ["commit signing", "api github GET"] {
