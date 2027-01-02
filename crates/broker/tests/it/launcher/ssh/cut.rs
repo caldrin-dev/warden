@@ -109,30 +109,24 @@ async fn each_is_uncertain(cuts: &[Cut]) {
         let by_clock = matches!(cut, Cut::Ended(Cause::LaunchLapsed) | Cut::TimeOver);
         by_clock || *cut == Cut::AppGone
     });
-    let checks = |wave: usize| {
-        let checks = waves[wave].iter().map(|(cut, cell)| {
-            let (named, leaves_as) = (cell.asked.named(), cut.leaves_as());
-            let broker = &broker;
-            let of = async move {
-                is_left_sent(Kind::Ssh, broker, named, leaves_as).await;
-                let consumed = ("consumed".to_owned(), None);
-                assert_eq!(kept_of(broker, named.1).await, consumed);
-            };
-            (format!("{cut:?}"), of.boxed_local())
-        });
-        checks.collect::<Vec<_>>()
-    };
-    let mut failed = Failed::default();
-    // What a wave left is looked at while the host starts the commands of the next.
-    are_cut(&broker, &on, &waves[0]).await;
-    for next in 1..waves.len() {
-        let looks = failed.look_at(checks(next - 1));
-        tokio::join!(are_cut(&broker, &on, &waves[next]), looks);
+    for wave in &waves {
+        are_cut(&broker, &on, wave).await;
     }
-    failed.look_at(checks(waves.len() - 1)).await;
-    let operations = waves
+    let cells: Vec<_> = waves.iter().flatten().collect();
+    let checks = cells.iter().map(|(cut, cell)| {
+        let named = cell.asked.named();
+        let broker = &broker;
+        let of = async move {
+            is_left_sent(Kind::Ssh, broker, named, cut.leaves_as()).await;
+            let consumed = ("consumed".to_owned(), None);
+            assert_eq!(kept_of(broker, named.1).await, consumed);
+        };
+        (format!("{cut:?}"), of)
+    });
+    let mut failed = Failed::default();
+    failed.look_at(checks.collect()).await;
+    let operations = cells
         .iter()
-        .flatten()
         .map(|(cut, cell)| (format!("{cut:?}"), &cell.asked.operation));
     let audited = none_is_completed(&broker, operations);
     failed.look_at_one("the audit log", audited).await;
