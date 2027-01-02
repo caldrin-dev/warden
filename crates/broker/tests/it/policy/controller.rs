@@ -23,7 +23,7 @@ use crate::policy::github_app::{field, full, with_item};
 use crate::policy::release::signing_item;
 use crate::policy::{
     ITEM_CA, ITEM_NAS, ITEM_PI, VAULT_ID, backend, connect_mock, ed25519_openssh, fill,
-    host_key_line, list, mount_item, mount_items, set_field, target, with_targets,
+    host_key_line, list, mount_item, mount_items, mount_vault, set_field, target, with_targets,
 };
 
 const PROJECT: &str = "33333333-3333-4333-8333-333333333333";
@@ -38,6 +38,12 @@ const COMMIT: &str = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
 /// A vault with a commit signing key, an SSH CA key and a release signing key.
 async fn connect_keys(commit: &str, ca: &str, release: &str) -> MockServer {
     let server = connect_mock().await;
+    mount_keys(&server, commit, ca, release).await;
+    server
+}
+
+/// Put these keys in the vault of `server`, each in an item of its own.
+async fn mount_keys(server: &MockServer, commit: &str, ca: &str, release: &str) {
     let items = [
         ("cs1", "warden:commit-signing"),
         ("ca1", "warden:ssh-ca"),
@@ -52,7 +58,7 @@ async fn connect_keys(commit: &str, ca: &str, release: &str) -> MockServer {
             })
         })
         .collect();
-    mount_items(&server, &Value::Array(list)).await;
+    mount_items(server, &Value::Array(list)).await;
     for ((id, tag), key) in items.iter().zip([commit, ca]) {
         let item = json!({
             "id": id, "title": format!("item-{id}"), "vault": {"id": VAULT_ID}, "tags": [tag],
@@ -60,11 +66,10 @@ async fn connect_keys(commit: &str, ca: &str, release: &str) -> MockServer {
                 "id": "private_key", "type": "SSHKEY", "label": "private key", "value": key
             }]
         });
-        mount_item(&server, id, &item).await;
+        mount_item(server, id, &item).await;
     }
     let item = signing_item("rs1", "example-owner/one", release);
-    mount_item(&server, "rs1", &item).await;
-    server
+    mount_item(server, "rs1", &item).await;
 }
 
 async fn item_lists(server: &MockServer) -> usize {
@@ -365,6 +370,9 @@ async fn a_controller_github_destination_reads_the_item_list_once() {
 async fn a_commit_signing_approval_reads_the_item_list_once() {
     let (commit, other) = (ed25519_openssh(), ed25519_openssh());
     let third = ed25519_openssh();
+    let server = connect_mock().await;
+    let broker = TestBroker::with_secret_backend(Arc::new(backend(&server))).await;
+    broker.add_agent("bot").await;
     for (key, ca, release, refused) in [
         (commit.as_str(), other.as_str(), third.as_str(), None),
         (&commit, &commit, &third, Some(Ok(SAME_AS_CA))),
@@ -379,9 +387,9 @@ async fn a_commit_signing_approval_reads_the_item_list_once() {
             Some(Err("commit signing key: item \"item-cs1\": ")),
         ),
     ] {
-        let server = connect_keys(key, ca, release).await;
-        let broker = TestBroker::with_secret_backend(Arc::new(backend(&server))).await;
-        broker.add_agent("bot").await;
+        server.reset().await;
+        mount_vault(&server).await;
+        mount_keys(&server, key, ca, release).await;
         let request = TestBroker::commit_signing_request("sign my commits", Window::D30);
         let (_, token) = broker.create_request("bot", request).await;
         let before = item_lists(&server).await;
@@ -397,5 +405,7 @@ async fn a_commit_signing_approval_reads_the_item_list_once() {
             _ => panic!("expected {refused:?}, got {pending:?}"),
         }
         assert_eq!(item_lists(&server).await - before, 1, "{refused:?}");
+        let denied = broker.deny(&token).await;
+        assert_eq!(denied.status, StatusCode::OK, "{refused:?}");
     }
 }

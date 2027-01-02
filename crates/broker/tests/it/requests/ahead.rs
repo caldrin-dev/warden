@@ -174,7 +174,6 @@ impl Asker {
         let review = self.broker.get(&path).await;
         let input = json!({"approval":null,"rule":{"agent":AGENT,"repositories":[],
             "cap":"15m","extras":null,"expires_at":end,"replace":rule}});
-        let mut passkey = self.broker.enroll_soft_passkey().await;
         let begun = begin(&self.broker, &input, &review).await;
         assert_eq!(
             begun.status,
@@ -183,7 +182,7 @@ impl Asker {
             self.kind,
             begun.body
         );
-        let (ceremony, credential) = TestBroker::sign(&mut passkey, &begun);
+        let (ceremony, credential) = self.broker.sign_with_default(&begun).await;
         let finish = json!({"input":input,"ceremony":ceremony,"credential":credential});
         let saved = self.broker.post_json("/automatic/finish", &finish).await;
         assert_eq!(

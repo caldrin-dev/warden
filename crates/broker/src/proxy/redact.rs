@@ -439,7 +439,7 @@ mod tests {
     const QUOTED: &str = "abc\"def\\ghij12'<&>/ x";
 
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-        haystack.windows(needle.len()).any(|w| w == needle)
+        memchr::memmem::find(haystack, needle).is_some()
     }
 
     /// Every encoding the response may carry, computed independently of the

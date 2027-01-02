@@ -129,11 +129,14 @@ async fn warden_47s_mint_only_narrows_to_a_supported_level() {
 
 #[tokio::test]
 async fn new_permission_reaches_only_the_exact_approved_mint() {
-    for (name, level) in [
+    let (broker, key, upstream) = configured_on_fake().await;
+    for ((name, level), minted) in [
         ("project_data_v2", "write"),
         ("repository_projects", "admin"),
-    ] {
-        let (broker, key, upstream) = configured_on_fake().await;
+    ]
+    .into_iter()
+    .zip(1..)
+    {
         let right = format!("{name}:{level}");
         allow(&broker, DEFAULT, &right);
         let grant =
@@ -145,7 +148,7 @@ async fn new_permission_reaches_only_the_exact_approved_mint() {
         assert_eq!(asked(&upstream), json!({(name):level,"metadata":"read"}));
         let denied = mint(&broker, &key, Some("other_name:write")).await;
         assert_eq!(denied.status, StatusCode::FORBIDDEN);
-        assert_eq!(mint_calls(&upstream).len(), 1);
+        assert_eq!(mint_calls(&upstream).len(), minted);
     }
 }
 
@@ -543,13 +546,21 @@ async fn unreadable_grant_extras_refuse() {
 /// once the owner has revoked the damaged grant.
 #[tokio::test]
 async fn a_damaged_grant_refuses_its_agents_mints_until_it_is_revoked() {
-    for sql in [
+    let (broker, key, upstream, mut everyday, _) = everyday_and_sensitive().await;
+    let helper = broker.add_agent("helper").await;
+    approve(&broker, &upstream, "helper", Window::D30).await;
+    for (n, sql) in [
         "UPDATE grants SET view = 'planted' WHERE id = $1",
         "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = $1",
-    ] {
-        let (broker, key, upstream, everyday, _) = everyday_and_sensitive().await;
-        let helper = broker.add_agent("helper").await;
-        approve(&broker, &upstream, "helper", Window::D30).await;
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if n > 0 {
+            // The sensitive one is still there.
+            upstream.clear_github_tokens();
+            everyday = approve(&broker, &upstream, "bot", Window::D30).await;
+        }
         let waiting = TestBroker::github_token_request("push the fix", Window::H1, &[REPO]);
         let (_, token) = broker.create_request("bot", waiting).await;
         sqlx::query(sql)
@@ -593,6 +604,7 @@ async fn a_damaged_grant_refuses_its_agents_mints_until_it_is_revoked() {
         upstream.script_github_token(answer(&broker, &granted));
         let minted = mint(&broker, &key, None).await;
         assert_eq!(minted.status, StatusCode::OK, "{sql}: {}", minted.body);
+        assert_eq!(broker.deny(&token).await.status, StatusCode::OK, "{sql}");
     }
 }
 

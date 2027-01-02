@@ -10,7 +10,7 @@ use warden_broker::testkit::{FakeBackend, TestBroker};
 use warden_broker_proto::{CreatedResponse, Id, RequestStatus, Window};
 
 use super::{
-    START, agent, assertion, create_notified, grant_for, harness, pi_request, row_count, wait_for,
+    agent, assertion, create_notified, grant_for, harness, pi_request, row_count, wait_for,
 };
 use crate::common::still::StillClock;
 
@@ -55,13 +55,13 @@ async fn status(requests: &Requests, id: &Id) -> RequestStatus {
 
 #[tokio::test]
 async fn waits_as_long_as_configured() {
+    let mut h = harness().await;
     for (configured, secs) in [(None, 1800), (Some(60), 60)] {
-        let mut h = harness().await;
         if let Some(configured) = configured {
             h.requests = h.requests.clone().with_pending_secs(configured);
         }
         let (created, token) = create_notified(&h, "bot", pi_request()).await;
-        assert_eq!(created.expires_at, Some(START + secs));
+        assert_eq!(created.expires_at, Some(h.clock.now() + secs));
         let mut rx = h.requests.bus().subscribe();
 
         h.clock.advance(secs - 1);

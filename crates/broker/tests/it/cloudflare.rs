@@ -19,7 +19,19 @@ const TOKEN: &str = "44444444444444444444444444444444";
 const ISSUER: &str = "cfat_example_issuer_for_local_test_only";
 const CHILD: &str = "cfat_example_child_for_local_test_only";
 
-fn invalid_uploads() -> impl Iterator<Item = (&'static str, Value)> {
+/// What [`with_zeros`] replaces.
+const ZEROS: &str = "ZEROS";
+
+/// `body` as text, with the base64 of `size` zero bytes in the place of [`ZEROS`]. Encoding them,
+/// and looking for what to escape in the result, would take longer than all that the broker does.
+fn with_zeros(body: &Value, size: usize) -> String {
+    let rest = STANDARD.encode(vec![0; size % 3]);
+    let base64 = "AAAA".repeat(size / 3) + &rest;
+    body.to_string().replacen(ZEROS, &base64, 1)
+}
+
+/// Where each goes, its request and the size of the body of that.
+fn invalid_uploads() -> impl Iterator<Item = (&'static str, Value, usize)> {
     [
         ("create", 1024 * 1024 + 1, 1),
         ("cloudflare/create", 5 * 1024 * 1024 + 1, 1),
@@ -31,8 +43,8 @@ fn invalid_uploads() -> impl Iterator<Item = (&'static str, Value)> {
             endpoint,
             json!({"transport":"http","method":"PUT",
             "path_and_query":format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/example"),
-            "headers":vec![["accept","Ki8q"];count],
-            "body_b64":STANDARD.encode(vec![0;size])}),
+            "headers":vec![["accept","Ki8q"];count],"body_b64":ZEROS}),
+            size,
         )
     })
 }
@@ -298,8 +310,12 @@ async fn only_the_approved_zone_gets_a_dns_read_token_and_it_is_deleted() {
     .await;
     assert!(wrong_method.status.is_client_error());
     a_host_is_refused(&broker, &key, &generation).await;
-    for (endpoint, upload) in invalid_uploads() {
-        let refused = post(endpoint, json!({"generation":generation,"request":upload})).await;
+    for (endpoint, upload, size) in invalid_uploads() {
+        let body = with_zeros(&json!({"generation":generation,"request":upload}), size);
+        let path = format!("/v1/launch/{endpoint}");
+        let refused = broker
+            .api_signed(&key, "launcher", "POST", &path, body.as_bytes())
+            .await;
         assert!(refused.status.is_client_error(), "{endpoint}");
     }
     let created = post("create", json!({"generation":generation,"request":raw})).await;
@@ -375,29 +391,31 @@ async fn a_launch_uploads_with_its_credential() {
         .json();
     assert_eq!(registered["cloudflare_account"], ACCOUNT);
     let shown = registered["credential"].as_str().unwrap();
-    let post = async |action: &str, body: Value| {
+    let post_text = async |action: &str, body: String| {
         let request = http::Request::post(format!("/v1/launch/{action}"))
             .header("authorization", format!("WardenLaunch {shown}"))
             .header("content-type", "application/json")
-            .body(axum::body::Body::from(body.to_string()))
+            .body(axum::body::Body::from(body))
             .unwrap();
         broker.api_send(request).await
     };
+    let post = async |action: &str, body: Value| post_text(action, body.to_string()).await;
     // Longer than any other call can be.
+    let size = 3 * 1024 * 1024;
     let raw = json!({"transport":"http","method":"PUT",
         "path_and_query":format!("/client/v4/accounts/{ACCOUNT}/workers/scripts/example"),
-        "headers":[["accept","Ki8q"]],"body_b64":STANDARD.encode(vec![0; 3 * 1024 * 1024])});
-    let create = json!({"generation":generation,"request":raw});
-    let too_long = post("create", create.clone()).await;
+        "headers":[["accept","Ki8q"]],"body_b64":ZEROS});
+    let create = with_zeros(&json!({"generation":generation,"request":raw}), size);
+    let too_long = post_text("create", create.clone()).await;
     assert_eq!(too_long.status, StatusCode::PAYLOAD_TOO_LARGE);
-    let created = post("cloudflare/create", create).await;
+    let created = post_text("cloudflare/create", create).await;
     assert_eq!(created.status, StatusCode::OK, "{}", created.body);
     let link = CapturingNotifier::token(&broker.capture.next().await);
     let done = broker.approve(&link, Window::M15).await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
     let call = json!({"operation_b64":created.json()["operation_b64"],"request":raw});
     // Warden asks for a token for it, which this Cloudflare does not give.
-    let sent = post("cloudflare/use", call).await;
+    let sent = post_text("cloudflare/use", with_zeros(&call, size)).await;
     assert_eq!(
         sent.status,
         StatusCode::SERVICE_UNAVAILABLE,

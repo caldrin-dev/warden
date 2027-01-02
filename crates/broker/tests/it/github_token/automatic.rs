@@ -8,6 +8,7 @@ mod trimmed;
 mod wider_default;
 
 use super::active_for;
+use crate::common::ahead::put_rules_in;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
@@ -144,6 +145,7 @@ async fn enable_review(
 
 #[tokio::test]
 async fn installation_approval_requires_the_whole_request_and_stops_when_paused() {
+    let (broker, upstream, key) = start().await;
     for (mode, extras, approved) in [
         ("all", "", true),
         ("selected", "pull_requests:write,issues:read", false),
@@ -153,7 +155,10 @@ async fn installation_approval_requires_the_whole_request_and_stops_when_paused(
             true,
         ),
     ] {
-        let (broker, upstream, key) = start().await;
+        // Nothing of the round before: its rule, the grant that gave, and GitHub's answers.
+        put_rules_in(&broker, "deleted").await;
+        broker.clock.advance(900);
+        upstream.clear_github_tokens();
         let mut form = input();
         form["rule"]["repositories"] = json!([]);
         form["rule"]["installation"] = json!("example-owner");
@@ -216,6 +221,7 @@ async fn installation_approval_requires_the_whole_request_and_stops_when_paused(
             resolved(&broker, &upstream, 1001);
         }
         let result = parsed(&create(&broker, &key, &request).await);
+        let mut waiting = result.id.clone();
         assert_eq!(
             result.automatic,
             approved.then_some(AutomaticApproval::Granted)
@@ -230,12 +236,13 @@ async fn installation_approval_requires_the_whole_request_and_stops_when_paused(
                     .status,
                 StatusCode::OK
             );
-            assert!(
-                parsed(&create(&broker, &key, &request).await)
-                    .automatic
-                    .is_none()
-            );
+            let asked = parsed(&create(&broker, &key, &request).await);
+            assert!(asked.automatic.is_none());
+            waiting = asked.id;
         }
+        let path = format!("/v1/requests/{waiting}/cancel");
+        let cancelled = broker.api_signed(&key, AGENT, "POST", &path, &[]).await;
+        assert_eq!(cancelled.status, StatusCode::NO_CONTENT, "{mode} {extras}");
     }
 }
 
