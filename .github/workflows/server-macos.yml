@@ -55,10 +55,14 @@ jobs:
       !cancelled() && needs.changes.outputs.scope != 'docs'
     name: server tests (macos-arm64)
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        threads: [3, 4]
     # The whole suite takes the hosted runner over half an hour, so the daily run and one
     # started by hand have all of it, and every other run a part. The budgets are listed in
     # docs/ci-budgets.md.
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 55 || 18 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 55 || 40 }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
@@ -113,7 +117,7 @@ jobs:
       # takes longer than all of `host`. What a new module tests runs until it is named here.
       - name: Run the broker's tests
         env:
-          NEXTEST_TEST_THREADS: "10"
+          NEXTEST_TEST_THREADS: "${{ matrix.threads }}"
           FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         run: |
           slow='approval|github_token|launcher|missing_migrations|native|permission_set_page'

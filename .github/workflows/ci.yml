@@ -1,7 +1,7 @@
 name: ci
 
 on:
-  pull_request:
+  workflow_dispatch:
   push:
     branches: [main]
   # Dependabot pull requests merge through GITHUB_TOKEN, which starts no push

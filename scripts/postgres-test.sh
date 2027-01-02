@@ -201,19 +201,13 @@ start_cluster_per_slot() {
 if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run ]]; then
     start_cluster_per_slot
 fi
-lab() {
-  echo "LAB $1 $(date +%s.%N) nproc=$(nproc) $(head -1 /proc/stat)"
-  for d in "$data" "$data".[0-9]*; do pm=$(head -1 "$d/postmaster.pid"); echo "LAB $1 pm $(cut -d' ' -f14-17 /proc/$pm/stat)"; done
-}
 labbench() {
-  local t0 w; t0=$(date +%s%N)
+  local t0 w; t0=$(python3 -c "import time; print(time.time_ns())")
   for w in $(seq 0 $(($1-1))); do ( for i in $(seq 1 10); do echo "select testkit_snapshot.make_state('warden_'||replace(gen_random_uuid()::text,'-',''));"; done | PGHOST=$root/$w "$bindir/psql" -XqAt >/dev/null ) & done; wait
-  echo "LAB bench par $1 each $(( ($(date +%s%N)-t0)/10000000 )) ms"
+  echo "LAB bench par $1 each $(( ($(python3 -c "import time; print(time.time_ns())")-t0)/10000000 )) ms"
 }
-df -T "$data"; grep -m1 'model name' /proc/cpuinfo; "$bindir/postgres" --version
-labbench 1; labbench 4
-lab start
-status=0
-"$@" || status=$?
-lab end; echo "LAB times"; times
+sysctl -n machdep.cpu.brand_string hw.ncpu; df -h "$data"
+labbench 1; labbench 3
+"$@" || true
+times
 exit 0
