@@ -177,20 +177,23 @@ async fn are_not_taken(
     broker: &TestBroker,
     upstream: &HttpsUpstream,
     launch: &TestLaunch,
-    pushes: Vec<Sent>,
+    pushes: &[Sent],
 ) {
-    let calls: Vec<_> = pushes
-        .iter()
-        .map(|(_, asked, _)| (launch, asked.clone()))
-        .collect();
-    let operations = approved_at_once(broker, &calls).await;
-    for ((what, _, bytes), operation) in pushes.iter().zip(operations) {
-        let answer = use_push(broker, launch, &operation, bytes).await;
-        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{what}");
-        assert_eq!(answer.json()["code"], "invalid", "{what}");
-        assert!(upstream.received().is_empty(), "{what}");
-        let status = told(broker, launch, &operation).await;
-        assert_eq!(status["status"], "approved", "{what}");
+    // No more calls of one launch than these wait together.
+    for pushes in pushes.chunks(8) {
+        let calls: Vec<_> = pushes
+            .iter()
+            .map(|(_, asked, _)| (launch, asked.clone()))
+            .collect();
+        let operations = approved_at_once(broker, &calls).await;
+        for ((what, _, bytes), operation) in pushes.iter().zip(operations) {
+            let answer = use_push(broker, launch, &operation, bytes).await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{what}");
+            assert_eq!(answer.json()["code"], "invalid", "{what}");
+            assert!(upstream.received().is_empty(), "{what}");
+            let status = told(broker, launch, &operation).await;
+            assert_eq!(status["status"], "approved", "{what}");
+        }
     }
 }
 
@@ -368,7 +371,7 @@ async fn a_push_goes_to_the_described_branch_only() {
     ] {
         pushes.push((what, asked, sent.to_vec()));
     }
-    are_not_taken(&broker, &upstream, &launch, pushes).await;
+    are_not_taken(&broker, &upstream, &launch, &pushes).await;
 }
 
 #[tokio::test]
@@ -433,7 +436,7 @@ async fn a_push_outside_the_prefixes_or_to_a_protected_branch_is_refused() {
         ),
     ]
     .map(|(what, sent)| (what, pushing(&launch, &sent), sent));
-    are_not_taken(&broker, &upstream, &launch, pushes.into()).await;
+    are_not_taken(&broker, &upstream, &launch, &pushes).await;
 
     // GitHub is asked about the branch before it gets the pack.
     let free = json!({"name": BRANCH, "protected": false, "commit": {"sha": OLD}});
