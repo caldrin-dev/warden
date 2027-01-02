@@ -28,9 +28,25 @@ jobs:
           rustup default 1.100.1
       - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with: {tool: cargo-nextest@0.9.151, fallback: none}
-      - run: cd mine && (scripts/apt-install.sh linux-tools-azure linux-tools-common || sudo apt-get install -y linux-tools-azure)
+      - run: sudo apt-get update -q; sudo apt-get install -y -q linux-tools-$(uname -r) linux-tools-common
       - run: cd mine && cargo nextest run -p warden-broker --all-features --locked --no-run
       - run: bash lab/perf.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: {name: perf, path: "${{ runner.temp }}/out", retention-days: 3}
+  equal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, path: lab-repo}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, ref: main, path: main}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, ref: warden-wvll-36-misc, path: mine}
+      - run: |
+          cd mine && scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with: {tool: cargo-nextest@0.9.151, fallback: none}
+      - run: bash lab-repo/lab/equal.sh
