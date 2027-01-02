@@ -498,15 +498,22 @@ async fn every_started_session_has_exactly_one_end() {
     // A command that exits, one killed by a signal, a session the agent
     // leaves mid-way, one that stalls, a refused onward login, a host key
     // mismatch, and one the relay stops in the middle of.
-    tokio::join!(ssh.run(&["echo", "ok"]), ssh.run(&["kill -TERM $$"]));
-    let mut leaving = ssh
-        .command(TARGET, &[], &[&s.sshd.hold_command()])
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
-    await_events(&s.broker, "relay_session_started", 3).await;
-    leaving.kill().await.unwrap();
-    let (mut stalled, _stdout, _) = wedge(&s, &ssh).await;
+    // The first four are all that one grant may have at once.
+    let leaves = async {
+        let mut leaving = ssh
+            .command(TARGET, &[], &[&s.sshd.hold_command()])
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        await_events(&s.broker, "relay_session_started", 4).await;
+        leaving.kill().await.unwrap();
+    };
+    let (_, _, (), (mut stalled, _stdout, _)) = tokio::join!(
+        ssh.run(&["echo", "ok"]),
+        ssh.run(&["kill -TERM $$"]),
+        leaves,
+        wedge(&s, &ssh),
+    );
     await_events(&s.broker, "relay_session_ended", 4).await;
     stalled.kill().await.unwrap();
     s.broker.backend.set_relay_target(
