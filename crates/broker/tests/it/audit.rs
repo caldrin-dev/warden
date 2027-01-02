@@ -441,6 +441,13 @@ async fn an_import_that_is_refused_leaves_the_database_as_it_was() {
         assert!(is_expected(&refused), "{case}: {refused:?}");
         assert_eq!(audit_text(&pool).await, "", "{case}");
         assert_eq!(head(&pool).await.as_ref(), Some(&last), "{case}");
+        // The refused import is rolled back after it returned, perhaps later than these reads on
+        // other connections. Until then it holds the lock of a running broker: wait for that.
+        change(
+            &pool,
+            "SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 1))",
+        )
+        .await;
     }
 
     // A database that has a log keeps it, even when the file holds the same.
