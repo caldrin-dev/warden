@@ -35,6 +35,7 @@ use zeroize::Zeroizing;
 
 mod credentials;
 mod flow;
+mod lab;
 mod limits;
 mod serve;
 mod session;

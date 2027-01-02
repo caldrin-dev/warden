@@ -152,7 +152,7 @@ impl Sshd {
             .expect("sshd temp dir");
         let mut config = String::from(
             "PidFile none\nListenAddress 127.0.0.1\nStrictModes no\n\
-             LogLevel VERBOSE\nKbdInteractiveAuthentication no\n\
+             LogLevel DEBUG3\nKbdInteractiveAuthentication no\n\
              AllowTcpForwarding no\nX11Forwarding no\nAllowAgentForwarding no\n\
              AcceptEnv LANG LC_* EVIL\n",
         );
@@ -275,7 +275,13 @@ impl Sshd {
         fs::rename(&next, authorized).expect("replace authorized_keys");
     }
 
-    /// Everything it has logged so far (`LogLevel VERBOSE`).
+    /// Lab.
+    #[must_use]
+    pub fn lab_log(&self) -> PathBuf {
+        self.log.clone()
+    }
+
+    /// Everything it has logged so far (`LogLevel DEBUG3`).
     #[must_use]
     pub fn log(&self) -> String {
         fs::read_to_string(&self.log).unwrap_or_default()
