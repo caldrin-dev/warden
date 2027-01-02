@@ -190,7 +190,12 @@ impl Call {
 
 /// `service:Operation` of what was found.
 fn operation(found: &Classification) -> String {
-    match &found.permission.action {
+    named_by(&found.permission)
+}
+
+/// `service:Operation` of a permission.
+fn named_by(permission: &Permission) -> String {
+    match &permission.action {
         Action::Aws(call) => format!("{}:{}", call.service, call.operation),
         other => panic!("{other:?}"),
     }

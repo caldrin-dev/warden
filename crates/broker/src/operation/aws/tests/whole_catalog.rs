@@ -5,8 +5,8 @@ use std::{slice, thread};
 
 use warden_broker_proto::aws::catalog::{self, Service};
 
-use super::super::Whole;
-use super::{Call, FORM, JSON, actions, call, operation, target_in};
+use super::super::{Limits, Whole, named};
+use super::{Call, FORM, JSON, actions, call, named_by, target_in};
 use crate::policy::AwsTarget;
 
 pub(super) const CATALOG: &str = include_str!("../../../../../proto/src/aws/catalog.tsv");
@@ -108,12 +108,14 @@ fn every_operation_of_the_catalog_is_found_as_itself() {
 }
 
 /// Check each call of the operation `name` of `service`, which has these `routes`. Returns how many
-/// are found as it: the others are refused for a reason.
+/// are found as it: the others are refused for a reason. This reads each call as `classify` does,
+/// and leaves out what that adds for an approval of it, which is the same for every operation: the
+/// test of the operations that are asked for ahead classifies a part of them.
 fn known_calls(service: &Service, name: &str, routes: &str, target: &AwsTarget) -> usize {
     let prefix = service.prefix;
     let mut known = 0;
     for call in calls(service, name, routes) {
-        let found = call.at_target(target);
+        let found = call.read(|request| named(request, Limits::of(target)));
         if service.bearer {
             assert!(found.err().unwrap().contains("bearer token"), "{prefix}");
             continue;
@@ -126,7 +128,7 @@ fn known_calls(service: &Service, name: &str, routes: &str, target: &AwsTarget) 
         }
         let found = found.unwrap_or_else(|why| panic!("{prefix}:{name}: {why}"));
         assert_eq!(
-            operation(&found),
+            named_by(&found.permission),
             format!("{prefix}:{name}"),
             "{}",
             call.uri
