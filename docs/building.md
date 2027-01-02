@@ -179,6 +179,11 @@ scripts/gate.sh test
 The gate starts a disposable PostgreSQL cluster for [cargo-nextest](https://nexte.st/)
 and runs doctests separately because nextest omits them. The configuration in
 `.config/nextest.toml` lets the suite finish so you see every failure.
+Each test has less than a second, as nextest reports it, with its setup and
+teardown. `scripts/nextest_budget.py` checks that once all tests ran, and lists
+those over the limit as `OVER BUDGET`. Wait on a condition, lower the limit under
+test or move the clock instead of waiting, and share one broker between the scenes
+of a test.
 
 To compare worker counts, run the same revision with a warm build and no
 other test suites running. For example, `NEXTEST_TEST_THREADS=6 scripts/gate.sh nextest`

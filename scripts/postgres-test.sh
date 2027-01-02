@@ -203,5 +203,8 @@ start_cluster_per_slot() {
 }
 if [[ ${1:-} == cargo && ${2:-} == nextest && ${3:-} == run ]]; then
     start_cluster_per_slot
+    # Every test has the same limit, here, in CI and on the remote workers.
+    python3 -IB scripts/nextest_budget.py "${@:4}"
+else
+    "$@"
 fi
-"$@"

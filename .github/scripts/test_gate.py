@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -73,6 +74,7 @@ SCRIPTS = [
     "ruff format --check .github/scripts",
     "python3 -I -m unittest discover -s .github/scripts -p test_*.py",
     "python3 -I -m unittest discover -s scripts -p test_aws_catalog.py",
+    "python3 -I -m unittest discover -s scripts -p test_nextest_budget.py",
 ]
 ZIZMOR = "uvx zizmor@1.31.1 ."
 
@@ -88,6 +90,7 @@ FINISH = """echo "$call" >> "$GATE_LOG"
 # Answers the version probe, and makes a virtual environment of recording tools.
 PYTHON = """case "$*" in
   '-I -c '*) exit 0 ;;
+  '-IB scripts/nextest_budget.py'*) exec "$REAL_PYTHON" "$@" ;;
   '-I -m venv '*)
     mkdir -p "$4/bin"
     cp "$(dirname "$0")/cargo" "$4/bin/pip"
@@ -95,6 +98,19 @@ PYTHON = """case "$*" in
     call='python3 -I -m venv VENV'
     ;;
 esac
+"""
+# Reports one test that took TEST_SECONDS and a fast one that ran after it.
+CARGO = """if [[ "${0##*/} $*" == 'cargo nextest run --config-file '* ]]; then
+  report=$(sed -n 's/^path = "\\(.*\\)"$/\\1/p' "$4")
+  {
+    echo '<testsuites tests="2"><testsuite>'
+    echo "<testcase classname=\\"broker::it\\" name=\\"slow\\" time=\\"${TEST_SECONDS:-0.999}\\"/>"
+    echo '<testcase classname="broker::it" name="later" time="0.010"/>'
+    echo '</testsuite></testsuites>'
+  } > "$report"
+  call="cargo nextest run ${*:5}"
+  call="${call% }"
+fi
 """
 # The server that is prepared has the default limits, and that of a slot its own.
 PG_CTL = """call="pg_ctl ${!#}"
@@ -113,11 +129,15 @@ class GateTest(unittest.TestCase):
         (self.root / "scripts").mkdir()
         shutil.copy(ROOT / "scripts/gate.sh", self.root / "scripts/gate.sh")
         shutil.copy(ROOT / "scripts/postgres-test.sh", self.root / "scripts/postgres-test.sh")
+        shutil.copy(ROOT / "scripts/nextest_budget.py", self.root / "scripts/nextest_budget.py")
+        (self.root / ".config").mkdir()
+        shutil.copy(ROOT / ".config/nextest.toml", self.root / ".config/nextest.toml")
         for name in (*LINT[2:5], LINT[6]):
             self.tool(f"scripts/{name}")
         (self.root / "bin").mkdir()
-        for name in ("cargo", "docker", "uvx"):
+        for name in ("docker", "uvx"):
             self.tool(f"bin/{name}")
+        self.tool("bin/cargo", CARGO)
         self.tool("bin/python3", PYTHON)
         self.tool("bin/pg_config", 'dirname "$0"\n')
         # The cluster directory is generated anew for each run.
@@ -144,6 +164,7 @@ class GateTest(unittest.TestCase):
                 "GATE_LOG": str(log),
                 # One test at a time has the one server that is prepared.
                 "NEXTEST_TEST_THREADS": "1",
+                "REAL_PYTHON": sys.executable,
                 **env,
             },
             capture_output=True,
@@ -261,6 +282,16 @@ class GateTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertNotIn(ended, errors)
 
+    def test_a_test_of_a_second_fails_the_run(self) -> None:
+        """Every run has the limit. All its tests run, once, before it is checked."""
+        for seconds, status in (("0.999", 0), ("1.000", 1), ("1.001", 1)):
+            with self.subTest(seconds=seconds):
+                failed, calls, errors = self.gate("nextest", TEST_SECONDS=seconds)
+                self.assertEqual(failed != 0, status != 0)
+                self.assertEqual(calls, TEST[:-1])
+                self.assertEqual(f"OVER BUDGET [{seconds}s] broker::it slow" in errors, status != 0)
+                self.assertNotIn("broker::it later", errors)
+
     def test_a_server_that_does_not_stop_leaves_no_other_running(self) -> None:
         """Every slot has a server, and the files stay for the one that may still run."""
         self.tool("bin/initdb", 'call=initdb\nmkdir "$2"\ntouch "$2/postmaster.pid"\n')
@@ -269,6 +300,7 @@ class GateTest(unittest.TestCase):
         run = ["bash", "scripts/postgres-test.sh", "cargo", "nextest", "run"]
         path = f"{self.root}/bin:{os.environ['PATH']}"
         env = {"PATH": path, "GATE_LOG": "log", "NEXTEST_TEST_THREADS": "3"}
+        env["REAL_PYTHON"] = sys.executable
         status = subprocess.run(run, cwd=self.root, env=env, check=False).returncode
         kept = Path((self.root / "dirs").read_text().split()[0]).parent
         self.addCleanup(shutil.rmtree, kept)
