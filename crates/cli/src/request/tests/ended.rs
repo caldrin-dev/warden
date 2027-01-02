@@ -2,7 +2,6 @@
 //! CLI, the answer of the broker, History and the audit log name the same one. The causes that
 //! only a call of `warden launch` can have are in the tests of the broker.
 
-use futures_util::future::join_all;
 use warden_broker::testkit::wait::within_hang;
 
 use super::*;
@@ -120,12 +119,14 @@ async fn ended(broker: &TestBroker, client: &Client, end: End) -> Id {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_cause_reads_the_same_everywhere() {
-    // All at once, each with a broker of its own.
-    let checks = CAUSES.map(async |(end, by, said, history, kind)| {
-        let broker = TestBroker::new().await;
-        let key = broker.add_agent("bot").await;
-        let urls = broker.spawn_behind_serve().await;
-        let client = Client::new(&urls.api, Auth::Bearer(Zeroizing::new(key)), None).unwrap();
+    let broker = TestBroker::new().await;
+    let key = broker.add_agent("bot").await;
+    let urls = broker.spawn_behind_serve().await;
+    let client = Client::new(&urls.api, Auth::Bearer(Zeroizing::new(key)), None).unwrap();
+    // One after the other, so that what is new in History is of this end.
+    let mut before = broker.get("/history").await.body;
+    for (end, by, said, history, kind) in CAUSES {
+        assert!(!before.contains(history), "{end:?}: {before}");
         let id = ended(&broker, &client, end).await;
 
         let answer = client.status(&id, 0).await.unwrap();
@@ -137,8 +138,8 @@ async fn every_cause_reads_the_same_everywhere() {
         } else {
             assert_eq!(request_ended(&answer.status, Some(cause)), said, "{end:?}");
         }
-        let page = broker.get("/history").await;
-        assert!(page.body.contains(history), "{end:?}: {}", page.body);
+        before = broker.get("/history").await.body;
+        assert!(before.contains(history), "{end:?}: {before}");
         let entries = broker.wait_for_audit_kind(kind, 1).await;
         assert_eq!(entries.len(), 1, "{end:?}: {entries:?}");
         let named = if matches!(end, End::NoRepositories) {
@@ -150,6 +151,5 @@ async fn every_cause_reads_the_same_everywhere() {
         if kind == "request_ended" {
             assert_eq!(entries[0]["by"], by, "{end:?}");
         }
-    });
-    join_all(checks).await;
+    }
 }
