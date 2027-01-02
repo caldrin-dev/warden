@@ -1,7 +1,5 @@
 //! Each scene of a test begins with the rows that the prepared broker had.
 
-use std::collections::BTreeMap;
-
 use serde_json::json;
 use warden_broker::testkit::{TestBroker, TestLauncher};
 use warden_broker_proto::Id;
@@ -21,22 +19,19 @@ const DELETE_ALL: &str = "DO $$
         END LOOP;
     END $$";
 
-/// The rows of every table.
-async fn every_table(broker: &TestBroker) -> BTreeMap<String, Vec<String>> {
+/// The rows of every table, each after the name of its table.
+async fn every_table(broker: &TestBroker) -> Vec<(String, String)> {
     let pool = &broker.state().pool;
-    let names: Vec<String> = sqlx::query_scalar(
-        "SELECT quote_ident(tablename) FROM pg_tables WHERE schemaname = current_schema()",
+    let rows: String = sqlx::query_scalar(
+        "SELECT string_agg(format('SELECT %L, to_jsonb(t)::text FROM %I t', tablename, tablename),
+                           ' UNION ALL ')
+         FROM pg_tables WHERE schemaname = current_schema()",
     )
-    .fetch_all(pool)
+    .fetch_one(pool)
     .await
     .unwrap();
-    let mut tables = BTreeMap::new();
-    for name in names {
-        let rows = format!("SELECT to_jsonb(t)::text FROM {name} t ORDER BY 1");
-        let rows = sqlx::query_scalar(sqlx::AssertSqlSafe(rows));
-        tables.insert(name, rows.fetch_all(pool).await.unwrap());
-    }
-    tables
+    let rows = sqlx::query_as(sqlx::AssertSqlSafe(rows + " ORDER BY 1, 2"));
+    rows.fetch_all(pool).await.unwrap()
 }
 
 #[tokio::test]

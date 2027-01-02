@@ -153,7 +153,7 @@ async fn a_scope_that_the_broker_saw_go_is_named_without_a_child() {
 
 #[tokio::test]
 async fn a_revocation_in_flight_still_deletes_the_child() {
-    let _often = warden_broker::testkit::look_at_calls_sooner();
+    let _often = warden_broker::testkit::look_at_calls_every();
     let calls = Calls::new(SCOPES).await;
     let operation = calls.approved(&devices()).await;
     let gate = calls.fake.hold_next("/devices");

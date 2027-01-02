@@ -20,6 +20,9 @@ pub mod standalone;
 #[cfg(test)]
 #[cfg(feature = "testkit")]
 mod tests;
+#[cfg(feature = "testkit")]
+#[expect(clippy::expect_used, reason = "test helpers: a panic fails the test")]
+pub(crate) mod warm;
 
 pub(crate) use deployment::STANDALONE_DATABASE;
 pub use deployment::{DEPLOYMENT, Deployment, WrongDatabase};
@@ -116,6 +119,10 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
         .after_connect(move |conn,_|{
             let expected = expected.clone();
             Box::pin(async move {
+                #[cfg(feature = "testkit")]
+                if used != For::Reading {
+                    warm::take(conn, &expected).await?;
+                }
                 let path = format!("{},pg_catalog,pg_temp", expected.schema());
                 sqlx::query("SELECT pg_catalog.set_config('search_path',$1,false), pg_catalog.set_config('default_transaction_read_only',$2,false), pg_catalog.set_config('default_transaction_isolation','read committed',false)")
                     .bind(path).bind(if used == For::Reading {"on"} else {"off"}).execute(&mut *conn).await?;

@@ -116,7 +116,7 @@ async fn an_approval_ends_with_the_trust_in_who_gave_it() {
         refused(&answer, StatusCode::CONFLICT, "ended");
         assert!(upstream.received().is_empty(), "{kind}");
         assert_eq!(phase(&broker).await, "revoked", "{kind}");
-        let became = became(&broker).await;
+        let became = became(&broker, &operation).await;
         assert_eq!(became.len(), 1, "{kind}: {became:?}");
         assert_eq!(became[0].0, "revoked", "{kind}");
     }

@@ -3,11 +3,10 @@
 
 use warden_broker::testkit::github_payload;
 
-use super::super::github::{comment, may};
+use super::super::github::comment;
 use super::super::launches::OTHER_PROJECT;
 use super::super::overtaken;
 use super::super::rules::but;
-use super::super::ssh::may_run;
 use super::*;
 
 const EVERY: &str = "once,session,repository,project";
@@ -57,11 +56,7 @@ async fn a_call_with_a_right_more_brings_no_stopped_right_back() {
     let first = launch.asking(&broker, &issue("First")).await;
     always(&broker, &launch, &first, "session").await;
     let rule = the_rule(&broker).await;
-    let app = app.kept();
-    let mut scenes = broker.into_scenes().await;
     for state in ["paused", "needs_review"] {
-        let broker = scenes.next().await;
-        let app = app.on(&broker);
         stopped(&broker, &rule, state).await;
 
         let both = launch.asking(&broker, &comment()).await;
@@ -104,7 +99,7 @@ async fn a_push_to_a_later_prefix_brings_no_stopped_prefix_back() {
 }
 
 /// What is on offer for a call of another session, for the reach of the stopped rule and for where
-/// that session is.
+/// that session is. Each rule is removed in the end, so that only the next one counts after it.
 #[tokio::test]
 async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
     let apart = "once,session";
@@ -117,8 +112,10 @@ async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
     let app = TestLauncher::stored(&broker, APP, &signs_in(&places)).await;
     let phone = Phone::enrol(&broker, &app.app).await;
     let launch = app.register(&Id::random()).await;
-    let app = app.kept();
-    let mut scenes = broker.into_scenes().await;
+    let mut others = Vec::new();
+    for (project, repository) in places {
+        others.push((in_project(&app, project).await, repository));
+    }
     for (reach, state, offered) in [
         (
             "session",
@@ -139,17 +136,14 @@ async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
         ("all_sessions", "paused", ["once"; 3]),
         ("all_sessions", "needs_review", ["once"; 3]),
     ] {
-        let broker = scenes.next().await;
-        let app = app.on(&broker);
         always(&broker, &launch, &a_commit(&launch).0, reach).await;
         let rule = the_rule(&broker).await;
         stopped(&broker, &rule, state).await;
 
         let mut requests = Vec::new();
-        for ((project, repository), scopes) in places.into_iter().zip(offered) {
-            let other = in_project(&app, project).await;
-            let asked = a_commit_in(&other, repository);
-            let (request, _) = waiting(&broker, &other, &asked).await;
+        for ((other, repository), scopes) in others.iter().zip(offered) {
+            let asked = a_commit_in(other, repository);
+            let (request, _) = waiting(&broker, other, &asked).await;
             offers(&broker, (&app.app, &phone), &request, scopes).await;
             requests.push(request);
         }
@@ -169,57 +163,55 @@ async fn a_stopped_rule_for_other_calls_is_in_no_way() {
     let upstream = HttpsUpstream::start().await;
     let (broker, _github) = at_github(10).await;
     serves(&broker, &upstream);
-    let mut scenes = broker.into_scenes().await;
+    has_targets(&broker);
+    let rights = may(&["issues:write", "pull_requests:read"]);
+    let commands = json!([may_run("deploy"), may_run("admin")]);
+    let all = [rights, commands, may_call(&[("GET", "/v1/status")])];
+    let all = json!(
+        all.each_ref()
+            .map(|list| list.as_array().unwrap().clone())
+            .concat()
+    );
+    let app = TestLauncher::stored(&broker, APP, &all).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
+    let theirs = TestLauncher::stored(&broker, "their-app", &may(&["issues:write"])).await;
     for other in ["app", "user", "path", "right"] {
-        let broker = scenes.next().await;
-        // The launch and its call that the stopped rule is for, and the call of `launch` after that.
-        let (app, stops, launch, asked) = match other {
-            "app" => {
-                let rights = ["issues:write"];
-                let theirs = TestLauncher::stored(&broker, "their-app", &may(&rights)).await;
-                let first = theirs.register(&Id::random()).await;
-                let stops = first.asking(&broker, &issue("First")).await;
-                let (app, launch) = launcher(&broker, APP, &rights).await;
-                let asked = launch.asking(&broker, &issue("Second")).await;
-                (app, (first, stops), launch, asked)
-            }
-            "user" => {
-                let (app, first) = command_asker(&broker).await;
-                app.enrol(&json!([may_run("deploy"), may_run("admin")]))
-                    .await;
-                let launch = app.register(&first.session).await;
-                let (stops, _) = a_command(&first);
-                let asked = but(&a_command(&launch).0, &json!({"user": "admin"}));
-                (app, (first, stops), launch, asked)
-            }
-            "path" => {
-                let entries = may_call(&[("GET", "/v1/status")]);
-                let app = TestLauncher::stored(&broker, APP, &entries).await;
-                let first = app.register(&Id::random()).await;
-                let launch = app.register(&first.session).await;
-                let (stops, _) = reading(&first);
-                let asked = but(&reading(&launch).0, &json!({"path": "/v1/status/b"}));
-                (app, (first, stops), launch, asked)
-            }
+        // The stopped rule is for a call of `first`, and the other call is of `launch` after that.
+        let of_first = if other == "app" { &theirs } else { &app };
+        let first = of_first.register(&Id::random()).await;
+        let launch = app.register(&first.session).await;
+        let (stops, asked) = match other {
+            "app" => (
+                first.asking(&broker, &issue("First")).await,
+                launch.asking(&broker, &issue("Second")).await,
+            ),
+            "user" => (
+                a_command(&first).0,
+                but(&a_command(&launch).0, &json!({"user": "admin"})),
+            ),
+            "path" => (
+                reading(&first).0,
+                but(&reading(&launch).0, &json!({"path": "/v1/status/b"})),
+            ),
             _ => {
-                let rights = ["issues:write", "pull_requests:read"];
-                let (app, first) = launcher(&broker, APP, &rights).await;
-                let launch = app.register(&first.session).await;
-                let stops = first.asking(&broker, &issue("First")).await;
                 let pulls = github_payload("GET", "/repos/example/service/pulls", "", "");
-                let asked = launch.asking(&broker, &pulls).await;
-                (app, (first, stops), launch, asked)
+                (
+                    first.asking(&broker, &issue("First")).await,
+                    launch.asking(&broker, &pulls).await,
+                )
             }
         };
-        let phone = Phone::enrol(&broker, &app.app).await;
-        always(&broker, &stops.0, &stops.1, "project").await;
+        always(&broker, &first, &stops, "project").await;
         let rule = the_rule(&broker).await;
         stopped(&broker, &rule, "paused").await;
         let (request, _) = waiting(&broker, &launch, &asked).await;
         let (_, scopes) = on_offer(&broker, &app.app, &request).await;
         assert_eq!(scopes, EVERY, "{other}");
-        choose(&broker, (&app.app, &phone), (&request, "project")).await;
+        let outcome = choose(&broker, (&app.app, &phone), (&request, "project")).await;
         assert_eq!(state_of(&broker, &rule).await, "paused", "{other}");
+        // Removed, neither rule is for a call of the next one.
+        stop(&broker, &rule, "delete").await;
+        stop(&broker, &line(&outcome, "rule").parse().unwrap(), "delete").await;
     }
 }
 
@@ -228,37 +220,33 @@ async fn a_stopped_rule_for_other_calls_is_in_no_way() {
 #[tokio::test]
 async fn a_rule_stopped_during_the_decision_is_not_brought_back_by_another_call() {
     let (broker, _github) = at_github(10).await;
-    let mut scenes = broker.into_scenes().await;
+    let app = TestLauncher::stored(&broker, APP, &may(&["issues:write"])).await;
+    let phone = Phone::enrol(&broker, &app.app).await;
     for (kind, scope) in [
         ("right", "session"),
         ("prefix", "session"),
         ("session", "repository"),
     ] {
-        let broker = scenes.next().await;
         // The rule is for the first call, and the second one is approved after that.
-        let (app, first, launch, asked) = match kind {
+        let entries = match kind {
+            "right" => may(&["issues:write", "pull_requests:read"]),
+            "prefix" => may_push(&["topic/"]),
+            _ => signs_in(&[(PROJECT, REPOSITORY)]),
+        };
+        app.enrol(&entries).await;
+        let launch = app.register(&Id::random()).await;
+        let (first, asked) = match kind {
             "right" => {
-                let rights = ["issues:write", "pull_requests:read"];
-                let (app, launch) = launcher(&broker, APP, &rights).await;
                 let first = launch.asking(&broker, &issue("First")).await;
-                let asked = launch.asking(&broker, &comment()).await;
-                (app, (None, first), launch, asked)
+                ((None, first), launch.asking(&broker, &comment()).await)
             }
-            "prefix" => {
-                let (app, launch) = pusher(&broker, APP).await;
-                let (first, asked) = (pushing(&launch, &pack()), a_fix(&launch));
-                (app, (None, first), launch, asked)
-            }
+            "prefix" => ((None, pushing(&launch, &pack())), a_fix(&launch)),
             _ => {
-                let places = signs_in(&[(PROJECT, REPOSITORY)]);
-                let app = TestLauncher::stored(&broker, APP, &places).await;
                 let other = app.register(&Id::random()).await;
-                let launch = app.register(&Id::random()).await;
-                let (first, asked) = (a_commit(&other).0, a_commit(&launch).0);
-                (app, (Some(other), first), launch, asked)
+                let first = a_commit(&other).0;
+                ((Some(other), first), a_commit(&launch).0)
             }
         };
-        let phone = Phone::enrol(&broker, &app.app).await;
         let of = first.0.as_ref().unwrap_or(&launch);
         always(&broker, of, &first.1, "session").await;
         let rule = the_rule(&broker).await;
@@ -271,16 +259,24 @@ async fn a_rule_stopped_during_the_decision_is_not_brought_back_by_another_call(
         let begun = begin_for(&broker, &app.app, &phone, (&request, "none", scope)).await;
         let deciding = decide(&broker, &app.app, &phone, &begun);
         let answer = overtaken(&broker, deciding, async |conn| {
-            let stop = "UPDATE automatic_rules SET state = 'paused', generation = generation + 1";
-            let stop = sqlx::query(stop).execute(conn).await.unwrap();
+            let stop = "UPDATE automatic_rules SET state = 'paused', generation = generation + 1
+                        WHERE id = $1";
+            let stop = sqlx::query(stop)
+                .bind(rule.as_str())
+                .execute(conn)
+                .await
+                .unwrap();
             assert_eq!(stop.rows_affected(), 1);
         })
         .await;
         assert_refused_with(&phone, &begun, &answer, "nothing was saved");
         assert_eq!(saved(&broker).await, before, "{kind}");
 
-        let on = sqlx::query("UPDATE automatic_rules SET state = 'enabled'");
-        on.execute(broker.operator()).await.unwrap();
+        let on = sqlx::query("UPDATE automatic_rules SET state = 'enabled' WHERE id = $1");
+        on.bind(rule.as_str())
+            .execute(broker.operator())
+            .await
+            .unwrap();
         let begun = begin_for(&broker, &app.app, &phone, (&request, "none", scope)).await;
         stopped(&broker, &rule, "paused").await;
         let answer = decide(&broker, &app.app, &phone, &begun).await;
@@ -288,5 +284,7 @@ async fn a_rule_stopped_during_the_decision_is_not_brought_back_by_another_call(
         assert_eq!(saved(&broker).await, before, "{kind}");
         let status = told(&broker, &launch, &operation).await;
         assert_eq!(status["status"], "pending", "{status}");
+        // Removed, it is for no call of the next one.
+        stop(&broker, &rule, "delete").await;
     }
 }

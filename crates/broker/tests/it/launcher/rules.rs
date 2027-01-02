@@ -148,12 +148,13 @@ pub(super) async fn rung_in_the_end(broker: &TestBroker) -> usize {
     broker.capture.rung().len()
 }
 
-/// The one rule.
+/// The one rule that the owner did not remove.
 pub(super) async fn the_rule(broker: &TestBroker) -> Id {
-    let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules")
-        .fetch_one(&broker.state().pool)
-        .await
-        .unwrap();
+    let rule: String =
+        sqlx::query_scalar("SELECT id FROM automatic_rules WHERE state <> 'deleted'")
+            .fetch_one(&broker.state().pool)
+            .await
+            .unwrap();
     rule.parse().unwrap()
 }
 
@@ -172,6 +173,18 @@ pub(super) async fn stop(broker: &TestBroker, rule: &Id, how: &str) {
     let path = format!("/automatic/{rule}/{how}");
     let answer = broker.post_json(&path, &json!({})).await;
     assert!(answer.status.is_success(), "{}", answer.body);
+}
+
+/// Have the owner remove every rule, so that none is for a later call.
+async fn remove_all(broker: &TestBroker) {
+    let rules = "SELECT id FROM automatic_rules WHERE state <> 'deleted'";
+    let rules: Vec<String> = sqlx::query_scalar(rules)
+        .fetch_all(&broker.state().pool)
+        .await
+        .unwrap();
+    for rule in rules {
+        stop(broker, &rule.parse().unwrap(), "delete").await;
+    }
 }
 
 pub(super) async fn state_of(broker: &TestBroker, rule: &Id) -> String {
@@ -264,18 +277,12 @@ async fn a_rule_reaches_what_it_says_and_no_further() {
     let another = TestLauncher::stored(&broker, "other-app", &signs_in(&places)).await;
     let session = Id::random();
     let first = app.register(&session).await;
-    let app = app.kept();
-    let another = another.kept();
-    let mut scenes = broker.into_scenes().await;
     for (reach, reached) in [
         ("session", [true, false, false, false, false, false]),
         ("repository", [true, true, false, false, false, false]),
         ("project", [true, true, true, true, false, false]),
         ("all_sessions", [true, true, true, true, true, false]),
     ] {
-        let broker = scenes.next().await;
-        let app = app.on(&broker);
-        let another = another.on(&broker);
         always(&broker, &first, &a_commit(&first).0, reach).await;
 
         let resumed = app.register(&session).await;
@@ -301,6 +308,8 @@ async fn a_rule_reaches_what_it_says_and_no_further() {
             passes(&broker, &of_another, &a_commit(&of_another).0).await,
         ];
         assert_eq!(passing, reached, "{reach}");
+        // Removed, it is for no call of the next one.
+        stop(&broker, &the_rule(&broker).await, "delete").await;
     }
 }
 
@@ -469,6 +478,7 @@ async fn an_app_with_an_old_name_gets_nothing_of_the_old_one() {
 
 #[tokio::test]
 async fn a_rule_that_is_stopped_ends_what_it_approved() {
+    let _sooner = warden_broker::testkit::look_at_calls_every(50);
     let (broker, upstream) = at_github(10).await;
     let (_app, launch) = fetcher(&broker, APP).await;
     let asked = fetching(&launch, ADVERTISE);

@@ -112,11 +112,7 @@ async fn a_change_of_another_permission_leaves_a_rule_alone() {
     let fetches = in_each(&[(REPOSITORY, 1001)]);
     let app = TestLauncher::stored(&broker, APP, &fetches).await;
     let launch = app.register(&Id::random()).await;
-    let app = app.kept();
-    let mut scenes = broker.into_scenes().await;
     for reach in [NARROW, WIDE].concat() {
-        let broker = scenes.next().await;
-        let app = app.on(&broker);
         let asked = || fetching_from(&launch, REPOSITORY);
         always(&broker, &launch, &asked(), reach).await;
         let rule = the_rule(&broker).await;
@@ -141,6 +137,9 @@ async fn a_change_of_another_permission_leaves_a_rule_alone() {
         app.enrol(&json!([fetch, of_issues])).await;
         assert!(passes(&broker, &launch, &asked()).await, "{reach}");
         assert_eq!(state_of(&broker, &rule).await, "enabled", "{reach}");
+        app.enrol(&fetches).await;
+        // Removed, it is for no call of the next one.
+        stop(&broker, &rule, "delete").await;
     }
 }
 
@@ -181,11 +180,8 @@ async fn a_rule_for_all_sessions_is_for_a_project_that_is_enrolled_later() {
     );
     let app = TestLauncher::stored(&broker, APP, &before).await;
     let launch = app.register(&Id::random()).await;
-    let app = app.kept();
-    let mut scenes = broker.into_scenes().await;
     for (reach, covers) in [("project", false), ("all_sessions", true)] {
-        let broker = scenes.next().await;
-        let app = app.on(&broker);
+        app.enrol(&before).await;
         for asked in [
             writing_to(&broker, &launch, REPOSITORY).await,
             fetching_from(&launch, REPOSITORY),
@@ -214,6 +210,7 @@ async fn a_rule_for_all_sessions_is_for_a_project_that_is_enrolled_later() {
         }
         let signed = passes(&broker, &elsewhere, &a_commit(&elsewhere).0).await;
         assert_eq!(signed, covers, "{reach}");
+        remove_all(&broker).await;
     }
 }
 
