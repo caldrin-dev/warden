@@ -125,12 +125,14 @@ impl TestBroker {
 }
 
 impl TestScenes {
-    /// The broker of the next scene. That of the last one must be dropped by then.
+    /// The broker of the next scene. That of the last one must be dropped by then. Its database
+    /// sessions go on, as new ones but for the statements that they prepared.
     ///
     /// # Panics
     /// If the database cannot be put back, or any part of the setup fails.
     pub async fn next(&mut self) -> TestBroker {
         let before = self.live.lock().expect("pool lock poisoned").clone();
+        store::warm::keep(&before, &store::fixture::deployment(&self.db_path));
         before.close().await;
         let pool = store::open(&self.db_path).await.expect("open database");
         sqlx::raw_sql(PUT_BACK)
