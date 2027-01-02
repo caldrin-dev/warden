@@ -118,6 +118,20 @@ pub(crate) async fn make_state(
     for migration in migrations {
         sqlx::raw_sql(migration.sql).execute(&mut *conn).await?;
     }
+    insert_identity(conn, deployment, version).await?;
+    Ok(())
+}
+
+/// The rows that a new state schema has of its own: no run time yet, and the identity of
+/// `deployment` with a new audience. The schema is on the search path of `conn`.
+///
+/// # Errors
+/// A statement fails.
+pub(super) async fn insert_identity(
+    conn: &mut PgConnection,
+    deployment: &Deployment,
+    version: i64,
+) -> Result<(), sqlx::Error> {
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *conn)
         .await?;

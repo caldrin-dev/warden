@@ -53,12 +53,19 @@ pub use launcher::{
 const SETTLE_SOONER: &str = "TESTKIT_SETTLE_SOONER";
 
 /// Connection settings for children that run against the isolated test cluster. A server
-/// among them does not wait for an earlier broker to end.
+/// among them does not wait for an earlier broker to end. They find the databases that this
+/// process gave its brokers so far.
 pub fn postgres_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
     ["PGHOST", "PGPORT", "PGUSER", "PGDATABASE"]
         .into_iter()
         .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
-        .chain([(SETTLE_SOONER, "1".into())])
+        .chain([
+            (SETTLE_SOONER, "1".into()),
+            (
+                crate::store::fixture::OWN_DATABASES_OF_TEST,
+                crate::store::fixture::own_databases().into(),
+            ),
+        ])
         .chain(
             crate::store::fixture::short_run_wait()
                 .map(|_| (crate::store::fixture::SHORT_RUN_WAIT, "1".into())),
