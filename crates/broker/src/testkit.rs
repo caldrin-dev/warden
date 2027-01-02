@@ -48,8 +48,8 @@ pub use hung::HungCommits;
 pub use identity::OwnerWithoutDevices;
 pub use keyed_server::{AUDIENCE, Keyed, KeyedServer};
 pub use launcher::{
-    AskEvent, HandedOver, KeptLauncher, TestAsks, TestCall, TestLaunch, TestLauncher,
-    github_payload, read_asks_again_soon,
+    AskEvent, Copied, CopiedApprover, CopiedCall, HandedOver, HeldCall, KeptLauncher, Places,
+    TestAsks, TestCall, TestLaunch, TestLauncher, github_payload, read_asks_again_soon,
 };
 
 /// What tells a server built with this feature to call [`settle_sooner`].
