@@ -100,8 +100,8 @@ async fn a_push_to_a_later_prefix_brings_no_stopped_prefix_back() {
 }
 
 /// What is on offer for a call of another session, for the reach of the stopped rule and for where
-/// that session is. Each rule is removed in the end, so that only the next one counts after it. The three calls of a rule have nothing to do with each
-/// other, so they are looked at together.
+/// that session is. Each rule is removed in the end, so that only the next one counts after it. The
+/// three calls of a rule have nothing to do with each other, so they are looked at together.
 #[tokio::test]
 async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
     let apart = "once,session";
@@ -148,6 +148,8 @@ async fn a_scope_that_reaches_where_a_rule_was_stopped_is_not_on_offer() {
         });
         // All of them, before one is looked at: that also counts the calls.
         let requests = join_all(asked).await;
+        // Each waited for one more ring, which can be that of another.
+        rung_in_the_end(&broker).await;
         let on_offer_now = requests
             .iter()
             .zip(offered)
