@@ -207,18 +207,21 @@ async fn waiting(requests: &Requests) -> usize {
 /// Wait until `count` entries wait and an append hangs with the write lock held. One that the
 /// database ended before this saw it is tried again, as the sweep does.
 async fn until_one_hangs(requests: &Requests, pool: &sqlx::PgPool, count: usize) {
-    let hangs = async {
-        while waiting(requests).await < count || !is_lock_held(pool).await {
+    wait::within_hang("an append that hangs", async {
+        while waiting(requests).await < count {
             tokio::task::yield_now().await;
         }
-    };
-    let again = async {
-        loop {
-            requests.flush_waiting_entries().await;
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    };
-    wait::within_hang("an append that hangs", async {
+        let hangs = async {
+            while !is_lock_held(pool).await {
+                tokio::task::yield_now().await;
+            }
+        };
+        let again = async {
+            loop {
+                tokio::time::sleep(HUNG_STATEMENT).await;
+                requests.flush_waiting_entries().await;
+            }
+        };
         tokio::select! {
             () = hangs => {}
             () = again => {}

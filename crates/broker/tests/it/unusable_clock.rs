@@ -53,6 +53,12 @@ fn assert_refused(response: &TestResponse) {
     assert!(response.body.contains(WRONG), "{}", response.body);
 }
 
+/// The owner is told that the entry of a revocation has to wait.
+async fn told_of_the_log(broker: &TestBroker) {
+    let bell = broker.capture.next().await;
+    assert!(bell.title.contains("the audit log failed"), "{bell:?}");
+}
+
 /// A broker whose agent `bot` holds a live grant, with the agent's key and the
 /// request behind the grant.
 async fn with_grant() -> (TestBroker, String, Id) {
@@ -87,6 +93,7 @@ async fn revoking_an_agent_ends_its_grants() {
             assert_eq!(ended.affected, std::slice::from_ref(&request));
         } else {
             state.requests.revoke_agent(&agent).await.unwrap();
+            told_of_the_log(&broker).await;
         }
         broker.clock.set(now);
         assert!(state.requests.grants_for(&agent).await.unwrap().is_empty());
@@ -109,9 +116,7 @@ async fn grants_can_be_revoked_and_requests_denied_or_cancelled() {
     let path = format!("/v1/grants/{}/revoke", grants[0].grant.grant_id);
     let revoked = broker.api_post(&key, &path).await;
     assert_eq!(revoked.status, StatusCode::NO_CONTENT, "{}", revoked.body);
-    // The owner is told that the entry has to wait.
-    let bell = broker.capture.next().await;
-    assert!(bell.title.contains("the audit log failed"), "{bell:?}");
+    told_of_the_log(&broker).await;
     broker.clock.set(now);
     assert_eq!(live_grants(&broker).await, 0);
 
@@ -176,6 +181,7 @@ async fn access_ends_on_a_refused_log_an_unusable_clock_and_both() {
         let path = format!("/v1/grants/{grant}/revoke");
         let done = broker.api_post(&key, &path).await;
         assert_eq!(done.status, StatusCode::NO_CONTENT, "{case}: {}", done.body);
+        told_of_the_log(&broker).await;
         let path = format!("/pending/{}/deny", denied.id);
         let done = broker.post_json(&path, &json!({})).await;
         assert_eq!(done.status, StatusCode::OK, "{case}: {}", done.body);

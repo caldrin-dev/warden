@@ -217,10 +217,11 @@ async fn a_restart_does_not_shorten_the_hour() {
         broker.clock.advance(HOUR);
         assert_eq!(rung_after_check(&broker).await, 1, "{is_seen_whole}");
 
-        // That is over as well, for an hour before the next case.
+        // That is over as well before the next case, once the whole log is read again a day
+        // later: this server has not seen it whole yet.
         put_back(&broker).await;
+        broker.clock.advance(DAY);
         assert_eq!(rung_after_check(&broker).await, 1, "{is_seen_whole}");
-        broker.clock.advance(HOUR);
     }
 }
 
