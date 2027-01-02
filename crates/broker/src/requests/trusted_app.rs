@@ -20,6 +20,7 @@ use super::{
 use crate::agents::{AgentPublicKey, is_agent_key, is_agent_name};
 use crate::approval::passkeys::Assertion;
 use crate::audit::AuditEvent;
+use crate::audit::TrustedAppEnabled;
 use crate::signed;
 
 mod removal;
@@ -395,14 +396,16 @@ impl Requests {
             .existing
             .as_ref()
             .map_or_else(Id::random, |(app, _)| app.clone());
-        let entry = |passkey_id: &str| AuditEvent::TrustedAppEnabled {
-            id: id.clone(),
-            app_id: app_id.clone(),
-            app: terms.app.clone(),
-            role: terms.role,
-            key_fingerprint: terms.key_fingerprint.clone(),
-            ends_at,
-            passkey_id: passkey_id.to_owned(),
+        let entry = |passkey_id: &str| {
+            AuditEvent::TrustedAppEnabled(TrustedAppEnabled {
+                id: id.clone(),
+                app_id: app_id.clone(),
+                app: terms.app.clone(),
+                role: terms.role,
+                key_fingerprint: terms.key_fingerprint.clone(),
+                ends_at,
+                passkey_id: passkey_id.to_owned(),
+            })
         };
         let (mut tx, passkey, mut events) = assertion
             .begin_recorded(&self.audit, &self.pool, |passkey| vec![entry(passkey)])

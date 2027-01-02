@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
-use warden_broker::audit::AuditEvent;
+use warden_broker::audit::{AuditEvent, ProxyCall};
 use warden_broker::proxy::{CallEnd, CallInfo, GrantChecks, ProxyLimits};
 use warden_broker::requests::{AuditOutcome, Clock as _, unwritten_entries};
 use warden_broker::testkit::wait::HANG;
@@ -527,7 +527,7 @@ async fn a_stalled_log_does_not_keep_a_call_going_or_lose_its_end() {
             let entries = unwritten_entries(&s.broker.state().pool).await.unwrap();
             if entries
                 .iter()
-                .any(|entry| matches!(entry, AuditEvent::ProxyCall { .. }))
+                .any(|entry| matches!(entry, AuditEvent::ProxyCall(_)))
             {
                 break entries;
             }
@@ -538,10 +538,10 @@ async fn a_stalled_log_does_not_keep_a_call_going_or_lose_its_end() {
     assert!(
         waiting.iter().any(|entry| matches!(
             entry,
-            AuditEvent::ProxyCall {
+            AuditEvent::ProxyCall(ProxyCall {
                 aborted: Some(CallEnd::Revoked),
                 ..
-            }
+            })
         )),
         "{waiting:?}"
     );

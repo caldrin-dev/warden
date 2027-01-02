@@ -80,19 +80,20 @@ async fn what_changes_right_before_the_approval_is_spent_counts() {
 #[tokio::test]
 async fn what_ends_during_the_mint_stops_the_call() {
     let (broker, upstream) = at_github(10).await;
-    let (launcher, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
-    let launcher = launcher.kept();
-    let mut scenes = broker.into_scenes().await;
+    let (launcher, _) = launcher(&broker, "desk-app", &["issues:write"]).await;
     for (what, code) in [
         ("closed", "uncertain"),
-        ("without the role", "uncertain"),
         ("withdrawn", "uncertain"),
         ("another GitHub App", "not_sent"),
         ("an outage", "not_sent"),
+        ("without the role", "uncertain"),
     ] {
-        let broker = scenes.next().await;
+        // What ended the last call is not what ends this one.
+        launcher.enrol(&may(&["issues:write"])).await;
+        broker.backend.set_github_app_outage(None);
+        broker.backend.set_github_app(Some(github_app_key().0));
+        let launch = launcher.register(&Id::random()).await;
         upstream.forget();
-        let launcher = launcher.on(&broker);
         let payload = issue("a new one");
         let operation = approved(&broker, &launch, &payload).await;
         let gate = Gate::new();
@@ -128,7 +129,9 @@ async fn what_ends_during_the_mint_stops_the_call() {
         );
         assert_eq!(answer.json()["code"], code, "{what}");
         assert_eq!(calls(&upstream).len(), 0, "{what}");
-        let phase: String = sqlx::query_scalar("SELECT phase FROM proxy_operations")
+        let phase_of = "SELECT phase FROM proxy_operations WHERE operation = $1";
+        let phase: String = sqlx::query_scalar(phase_of)
+            .bind(operation.as_str())
             .fetch_one(&broker.state().pool)
             .await
             .unwrap();
@@ -191,9 +194,7 @@ async fn what_ends_right_before_the_call_stops_it() {
 async fn an_answer_of_github_is_passed_on_and_a_redirect_is_not_followed() {
     let (broker, upstream) = at_github(10).await;
     let (_, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
-    let mut scenes = broker.into_scenes().await;
     for (status, is_answered) in [(422, true), (500, true), (302, false)] {
-        let broker = scenes.next().await;
         upstream.forget();
         let payload = issue("a new one");
         let operation = approved(&broker, &launch, &payload).await;

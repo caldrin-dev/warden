@@ -60,3 +60,54 @@ fn an_approved_entry_of_0_28_0_is_written_again_as_it_was() {
     let event: AuditEvent = serde_json::from_str(entry).unwrap();
     assert_eq!(serde_json::to_string(&event).unwrap(), entry);
 }
+
+/// The entries of automatic approval rules, of trusted apps, of approver devices and of proxied
+/// calls, as they were written while their fields were part of `AuditEvent` itself. Each has every
+/// field that its event can leave out or write as null, both ways.
+const FIELDS_ONCE_IN_THE_EVENT: &[&str] = &[
+    r#"{"type":"permission_approved","id":"00112233445566778899aabbccddeeff","rule_id":"ffeeddccbbaa99887766554433221100","revision":1,"until":1800000000,"passkey_id":"passkey"}"#,
+    r#"{"type":"permission_approved","id":"00112233445566778899aabbccddeeff","rule_id":"ffeeddccbbaa99887766554433221100","revision":1,"passkey_id":"passkey"}"#,
+    r#"{"type":"permission_approved","id":"00112233445566778899aabbccddeeff","rule_id":"ffeeddccbbaa99887766554433221100","revision":1,"until":1800000000,"approver_device_id":"0123456789abcdef0123456789abcdef"}"#,
+    r#"{"type":"permission_approved","id":"00112233445566778899aabbccddeeff","rule_id":"ffeeddccbbaa99887766554433221100","revision":1,"approver_device_id":"0123456789abcdef0123456789abcdef"}"#,
+    r#"{"type":"automatic_rule_enabled","rule_id":"ffeeddccbbaa99887766554433221100","revision":2,"passkey_id":"passkey","scope":"build-agent: commit signing for 30d"}"#,
+    r#"{"type":"automatic_rule_enabled","rule_id":"ffeeddccbbaa99887766554433221100","revision":2,"approver_device_id":"0123456789abcdef0123456789abcdef","scope":"build-agent: commit signing for 30d"}"#,
+    r#"{"type":"automatic_rule_stopped","rule_id":"ffeeddccbbaa99887766554433221100","revision":0,"deleted":true,"needs_review":false}"#,
+    r#"{"type":"automatic_rule_stopped","rule_id":"ffeeddccbbaa99887766554433221100","revision":2,"deleted":false,"needs_review":true}"#,
+    r#"{"type":"automatic_rule_stopped","rule_id":"ffeeddccbbaa99887766554433221100","revision":2,"deleted":true,"needs_review":false,"app_id":"0123456789abcdef0123456789abcdef","app":"desk-app"}"#,
+    r#"{"type":"automatically_approved","id":"00112233445566778899aabbccddeeff","grant_id":"0123456789abcdef0123456789abcdef","rule_id":"ffeeddccbbaa99887766554433221100","revision":2,"requested_secs":3600,"granted_secs":1800,"permissions":"contents:read","reused":false}"#,
+    r#"{"type":"automatically_approved","id":"00112233445566778899aabbccddeeff","grant_id":"0123456789abcdef0123456789abcdef","rule_id":"ffeeddccbbaa99887766554433221100","revision":2,"requested_secs":1800,"granted_secs":1800,"permissions":"contents:read","reused":true}"#,
+    r#"{"type":"github_rule_reduced","rule_id":"ffeeddccbbaa99887766554433221100","revision":2,"permissions":"contents:read"}"#,
+    r#"{"type":"trusted_app_enabled","id":"00112233445566778899aabbccddeeff","app_id":"0123456789abcdef0123456789abcdef","app":"desk-app","role":"launcher","key_fingerprint":"SHA256:example","ends_at":1800000000,"passkey_id":"passkey"}"#,
+    r#"{"type":"trusted_app_enabled","id":"00112233445566778899aabbccddeeff","app_id":"0123456789abcdef0123456789abcdef","app":"desk-app","role":"approval_screen","key_fingerprint":"SHA256:example","ends_at":1800000000,"passkey_id":"passkey"}"#,
+    r#"{"type":"trusted_app_removed","app_id":"0123456789abcdef0123456789abcdef","app":"desk-app","role":null}"#,
+    r#"{"type":"trusted_app_removed","app_id":"0123456789abcdef0123456789abcdef","app":"desk-app","role":"launcher"}"#,
+    r#"{"type":"trusted_app_removed","app_id":"0123456789abcdef0123456789abcdef","app":"desk-app","role":"approval_screen"}"#,
+    r#"{"type":"approver_device_enrolled","device_id":"0123456789abcdef0123456789abcdef","label":"example phone","key_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","app":"desk-app","passkey_id":"passkey"}"#,
+    r#"{"type":"approver_device_removed","device_id":"0123456789abcdef0123456789abcdef"}"#,
+    r#"{"type":"approver_device_removed","device_id":"0123456789abcdef0123456789abcdef","app":"desk-app"}"#,
+    r#"{"type":"proxy_call_started","grant_id":"0123456789abcdef0123456789abcdef","method":"GET","url":"https://api.example.com/items"}"#,
+    r#"{"type":"proxy_call","grant_id":"0123456789abcdef0123456789abcdef","method":"GET","url":"https://api.example.com/items","status":200,"response_bytes":512,"redactions":1,"outcome":"ok"}"#,
+    r#"{"type":"proxy_call","grant_id":"0123456789abcdef0123456789abcdef","method":"invalid","url":"invalid","status":null,"response_bytes":0,"redactions":0,"outcome":"refused"}"#,
+    r#"{"type":"proxy_call","grant_id":"0123456789abcdef0123456789abcdef","method":"POST","url":"https://api.example.com/items","status":null,"response_bytes":0,"redactions":0,"outcome":"grant revoked during the call","aborted":"revoked"}"#,
+    r#"{"type":"proxy_call","grant_id":"0123456789abcdef0123456789abcdef","method":"GET","url":"https://api.example.com/items","status":200,"response_bytes":512,"redactions":0,"outcome":"grant expired during the call","aborted":"expired"}"#,
+    r#"{"type":"proxy_call","grant_id":"0123456789abcdef0123456789abcdef","method":"GET","url":"https://api.example.com/items","status":200,"response_bytes":512,"redactions":0,"outcome":"grant state unavailable during the call","aborted":"grant_state_unavailable"}"#,
+];
+
+/// A stored line is refused unless it is written again as it was, and each hash covers those bytes.
+#[test]
+fn entries_whose_fields_moved_to_types_of_their_own_are_written_again_as_they_were() {
+    for entry in FIELDS_ONCE_IN_THE_EVENT {
+        let event: AuditEvent = serde_json::from_str(entry).unwrap();
+        assert_eq!(&serde_json::to_string(&event).unwrap(), entry);
+
+        let fields = entry.strip_suffix('}').unwrap();
+        let added = format!(r#"{fields},"added":1}}"#);
+        let refusal = serde_json::from_str::<AuditEvent>(&added)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refusal.starts_with("unknown field `added`"),
+            "{added}: {refusal}"
+        );
+    }
+}

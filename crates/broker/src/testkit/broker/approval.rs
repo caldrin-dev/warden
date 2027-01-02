@@ -244,7 +244,7 @@ impl TestBroker {
     /// Enroll this broker's own passkey, unless it is.
     ///
     /// # Panics
-    /// If it cannot be enrolled.
+    /// If enrollment fails.
     pub async fn enroll_default(&self) {
         let mut slot = self.default_passkey.lock().await;
         if slot.is_none() {
