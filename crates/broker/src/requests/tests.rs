@@ -224,8 +224,9 @@ async fn a_live_call_is_found_without_reading_those_that_are_over() {
     .await
     .unwrap();
 
+    // Over half of the answered calls still have time left, and are not read either.
     let live: Vec<String> = sqlx::query(ACTIVE)
-        .bind(10_000_i64)
+        .bind(2_000_i64)
         .bind(None::<i64>)
         .fetch_all(&pool)
         .await
@@ -237,7 +238,7 @@ async fn a_live_call_is_found_without_reading_those_that_are_over() {
     // Test-only: the statements are constant queries of this module's siblings.
     let explained = |sql| sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}"));
     let query = sqlx::query_scalar(explained(ACTIVE))
-        .bind(10_000_i64)
+        .bind(2_000_i64)
         .bind(None::<i64>);
     let read = rows_read(&pool, query).await;
     assert!(read < 20.0, "{read} rows");

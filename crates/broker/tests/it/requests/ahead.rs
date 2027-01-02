@@ -309,7 +309,8 @@ async fn a_grant_may_end_a_tenth_of_the_time_early_and_at_most_five_minutes() {
 
 #[tokio::test]
 async fn a_grant_with_no_use_left_today_needs_approval() {
-    let broker = TestBroker::with_uses_per_day(2).await;
+    // A limit of its own for each kind, so that none passes with the limit of another.
+    let broker = TestBroker::with_uses_per_day(2, 3, 4).await;
     let policy = FakeBackend::example_api_secret();
     broker.backend.set_api_secret(policy, "not-a-real-secret");
     let credential = RelayCredential::Password("not-a-real-password".to_owned().into());
@@ -318,10 +319,10 @@ async fn a_grant_with_no_use_left_today_needs_approval() {
         .set_relay_target(FakeBackend::relay_target(), credential);
     let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     let broker = Arc::new(broker);
-    for (kind, day, count) in [
-        ("api", "use_day", "use_count"),
-        ("relay", "use_day", "use_count"),
-        ("commit_signing", "signing_day", "signing_count"),
+    for (kind, limit, day, count) in [
+        ("api", 2, "use_day", "use_count"),
+        ("relay", 3, "use_day", "use_count"),
+        ("commit_signing", 4, "signing_day", "signing_count"),
     ] {
         let request = match kind {
             "api" => TestBroker::api_request("github", "Read the status", Window::M15),
@@ -351,9 +352,9 @@ async fn a_grant_with_no_use_left_today_needs_approval() {
         };
         let today = now.div_euclid(DAY);
         for (used_on, used, expected) in [
-            (today, 1, allowed.clone()),
-            (today, 2, Answer::NeedsApproval),
-            (today - 1, 2, allowed),
+            (today, limit - 1, allowed.clone()),
+            (today, limit, Answer::NeedsApproval),
+            (today - 1, limit, allowed),
         ] {
             let update =
                 format!("UPDATE grants SET {day} = $1, {count} = $2 WHERE request_id = $3");

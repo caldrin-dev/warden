@@ -144,7 +144,8 @@ async fn a_grant_of_0_28_0_still_works() {
     for grant in &grants {
         assert!(page.contains(grant.as_str()), "{grant}: {page}");
     }
-    assert!(page.contains("read the items"), "{page}");
+    let goals = page.matches("read the items").count();
+    assert_eq!(goals, grants.len(), "{page}");
     assert!(!page.contains("Unreadable"), "{page}");
     assert!(!page.contains("Approved in part"), "{page}");
 }

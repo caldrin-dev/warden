@@ -139,8 +139,23 @@ async fn the_check_of_the_log_outlasts_the_limits() {
         .await
         .unwrap();
     let mut checking = std::pin::pin!(audit.check());
-    let early = tokio::time::timeout(LONGER, &mut checking).await;
-    assert!(early.is_err(), "{early:?}");
+    // PostgreSQL itself says for how long the statement has been waiting.
+    let waited_longer = async {
+        let sql = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'
+               AND clock_timestamp() - query_start > make_interval(secs => $1))";
+        loop {
+            let longer = sqlx::query_scalar(sql).bind(LONGER.as_secs_f64());
+            if longer.fetch_one(&unlimited).await.unwrap() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        early = &mut checking => panic!("the check ended early: {early:?}"),
+        () = within_hang("a long wait of the check", waited_longer) => {}
+    }
     blocking.rollback().await.unwrap();
     within_hang("the check", checking).await.unwrap();
 }
