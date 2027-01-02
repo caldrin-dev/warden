@@ -1,22 +1,26 @@
 set -u
 F='binary(it) and package(warden-broker) and test(/^(native|aws|tailscale|signed)::/)'
 go() {
-  export LAB_OUT=$RUNNER_TEMP/out/$1; mkdir -p "$LAB_OUT"; shift
-  bash scripts/postgres-test.sh cargo nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --extract-to "$PWD" --extract-overwrite --workspace-remap "$PWD" "$@" > "$LAB_OUT/log" 2>&1
+  export LAB_OUT=$RUNNER_TEMP/out/$1 LAB_PGOPTS="$3"; mkdir -p "$LAB_OUT"
+  bash scripts/postgres-test.sh cargo nextest run --archive-file "$RUNNER_TEMP/$2.tar.zst" --extract-to "$PWD" --extract-overwrite --workspace-remap "$PWD" -E "$F" > "$LAB_OUT/log" 2>&1
   grep Summary "$LAB_OUT/log" || tail -20 "$LAB_OUT/log"
+  python3 -I - "$1" "$LAB_OUT/log" <<'P'
+import re,sys,statistics as s
+v=sorted(float(m[1]) for m in re.finditer(r'PASS \[\s*([\d.]+)s\]',open(sys.argv[2]).read()))
+print('LAB',sys.argv[1],len(v),'sum',round(sum(v)),'median',s.median(v),'>=.5',sum(x>=.5 for x in v),'>=1',sum(x>=1 for x in v),'max',v[-3:])
+P
 }
 export NEXTEST_TEST_THREADS=4
-go plain -E "$F"
-go again -E "$F"
-sudo apt-get install -y -qq linux-tools-azure linux-tools-common > /dev/null
-perf=$(sudo find /usr/lib /usr/bin -name perf -type f -size +500k | tail -1)
-sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-export LAB_PGOPTS="-c log_min_duration_statement=0 -c log_connections=on -c log_line_prefix='%n|%p|%d|%u|'"
-sudo "$perf" record -a -g -k CLOCK_REALTIME -e cpu-clock -F 499 -o "$RUNNER_TEMP/perf.data" -- sleep 600 & sleep 1
-go prof -E "$F"
-sudo pkill -TERM -x perf; wait || true
-sudo "$perf" script -i "$RUNNER_TEMP/perf.data" -F comm,pid,tid,time,ip,sym 2> "$RUNNER_TEMP/out/perf.err" | python3 -I lab/fold.py > "$RUNNER_TEMP/out/folded"
-xz -T4 "$RUNNER_TEMP/out/folded"
-xz -T4 "$RUNNER_TEMP"/out/prof/pg-*
+G="-c plan_cache_mode=force_generic_plan"; J="$G -c join_collapse_limit=1 -c from_collapse_limit=1"
+go warm tests ""
+go base1 tests ""
+go generic1 tests "$G"
+go joins1 tests "$J"
+go quiet1 quiet ""
+go both1 quiet "$G"
+go both2 quiet "$G"
+go quiet2 quiet ""
+go joins2 tests "$J"
+go generic2 tests "$G"
+go base2 tests ""
 grep -m1 'model name' /proc/cpuinfo
-grep "PASS \[ *[0-9.]*s\]" "$RUNNER_TEMP/out/plain/log" | sort -t"[" -k2 -r | head -60
