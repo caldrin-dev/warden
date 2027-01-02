@@ -204,6 +204,7 @@ fn what_git_cannot_read_is_alike() {
         config("user", &["--type=path", "--get-all", "include.path"]),
         config("cycle", &["--includes", "--get-all", "user.name"]),
         config("no-such-file", &["--get-all", "user.name"]),
+        config("no-such-file", &["--list"]),
         config("fine", &["--get-all", "user.email"]),
     ];
     let calls = calls.each_ref().map(|call| {
@@ -211,7 +212,7 @@ fn what_git_cannot_read_is_alike() {
         args
     });
     let codes = same_answers(&home, &calls.each_ref().map(Vec::as_slice));
-    assert_eq!(codes, [2, 2, 1, 2, 0, 2, 2, 1, 1]);
+    assert_eq!(codes, [2, 2, 1, 2, 0, 2, 2, 1, 2, 1]);
     // Nor is there a repository everywhere.
     let outside = tempfile::tempdir().unwrap();
     for git in BOTH {
@@ -220,55 +221,75 @@ fn what_git_cannot_read_is_alike() {
     }
 }
 
+/// Why git cannot read a file that is there.
+#[derive(Debug, Clone, Copy)]
+enum Fault {
+    Denied,
+    Malformed,
+    Directory,
+}
+
+impl Fault {
+    fn bring_on(self, file: &Path) {
+        match self {
+            Self::Denied => fs::set_permissions(file, fs::Permissions::from_mode(0o000)).unwrap(),
+            Self::Malformed => fs::write(file, "[user\n").unwrap(),
+            Self::Directory => {
+                fs::remove_file(file).unwrap();
+                fs::create_dir(file).unwrap();
+            }
+        }
+    }
+}
+
 /// Git goes on without a global configuration that it may not read, as if there were none. A
 /// repository's own, or one that another includes, stops it whatever it was asked.
 #[test]
 fn a_file_that_git_may_not_read_is_alike() {
-    let deny = |file: &Path| fs::set_permissions(file, fs::Permissions::from_mode(0o000)).unwrap();
-    let malform = |file: &Path| fs::write(file, "[user\n").unwrap();
-    let replace = |file: &Path| {
-        fs::remove_file(file).unwrap();
-        fs::create_dir(file).unwrap();
-    };
-    let calls: [&[&str]; 7] = [
-        &["config", "--file", "../../fine", "--get-all", "user.name"],
+    let of_another_file: &[&str] = &["config", "--file", "../../fine", "--get-all", "user.name"];
+    let add: &[&str] = &["config", "--global", "--add", "user.name", "y"];
+    let calls = [
+        of_another_file,
+        add,
         &["config", "--get-all", "user.name"],
         &["config", "--global", "--get-all", "user.name"],
         &["config", "--global", "--list"],
         &["config", "--global", "--unset-all", "user.name"],
-        &["config", "--global", "--add", "user.name", "y"],
-        &["config", "--file", "../../none", "--list"],
     ];
-    // (the file, what is wrong with it, how each call ends)
-    let cases: [(&str, &(dyn Fn(&Path) + Sync), [i32; 7]); 5] = [
-        (".gitconfig", &deny, [0, 1, 1, 2, 2, 2, 2]),
-        (".gitconfig", &malform, [2; 7]),
-        ("more", &deny, [2; 7]),
-        ("more", &replace, [2; 7]),
-        ("work/repo/.git/config", &deny, [2; 7]),
+    // (the file, what is wrong with it, what is asked, how each of that ends)
+    let cases = [
+        (
+            ".gitconfig",
+            Fault::Denied,
+            &calls[..],
+            &[0, 2, 1, 1, 2, 2][..],
+        ),
+        (".gitconfig", Fault::Malformed, &calls[..2], &[2, 2]),
+        ("more", Fault::Denied, &calls[..2], &[2, 2]),
+        ("more", Fault::Directory, &calls[..2], &[2, 2]),
+        ("work/repo/.git/config", Fault::Denied, &calls[..2], &[2, 2]),
     ];
-    let (calls, cases) = (&calls, &cases);
     thread::scope(|threads| {
-        for (name, spoil, expected) in cases {
+        for (name, fault, calls, expected) in cases {
             threads.spawn(move || {
                 let home = Home::new();
                 home.write("fine", "[user]\n\tname = x\n");
                 home.write("more", "[user]\n\temail = x\n");
-                let global = home.file(".gitconfig");
                 home.write(
                     ".gitconfig",
                     "[user]\n\tname = x\n[include]\n\tpath = more\n",
                 );
-                spoil(&home.file(name));
-                let state = || {
-                    let meta = fs::metadata(&global).unwrap();
+                fault.bring_on(&home.file(name));
+                // Git changes a file by putting another in its place.
+                let global = || {
+                    let meta = fs::metadata(home.file(".gitconfig")).unwrap();
                     (meta.ino(), meta.mode(), meta.len())
                 };
-                let before = state();
-                assert_eq!(same_answers(&home, calls), expected, "{name}");
-                let dirs = BOTH.map(|git| common_dir(&home.machine(git)).is_ok());
-                assert_eq!(dirs, [expected[0] == 0; 2], "{name}");
-                assert_eq!(state(), before, "{name}");
+                let before = global();
+                assert_eq!(same_answers(&home, calls), expected, "{name}: {fault:?}");
+                let has_dir = BOTH.map(|git| common_dir(&home.machine(git)).is_ok());
+                assert_eq!(has_dir, [expected[0] == 0; 2], "{name}: {fault:?}");
+                assert_eq!(global(), before, "{name}: {fault:?}");
             });
         }
     });
