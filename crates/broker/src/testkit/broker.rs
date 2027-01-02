@@ -778,14 +778,14 @@ fn passkey_service(
 }
 
 /// Where the relay of the broker whose data is in `directory` is reached, if it is configured.
-fn relay_endpoint(directory: &std::path::Path, config: &Config) -> Option<RelayEndpoint> {
+fn relay_endpoint(directory: &Path, config: &Config) -> Option<RelayEndpoint> {
     let addr = config.relay.public_addr.as_ref()?;
     let key = host_key::load(&super::relay_key_file(directory)).expect("relay host key");
     Some(RelayEndpoint::new(addr, &key).expect("relay endpoint"))
 }
 
 /// The receipt key of the broker whose data is in `directory`, if approver devices are on.
-fn approver_state(directory: &std::path::Path, is_on: bool) -> Arc<ApproverState> {
+fn approver_state(directory: &Path, is_on: bool) -> Arc<ApproverState> {
     let receipt = is_on.then(|| super::receipt_file(directory));
     Arc::new(ApproverState::load(receipt.as_deref()).expect("receipt key"))
 }
