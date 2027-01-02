@@ -138,14 +138,14 @@ pub(crate) fn fingerprint(path: &Path) -> String {
 /// Such as the one an earlier version made: agents see the same key.
 #[test]
 fn an_existing_key_keeps_its_fingerprint_and_is_never_written() {
-    let setup = Setup::new();
-    let key = setup.path("key");
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("key");
     ssh_keygen(&["-q", "-t", "ed25519", "-N", "", "-f"], &key);
     let expected = fingerprint(&key);
     let content = fs::read_to_string(&key).unwrap();
     assert!(content.lines().count() > 2, "a key of several lines");
     let keys = [0o600, 0o400, 0o440].map(|mode| {
-        let copy = setup.path(&format!("key-{mode:o}"));
+        let copy = dir.path().join(format!("key-{mode:o}"));
         fs::copy(&key, &copy).unwrap();
         fs::set_permissions(&copy, Permissions::from_mode(mode)).unwrap();
         (mode, copy)

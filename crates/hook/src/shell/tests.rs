@@ -352,22 +352,18 @@ fn every_short_string_over_shell_characters_is_handled() {
     const ALPHABET: [char; 13] = [
         'a', ' ', '\'', '"', '\\', '$', '(', ')', '`', '<', '\n', '#', '-',
     ];
-    let mut inputs = vec![String::new()];
-    let mut start = 0;
-    for _ in 0..5 {
-        let end = inputs.len();
-        for i in start..end {
+    /// Reads `text`, and every string that starts with it and has up to `more` characters more.
+    fn read_all(text: &mut String, more: u8) {
+        let _ = simple_commands(text);
+        if more > 0 {
             for c in ALPHABET {
-                let mut next = inputs[i].clone();
-                next.push(c);
-                inputs.push(next);
+                text.push(c);
+                read_all(text, more - 1);
+                text.pop();
             }
         }
-        start = end;
     }
-    for input in &inputs {
-        let _ = simple_commands(input);
-    }
+    read_all(&mut String::new(), 5);
 }
 
 #[test]

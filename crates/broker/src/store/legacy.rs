@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use sqlx::SqlitePool;
 use sqlx::migrate::{MigrateError, Migrator};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
 
 mod together;
 
@@ -84,6 +84,7 @@ mod tests {
     use std::borrow::Cow;
 
     use sqlx::Row as _;
+    use sqlx::sqlite::{SqlitePoolOptions, SqliteSynchronous};
 
     use super::*;
 
@@ -126,27 +127,35 @@ mod tests {
         assert!(!may_open_later(&failed("1")));
     }
 
-    /// A database at the schema before migration 0003, holding requests and
-    /// a grant, then migrated to the current one.
-    async fn migrated_from_before_0003(dir: &tempfile::TempDir) -> SqlitePool {
+    /// A new database with the migrations before `version`.
+    async fn before(dir: &tempfile::TempDir, version: i64, foreign_keys: bool) -> SqlitePool {
         let options = SqliteConnectOptions::new()
             .filename(dir.path().join("warden.db"))
             .create_if_missing(true)
-            .foreign_keys(true);
+            // No test cuts the power, and each statement here is a commit, which would wait
+            // for the disk.
+            .synchronous(SqliteSynchronous::Off)
+            .foreign_keys(foreign_keys);
         let pool = SqlitePoolOptions::new()
             .connect_with(options)
             .await
             .unwrap();
-
         let mut old = sqlx::migrate!("./migrations");
         old.migrations = Cow::Owned(
             old.migrations
                 .iter()
-                .filter(|m| m.version < 3)
+                .filter(|m| m.version < version)
                 .cloned()
                 .collect(),
         );
         old.run(&pool).await.unwrap();
+        pool
+    }
+
+    /// A database at the schema before migration 0003, holding requests and
+    /// a grant, then migrated to the current one.
+    async fn migrated_from_before_0003(dir: &tempfile::TempDir) -> SqlitePool {
+        let pool = before(dir, 3, true).await;
 
         sqlx::query("INSERT INTO agents (name, key_hash, created_at) VALUES ('bot', 'h', 1)")
             .execute(&pool)
@@ -288,22 +297,7 @@ mod tests {
     #[tokio::test]
     async fn passkey_counter_migration_backfills_from_the_credential() {
         let dir = tempfile::tempdir().unwrap();
-        let options = SqliteConnectOptions::new()
-            .filename(dir.path().join("warden.db"))
-            .create_if_missing(true);
-        let pool = SqlitePoolOptions::new()
-            .connect_with(options)
-            .await
-            .unwrap();
-        let mut old = sqlx::migrate!("./migrations");
-        old.migrations = Cow::Owned(
-            old.migrations
-                .iter()
-                .filter(|m| m.version < 4)
-                .cloned()
-                .collect(),
-        );
-        old.run(&pool).await.unwrap();
+        let pool = before(&dir, 4, true).await;
         for (id, credential) in [
             ("p1", r#"{"cred":{"cred_id":"x","counter":7}}"#),
             ("p2", r#"{"cred":{"cred_id":"x","counter":0}}"#),
@@ -338,23 +332,7 @@ mod tests {
     /// A database at the schema before migration 0005, holding agents,
     /// requests and a grant, then migrated to the current one.
     async fn migrated_from_before_0005(dir: &tempfile::TempDir) -> SqlitePool {
-        let options = SqliteConnectOptions::new()
-            .filename(dir.path().join("warden.db"))
-            .create_if_missing(true)
-            .foreign_keys(true);
-        let pool = SqlitePoolOptions::new()
-            .connect_with(options)
-            .await
-            .unwrap();
-        let mut old = sqlx::migrate!("./migrations");
-        old.migrations = Cow::Owned(
-            old.migrations
-                .iter()
-                .filter(|m| m.version < 5)
-                .cloned()
-                .collect(),
-        );
-        old.run(&pool).await.unwrap();
+        let pool = before(dir, 5, true).await;
         // Explicit, non-consecutive rowids: the rebuild must keep them.
         for (rowid, name, hash, revoked_at) in [
             (9, "alpha", "hash-a", None),
@@ -571,23 +549,7 @@ mod tests {
     #[tokio::test]
     async fn publish_outcome_migration_settles_the_earlier_publishes_only() {
         let dir = tempfile::tempdir().unwrap();
-        let options = SqliteConnectOptions::new()
-            .filename(dir.path().join("warden.db"))
-            .create_if_missing(true)
-            .foreign_keys(false);
-        let pool = SqlitePoolOptions::new()
-            .connect_with(options)
-            .await
-            .unwrap();
-        let mut old = sqlx::migrate!("./migrations");
-        old.migrations = Cow::Owned(
-            old.migrations
-                .iter()
-                .filter(|m| m.version < 20)
-                .cloned()
-                .collect(),
-        );
-        old.run(&pool).await.unwrap();
+        let pool = before(&dir, 20, false).await;
         for (grant, claimed_at) in [("before", Some(7_i64)), ("open", None)] {
             sqlx::query("INSERT INTO release_steps (grant_id, publish_claimed_at) VALUES (?, ?)")
                 .bind(grant)

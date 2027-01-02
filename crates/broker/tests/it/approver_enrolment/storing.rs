@@ -46,6 +46,9 @@ async fn an_enrolment_waits_until_it_is_stored_also_past_its_time() {
 /// The row, its entry or the commit is refused, so it is known that nothing was stored.
 #[tokio::test]
 async fn an_enrolment_that_could_not_be_stored_waits_for_its_code_again() {
+    let (broker, app) = with_screen().await;
+    broker.enroll_default().await;
+    let mut scenes = broker.into_scenes().await;
     for (table, refuse) in [
         (
             "approver_devices",
@@ -64,7 +67,7 @@ async fn an_enrolment_that_could_not_be_stored_waits_for_its_code_again() {
              DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION test_refuse()",
         ),
     ] {
-        let (broker, app) = with_screen().await;
+        let broker = scenes.next().await;
         let device = SoftDevice::new();
         let started = device.wait_for_owner(&broker, &app).await;
         let code = device.code(&started);

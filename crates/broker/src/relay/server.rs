@@ -221,6 +221,9 @@ pub struct RelayLimits {
     /// Pause before answering each refused login attempt but a first
     /// `none` probe, which slows down guessing keys (1 s).
     pub auth_rejection_time: Duration,
+    /// Refused sessions written one by one per grant per minute, the rest being
+    /// counted (30).
+    pub session_refusals_per_minute: u32,
     /// How much of a session's data the relay holds.
     pub buffers: Buffers,
 }
@@ -259,6 +262,7 @@ impl Default for RelayLimits {
             goodbye_wait: Duration::from_secs(2),
             watch_every: Duration::from_millis(250),
             auth_rejection_time: AUTH_REJECTION_TIME,
+            session_refusals_per_minute: 30,
             buffers: Buffers::default(),
         }
     }
@@ -282,9 +286,6 @@ struct Shared {
     /// What has been recorded of refused logins, per address.
     login_refusals: Arc<Throttle<IpAddr, LoginTally>>,
 }
-
-/// Refused sessions written one by one per grant per minute.
-const REFUSALS_PER_MINUTE: u32 = 30;
 
 /// The SSH relay listener.
 pub struct RelayServer {
@@ -332,7 +333,7 @@ impl RelayServer {
         let session_refusals = requests.audit_throttles().throttle(
             "a refused relay session",
             Allowance {
-                per_key: REFUSALS_PER_MINUTE,
+                per_key: limits.session_refusals_per_minute,
                 overall: None,
             },
             Summary::PerKey(|grant_id, count| AuditEvent::RelaySessionsRefusedHeld {
