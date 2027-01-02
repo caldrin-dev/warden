@@ -75,6 +75,7 @@ async fn every_page_warns_that_the_agent_uses_a_plain_token() {
         {"access": ahead(2, 7).access, "secs": 7 * DAY},
     ]});
     let set = "/v1/permissions/request";
+    let (h, signing) = ready().await;
     for warns in [true, false] {
         for (path, body, page) in [
             (
@@ -84,7 +85,6 @@ async fn every_page_warns_that_the_agent_uses_a_plain_token() {
             ),
             (set, needs.clone(), "sets"),
         ] {
-            let (h, signing) = ready().await;
             let made = if warns {
                 h.agent_key.post(&h.broker, path, &body).await
             } else {
@@ -101,6 +101,16 @@ async fn every_page_warns_that_the_agent_uses_a_plain_token() {
                     "{page}: {}",
                     shown.body
                 );
+            }
+            // None waits beside the next one, which could show the warning for it.
+            let requests = &h.broker.state().requests;
+            let agent = if warns { "build-agent" } else { AGENT };
+            let agent = agent.parse().unwrap();
+            let made = made.json();
+            let all = made["results"].as_array().cloned();
+            for made in all.unwrap_or_else(|| vec![made]) {
+                let id = made["id"].as_str().unwrap().parse().unwrap();
+                requests.cancel(&agent, &id).await.unwrap();
             }
         }
     }

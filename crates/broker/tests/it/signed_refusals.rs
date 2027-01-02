@@ -84,12 +84,13 @@ async fn a_good_signature_in_an_altered_blob_is_refused() {
     let every_case = [Algorithm::Ed25519, P256]
         .into_iter()
         .flat_map(|algorithm| alterations.map(|alteration| (algorithm.clone(), alteration)));
-    for (algorithm, (name, alter)) in every_case {
+    let broker = TestBroker::new().await;
+    for (accepted_before, (algorithm, (name, alter))) in (0_i64..).zip(every_case) {
         let name = format!("{algorithm}: {name}");
-        let broker = TestBroker::new().await;
-        let key = broker.add_signing_agent("bot", algorithm).await;
+        let agent = format!("bot-{accepted_before}");
+        let key = broker.add_signing_agent(&agent, algorithm).await;
         let body = create_body();
-        let signed = broker.signed_request(&key, "bot", "POST", "/v1/requests", body.clone());
+        let signed = broker.signed_request(&key, &agent, "POST", "/v1/requests", body.clone());
         let good = signed.headers().clone();
         let blob = STANDARD.decode(&good[SIGNATURE_HEADER]).unwrap();
         let mut bad = good.clone();
@@ -103,12 +104,12 @@ async fn a_good_signature_in_an_altered_blob_is_refused() {
         assert_eq!(refused.body, r#"{"error":"unauthorized"}"#, "{name}");
         assert_eq!(
             count(&broker, "SELECT COUNT(*) FROM requests").await,
-            0,
+            accepted_before,
             "{name}"
         );
         assert_eq!(
             count(&broker, "SELECT COUNT(*) FROM agent_nonces").await,
-            0,
+            accepted_before,
             "{name}"
         );
 

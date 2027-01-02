@@ -10,18 +10,22 @@ by hand: a test compares its digest with the one in the script.
 Install PostgreSQL 16 or later with `pg_config`, `initdb`, `pg_ctl` and
 `psql` from the same installation. Run broker tests with
 `bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked`.
-The gate creates a disposable database with a private Unix socket.
+The gate creates disposable databases with private Unix sockets, one server for
+each test that runs at a time. `scripts/postgres-slot.sh` gives a test the server of
+its nextest slot, as creating schemas at once on one server takes each several times
+longer. Set the number of workers with `NEXTEST_TEST_THREADS`, not `--test-threads`:
+a worker without a server fails its tests.
 When the same PostgreSQL installation includes `pg_dump`, the test harness
 applies the migrations once and checks that recreating the schema produces
 the same definitions and initial data. Each in-process test broker still
 gets its own schema, deployment and audience. Database initialization and
 migration tests use the original migrations. Without `pg_dump`, every broker
 applies those migrations itself.
-For workspace tests on Macs with `diskutil image`, it keeps the cluster in
+For workspace tests on Macs with `diskutil image`, it keeps the servers' files in
 a private sparse disk image (16 GB maximum) and ejects it on exit. This avoids
 deleting each table and index individually. Package runs, the demo and Macs
 without image support use ordinary temporary storage.
-On Macs with more than ten CPUs, workspace runs default to ten workers to
+On Macs with more than ten CPUs, nextest runs default to ten workers to
 limit database contention. Set `NEXTEST_TEST_THREADS` to override this.
 Prefix individual nextest examples below with `bash scripts/postgres-test.sh`.
 
@@ -203,6 +207,47 @@ restarts the container. The script says what it leaves out. CI does not run it: 
 its test client would add an estimated 3 to 4 minutes to the `image` jobs, which have [9
 minutes](ci-budgets.md) and already take 5.4. CI does check in every built image that there
 is nothing warden's user could write.
+
+### Tests that need macOS
+
+Linux runs every test. A routine run on a Mac has only the tests whose outcome can differ
+there, and [`scripts/macos-tests.json`](../scripts/macos-tests.json) lists them: the binary,
+patterns for the names and the reason. `scripts/macos_tests.py` turns the list into a filter
+for nextest. Run them on a Mac with:
+
+```sh
+bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked \
+  -E "$(python3 -I scripts/macos_tests.py)"
+```
+
+Add `--package warden-broker` to the script for a run that builds that package alone. The
+daily run of `server-macos.yml`, and one started by hand, have the broker's whole suite.
+
+**A new test that depends on macOS gets an entry**, in the same change. A test does if the
+code it runs, in the product or in what it checks, can behave differently there:
+
+- a branch on `target_os`, also in a function that it only reaches through others;
+- file modes, owners, links (`/tmp` and `/var` are links on a Mac), locks and syncs;
+- Unix sockets and who is at the other end, and connections that are refused, cut, stalled
+  or reset;
+- signals, process groups, terminals, and how a process ends;
+- `sandbox-exec`, the Keychain, and the system's `ssh`, `sshd`, `ssh-agent`, `ssh-keygen`,
+  `git`, `curl` and shell.
+
+If in doubt after reading the code, it does. Parsing, pages, SQL, and requests answered
+through PostgreSQL alone do not. Nor does a test only because it starts `warden` or
+`warden-server`: the branches that every command passes as it starts are for the tests that
+check them.
+
+`scripts/gate.sh scripts` fails for a pattern that matches no test, and for a branch on the
+operating system in a test that is not selected, or in a module with no selected test. That
+finds the likeliest omission, not every one: the script says what it cannot see. To check the
+patterns against what nextest finds on a Mac:
+
+```sh
+cargo nextest list --workspace --all-features --locked --message-format json > tests.json
+python3 -I scripts/macos_tests.py --check tests.json
+```
 
 ## Dependencies
 
