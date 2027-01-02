@@ -1,0 +1,37 @@
+name: lab-wvll21d
+on:
+  push:
+    branches: ["lab/wvll21d"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-wvll21d
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  RUSTFLAGS: "-C force-frame-pointers=yes -C symbol-mangling-version=v0"
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-nextest@0.9.151
+          fallback: none
+      - run: cargo nextest archive --workspace --all-features --locked --zstd-level 1 --archive-file "$RUNNER_TEMP/tests.tar.zst"
+      - run: bash lab/run.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: out
+          path: ${{ runner.temp }}/out
+          retention-days: 5
