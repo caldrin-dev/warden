@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::policy::ReleaseSigningKey;
@@ -74,7 +75,7 @@ async fn approving_saves_the_rule_and_gives_no_grant() {
 
 #[tokio::test]
 async fn the_owner_can_change_the_number_and_the_end() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let mut passkey = h.broker.enroll_soft_passkey().await;
     create(&h.broker, &key, &ahead(5, 30)).await;
     let token = next_token(&h).await;
@@ -105,7 +106,7 @@ async fn the_owner_can_change_the_number_and_the_end() {
 /// The number asked for may not be the one approved, so it does not stand in for that.
 #[tokio::test]
 async fn history_names_no_number_when_the_saved_rule_cannot_be_read() {
-    let (h, _) = ready().await;
+    let (h, _) = quiet(ready()).await;
     pre_approve(&h, 5, NOW + 7 * DAY).await;
     let history = h.broker.get("/history").await;
     let five = format!("<code>the next 5 releases of {REPO}</code>");
@@ -136,7 +137,7 @@ async fn another_kind_has_no_number_of_releases() {
 
 #[tokio::test]
 async fn a_new_approval_replaces_the_rule_and_nothing_carries_over() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let mut ended = Vec::new();
     // A tag gets one grant, whichever rule gives it, so the second round has tags of its own.
     for (round, paused, tag, next) in [(1, false, TAG, "v1.2.4"), (2, true, "v2.0.0", "v2.0.1")] {
@@ -177,7 +178,7 @@ async fn a_new_approval_replaces_the_rule_and_nothing_carries_over() {
 
 #[tokio::test]
 async fn a_release_taken_during_the_approval_refuses_it() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     pre_approve(&h, 3, NOW + 7 * DAY).await;
     let asked = create(&h.broker, &key, &ahead(5, 30)).await;
     let token = next_token(&h).await;
@@ -236,7 +237,7 @@ impl Meanwhile {
 
 #[tokio::test]
 async fn what_changes_during_the_approval_refuses_it() {
-    let (h, key) = ready().await;
+    let (h, key) = quiet(ready()).await;
     let backend = &h.broker.backend;
     let rule = pre_approve(&h, 3, NOW + 7 * DAY).await;
     for change in [

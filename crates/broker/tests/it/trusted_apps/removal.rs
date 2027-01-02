@@ -1,5 +1,6 @@
 //! The owner's list of trusted apps, and removing an app or one of its roles.
 
+use crate::common::quiet;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
@@ -200,7 +201,7 @@ async fn an_app_cannot_be_removed_from_another_origin_or_without_the_owner() {
 /// still holds.
 #[tokio::test]
 async fn an_app_is_removed_while_the_clock_is_wrong() {
-    let (broker, app, launcher, screen) = with_both_roles().await;
+    let (broker, app, launcher, screen) = quiet(with_both_roles()).await;
     let mut scenes = broker.into_scenes().await;
     for role in [None, Some(AppRole::Launcher)] {
         let broker = scenes.next().await;
@@ -249,7 +250,7 @@ async fn an_app_is_removed_while_the_clock_is_wrong() {
 
 #[tokio::test]
 async fn a_role_that_expired_stays_expired_when_it_or_its_app_is_removed() {
-    let broker = TestBroker::new().await;
+    let broker = quiet(TestBroker::new()).await;
     broker.add_agent(AGENT).await;
     // At the end itself, and later.
     for late in [0, 60] {
@@ -273,7 +274,7 @@ async fn a_role_that_expired_stays_expired_when_it_or_its_app_is_removed() {
 /// By an unusable clock warden cannot tell that a role had expired, so removing it revokes it.
 #[tokio::test]
 async fn a_role_that_expired_reads_revoked_when_removed_by_a_wrong_clock() {
-    let broker = TestBroker::new().await;
+    let broker = quiet(TestBroker::new()).await;
     broker.add_agent(AGENT).await;
     let end = broker.clock.now() + 86_400;
     let mut apps = Vec::new();
@@ -339,7 +340,7 @@ async fn a_replaced_role_keeps_its_own_time_when_its_app_is_removed() {
 /// remove.
 #[tokio::test]
 async fn a_wrong_clock_offers_no_removal_of_what_was_removed() {
-    let (broker, _, _, _) = with_both_roles().await;
+    let (broker, _, _, _) = quiet(with_both_roles()).await;
     let mut scenes = broker.into_scenes().await;
     for role in [None, Some(AppRole::Launcher)] {
         let broker = scenes.next().await;
@@ -419,7 +420,7 @@ async fn an_app_stays_when_its_entry_cannot_be_stored() {
 
 #[tokio::test]
 async fn the_page_lists_each_app_with_its_whole_key_and_the_state_of_its_roles() {
-    let broker = TestBroker::new().await;
+    let broker = quiet(TestBroker::new()).await;
     let key = broker.add_agent(AGENT).await;
     let access = broker.get("/grants").await.body;
     assert!(access.contains(r#"href="/apps""#), "{access}");

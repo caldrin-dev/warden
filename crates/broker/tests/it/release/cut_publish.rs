@@ -3,6 +3,7 @@
 
 use std::pin::Pin;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::audit::AuditEvent;
@@ -18,7 +19,7 @@ pub(super) const NOTIFIED: &str = "release_publish_unconfirmed_notified";
 
 /// A broker that stopped right after it claimed the publish of its one grant.
 async fn cut_after_the_claim() -> Harness {
-    let h = harness(Shape::PublishOnly).await;
+    let h = quiet(harness(Shape::PublishOnly)).await;
     let release = approved(&h).await;
     let requests = &h.broker.state().requests;
     let claimed = requests.claim_step(&release, ReleaseStep::Publish, NOW);
@@ -78,7 +79,7 @@ async fn a_cut_publish_whose_grant_cannot_be_read_is_reported_without_its_text()
         "UPDATE grants SET view = \
          json_set(view, '$.grant_id', '00000000000000000000000000000000') WHERE id = $1",
     ];
-    let h = harness(Shape::PublishOnly).await;
+    let h = quiet(harness(Shape::PublishOnly)).await;
     let mut grants = Vec::new();
     for tag in TAGS {
         let release = approved_tag(&h, tag).await;
@@ -126,7 +127,7 @@ async fn a_cut_publish_whose_grant_cannot_be_read_is_reported_without_its_text()
 /// The outcome matters after the grant was revoked too.
 #[tokio::test]
 async fn a_cut_publish_of_a_revoked_grant_is_reported() {
-    let h = harness(Shape::PublishOnly).await;
+    let h = quiet(harness(Shape::PublishOnly)).await;
     let release = approved(&h).await;
     let requests = &h.broker.state().requests;
     let claimed = requests.claim_step(&release, ReleaseStep::Publish, NOW);
@@ -184,8 +185,8 @@ async fn a_report_that_cannot_be_stored_is_made_again() {
 #[tokio::test]
 async fn a_notice_that_was_cut_is_sent_at_the_next_start() {
     for is_public in [false, true] {
-        let h = harness(Shape::PublishOnly).await;
-        let _draft = ready(&h).await;
+        let h = quiet(harness(Shape::PublishOnly)).await;
+        let _draft = quiet(ready(&h)).await;
         let github = h.upstream.github_release();
         let (event, title, says) = if is_public {
             github.move_tag_before_publish(&repo(REPO), TAG, PARENT);
@@ -272,8 +273,8 @@ async fn a_publish_with_an_outcome_is_not_reported() {
         (None, StatusCode::OK),
         (Some(Scripted::status(422)), StatusCode::CONFLICT),
     ] {
-        let h = harness(Shape::PublishOnly).await;
-        let _draft = ready(&h).await;
+        let h = quiet(harness(Shape::PublishOnly)).await;
+        let _draft = quiet(ready(&h)).await;
         if let Some(answer) = answer {
             h.upstream
                 .github_release()

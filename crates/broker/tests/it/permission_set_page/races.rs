@@ -1,5 +1,6 @@
 //! What changes under the owner's decision on a set, up to the transaction that applies it.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::audit::AuditEvent;
@@ -162,7 +163,7 @@ async fn what_cannot_be_approved_does_not_hold_up_the_rest() {
 async fn two_of_a_set_can_end_the_same_grant() {
     const A: (u64, &str) = (1001, "example-owner/example-repo");
     const B: (u64, &str) = (1002, "example-owner/homebrew-tap");
-    let (broker, key, upstream) = configured_on_fake().await;
+    let (broker, key, upstream) = quiet(configured_on_fake()).await;
     let old = approve_repositories(&broker, &upstream, "bot", Window::H1, &[A, B]).await;
     let need = |name: &str| {
         let request = TestBroker::github_token_request("x", Window::D1, &[name]);

@@ -1,5 +1,6 @@
 //! Deciding several permissions of a set on one page, with one passkey.
 
+use crate::common::quiet;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
@@ -260,7 +261,7 @@ async fn a_request_changed_during_the_ceremony_refuses_the_whole_set() {
 /// fixed when the ceremony begins: `finish` takes no other choice from the browser.
 #[tokio::test]
 async fn a_tampered_decision_is_refused() {
-    let mut set = Set::waiting().await;
+    let mut set = quiet(Set::waiting()).await;
     let (_, other) = ask(&set.broker, &set.key, needs(7)).await;
     let good = set
         .entries(&[approve("15m"), leave_out(), always("15m")])
@@ -499,7 +500,7 @@ async fn a_refusal_tells_nobody_else_which_requests_ended() {
 /// page then shows the others, which can still be decided.
 #[tokio::test]
 async fn a_member_that_ends_meanwhile_refuses_the_decision() {
-    let mut set = Set::waiting().await;
+    let mut set = quiet(Set::waiting()).await;
     for (n, (how, status)) in [("cancel", "cancelled"), ("deny", "denied")]
         .into_iter()
         .enumerate()

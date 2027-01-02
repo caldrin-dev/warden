@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::requests::{Clock as _, FAR_FUTURE, RequestError, Requests, sweep_loop};
@@ -263,7 +264,7 @@ async fn only_a_listener_keeps_a_request_that_was_listened_to() {
             RequestStatus::Pending,
         ),
     ];
-    let broker = TestBroker::new().await;
+    let broker = quiet(TestBroker::new()).await;
     broker.add_agent("bot").await;
     let requests = &broker.state().requests;
     for (case, steps, expected) in cases {
@@ -300,7 +301,7 @@ enum Deaf {
 /// chance to come back.
 #[tokio::test]
 async fn time_in_which_no_client_could_be_heard_is_not_silence() {
-    let broker = TestBroker::new().await;
+    let broker = quiet(TestBroker::new()).await;
     broker.add_agent("bot").await;
     let requests = &broker.state().requests;
     for deaf in [

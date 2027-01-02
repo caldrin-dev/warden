@@ -1,6 +1,6 @@
 //! [`TestBroker`], an in-process broker: its state, construction and restart.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -214,6 +214,13 @@ impl Files {
     }
 }
 
+/// The database at `path`, with at most as many connections as `before` could have to it.
+async fn open_again(before: &PgPool, path: &Path) -> PgPool {
+    let sessions = before.options().get_max_connections();
+    let opened = store::FEWER_SESSIONS.scope(sessions, store::open(path));
+    opened.await.expect("open database")
+}
+
 impl Drop for TestBroker {
     fn drop(&mut self) {
         if let Ok(servers) = self.servers.get_mut() {
@@ -240,10 +247,10 @@ impl TestBroker {
         Self::with_proxy_limits(ProxyLimits::default()).await
     }
 
-    /// The broker that `made` starts, with at most `sessions` connections to its database instead
-    /// of 8. Two are enough for a change and a read at the same time. A test that holds some
-    /// itself needs more. Once restarted, the broker has 8.
-    pub async fn with_sessions(sessions: u32, made: impl Future<Output = Self>) -> Self {
+    /// What `made` gives, with at most `sessions` connections to the database for each broker that
+    /// it starts, instead of 8. Two are enough for a change and a read at the same time. A test
+    /// that holds some itself needs more. A broker keeps its number when it is restarted.
+    pub async fn with_sessions<T>(sessions: u32, made: impl Future<Output = T>) -> T {
         store::FEWER_SESSIONS.scope(sessions, made).await
     }
 
@@ -619,7 +626,7 @@ impl TestBroker {
         let operator = self.operator.take();
         let pool = match &operator {
             Some(operator) => log_in_as(operator, login.get_username()).await,
-            None => store::open(&self.db_path).await.expect("open database"),
+            None => open_again(&self.state.pool, &self.db_path).await,
         };
         let files = Files {
             pool,

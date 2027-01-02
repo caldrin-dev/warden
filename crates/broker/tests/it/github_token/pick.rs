@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::requests::Clock as _;
@@ -546,7 +547,7 @@ async fn unreadable_grant_extras_refuse() {
 /// once the owner has revoked the damaged grant.
 #[tokio::test]
 async fn a_damaged_grant_refuses_its_agents_mints_until_it_is_revoked() {
-    let (broker, key, upstream, everyday, _) = everyday_and_sensitive().await;
+    let (broker, key, upstream, everyday, _) = quiet(everyday_and_sensitive()).await;
     let helper = broker.add_agent("helper").await;
     approve(&broker, &upstream, "helper", Window::D30).await;
     let waiting = TestBroker::github_token_request("push the fix", Window::H1, &[REPO]);

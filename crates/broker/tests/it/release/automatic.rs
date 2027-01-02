@@ -2,6 +2,7 @@
 
 use crate::common::ahead::put_rules_in;
 use crate::common::automatic as ceremony;
+use crate::common::quiet;
 
 use axum::http::StatusCode;
 use getrandom::{SysRng, rand_core::UnwrapErr};
@@ -19,7 +20,7 @@ use ceremony::{
 
 #[tokio::test]
 async fn release_rule_rechecks_the_commit_tag_and_steps() {
-    let h = harness(Shape::Everything).await;
+    let h = quiet(harness(Shape::Everything)).await;
     let broker = &h.broker;
     let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     let request = TestBroker::release_request("Release", REPO, TAG, HEAD, Window::M15);
@@ -133,7 +134,7 @@ enum ItemChange {
 /// that request names what can have changed and shows what it is now.
 #[tokio::test]
 async fn a_release_rule_in_review_needs_a_new_request() {
-    let h = harness(Shape::Everything).await;
+    let h = quiet(harness(Shape::Everything)).await;
     let mut key = h.broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     for change in [ItemChange::SigningKey, ItemChange::TaggerEmail] {
         // The release item as it was, no rule, and no grant that one gave.
@@ -231,7 +232,7 @@ async fn check_release_rule_in_review(
 /// release itself was not read again.
 #[tokio::test]
 async fn a_release_rule_stopped_by_a_new_agent_key_can_be_enabled_again() {
-    let h = harness(Shape::Everything).await;
+    let h = quiet(harness(Shape::Everything)).await;
     let broker = &h.broker;
     let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     let request = TestBroker::release_request("Release", REPO, TAG, HEAD, Window::M15);

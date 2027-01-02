@@ -1,5 +1,6 @@
 //! Renewing a GitHub token grant, and the notice before one ends.
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::requests::{Resolution, ScopedRepository};
@@ -65,7 +66,7 @@ fn renewal_notices(broker: &TestBroker) -> Vec<warden_broker::notify::Doorbell> 
 
 #[tokio::test]
 async fn renewing_takes_one_passkey_approval_and_replaces_the_grant() {
-    let (broker, key, upstream) = configured_on_fake().await;
+    let (broker, key, upstream) = quiet(configured_on_fake()).await;
     let old = approve(&broker, &upstream, "bot", Window::D30).await;
     broker.clock.advance(28 * 86_400);
     let rung_before = broker.capture.rung().len();
@@ -126,7 +127,7 @@ async fn renewal_keeps_a_custom_window_as_its_starting_value() {
 
 #[tokio::test]
 async fn a_request_already_waiting_is_what_renewing_opens() {
-    let (broker, _, upstream) = configured_on_fake().await;
+    let (broker, _, upstream) = quiet(configured_on_fake()).await;
     let old = approve(&broker, &upstream, "bot", Window::D30).await;
     let (created, stale) = broker
         .create_request(
@@ -223,7 +224,7 @@ async fn ending_soon_notice_names_repositories() {
 
 #[tokio::test]
 async fn a_short_grant_is_told_about_late_and_a_revoked_one_not_at_all() {
-    let (broker, _, upstream) = configured_on_fake().await;
+    let (broker, _, upstream) = quiet(configured_on_fake()).await;
     approve(&broker, &upstream, "bot", Window::D1).await;
     let requests = broker.state().requests.clone();
     requests.notify_ending_grants().await;
@@ -245,7 +246,7 @@ async fn a_short_grant_is_told_about_late_and_a_revoked_one_not_at_all() {
         notices[0].message
     );
 
-    let (other, _, upstream) = configured_on_fake().await;
+    let (other, _, upstream) = quiet(configured_on_fake()).await;
     let grant = approve(&other, &upstream, "bot", Window::D30).await;
     other.clock.advance(28 * 86_400);
     let revoked = other
@@ -545,7 +546,7 @@ async fn renewal_keeps_extras() {
 
 #[tokio::test]
 async fn renewal_with_disallowed_extra_is_unapprovable_and_says_which() {
-    let (broker, _key, upstream) = configured_on_fake().await;
+    let (broker, _key, upstream) = quiet(configured_on_fake()).await;
     allow(&broker, LEGACY, "checks:read");
     let old = approve_with_extras(
         &broker,

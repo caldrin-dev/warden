@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::Value;
 use warden_broker::audit;
@@ -305,7 +306,7 @@ async fn a_call_stopped_before_it_was_sent_is_answered_like_one_refused() {
 #[tokio::test]
 async fn untrusted_cert_refused_without_ca_pem() {
     // System roots only: the test CA is not among them.
-    let s = setup_with(ProxyLimits::default(), |p| p.ca_pem = None).await;
+    let s = quiet(setup_with(ProxyLimits::default(), |p| p.ca_pem = None)).await;
     let resp = get(&s, "/v1/hello").await;
     assert_eq!(resp.status, StatusCode::BAD_GATEWAY, "{}", resp.body);
     assert_eq!(resp.body, r#"{"error":"upstream unreachable"}"#);
@@ -313,13 +314,13 @@ async fn untrusted_cert_refused_without_ca_pem() {
 
     // The right CA, but a name the certificate does not cover: the host
     // name is always verified.
-    let s = setup_with(ProxyLimits::default(), |p| {
+    let s = quiet(setup_with(ProxyLimits::default(), |p| {
         let named = p
             .origin
             .ascii_serialization()
             .replace("127.0.0.1", "localhost");
         p.origin = url::Url::parse(&named).unwrap().origin();
-    })
+    }))
     .await;
     let named_url = s
         .upstream
@@ -333,7 +334,10 @@ async fn untrusted_cert_refused_without_ca_pem() {
     // Another CA pinned is no better.
     let other = HttpsUpstream::start().await;
     let pem = other.ca_pem().to_owned();
-    let s = setup_with(ProxyLimits::default(), move |p| p.ca_pem = Some(pem)).await;
+    let s = quiet(setup_with(ProxyLimits::default(), move |p| {
+        p.ca_pem = Some(pem)
+    }))
+    .await;
     let resp = get(&s, "/v1/hello").await;
     assert_eq!(resp.status, StatusCode::BAD_GATEWAY, "{}", resp.body);
     assert_eq!(resp.body, r#"{"error":"upstream unreachable"}"#);

@@ -8,6 +8,7 @@ mod trimmed;
 mod wider_default;
 
 use super::active_for;
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
@@ -142,7 +143,7 @@ async fn enable_review(
 
 #[tokio::test]
 async fn installation_approval_requires_the_whole_request_and_stops_when_paused() {
-    let (broker, upstream, key) = start().await;
+    let (broker, upstream, key) = quiet(start()).await;
     broker.enroll_default().await;
     let mut scenes = broker.into_scenes().await;
     for (mode, extras, approved) in [
@@ -351,7 +352,7 @@ async fn scheduled_reads_require_the_exact_rule_on_every_scan() {
 
 #[tokio::test]
 async fn scheduled_issue_reads_coexist_with_a_development_grant() {
-    let (broker, upstream, key) = start().await;
+    let (broker, upstream, key) = quiet(start()).await;
     super::extras::allow(&broker, super::extras::LEGACY, "checks:read");
     let development =
         super::approve_repositories(&broker, &upstream, AGENT, Window::H1, &[(1001, REPO)]).await;
@@ -744,7 +745,7 @@ async fn enrolled_device_reuses_reviewed_rule_without_a_local_key() {
 #[tokio::test]
 async fn automatic_rule_for_a_set_requires_the_whole_set() {
     const OTHER: &str = "example-owner/another-repo";
-    let (broker, upstream, key) = start().await;
+    let (broker, upstream, key) = quiet(start()).await;
     let mut authenticator = broker.enroll_soft_passkey().await;
     let app = warden_broker::testkit::github_app::app_with_permissions(
         warden_broker::policy::GithubPermissionPolicy {

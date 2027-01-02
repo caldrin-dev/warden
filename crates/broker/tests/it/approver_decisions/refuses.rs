@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::common::quiet;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{FakeBackend, hold_write_lock};
 use warden_broker_proto::AppRole;
@@ -37,7 +38,7 @@ async fn after(
 
 #[tokio::test]
 async fn what_changed_since_the_challenge_refuses_with_a_receipt() {
-    let (broker, app, phone) = ready().await;
+    let (broker, app, phone) = quiet(ready()).await;
     let requests = &broker.state().requests;
 
     let target = broker.backend.target("pi");
@@ -286,7 +287,7 @@ const ONLY_PASSKEY: &str = "only with your passkey";
 
 #[tokio::test]
 async fn a_device_cannot_approve_what_keeps_the_passkey() {
-    let (broker, app, phone) = ready().await;
+    let (broker, app, phone) = quiet(ready()).await;
     let other = TrustedAppKey::new(&broker, "other-app");
     let asks = other.ask(AppRole::ApprovalScreen, Window::D30);
     let (created, _) = broker.create_request(AGENT, asks).await;
@@ -304,7 +305,7 @@ async fn a_device_cannot_approve_what_keeps_the_passkey() {
         .unwrap();
     assert_eq!(apps, 1);
 
-    let (broker, _key, upstream) = release::ready().await;
+    let (broker, _key, upstream) = quiet(release::ready()).await;
     let upstream = upstream.unwrap();
     github_token::also_on(&broker, &upstream);
     let app = screen(&broker, SETUP).await;

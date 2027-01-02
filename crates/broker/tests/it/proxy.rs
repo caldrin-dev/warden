@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
@@ -411,7 +412,7 @@ async fn save_device_rule(broker: &TestBroker, token: &str) {
 #[tokio::test]
 async fn device_get_falls_through_to_owner_rule_only_without_an_operator_read() {
     for enrolled in [false, true] {
-        let broker = TestBroker::new().await;
+        let broker = quiet(TestBroker::new()).await;
         let upstream = HttpsUpstream::start().await;
         let state = broker.state();
         let agent = "build-agent".parse().unwrap();

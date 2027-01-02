@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use crate::common::quiet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
@@ -470,7 +471,7 @@ async fn a_grant_that_the_decision_of_its_rule_lost_is_of_no_use() {
 
 #[tokio::test]
 async fn a_rule_hands_out_the_same_used_up_signing_grant() {
-    let broker = TestBroker::with_commit_signing_per_day(2).await;
+    let broker = quiet(TestBroker::with_commit_signing_per_day(2)).await;
     let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     let asker = Asker {
         kind: "commit_signing",
@@ -505,7 +506,7 @@ async fn a_rule_hands_out_the_same_used_up_signing_grant() {
 
 #[tokio::test]
 async fn a_live_grant_for_more_repositories_stops_a_rule() {
-    let asker = Asker::of("github_token").await;
+    let asker = quiet(Asker::of("github_token")).await;
     let broker = &asker.broker;
     enable(broker, &asker.key, &asker.request(Window::M15)).await;
     broker.clock.advance(QUARTER);
