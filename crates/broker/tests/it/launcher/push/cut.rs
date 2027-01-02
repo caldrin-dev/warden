@@ -75,12 +75,12 @@ enum At {
 
 #[tokio::test]
 async fn a_push_cut_before_git_answers_is_uncertain() {
-    each_is_uncertain(At::Unanswered).await;
+    Box::pin(each_is_uncertain(At::Unanswered)).await;
 }
 
 #[tokio::test]
 async fn a_push_cut_while_git_answers_never_looks_complete() {
-    each_is_uncertain(At::Answering).await;
+    Box::pin(each_is_uncertain(At::Answering)).await;
 }
 
 /// That a push that each of [`CUTS`] ended while git was `at` it is uncertain, and nothing sends it
