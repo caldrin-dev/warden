@@ -207,8 +207,11 @@ async fn running_commands_leave_every_app_the_room_for_its_other_calls() {
     for answer in answers {
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     }
-    for (launch, (operation, bytes)) in [(&one, of_one), (&third, of_third)] {
-        let answer = hand_over(&broker, launch, operation.as_str(), bytes).await;
+    let (of_one, of_third) = tokio::join!(
+        hand_over(&broker, &one, of_one.0.as_str(), of_one.1),
+        hand_over(&broker, &third, of_third.0.as_str(), of_third.1),
+    );
+    for answer in [of_one, of_third] {
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     }
 }
