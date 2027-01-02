@@ -178,9 +178,9 @@ async fn end_all(
 }
 
 /// That of each of `cells` is left what its row says, with who can ask now, also for as many calls like
-/// `another` as there are places. Adds what is not to `failed`.
+/// `asked` as there are places. Adds what is not to `failed`.
 async fn are_left(
-    (kind, another): (Kind, &CreateCall),
+    (kind, asked): (Kind, &CreateCall),
     broker: &TestBroker,
     cells: &[(&Row, &Asked, Next)],
     failed: &mut Failed,
@@ -193,24 +193,24 @@ async fn are_left(
         None
     };
     let mut checks = Vec::new();
-    for (row, asked, next) in cells {
+    for (row, cell, next) in cells {
         let name = row.name(kind);
         if let (Some(pages), Some(words)) = (&pages, row.words) {
-            let history = async move { pages.have(&asked.app, words) };
+            let history = async move { pages.have(&cell.app, words) };
             checks.push((format!("{name}, History"), history.boxed_local()));
         }
         let retry = async move {
-            is_left(kind, broker, asked.named(), row.left).await;
+            is_left(kind, broker, cell.named(), row.left).await;
             let is_waiting = row.left.stored.0 == "pending";
-            has_its_places(broker, asked, is_waiting, next).await;
+            has_its_places(broker, cell, is_waiting, next).await;
         };
         checks.push((format!("{name}, retry and capacity"), retry.boxed_local()));
     }
     failed.look_at(checks).await;
     // The routes count the same, for a launch that goes on and for one that came after.
     let whose = |row: &Row| format!("{}, every place", row.name(kind));
-    let same = cells.iter().find_map(|(row, asked, next)| match next {
-        Next::TheSame => Some((whose(row), &asked.launch)),
+    let same = cells.iter().find_map(|(row, cell, next)| match next {
+        Next::TheSame => Some((whose(row), &cell.launch)),
         Next::Another(_) | Next::Nobody => None,
     });
     let another = cells.iter().find_map(|(row, _, next)| match next {
@@ -218,6 +218,6 @@ async fn are_left(
         Next::TheSame | Next::Nobody => None,
     });
     let launches = [same, another].into_iter().flatten();
-    let places = launches.map(|(name, launch)| (name, has_every_place(broker, launch, another)));
+    let places = launches.map(|(name, launch)| (name, has_every_place(broker, launch, asked)));
     failed.look_at(places.collect()).await;
 }
